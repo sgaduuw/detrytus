@@ -1395,15 +1395,17 @@ impl<'m> Lower<'m> {
     }
 
     /// A word as an `i64`'s two limbs: its value in two's complement.
+    /// The high limb is the word shifted right, which rounds down: taking
+    /// the low limb away first and dividing would go past the bottom of
+    /// a word for one within 2^32 of it, and wrap.
     fn split_word(&mut self, w: &'static str) -> Vec<&'static str> {
         if w == "zero" {
             return vec!["zero", "zero"];
         }
         let m = self.li(mask(32));
         let lo = self.op3("band", w, m);
-        let rest = self.op3("sub", w, lo);
-        let k = self.li(1i128 << 32);
-        let hi = self.op3("div", rest, k);
+        let k = self.li(-32);
+        let hi = self.op3("bsh", w, k);
         self.emit(format!("band  {hi}, {hi}, {m}"));
         vec![lo, hi]
     }
