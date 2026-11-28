@@ -547,3 +547,29 @@ fn flat_map_scans_every_inner_item() {
     assert_eq!(text, "111010/111010\n243 21\n");
     assert_eq!(code, 0);
 }
+
+/// A static one crate defines and a crate read after it only declares
+/// (`external global`) is the definition: the declaration does not
+/// replace it, whatever order the modules come in.
+#[test]
+fn a_later_declaration_keeps_the_definition() {
+    let dir = std::env::temp_dir().join(format!("detrytus-ll-decl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let defines = dir.join("defines.ll");
+    let declares = dir.join("declares.ll");
+    std::fs::write(
+        &defines,
+        "@G = dso_local global i32 42, align 4\n\
+         define i32 @main(i32 %argc, ptr %argv) {\nstart:\n  %v = load i32, ptr @G, align 4\n  %r = sub i32 %v, 42\n  ret i32 %r\n}\n",
+    )
+    .unwrap();
+    std::fs::write(&declares, "@G = external dso_local global i32\n").unwrap();
+    let bare = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll/bare.s").display().to_string();
+    for order in [[&defines, &declares], [&declares, &defines]] {
+        let paths: Vec<&Path> = order.iter().map(|p| p.as_path()).collect();
+        let out = detrytus_tc::ll::translate(&paths, std::slice::from_ref(&bare))
+            .unwrap_or_else(|e| panic!("does not translate: {e}"));
+        assert_eq!(execute("input", out), (0, String::new()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

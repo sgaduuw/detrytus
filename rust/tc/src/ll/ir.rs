@@ -1958,8 +1958,15 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
                 }
                 continue;
             }
+            let parsed = global(&mut p, name.clone());
+            // A declaration (another crate's static, `external`) never
+            // replaces the definition a module read earlier gave.
+            let defined = m.globals.get(&name).is_some_and(|g| g.init.is_some());
+            if defined && matches!(parsed, Ok((_, None, _))) {
+                continue;
+            }
             m.source.insert(('g', name.clone()), line.to_string());
-            match global(&mut p, name.clone()) {
+            match parsed {
                 Ok((ty, init, align)) => {
                     m.globals.insert(
                         name.clone(),

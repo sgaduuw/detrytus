@@ -36,7 +36,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
-                    [--clock SECONDS] [--console-size ROWSxCOLUMNS] [FILE...]
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS] [FILE...]
@@ -86,6 +86,9 @@ struct RunArgs {
     no_jit: bool,
     /// Where the real-time clock's time comes from (`--clock`).
     clock: Source,
+    /// `--seed N`: the entropy CSR's seeded, repeatable stream; without
+    /// it, the host's random source.
+    seed: Option<u32>,
     /// The console's size, rows and columns, from `--console-size`;
     /// without it a live console on a terminal follows the terminal's.
     console_size: Option<(i64, i64)>,
@@ -165,6 +168,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         forwards: Vec::new(),
         no_jit: false,
         clock: Source::Host,
+        seed: None,
         console_size: None,
     };
     let mut disk = DiskArgs::default();
@@ -189,6 +193,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--mac" => run.mac = Some(net::parse_mac(args.next())?),
             "--forward" => run.forwards.push(net::parse_forward(args.next())?),
             "--clock" => run.clock = clock(&arg, args.next())?,
+            "--seed" => run.seed = Some(seed(&arg, args.next())?),
             "--console-size" => run.console_size = Some(console_size(&arg, args.next())?),
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(usage(&format!("unknown option {flag}")));
@@ -393,7 +398,10 @@ fn sign(n: i64) -> String {
 }
 
 fn run(args: RunArgs) -> Result<u8, Fail> {
-    let mut machine = Machine::with_harts(args.ram_pages, seed(), args.harts);
+    let mut machine = Machine::with_harts(args.ram_pages, args.seed.unwrap_or(0), args.harts);
+    if args.seed.is_none() {
+        machine.use_host_entropy();
+    }
     machine.bus.clock.source = args.clock;
     for &(time, change) in &args.hotplug {
         machine.schedule(time, change).expect("checked when parsed");
@@ -525,12 +533,11 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
     result
 }
 
-/// The entropy seed: random, as the Python command's hardware entropy.
-fn seed() -> u32 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(std::process::id() as u64);
-    h.finish() as u32
+/// `--seed N`: the entropy CSR's seed, 0 to 2^32 - 1.
+fn seed(flag: &str, value: Option<String>) -> Result<u32, Fail> {
+    value
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| usage(&format!("{flag} needs a number from 0 to 4294967295")))
 }
 
 fn cmd_debug(args: impl Iterator<Item = String>) -> Result<u8, Fail> {

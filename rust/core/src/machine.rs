@@ -118,6 +118,16 @@ impl Machine {
         }
     }
 
+    /// Read the `entropy` CSR from the host's random source on every
+    /// hart, now and as they start, rather than the seeded stream: for
+    /// programs that make keys (entropy.rs).
+    pub fn use_host_entropy(&mut self) {
+        self.seeds = Entropy::host();
+        for hart in self.harts.values_mut() {
+            hart.entropy = Entropy::host();
+        }
+    }
+
     pub fn load(&mut self, segments: &[Segment]) {
         for s in segments {
             for (addr, &tryte) in (s.start..).zip(&s.trytes) {
@@ -476,8 +486,11 @@ impl Machine {
     /// state for tools, but runs no more and holds no reservation.
     fn start_and_stop(&mut self, events: bool) {
         for start in self.bus.harts.take_starts() {
-            let seed = self.seeds.next48() as u32;
-            let mut hart = Hart::start(seed, start.hart, start.pc, start.arg);
+            let seed = self.seeds.next_seed();
+            let mut hart = Hart::start(seed.unwrap_or(0), start.hart, start.pc, start.arg);
+            if seed.is_none() {
+                hart.entropy = Entropy::host();
+            }
             hart.time = self.time;
             hart.events = events.then(Vec::new);
             self.harts.insert(start.hart, hart);

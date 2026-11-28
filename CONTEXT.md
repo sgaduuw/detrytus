@@ -2078,3 +2078,22 @@ and `--net user` needed both ends of them.
   the host's other machines should not reach it. The link plays the
   connecting side, with the same flow as an outgoing connection
   (`active` marks the SYN as ours), from gateway ports 32,768 up.
+
+### 2026-11-28 · The entropy CSR reads the host's random source
+
+trylobite's ssh makes key-exchange keys and host keys, which need
+randomness no one can predict. The CSR read Mersenne Twister seeded
+from 32 bits of the process id, which anyone can recover from a few
+outputs, or guess.
+
+- **By default each read is a word from `/dev/urandom`**, 27 trits with
+  every value equally likely (43 random bits, tried again when they
+  come to 3^27 or more), so software can take whole bits from it by
+  rejection too. A word rather than bits because the CSR is a word;
+  the kernel turns words into bytes.
+- **`run --seed N` keeps the old stream**, for a run that has to repeat
+  (a replayed test); `debug` keeps its fixed seed. Rejected: a new
+  device page for randomness, since the CSR already says "fresh random
+  trits from a hardware source", only the source was wrong.
+- `/dev/urandom` is Unix's (Linux, macOS, the BSDs); the core keeps no
+  dependencies, so no `getrandom` crate for other hosts.
