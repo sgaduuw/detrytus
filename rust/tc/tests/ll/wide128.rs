@@ -76,6 +76,12 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     check(b"sdiv", opaque(-1_000_000_000_000_000_000_000i128) / 7 == -142_857_142_857_142_857_142);
     check(b"srem", opaque(-1_000_000_000_000_000_000_000i128) % 7 == -6);
     check(b"leading", a.leading_zeros() == 7);
+    check(b"swap_bytes", opaque(a.swap_bytes()) == 0x1032_5476_98ba_dcfe_efcd_ab89_6745_2301);
+    check(b"reverse_bits", opaque(a.reverse_bits()) == 0x084c_2a6e_195d_3b7f_f7b3_d591_e6a2_c480);
+    let w: u64 = opaque(0x0123_4567_89ab_cdef);
+    check(b"swap_bytes 64", opaque(w.swap_bytes()) == 0xefcd_ab89_6745_2301);
+    check(b"to_be_bytes 64", opaque(w.to_be_bytes()) == [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    check(b"reverse_bits 64", opaque(w.reverse_bits()) == 0xf7b3_d591_e6a2_c480);
     let _ = writeln!(Out, "{} {} {:x}", a, s, b);
     unsafe { FAILS }
 }

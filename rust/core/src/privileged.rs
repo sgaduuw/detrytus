@@ -140,7 +140,7 @@ impl Hart {
             isa::CYCLE | isa::INSTRET => Some(self.instret),
             isa::TIME => Some(self.time),
             isa::HARTID => Some(self.hartid),
-            isa::ENTROPY => Some(self.entropy.next48()),
+            isa::ENTROPY => Some(self.entropy.read()),
             _ => None,
         };
         computed

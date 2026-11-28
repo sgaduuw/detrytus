@@ -920,7 +920,7 @@ Other CSRs:
 | `ideleg`  | 8769   | +1   | rw | interrupt delegation, trit `i` for cause −`i` |
 | `hartid`  | 4374   | +1   | ro | this hart's number, balanced (5.6) |
 | `ptbr`    | 2197   | 0    | rw | page-table base and mode (9.2) |
-| `entropy` | −2187  | 0    | ro | fresh random trits from a hardware source |
+| `entropy` | −2187  | 0    | ro | a fresh random word from a hardware source (platform.md, The entropy source) |
 | `cycle`   | −8748  | −1   | ro | this hart's cycles since it started |
 | `time`    | −8747  | −1   | ro | wall-clock ticks, one clock shared by every hart, rate set by the platform |
 | `instret` | −8746  | −1   | ro | instructions this hart has retired since it started |

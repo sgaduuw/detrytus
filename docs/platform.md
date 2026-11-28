@@ -121,6 +121,24 @@ in Unix time; turning seconds into a date is software's job.
 
 `examples/clock.s` reads and prints it.
 
+## The entropy source
+
+The `entropy` CSR (isa.md 8.2, ring 0, read-only) gives a fresh random
+word at each read.
+
+- **Where the words come from.** By default the host's own random
+  source, `/dev/urandom`: each word is 27 random trits, every one of
+  the 3^27 values as likely as any other, so an operating system can
+  make keys from it (trylobite's ssh does).
+- **`run --seed N`** reads a seeded stream instead, the same every run
+  for the same N: Mersenne Twister, 48 bits a read wrapped to a word,
+  as the Python core read it. It is for repeating a run, and is no use
+  for keys, since a few of its values give the rest away. Each hart
+  has its own stream, seeded from N. `debug` always reads the stream
+  seeded with 1.
+
+`examples/entropy.s` reads and prints three words.
+
 ## The monotonic clock
 
 The real-time clock follows the host's, which a person or NTP can set

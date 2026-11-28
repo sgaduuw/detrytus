@@ -171,6 +171,14 @@ intervals (The monotonic clock):
 detrytus run examples/clock.s
 ```
 
+The `entropy` CSR gives random words from the host's own random source,
+good enough for keys, or with `--seed N` a repeatable stream
+([docs/platform.md](docs/platform.md), The entropy source):
+
+```bash
+detrytus run examples/entropy.s
+```
+
 `--harts N` starts the machine with N harts (1 to 729), and
 `--plug TIME:HART` / `--unplug TIME:HART` add or remove one while it
 runs:

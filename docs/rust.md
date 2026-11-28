@@ -382,7 +382,7 @@ the line:
   varargs;
 - results of more than four words;
 - variable-sized `alloca`;
-- `llvm.cttz`; `llvm.smul.with.overflow` and the overflow intrinsics,
+- `llvm.cttz`; `llvm.smul.with.overflow` and the overflow intrinsics
   `llvm.bswap` and `llvm.bitreverse` on integers wider than a word
   (those of up to 32 bits are done: `umul`, `uadd`, `usub`, `sadd`,
   `ssub`).

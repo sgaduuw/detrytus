@@ -1327,33 +1327,26 @@ impl<'m> Lower<'m> {
                 vec![d, ov]
             }
             "llvm.bitreverse" | "llvm.bswap" if self.wide(&t)?.is_none() => {
-                // Piece by piece: bit (or byte) k of x moves to place
-                // n - 1 - k, by a multiply or a divide by a power of two.
                 let bits = self.bits(&t)?;
                 let x = arg(self, 0)?;
                 let w = if base == "llvm.bswap" { 8 } else { 1 };
-                let n = bits / w;
-                let piece = self.li((1i128 << w) - 1);
-                let mut d = "zero";
-                for k in 0..n {
-                    let from = k * w;
-                    let to = (n - 1 - k) * w;
-                    let p = if from == 0 {
-                        self.op3("band", x, piece)
-                    } else {
-                        let s = self.li(1i128 << from);
-                        let q = self.op3("div", x, s);
-                        self.op3("band", q, piece)
-                    };
-                    let p = if to == 0 {
-                        p
-                    } else {
-                        let s = self.li(1i128 << to);
-                        self.op3("mul", p, s)
-                    };
-                    d = if d == "zero" { p } else { self.op3("add", d, p) };
+                vec![self.reverse_pieces(x, bits, w)]
+            }
+            "llvm.bitreverse" | "llvm.bswap" => {
+                // Limb i of the result is limb n - 1 - i reversed, when
+                // every limb is a whole 32 bits (u64, u128: SHA-512's
+                // big-endian words and lengths).
+                let bits = self.wide(&t)?.unwrap_or(WIDE_BITS);
+                if bits % MAX_BITS != 0 {
+                    return Err(format!("{base} of {bits}-bit integers is not supported yet"));
                 }
-                vec![d]
+                let w = if base == "llvm.bswap" { 8 } else { 1 };
+                let a = self.leaves_of(&args[0].1, &t)?;
+                let mut out = vec![];
+                for l in a.iter().rev() {
+                    out.push(self.reverse_pieces(l, MAX_BITS, w));
+                }
+                out
             }
             "llvm.uadd" | "llvm.usub" if name.contains(".sat.") => {
                 let bits = self.bits(&t)?;
@@ -1538,6 +1531,35 @@ impl<'m> Lower<'m> {
     /// Leading zeros of the `bits`-bit value in `x0`, by halving:
     /// whenever `x >> s` is not zero, `s` fewer leading zeros and keep
     /// that; what is left is 0 or 1.
+    /// `x`, a `bits`-bit value, with its pieces of `w` bits in reverse
+    /// order (bytes for bswap, bits for bitreverse), piece by piece:
+    /// piece k moves to place n - 1 - k, by a multiply or a divide by a
+    /// power of two.
+    fn reverse_pieces(&mut self, x: &'static str, bits: u32, w: u32) -> &'static str {
+        let n = bits / w;
+        let piece = self.li((1i128 << w) - 1);
+        let mut d = "zero";
+        for k in 0..n {
+            let from = k * w;
+            let to = (n - 1 - k) * w;
+            let p = if from == 0 {
+                self.op3("band", x, piece)
+            } else {
+                let s = self.li(1i128 << from);
+                let q = self.op3("div", x, s);
+                self.op3("band", q, piece)
+            };
+            let p = if to == 0 {
+                p
+            } else {
+                let s = self.li(1i128 << to);
+                self.op3("mul", p, s)
+            };
+            d = if d == "zero" { p } else { self.op3("add", d, p) };
+        }
+        d
+    }
+
     fn ctlz(&mut self, x0: &'static str, bits: u32) -> &'static str {
         let x = self.vreg();
         self.emit(format!("mv    {x}, {x0}"));

@@ -1,7 +1,7 @@
-; Pruned by detrytus ll from prog-9b08a2319d1f1dd5.ll, core-b37289d6b9e86b5a.ll: what main reaches.
+; Pruned by detrytus ll from prog-4820294fa5234168.ll, core-8635ba653f7270f0.ll, alloc-a0c4bde3351d7a0d.ll: what main reaches.
 
 @alloc_49a1e817e911805af64bbc7efb390101 = private unnamed_addr constant [1 x i8] c"\0A", align 1, !guid !1
-@_RNvCsd7qesufPDyv_4prog5FAILS.0 = internal unnamed_addr global i32 0, align 4, !guid !0
+@_RNvCsdbb8HG3aZrN_4prog5FAILS.0 = internal unnamed_addr global i32 0, align 4, !guid !0
 @alloc_570d9fe4b5961862179f7942a2cbdd3e = private unnamed_addr constant [3 x i8] c"add", align 1, !guid !3
 @alloc_9cb85c8d76bcf265120b3f4b8fefc2ca = private unnamed_addr constant [3 x i8] c"sub", align 1, !guid !4
 @alloc_94b70793f4ca8b7014f126bcb851a62e = private unnamed_addr constant [10 x i8] c"and or xor", align 1, !guid !5
@@ -28,20 +28,29 @@
 @alloc_01a3f5a46bd4b57bf14a400d8fc417aa = private unnamed_addr constant [4 x i8] c"sdiv", align 1, !guid !26
 @alloc_ad2d02948bdf658ac11c37182b30c33f = private unnamed_addr constant [4 x i8] c"srem", align 1, !guid !27
 @alloc_643e7f5f66ab31b29738c8495cd05a3d = private unnamed_addr constant [7 x i8] c"leading", align 1, !guid !28
+@alloc_f3d37562171889a3f120f73d1d16626e = private unnamed_addr constant [10 x i8] c"swap_bytes", align 1, !guid !29
+@alloc_bc781a57ce55e8ee348d02efc726172b = private unnamed_addr constant [12 x i8] c"reverse_bits", align 1, !guid !30
+@alloc_6b5ceb3be0ea832f95784f9b64e0b4ed = private unnamed_addr constant [13 x i8] c"swap_bytes 64", align 1, !guid !31
+@alloc_878c295cbfd30e90c972752521d5a0d4 = private unnamed_addr constant [14 x i8] c"to_be_bytes 64", align 1, !guid !32
+@alloc_adf63b29f8d4ba4de3d89f04c630659f = private unnamed_addr constant [15 x i8] c"reverse_bits 64", align 1, !guid !33
 @alloc_7ef6fe6e5749e409bd35c794f395407d.m1 = private unnamed_addr constant [200 x i8] c"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899", align 1, !guid !106
 @alloc_f27c91ec91c5a0660ba00b4219598bd0.m1 = private unnamed_addr constant [16 x i8] c"0123456789abcdef", align 1, !guid !17
 @alloc_83d8d36e705c58ed11bda7b90dabc655.m1 = private unnamed_addr constant [2 x i8] c"0x", align 1, !guid !223
-@vtable.0 = private unnamed_addr constant <{ [12 x i8], ptr, ptr, ptr }> <{ [12 x i8] c"\00\00\00\00\00\00\00\00\01\00\00\00", ptr @_RNvXCsd7qesufPDyv_4progNtB2_3OutNtNtCseNHGzPW4rca_4core3fmt5Write9write_str, ptr @_RNvYNtCsd7qesufPDyv_4prog3OutNtNtCseNHGzPW4rca_4core3fmt5Write10write_charB4_, ptr @_RNvYNtCsd7qesufPDyv_4prog3OutNtNtCseNHGzPW4rca_4core3fmt5Write9write_fmtB4_ }>, align 4, !guid !2
-@alloc_704e87b7a5fdee7fd1dff6d5c83f0b3e = private unnamed_addr constant [10 x i8] c"\C0\01 \C0\01 \C0\01\0A\00", align 1, !guid !29
+@vtable.0 = private unnamed_addr constant <{ [12 x i8], ptr, ptr, ptr }> <{ [12 x i8] c"\00\00\00\00\00\00\00\00\01\00\00\00", ptr @_RNvXCsdbb8HG3aZrN_4progNtB2_3OutNtNtCsil8zyICCfEh_4core3fmt5Write9write_str, ptr @_RNvYNtCsdbb8HG3aZrN_4prog3OutNtNtCsil8zyICCfEh_4core3fmt5Write10write_charB4_, ptr @_RNvYNtCsdbb8HG3aZrN_4prog3OutNtNtCsil8zyICCfEh_4core3fmt5Write9write_fmtB4_ }>, align 4, !guid !2
+@alloc_704e87b7a5fdee7fd1dff6d5c83f0b3e = private unnamed_addr constant [10 x i8] c"\C0\01 \C0\01 \C0\01\0A\00", align 1, !guid !34
 
-define dso_local noundef i32 @main(i32 noundef %_argc, ptr nofree noundef readnone captures(none) %_argv) unnamed_addr #6 !guid !55 {
+define dso_local noundef i32 @main(i32 noundef %_argc, ptr nofree noundef readnone captures(none) %_argv) unnamed_addr #7 !guid !65 {
 start:
-  %_138 = alloca [0 x i8], align 1
+  %_165 = alloca [0 x i8], align 1
   %0 = alloca [16 x i8], align 8
   %1 = alloca [16 x i8], align 8
   %2 = alloca [16 x i8], align 8
   %3 = alloca [16 x i8], align 8
+  %4 = alloca [16 x i8], align 8
+  %5 = alloca [16 x i8], align 8
   %args = alloca [24 x i8], align 4
+  %_157 = alloca [8 x i8], align 8
+  %_156 = alloca [8 x i8], align 8
   %_115 = alloca [48 x i8], align 8
   %_102 = alloca [48 x i8], align 8
   %s = alloca [16 x i8], align 8
@@ -49,212 +58,255 @@ start:
   %a = alloca [16 x i8], align 8
   call void @llvm.lifetime.start.p0(ptr nonnull %a)
 ; call prog::opaque::<u128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %a, i128 noundef 1512366075204170947332355369683137040) #10
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %a, i128 noundef 1512366075204170947332355369683137040) #12
   call void @llvm.lifetime.start.p0(ptr nonnull %b)
 ; call prog::opaque::<u128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %b, i128 noundef -18446744073709551615) #10
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %b, i128 noundef -18446744073709551615) #12
   call void @llvm.lifetime.start.p0(ptr nonnull %s)
 ; call prog::opaque::<i128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %s, i128 noundef -170141183460469231731687303715884105728) #10
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %s, i128 noundef -170141183460469231731687303715884105728) #12
 ; call prog::opaque::<u32>
-  %k = tail call fastcc noundef i32 @_RINvCsd7qesufPDyv_4prog6opaquemEB2_() #10
-  %4 = load i128, ptr %a, align 8, !noundef !44
-  %5 = load i128, ptr %b, align 8, !noundef !44
-  %6 = add i128 %5, %4
-  %_9 = icmp eq i128 %6, 1512366075204170928885611295973585425
+  %k = tail call fastcc noundef i32 @_RINvCsdbb8HG3aZrN_4prog6opaquemEB2_() #12
+  %6 = load i128, ptr %a, align 8, !noundef !54
+  %7 = load i128, ptr %b, align 8, !noundef !54
+  %8 = add i128 %7, %6
+  %_9 = icmp eq i128 %8, 1512366075204170928885611295973585425
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_570d9fe4b5961862179f7942a2cbdd3e, i32 noundef 3, i1 noundef zeroext %_9) #10
-  %7 = sub i128 %4, %5
-  %_13 = icmp eq i128 %7, 1512366075204170965779099443392688655
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_570d9fe4b5961862179f7942a2cbdd3e, i32 noundef 3, i1 noundef zeroext %_9) #12
+  %9 = sub i128 %6, %7
+  %_13 = icmp eq i128 %9, 1512366075204170965779099443392688655
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_9cb85c8d76bcf265120b3f4b8fefc2ca, i32 noundef 3, i1 noundef zeroext %_13) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_9cb85c8d76bcf265120b3f4b8fefc2ca, i32 noundef 3, i1 noundef zeroext %_13) #12
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_94b70793f4ca8b7014f126bcb851a62e, i32 noundef 10, i1 noundef zeroext true) #10
-  %_24 = icmp eq i128 %4, 1512366075204170947332355369683137040
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_94b70793f4ca8b7014f126bcb851a62e, i32 noundef 10, i1 noundef zeroext true) #12
+  %_24 = icmp eq i128 %6, 1512366075204170947332355369683137040
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_5f0bfed906f09c89414be8831b93abd3, i32 noundef 3, i1 noundef zeroext %_24) #10
-  %_29.mask = and i128 %4, 21267647932558653966460912964485513215
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_5f0bfed906f09c89414be8831b93abd3, i32 noundef 3, i1 noundef zeroext %_24) #12
+  %_29.mask = and i128 %6, 21267647932558653966460912964485513215
   %_28 = icmp eq i128 %_29.mask, 1512366075204170947332355369683137040
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_8787d9d944775d42f245f58d0eb3d0f7, i32 noundef 3, i1 noundef zeroext %_28) #10
-  %_33.mask = and i128 %4, -1180591620717411303424
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_8787d9d944775d42f245f58d0eb3d0f7, i32 noundef 3, i1 noundef zeroext %_28) #12
+  %_33.mask = and i128 %6, -1180591620717411303424
   %_32 = icmp eq i128 %_33.mask, 1512366075204170061970625360841146368
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_dd7397bab9a14edfa7e701bcf5878f85, i32 noundef 7, i1 noundef zeroext %_32) #10
-  %_37.mask = and i128 %4, 268435455
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_dd7397bab9a14edfa7e701bcf5878f85, i32 noundef 7, i1 noundef zeroext %_32) #12
+  %_37.mask = and i128 %6, 268435455
   %_36 = icmp eq i128 %_37.mask, 106181136
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_16ff6f264bc60325cab245de7e87f86a, i32 noundef 7, i1 noundef zeroext %_36) #10
-  %_41.mask = and i128 %5, 79228162514264337593543950335
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_16ff6f264bc60325cab245de7e87f86a, i32 noundef 7, i1 noundef zeroext %_36) #12
+  %_41.mask = and i128 %7, 79228162514264337593543950335
   %_40 = icmp eq i128 %_41.mask, 79228162495817593519834398721
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_fef330ed712dc8dadf01c161d518f3cb, i32 noundef 6, i1 noundef zeroext %_40) #10
-  %_45.mask = and i128 %5, -131072
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_fef330ed712dc8dadf01c161d518f3cb, i32 noundef 6, i1 noundef zeroext %_40) #12
+  %_45.mask = and i128 %7, -131072
   %_44 = icmp eq i128 %_45.mask, -18446744073709551616
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_34cae2afa2ce0143f318cfbcdad8970f, i32 noundef 7, i1 noundef zeroext %_44) #10
-  %8 = load i128, ptr %s, align 8, !noundef !44
-  %_48 = icmp slt i128 %8, -170141183460469231731687303707294171136
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_34cae2afa2ce0143f318cfbcdad8970f, i32 noundef 7, i1 noundef zeroext %_44) #12
+  %10 = load i128, ptr %s, align 8, !noundef !54
+  %_48 = icmp slt i128 %10, -170141183460469231731687303707294171136
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_5ebde1bcef4a77ac1a929926eb0fb570, i32 noundef 7, i1 noundef zeroext %_48) #10
-  %9 = sub i128 0, %4
-  %_53.mask = and i128 %9, -79228162514264337593543950336
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_5ebde1bcef4a77ac1a929926eb0fb570, i32 noundef 7, i1 noundef zeroext %_48) #12
+  %11 = sub i128 0, %6
+  %_53.mask = and i128 %11, -79228162514264337593543950336
   %_52 = icmp eq i128 %_53.mask, -1512366111825188288652736520712617984
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_0047e551fda95d68b993c1e3b9d7c0a0, i32 noundef 7, i1 noundef zeroext %_52) #10
-  %10 = and i32 %k, 127
-  %11 = zext nneg i32 %10 to i128
-  %_59 = shl i128 %4, %11
-  %12 = shl i128 %4, 77
-  %_58 = icmp eq i128 %_59, %12
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_0047e551fda95d68b993c1e3b9d7c0a0, i32 noundef 7, i1 noundef zeroext %_52) #12
+  %12 = and i32 %k, 127
+  %13 = zext nneg i32 %12 to i128
+  %_59 = shl i128 %6, %13
+  %14 = shl i128 %6, 77
+  %_58 = icmp eq i128 %_59, %14
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_55ad5028bff9d6866dcd2542c73c0030, i32 noundef 7, i1 noundef zeroext %_58) #10
-  %_64 = lshr i128 %5, %11
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_55ad5028bff9d6866dcd2542c73c0030, i32 noundef 7, i1 noundef zeroext %_58) #12
+  %_64 = lshr i128 %7, %13
   %_63 = icmp eq i128 %_64, 2251799813685247
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_3c1eefdad33310278a9bc0f41a356a98, i32 noundef 8, i1 noundef zeroext %_63) #10
-  %_68 = ashr i128 %8, %11
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_3c1eefdad33310278a9bc0f41a356a98, i32 noundef 8, i1 noundef zeroext %_63) #12
+  %_68 = ashr i128 %10, %13
   %_67 = icmp eq i128 %_68, -1125899906842624
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_7103a89ffab2e5e29f95c2741182c2f0, i32 noundef 8, i1 noundef zeroext %_67) #10
-  %_72 = icmp ult i128 %4, %5
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_7103a89ffab2e5e29f95c2741182c2f0, i32 noundef 8, i1 noundef zeroext %_67) #12
+  %_72 = icmp ult i128 %6, %7
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_430d04206d778e4f07e05de4037f508a, i32 noundef 2, i1 noundef zeroext %_72) #10
-  %_77 = icmp slt i128 %8, 0
-  %13 = icmp ugt i128 %8, %4
-  %_76.sroa.0.0.off0 = and i1 %_77, %13
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_430d04206d778e4f07e05de4037f508a, i32 noundef 2, i1 noundef zeroext %_72) #12
+  %_77 = icmp slt i128 %10, 0
+  %15 = icmp ugt i128 %10, %6
+  %_76.sroa.0.0.off0 = and i1 %_77, %15
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_d8b5cc6f6b1dc09fc55a1d649b85f51e, i32 noundef 3, i1 noundef zeroext %_76.sroa.0.0.off0) #10
-  call void @llvm.lifetime.start.p0(ptr nonnull %3)
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_d8b5cc6f6b1dc09fc55a1d649b85f51e, i32 noundef 3, i1 noundef zeroext %_76.sroa.0.0.off0) #12
+  call void @llvm.lifetime.start.p0(ptr nonnull %5)
 ; call prog::opaque::<u128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %3, i128 noundef %4) #10
-  %_83 = load i128, ptr %3, align 8, !noundef !44
-  call void @llvm.lifetime.end.p0(ptr nonnull %3)
-  %_82 = icmp eq i128 %4, %_83
-  %14 = icmp ne i128 %4, %5
-  %_81.sroa.0.0.off0 = and i1 %_82, %14
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %5, i128 noundef %6) #12
+  %_83 = load i128, ptr %5, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %5)
+  %_82 = icmp eq i128 %6, %_83
+  %16 = icmp ne i128 %6, %7
+  %_81.sroa.0.0.off0 = and i1 %_82, %16
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_6772ff51759a0bf8da441721fbcfa4dc, i32 noundef 2, i1 noundef zeroext %_81.sroa.0.0.off0) #10
-  %15 = and i32 %k, 268435455
-  %_86 = icmp eq i32 %15, 77
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_6772ff51759a0bf8da441721fbcfa4dc, i32 noundef 2, i1 noundef zeroext %_81.sroa.0.0.off0) #12
+  %17 = and i32 %k, 268435455
+  %_86 = icmp eq i32 %17, 77
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_7473378ae54c6ae6774a79de49bb7ba4, i32 noundef 4, i1 noundef zeroext %_86) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_7473378ae54c6ae6774a79de49bb7ba4, i32 noundef 4, i1 noundef zeroext %_86) #12
 ; call prog::opaque::<i32>
-  %_93 = tail call fastcc noundef i32 @_RINvCsd7qesufPDyv_4prog6opaquelEB2_() #10
+  %_93 = tail call fastcc noundef i32 @_RINvCsdbb8HG3aZrN_4prog6opaquelEB2_() #12
   %_91 = icmp eq i32 %_93, -3
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_e084ce4381fbc5a864e7992035b5a5e2, i32 noundef 4, i1 noundef zeroext %_91) #10
-  %_97 = trunc i128 %4 to i64
-  %16 = icmp eq i64 %_97, -81985529216486896
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_e084ce4381fbc5a864e7992035b5a5e2, i32 noundef 4, i1 noundef zeroext %_91) #12
+  %_97 = trunc i128 %6 to i64
+  %18 = icmp eq i64 %_97, -81985529216486896
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_df4f8d539b94d95fb88060ebe7583a54, i32 noundef 5, i1 noundef zeroext %16) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_df4f8d539b94d95fb88060ebe7583a54, i32 noundef 5, i1 noundef zeroext %18) #12
   call void @llvm.lifetime.start.p0(ptr nonnull %_102)
-  call void @llvm.lifetime.start.p0(ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(ptr nonnull %4)
 ; call prog::opaque::<u128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %2, i128 noundef 1000000007) #10
-  %_103 = load i128, ptr %2, align 8, !noundef !44
-  call void @llvm.lifetime.end.p0(ptr nonnull %2)
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %4, i128 noundef 1000000007) #12
+  %_103 = load i128, ptr %4, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %4)
 ; call prog::mul_div
-  call fastcc void @_RNvCsd7qesufPDyv_4prog7mul_div(ptr noalias nofree noundef sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_102, i128 noundef %4, i128 noundef %_103) #10
-  %p = load i128, ptr %_102, align 8, !noundef !44
-  %17 = getelementptr inbounds nuw i8, ptr %_102, i32 16
-  %q = load i128, ptr %17, align 8, !noundef !44
-  %18 = getelementptr inbounds nuw i8, ptr %_102, i32 32
-  %r = load i128, ptr %18, align 8, !noundef !44
+  call fastcc void @_RNvCsdbb8HG3aZrN_4prog7mul_div(ptr noalias nofree noundef sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_102, i128 noundef %6, i128 noundef %_103) #12
+  %p = load i128, ptr %_102, align 8, !noundef !54
+  %19 = getelementptr inbounds nuw i8, ptr %_102, i32 16
+  %q = load i128, ptr %19, align 8, !noundef !54
+  %20 = getelementptr inbounds nuw i8, ptr %_102, i32 32
+  %r = load i128, ptr %20, align 8, !noundef !54
   call void @llvm.lifetime.end.p0(ptr nonnull %_102)
   %_106 = icmp eq i128 %p, 161823170045452537507257146990985608816
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_a12a40a498c0d2454ea9e1174a89e908, i32 noundef 3, i1 noundef zeroext %_106) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_a12a40a498c0d2454ea9e1174a89e908, i32 noundef 3, i1 noundef zeroext %_106) #12
   %_112 = mul i128 %q, 1000000007
   %_111 = add i128 %_112, %r
-  %_110 = icmp eq i128 %_111, %4
-  %19 = icmp ult i128 %r, 1000000007
-  %_109.sroa.0.0.off0 = and i1 %19, %_110
+  %_110 = icmp eq i128 %_111, %6
+  %21 = icmp ult i128 %r, 1000000007
+  %_109.sroa.0.0.off0 = and i1 %21, %_110
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_42371119ace68036c3a118e1b039c160, i32 noundef 3, i1 noundef zeroext %_109.sroa.0.0.off0) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_42371119ace68036c3a118e1b039c160, i32 noundef 3, i1 noundef zeroext %_109.sroa.0.0.off0) #12
   call void @llvm.lifetime.start.p0(ptr nonnull %_115)
 ; call prog::mul_div
-  call fastcc void @_RNvCsd7qesufPDyv_4prog7mul_div(ptr noalias nofree noundef sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_115, i128 noundef %5, i128 noundef %4) #10
-  %20 = getelementptr inbounds nuw i8, ptr %_115, i32 16
-  %q2 = load i128, ptr %20, align 8, !noundef !44
-  %21 = getelementptr inbounds nuw i8, ptr %_115, i32 32
-  %r2 = load i128, ptr %21, align 8, !noundef !44
+  call fastcc void @_RNvCsdbb8HG3aZrN_4prog7mul_div(ptr noalias nofree noundef sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_115, i128 noundef %7, i128 noundef %6) #12
+  %22 = getelementptr inbounds nuw i8, ptr %_115, i32 16
+  %q2 = load i128, ptr %22, align 8, !noundef !54
+  %23 = getelementptr inbounds nuw i8, ptr %_115, i32 32
+  %r2 = load i128, ptr %23, align 8, !noundef !54
   call void @llvm.lifetime.end.p0(ptr nonnull %_115)
-  %_121 = mul i128 %q2, %4
+  %_121 = mul i128 %q2, %6
   %_120 = add i128 %_121, %r2
-  %_119 = icmp eq i128 %_120, %5
-  %22 = icmp ult i128 %r2, %4
-  %_118.sroa.0.0.off0 = and i1 %22, %_119
+  %_119 = icmp eq i128 %_120, %7
+  %24 = icmp ult i128 %r2, %6
+  %_118.sroa.0.0.off0 = and i1 %24, %_119
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_cae26dd1512e9f5ca86c24cbf40fd550, i32 noundef 7, i1 noundef zeroext %_118.sroa.0.0.off0) #10
-  call void @llvm.lifetime.start.p0(ptr nonnull %1)
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_cae26dd1512e9f5ca86c24cbf40fd550, i32 noundef 7, i1 noundef zeroext %_118.sroa.0.0.off0) #12
+  call void @llvm.lifetime.start.p0(ptr nonnull %3)
 ; call prog::opaque::<i128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %1, i128 noundef -1000000000000000000000) #10
-  %_126 = load i128, ptr %1, align 8, !noundef !44
-  call void @llvm.lifetime.end.p0(ptr nonnull %1)
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %3, i128 noundef -1000000000000000000000) #12
+  %_126 = load i128, ptr %3, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %3)
   %_126.off = add i128 %_126, 1000000000000000000000
   %_124 = icmp ult i128 %_126.off, 7
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_01a3f5a46bd4b57bf14a400d8fc417aa, i32 noundef 4, i1 noundef zeroext %_124) #10
-  call void @llvm.lifetime.start.p0(ptr nonnull %0)
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_01a3f5a46bd4b57bf14a400d8fc417aa, i32 noundef 4, i1 noundef zeroext %_124) #12
+  call void @llvm.lifetime.start.p0(ptr nonnull %2)
 ; call prog::opaque::<i128>
-  call fastcc void @_RINvCsd7qesufPDyv_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %0, i128 noundef -1000000000000000000000) #10
-  %_131 = load i128, ptr %0, align 8, !noundef !44
-  call void @llvm.lifetime.end.p0(ptr nonnull %0)
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaquenEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %2, i128 noundef -1000000000000000000000) #12
+  %_131 = load i128, ptr %2, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %2)
   %_130 = srem i128 %_131, 7
   %_129 = icmp eq i128 %_130, -6
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_ad2d02948bdf658ac11c37182b30c33f, i32 noundef 4, i1 noundef zeroext %_129) #10
-  %23 = and i128 %4, -1329227995784915872903807060280344576
-  %_134 = icmp eq i128 %23, 1329227995784915872903807060280344576
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_ad2d02948bdf658ac11c37182b30c33f, i32 noundef 4, i1 noundef zeroext %_129) #12
+  %25 = and i128 %6, -1329227995784915872903807060280344576
+  %_134 = icmp eq i128 %25, 1329227995784915872903807060280344576
 ; call prog::check
-  tail call fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_643e7f5f66ab31b29738c8495cd05a3d, i32 noundef 7, i1 noundef zeroext %_134) #10
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_643e7f5f66ab31b29738c8495cd05a3d, i32 noundef 7, i1 noundef zeroext %_134) #12
+  %26 = tail call i128 @llvm.bswap.i128(i128 %6)
+  call void @llvm.lifetime.start.p0(ptr nonnull %1)
+; call prog::opaque::<u128>
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %1, i128 noundef %26) #12
+  %_139 = load i128, ptr %1, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %1)
+  %_138 = icmp eq i128 %_139, 21528975894082904090066538856997790465
+; call prog::check
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_f3d37562171889a3f120f73d1d16626e, i32 noundef 10, i1 noundef zeroext %_138) #12
+  %27 = tail call i128 @llvm.bitreverse.i128(i128 %6)
+  call void @llvm.lifetime.start.p0(ptr nonnull %0)
+; call prog::opaque::<u128>
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr noalias nofree noundef sret([16 x i8]) align 8 captures(address) dereferenceable(16) %0, i128 noundef %27) #12
+  %_144 = load i128, ptr %0, align 8, !noundef !54
+  call void @llvm.lifetime.end.p0(ptr nonnull %0)
+  %_143 = icmp eq i128 %_144, 11029299111679040149199333750015706240
+; call prog::check
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_bc781a57ce55e8ee348d02efc726172b, i32 noundef 12, i1 noundef zeroext %_143) #12
+; call prog::opaque::<u64>
+  %w = tail call fastcc noundef i64 @_RINvCsdbb8HG3aZrN_4prog6opaqueyEB2_(i64 noundef 81985529216486895) #12
+  %_0.i = tail call noundef i64 @llvm.bswap.i64(i64 %w)
+; call prog::opaque::<u64>
+  %_150 = tail call fastcc noundef i64 @_RINvCsdbb8HG3aZrN_4prog6opaqueyEB2_(i64 noundef %_0.i) #12
+  %_149 = icmp eq i64 %_150, -1167088121787636991
+; call prog::check
+  tail call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_6b5ceb3be0ea832f95784f9b64e0b4ed, i32 noundef 13, i1 noundef zeroext %_149) #12
+  call void @llvm.lifetime.start.p0(ptr nonnull %_156)
+  call void @llvm.lifetime.start.p0(ptr nonnull %_157)
+  store i64 %_0.i, ptr %_157, align 8, !alias.scope !66
+; call prog::opaque::<[u8; 8]>
+  call fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueAhj8_EB2_(ptr noalias nofree noundef sret([8 x i8]) align 1 captures(address) dereferenceable(8) %_156, ptr noalias nofree noundef align 1 captures(address) dereferenceable(8) %_157) #12
+  call void @llvm.lifetime.end.p0(ptr nonnull %_157)
+  %28 = load i64, ptr %_156, align 8, !alias.scope !71
+  %_0.i.i = icmp eq i64 %28, -1167088121787636991
+; call prog::check
+  call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_878c295cbfd30e90c972752521d5a0d4, i32 noundef 14, i1 noundef zeroext %_0.i.i) #12
+  call void @llvm.lifetime.end.p0(ptr nonnull %_156)
+  %_0.i3 = call noundef i64 @llvm.bitreverse.i64(i64 %w)
+; call prog::opaque::<u64>
+  %_161 = call fastcc noundef i64 @_RINvCsdbb8HG3aZrN_4prog6opaqueyEB2_(i64 noundef %_0.i3) #12
+  %_160 = icmp eq i64 %_161, -597899502893742976
+; call prog::check
+  call fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_adf63b29f8d4ba4de3d89f04c630659f, i32 noundef 15, i1 noundef zeroext %_160) #12
   call void @llvm.lifetime.start.p0(ptr nonnull %args)
-  %24 = ptrtoint ptr %a to i32
-  %25 = ptrtoint ptr %s to i32
-  %26 = ptrtoint ptr %b to i32
-  store i32 %24, ptr %args, align 4
+  %29 = ptrtoint ptr %a to i32
+  %30 = ptrtoint ptr %s to i32
+  %31 = ptrtoint ptr %b to i32
+  store i32 %29, ptr %args, align 4
   %args.sroa_idx = getelementptr inbounds nuw i8, ptr %args, i32 4
-  store i32 ptrtoint (ptr @_RNvXNtNtCseNHGzPW4rca_4core3fmt3numoNtB4_7Display3fmt to i32), ptr %args.sroa_idx, align 4
-  %27 = getelementptr inbounds nuw i8, ptr %args, i32 8
-  store i32 %25, ptr %27, align 4
+  store i32 ptrtoint (ptr @_RNvXNtNtCsil8zyICCfEh_4core3fmt3numoNtB4_7Display3fmt to i32), ptr %args.sroa_idx, align 4
+  %32 = getelementptr inbounds nuw i8, ptr %args, i32 8
+  store i32 %30, ptr %32, align 4
   %.sroa_idx = getelementptr inbounds nuw i8, ptr %args, i32 12
-  store i32 ptrtoint (ptr @_RNvXs_NtNtCseNHGzPW4rca_4core3fmt3numnNtB6_7Display3fmt to i32), ptr %.sroa_idx, align 4
-  %28 = getelementptr inbounds nuw i8, ptr %args, i32 16
-  store i32 %26, ptr %28, align 4
-  %.sroa_idx5 = getelementptr inbounds nuw i8, ptr %args, i32 20
-  store i32 ptrtoint (ptr @_RNvXsK_NtNtCseNHGzPW4rca_4core3fmt3numoNtB7_8LowerHex3fmt to i32), ptr %.sroa_idx5, align 4
+  store i32 ptrtoint (ptr @_RNvXs_NtNtCsil8zyICCfEh_4core3fmt3numnNtB6_7Display3fmt to i32), ptr %.sroa_idx, align 4
+  %33 = getelementptr inbounds nuw i8, ptr %args, i32 16
+  store i32 %31, ptr %33, align 4
+  %.sroa_idx7 = getelementptr inbounds nuw i8, ptr %args, i32 20
+  store i32 ptrtoint (ptr @_RNvXsK_NtNtCsil8zyICCfEh_4core3fmt3numoNtB7_8LowerHex3fmt to i32), ptr %.sroa_idx7, align 4
 ; call core::fmt::write
-  %29 = call noundef zeroext i1 @_RNvNtCseNHGzPW4rca_4core3fmt5write(ptr noundef nonnull %_138, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) @vtable.0, ptr noundef nonnull @alloc_704e87b7a5fdee7fd1dff6d5c83f0b3e, ptr noundef nonnull %args) #10, !inline_history !56
+  %34 = call noundef zeroext i1 @_RNvNtCsil8zyICCfEh_4core3fmt5write(ptr noundef nonnull %_165, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) @vtable.0, ptr noundef nonnull @alloc_704e87b7a5fdee7fd1dff6d5c83f0b3e, ptr noundef nonnull %args) #12, !inline_history !76
   call void @llvm.lifetime.end.p0(ptr nonnull %args)
-  %_0 = load i32, ptr @_RNvCsd7qesufPDyv_4prog5FAILS.0, align 4, !noundef !44
+  %_0 = load i32, ptr @_RNvCsdbb8HG3aZrN_4prog5FAILS.0, align 4, !noundef !54
   call void @llvm.lifetime.end.p0(ptr nonnull %s)
   call void @llvm.lifetime.end.p0(ptr nonnull %b)
   call void @llvm.lifetime.end.p0(ptr nonnull %a)
   ret i32 %_0
 }
 
-define internal fastcc void @_RINvCsd7qesufPDyv_4prog6opaqueoEB2_(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([16 x i8]) align 8 captures(none) dereferenceable(16) initializes((0, 16)) %_0, i128 noundef %0) unnamed_addr #1 !guid !38 {
+define internal fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueoEB2_(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([16 x i8]) align 8 captures(none) dereferenceable(16) initializes((0, 16)) %_0, i128 noundef %0) unnamed_addr #2 !guid !47 {
 start:
   %x.sroa.0 = alloca i128, align 8
   store i128 %0, ptr %x.sroa.0, align 8
-  tail call void @llvm.experimental.noalias.scope.decl(metadata !39)
-  %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0. = load volatile i128, ptr %x.sroa.0, align 8, !noalias !39
-  store i128 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0., ptr %_0, align 8, !alias.scope !39
+  tail call void @llvm.experimental.noalias.scope.decl(metadata !48)
+  %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0. = load volatile i128, ptr %x.sroa.0, align 8, !noalias !48
+  store i128 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0., ptr %_0, align 8, !alias.scope !48
   ret void
 }
 
-define internal fastcc void @_RINvCsd7qesufPDyv_4prog6opaquenEB2_(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([16 x i8]) align 8 captures(none) dereferenceable(16) initializes((0, 16)) %_0, i128 noundef range(i128 -170141183460469231731687303715884105728, -999999999999999999999) %0) unnamed_addr #1 !guid !34 {
+define internal fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaquenEB2_(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([16 x i8]) align 8 captures(none) dereferenceable(16) initializes((0, 16)) %_0, i128 noundef range(i128 -170141183460469231731687303715884105728, -999999999999999999999) %0) unnamed_addr #2 !guid !43 {
 start:
   %x.sroa.0 = alloca i128, align 8
   store i128 %0, ptr %x.sroa.0, align 8
-  tail call void @llvm.experimental.noalias.scope.decl(metadata !35)
-  %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0. = load volatile i128, ptr %x.sroa.0, align 8, !noalias !35
-  store i128 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0., ptr %_0, align 8, !alias.scope !35
+  tail call void @llvm.experimental.noalias.scope.decl(metadata !44)
+  %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0. = load volatile i128, ptr %x.sroa.0, align 8, !noalias !44
+  store i128 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0., ptr %_0, align 8, !alias.scope !44
   ret void
 }
 
-define internal fastcc noundef i32 @_RINvCsd7qesufPDyv_4prog6opaquemEB2_() unnamed_addr #0 !guid !33 {
+define internal fastcc noundef i32 @_RINvCsdbb8HG3aZrN_4prog6opaquemEB2_() unnamed_addr #1 !guid !42 {
 start:
   %x.sroa.0 = alloca i32, align 4
   store i32 77, ptr %x.sroa.0, align 4
@@ -262,23 +314,23 @@ start:
   ret i32 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0._0.i
 }
 
-define internal fastcc void @_RNvCsd7qesufPDyv_4prog5check(ptr noalias nofree noundef nonnull readonly captures(none) %name.0, i32 noundef range(i32 2, 11) %name.1, i1 noundef zeroext %ok) unnamed_addr #3 !guid !43 {
+define internal fastcc void @_RNvCsdbb8HG3aZrN_4prog5check(ptr noalias nofree noundef nonnull readonly captures(none) %name.0, i32 noundef range(i32 2, 16) %name.1, i1 noundef zeroext %ok) unnamed_addr #4 !guid !53 {
 start:
   br i1 %ok, label %bb6, label %bb1
 
 bb1:                                              ; preds = %start
-  %_3 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull %name.0, i32 noundef %name.1) #10
-  %_6 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull @alloc_49a1e817e911805af64bbc7efb390101, i32 noundef 1) #10
-  %0 = load i32, ptr @_RNvCsd7qesufPDyv_4prog5FAILS.0, align 4, !noundef !44
+  %_3 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull %name.0, i32 noundef %name.1) #12
+  %_6 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull @alloc_49a1e817e911805af64bbc7efb390101, i32 noundef 1) #12
+  %0 = load i32, ptr @_RNvCsdbb8HG3aZrN_4prog5FAILS.0, align 4, !noundef !54
   %1 = add i32 %0, 1
-  store i32 %1, ptr @_RNvCsd7qesufPDyv_4prog5FAILS.0, align 4
+  store i32 %1, ptr @_RNvCsdbb8HG3aZrN_4prog5FAILS.0, align 4
   br label %bb6
 
 bb6:                                              ; preds = %bb1, %start
   ret void
 }
 
-define internal fastcc noundef i32 @_RINvCsd7qesufPDyv_4prog6opaquelEB2_() unnamed_addr #0 !guid !32 {
+define internal fastcc noundef i32 @_RINvCsdbb8HG3aZrN_4prog6opaquelEB2_() unnamed_addr #1 !guid !41 {
 start:
   %x.sroa.0 = alloca i32, align 4
   store i32 -3, ptr %x.sroa.0, align 4
@@ -286,7 +338,7 @@ start:
   ret i32 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0._0.i
 }
 
-define internal fastcc void @_RNvCsd7qesufPDyv_4prog7mul_div(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_0, i128 noundef %a, i128 noundef %b) unnamed_addr #4 !guid !45 {
+define internal fastcc void @_RNvCsdbb8HG3aZrN_4prog7mul_div(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([48 x i8]) align 8 captures(none) dereferenceable(48) %_0, i128 noundef %a, i128 noundef %b) unnamed_addr #5 !guid !55 {
 start:
   %_5 = icmp eq i128 %b, 0
   br i1 %_5, label %panic, label %bb2
@@ -308,22 +360,38 @@ panic:                                            ; preds = %start
   unreachable
 }
 
-define dso_local noundef zeroext i1 @_RNvXNtNtCseNHGzPW4rca_4core3fmt3numoNtB4_7Display3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !5438 {
+define internal fastcc noundef i64 @_RINvCsdbb8HG3aZrN_4prog6opaqueyEB2_(i64 noundef %0) unnamed_addr #1 !guid !51 {
+start:
+  %x.sroa.0 = alloca i64, align 8
+  store i64 %0, ptr %x.sroa.0, align 8
+  %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0._0.i = load volatile i64, ptr %x.sroa.0, align 8
+  ret i64 %x.sroa.0.0.x.sroa.0.0.x.sroa.0.0.x.sroa.0.0._0.i
+}
+
+define internal fastcc void @_RINvCsdbb8HG3aZrN_4prog6opaqueAhj8_EB2_(ptr dead_on_unwind noalias nofree noundef nonnull writable writeonly sret([8 x i8]) align 1 captures(none) dereferenceable(8) initializes((0, 8)) %_0, ptr noalias nofree noundef nonnull align 1 captures(address) dead_on_return dereferenceable(8) %x) unnamed_addr #0 !guid !37 {
+start:
+  tail call void @llvm.experimental.noalias.scope.decl(metadata !38)
+  %0 = load volatile i64, ptr %x, align 1, !noalias !38
+  store i64 %0, ptr %_0, align 1, !alias.scope !38
+  ret void
+}
+
+define dso_local noundef zeroext i1 @_RNvXNtNtCsil8zyICCfEh_4core3fmt3numoNtB4_7Display3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !5438 {
 start:
   %buf = alloca [39 x i8], align 1
   call void @llvm.lifetime.start.p0(ptr nonnull %buf)
   %_6 = load i128, ptr %self, align 8, !noundef !377
 ; call <u128>::_fmt_inner
-  %offset.i = call fastcc noundef i32 @_RNvMs0_NtNtCseNHGzPW4rca_4core3fmt3numo10__fmt_inner(i128 noundef %_6, ptr noalias nofree noundef nonnull %buf, i32 noundef 39) #62
+  %offset.i = call fastcc noundef i32 @_RNvMs0_NtNtCsil8zyICCfEh_4core3fmt3numo10__fmt_inner(i128 noundef %_6, ptr noalias nofree noundef nonnull %buf, i32 noundef 39) #62
   %new_len.i.i.i.i.i = sub nuw nsw i32 39, %offset.i
   %ptr.i.i.i.i.i.i = getelementptr inbounds nuw i8, ptr %buf, i32 %offset.i
 ; call <core::fmt::Formatter>::pad_integral
-  %_0 = call noundef zeroext i1 @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext true, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) inttoptr (i32 1 to ptr), i32 noundef 0, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %ptr.i.i.i.i.i.i, i32 noundef %new_len.i.i.i.i.i) #62
+  %_0 = call noundef zeroext i1 @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext true, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) inttoptr (i32 1 to ptr), i32 noundef 0, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %ptr.i.i.i.i.i.i, i32 noundef %new_len.i.i.i.i.i) #62
   call void @llvm.lifetime.end.p0(ptr nonnull %buf)
   ret i1 %_0
 }
 
-define internal fastcc noundef range(i32 0, 2147483647) i32 @_RNvMs0_NtNtCseNHGzPW4rca_4core3fmt3numo10__fmt_inner(i128 noundef %self, ptr noalias nofree noundef nonnull writeonly captures(none) %buf.0, i32 noundef range(i32 0, -2147483648) %buf.1) unnamed_addr #26 !guid !1755 {
+define internal fastcc noundef range(i32 0, 2147483647) i32 @_RNvMs0_NtNtCsil8zyICCfEh_4core3fmt3numo10__fmt_inner(i128 noundef %self, ptr noalias nofree noundef nonnull writeonly captures(none) %buf.0, i32 noundef range(i32 0, -2147483648) %buf.1) unnamed_addr #26 !guid !1755 {
 start:
   %0 = icmp eq i128 %self, 0
   br i1 %0, label %bb1, label %bb4
@@ -335,9 +403,9 @@ bb1:                                              ; preds = %start
 bb4:                                              ; preds = %start
   %_2.i42 = icmp ult i128 %self, 10000000000000000
   %extract.t2.i = trunc nuw nsw i128 %self to i64
-  br i1 %_2.i42, label %bb14, label %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit
+  br i1 %_2.i42, label %bb14, label %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit
 
-_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit: ; preds = %bb4
+_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit: ; preds = %bb4
   %1 = zext i128 %self to i256
   %2 = mul nuw nsw i256 %1, 76624777043294442917917351357515459181
   %sum.shift.i = lshr i256 %2, 179
@@ -350,7 +418,7 @@ _RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit: ; preds = %bb4
   tail call void @llvm.assume(i1 %_4.i)
   %_6.i43 = icmp samesign ugt i32 %buf.1, 38
   tail call void @llvm.assume(i1 %_6.i43)
-  br label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i
+  br label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i
 
 bb2:                                              ; preds = %bb1
   %3 = add nsw i32 %buf.1, -1
@@ -366,9 +434,9 @@ bb41:                                             ; preds = %bb33, %bb32, %bb2
   %offset.sroa.0.0 = phi i32 [ %3, %bb2 ], [ %offset.sroa.0.3, %bb32 ], [ %38, %bb33 ]
   ret i32 %offset.sroa.0.0
 
-_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i: ; preds = %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit
-  %n.sroa.0.073.i = phi i64 [ %extract.t.i, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit ], [ %4, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i ]
-  %iter.sroa.4.072.i = phi i32 [ 4, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit ], [ %_0.i.i.i.i.i.i, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i ]
+_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i: ; preds = %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit
+  %n.sroa.0.073.i = phi i64 [ %extract.t.i, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit ], [ %4, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i ]
+  %iter.sroa.4.072.i = phi i32 [ 4, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit ], [ %_0.i.i.i.i.i.i, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i ]
   %_0.i.i.i.i.i.i = add nsw i32 %iter.sroa.4.072.i, -1
   %n.sroa.0.073.i.frozen = freeze i64 %n.sroa.0.073.i
   %4 = udiv i64 %n.sroa.0.073.i.frozen, 10000
@@ -394,9 +462,9 @@ _RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10S
   %9 = load i16, ptr %ptr.i.i.i34.i, align 1, !alias.scope !1773, !noalias !1756
   store i16 %9, ptr %ptr.i.i.i, align 1, !alias.scope !1783
   %_0.i.i.i.i.i = icmp samesign ugt i32 %iter.sroa.4.072.i, 2
-  br i1 %_0.i.i.i.i.i, label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i, label %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit
+  br i1 %_0.i.i.i.i.i, label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i, label %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit
 
-_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit: ; preds = %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i
+_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit: ; preds = %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i
   %ptr.i.i.i40.i = getelementptr inbounds nuw i8, ptr %buf.0, i32 23
   %quad1.i9.i = trunc nuw nsw i64 %4 to i32
   %_10.i10.i = mul nuw nsw i32 %quad1.i9.i, 5243
@@ -416,9 +484,9 @@ _RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit: ; preds = %_RNvXs2
   store i16 %12, ptr %ptr.i.i55.i, align 1, !alias.scope !1805
   %_2.i44 = icmp samesign ult i128 %quot1.i, 10000000000000000
   %extract.t2.i45 = trunc i256 %sum.shift.i to i64
-  br i1 %_2.i44, label %bb14, label %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54
+  br i1 %_2.i44, label %bb14, label %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit54
 
-_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54: ; preds = %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit
+_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit54: ; preds = %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit
   %13 = mul nuw nsw i256 %sum.shift.i, 76624777043294442917917351357515459181
   %sum.shift.i47 = lshr i256 %13, 179
   %quot1.i48 = trunc nuw nsw i256 %sum.shift.i47 to i128
@@ -428,17 +496,17 @@ _RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54: ; preds = %_RINvNtNtCs
   tail call void @llvm.experimental.noalias.scope.decl(metadata !1806)
   %_4.i55 = icmp ult i64 %extract.t.i51, 10000000000000000
   tail call void @llvm.assume(i1 %_4.i55)
-  br label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57
+  br label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57
 
-bb14:                                             ; preds = %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit, %bb4, %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit
-  %mod_1e16.sroa.0.0 = phi i64 [ %23, %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit ], [ %extract.t2.i45, %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit ], [ %extract.t2.i, %bb4 ]
-  %offset.sroa.0.1 = phi i32 [ 7, %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit ], [ 23, %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj17_EB6_.exit ], [ 39, %bb4 ]
+bb14:                                             ; preds = %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit, %bb4, %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj7_EB6_.exit
+  %mod_1e16.sroa.0.0 = phi i64 [ %23, %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj7_EB6_.exit ], [ %extract.t2.i45, %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit ], [ %extract.t2.i, %bb4 ]
+  %offset.sroa.0.1 = phi i32 [ 7, %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj7_EB6_.exit ], [ 23, %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj17_EB6_.exit ], [ 39, %bb4 ]
   %_14112 = icmp ugt i64 %mod_1e16.sroa.0.0, 999
-  br i1 %_14112, label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, label %bb21
+  br i1 %_14112, label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, label %bb21
 
-_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57: ; preds = %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54
-  %n.sroa.0.073.i58 = phi i64 [ %extract.t.i51, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54 ], [ %14, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57 ]
-  %iter.sroa.4.072.i59 = phi i32 [ 4, %_RNvNtNtCseNHGzPW4rca_4core3fmt3num12div_rem_1e16.exit54 ], [ %_0.i.i.i.i.i.i60, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57 ]
+_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57: ; preds = %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit54
+  %n.sroa.0.073.i58 = phi i64 [ %extract.t.i51, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit54 ], [ %14, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57 ]
+  %iter.sroa.4.072.i59 = phi i32 [ 4, %_RNvNtNtCsil8zyICCfEh_4core3fmt3num12div_rem_1e16.exit54 ], [ %_0.i.i.i.i.i.i60, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57 ]
   %_0.i.i.i.i.i.i60 = add nsw i32 %iter.sroa.4.072.i59, -1
   %n.sroa.0.073.i58.frozen = freeze i64 %n.sroa.0.073.i58
   %14 = udiv i64 %n.sroa.0.073.i58.frozen, 10000
@@ -464,9 +532,9 @@ _RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10S
   %19 = load i16, ptr %ptr.i.i.i34.i73, align 1, !alias.scope !1820, !noalias !1806
   store i16 %19, ptr %ptr.i.i.i72, align 1, !alias.scope !1830
   %_0.i.i.i.i.i74 = icmp samesign ugt i32 %iter.sroa.4.072.i59, 2
-  br i1 %_0.i.i.i.i.i74, label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57, label %_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit
+  br i1 %_0.i.i.i.i.i74, label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57, label %_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj7_EB6_.exit
 
-_RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit: ; preds = %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57
+_RINvNtNtCsil8zyICCfEh_4core3fmt3num9enc_16lsdKj7_EB6_.exit: ; preds = %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit.i57
   %ptr.i.i.i40.i75 = getelementptr inbounds nuw i8, ptr %buf.0, i32 7
   %quad1.i9.i77 = trunc nuw nsw i64 %14 to i32
   %_10.i10.i78 = mul nuw nsw i32 %quad1.i9.i77, 5243
@@ -487,15 +555,15 @@ _RINvNtNtCseNHGzPW4rca_4core3fmt3num9enc_16lsdKj7_EB6_.exit: ; preds = %_RNvXs2_
   %23 = trunc nuw nsw i256 %sum.shift.i47 to i64
   br label %bb14
 
-bb21:                                             ; preds = %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, %bb14
-  %mod_1e16.sroa.0.1.lcssa = phi i64 [ %mod_1e16.sroa.0.0, %bb14 ], [ %25, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ]
-  %offset.sroa.0.2.lcssa = phi i32 [ %offset.sroa.0.1, %bb14 ], [ %24, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ]
+bb21:                                             ; preds = %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, %bb14
+  %mod_1e16.sroa.0.1.lcssa = phi i64 [ %mod_1e16.sroa.0.0, %bb14 ], [ %25, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ]
+  %offset.sroa.0.2.lcssa = phi i32 [ %offset.sroa.0.1, %bb14 ], [ %24, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ]
   %_31 = icmp samesign ugt i64 %mod_1e16.sroa.0.1.lcssa, 9
   br i1 %_31, label %bb22, label %bb32
 
-_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit: ; preds = %bb14, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit
-  %offset.sroa.0.2114 = phi i32 [ %24, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ], [ %offset.sroa.0.1, %bb14 ]
-  %mod_1e16.sroa.0.1113 = phi i64 [ %25, %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ], [ %mod_1e16.sroa.0.0, %bb14 ]
+_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit: ; preds = %bb14, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit
+  %offset.sroa.0.2114 = phi i32 [ %24, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ], [ %offset.sroa.0.1, %bb14 ]
+  %mod_1e16.sroa.0.1113 = phi i64 [ %25, %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit ], [ %mod_1e16.sroa.0.0, %bb14 ]
   %_17 = icmp ugt i32 %offset.sroa.0.2114, 3
   tail call void @llvm.assume(i1 %_17)
   %_20 = icmp ule i32 %offset.sroa.0.2114, %buf.1
@@ -523,7 +591,7 @@ _RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10S
   %29 = load i16, ptr %ptr.i.i.i95, align 1, !alias.scope !1863
   store i16 %29, ptr %ptr.i.i, align 1, !alias.scope !1863
   %_14 = icmp ugt i64 %mod_1e16.sroa.0.1113, 9999999
-  br i1 %_14, label %_RNvXs2_NtNtCseNHGzPW4rca_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, label %bb21
+  br i1 %_14, label %_RNvXs2_NtNtCsil8zyICCfEh_4core5slice5indexINtNtNtB9_3ops5range5RangejEINtB5_10SliceIndexSINtNtNtB9_3mem12maybe_uninit11MaybeUninithEE9index_mutB9_.exit, label %bb21
 
 bb22:                                             ; preds = %bb21
   %_34 = icmp ugt i32 %offset.sroa.0.2.lcssa, 1
@@ -572,7 +640,7 @@ bb33:                                             ; preds = %bb32
   br label %bb41
 }
 
-define dso_local noundef zeroext i1 @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %self, i1 noundef zeroext %is_nonnegative, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %prefix.0, i32 noundef %prefix.1, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %buf.0, i32 noundef %buf.1) unnamed_addr #5 !guid !3086 {
+define dso_local noundef zeroext i1 @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %self, i1 noundef zeroext %is_nonnegative, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %prefix.0, i32 noundef %prefix.1, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %buf.0, i32 noundef %buf.1) unnamed_addr #5 !guid !3086 {
 start:
   br i1 %is_nonnegative, label %bb3, label %bb2
 
@@ -607,12 +675,12 @@ bb10:                                             ; preds = %bb8
 
 bb5.i.i:                                          ; preds = %bb10
 ; call core::str::count::do_count_chars
-  %4 = tail call noundef i32 @_RNvNtNtCseNHGzPW4rca_4core3str5count14do_count_chars(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %prefix.0, i32 noundef range(i32 0, -2147483648) %prefix.1) #62
-  br label %_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
+  %4 = tail call noundef i32 @_RNvNtNtCsil8zyICCfEh_4core3str5count14do_count_chars(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %prefix.0, i32 noundef range(i32 0, -2147483648) %prefix.1) #62
+  br label %_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
 
 bb2.i.i:                                          ; preds = %bb10
   %_0.i6.i.i.i.i.i.i.i.i = icmp samesign eq i32 %prefix.1, 0
-  br i1 %_0.i6.i.i.i.i.i.i.i.i, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit.i.i, label %bb12.i.i.i.i.i.i.i.i
+  br i1 %_0.i6.i.i.i.i.i.i.i.i, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit.i.i, label %bb12.i.i.i.i.i.i.i.i
 
 bb12.i.i.i.i.i.i.i.i:                             ; preds = %bb2.i.i, %bb12.i.i.i.i.i.i.i.i
   %i.sroa.0.0.i.i.i.i.i.i.i.i = phi i32 [ %_0.i.i.i.i.i.i.i.i.i, %bb12.i.i.i.i.i.i.i.i ], [ 0, %bb2.i.i ]
@@ -624,22 +692,22 @@ bb12.i.i.i.i.i.i.i.i:                             ; preds = %bb2.i.i, %bb12.i.i.
   %_4.0.i.i.i.i.i.i.i.i.i.i = add i32 %init.sroa.0.0.i.i.i.i.i.i.i.i, %_0.i.i.i.i.i.i.i.i.i.i
   %_0.i.i.i.i.i.i.i.i.i = add nuw nsw i32 %i.sroa.0.0.i.i.i.i.i.i.i.i, 1
   %_25.i.i.i.i.i.i.i.i = icmp eq i32 %_0.i.i.i.i.i.i.i.i.i, %prefix.1
-  br i1 %_25.i.i.i.i.i.i.i.i, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit.i.i, label %bb12.i.i.i.i.i.i.i.i
+  br i1 %_25.i.i.i.i.i.i.i.i, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit.i.i, label %bb12.i.i.i.i.i.i.i.i
 
-_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit.i.i: ; preds = %bb12.i.i.i.i.i.i.i.i, %bb2.i.i
+_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit.i.i: ; preds = %bb12.i.i.i.i.i.i.i.i, %bb2.i.i
   %_0.sroa.0.0.i.i.i.i.i.i.i.i = phi i32 [ 0, %bb2.i.i ], [ %_4.0.i.i.i.i.i.i.i.i.i.i, %bb12.i.i.i.i.i.i.i.i ]
   %_3.i.i.i.i.i = icmp ule i32 %_0.sroa.0.0.i.i.i.i.i.i.i.i, %prefix.1
   tail call void @llvm.assume(i1 %_3.i.i.i.i.i)
-  br label %_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
+  br label %_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
 
-_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit: ; preds = %bb5.i.i, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit.i.i
-  %_0.sroa.0.0.i.i = phi i32 [ %_0.sroa.0.0.i.i.i.i.i.i.i.i, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit.i.i ], [ %4, %bb5.i.i ]
+_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit: ; preds = %bb5.i.i, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit.i.i
+  %_0.sroa.0.0.i.i = phi i32 [ %_0.sroa.0.0.i.i.i.i.i.i.i.i, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit.i.i ], [ %4, %bb5.i.i ]
   %5 = add i32 %_0.sroa.0.0.i.i, %width.sroa.0.0
   br label %bb14
 
-bb14:                                             ; preds = %bb8, %_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
-  %prefix.sroa.0.0 = phi ptr [ %prefix.0, %_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit ], [ null, %bb8 ]
-  %width.sroa.0.1 = phi i32 [ %5, %_RNvXNtNtCseNHGzPW4rca_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit ], [ %width.sroa.0.0, %bb8 ]
+bb14:                                             ; preds = %bb8, %_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit
+  %prefix.sroa.0.0 = phi ptr [ %prefix.0, %_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit ], [ null, %bb8 ]
+  %width.sroa.0.1 = phi i32 [ %5, %_RNvXNtNtCsil8zyICCfEh_4core3str4iterNtB2_5CharsNtNtNtNtB6_4iter6traits8iterator8Iterator5count.exit ], [ %width.sroa.0.0, %bb8 ]
   %6 = getelementptr inbounds nuw i8, ptr %self, i32 12
   %min = load i16, ptr %6, align 4, !noundef !377
   %_0.i = zext i16 %min to i32
@@ -653,14 +721,14 @@ bb23:                                             ; preds = %bb14
 
 bb16:                                             ; preds = %bb14
 ; call <core::fmt::Formatter>::pad_integral::write_prefix
-  %_19 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCseNHGzPW4rca_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
+  %_19 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCsil8zyICCfEh_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
   br i1 %_19, label %bb72, label %bb20
 
 bb48:                                             ; preds = %bb23
   %_45 = trunc nuw i32 %width.sroa.0.1 to i16
   %_44 = sub i16 %min, %_45
 ; call <core::fmt::Formatter>::padding
-  %7 = tail call fastcc { i32, i16 } @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i16 noundef zeroext %_44, i8 noundef zeroext 1) #62
+  %7 = tail call fastcc { i32, i16 } @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i16 noundef zeroext %_44, i8 noundef zeroext 1) #62
   %.fr42 = freeze { i32, i16 } %7
   %_43.0 = extractvalue { i32, i16 } %.fr42, 0
   %_43.1 = extractvalue { i32, i16 } %.fr42, 1
@@ -674,12 +742,12 @@ bb25:                                             ; preds = %bb23
   %10 = or disjoint i32 %_3.i26, 536870960
   store i32 %10, ptr %3, align 4, !alias.scope !3105
 ; call <core::fmt::Formatter>::pad_integral::write_prefix
-  %_28 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCseNHGzPW4rca_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
+  %_28 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCsil8zyICCfEh_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
   br i1 %_28, label %bb72, label %bb30
 
 bb51:                                             ; preds = %bb48
 ; call <core::fmt::Formatter>::pad_integral::write_prefix
-  %_49 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCseNHGzPW4rca_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
+  %_49 = tail call fastcc noundef zeroext i1 @_RNvNvMsa_NtCsil8zyICCfEh_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i32 noundef %sign.sroa.0.0, ptr noalias nofree noundef readonly captures(address, read_provenance) %prefix.sroa.0.0, i32 %prefix.1) #62
   br i1 %_49, label %bb72, label %bb56
 
 bb56:                                             ; preds = %bb51
@@ -713,7 +781,7 @@ bb30:                                             ; preds = %bb25
   %_33 = trunc nuw i32 %width.sroa.0.1 to i16
   %_32 = sub i16 %min, %_33
 ; call <core::fmt::Formatter>::padding
-  %16 = tail call fastcc { i32, i16 } @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i16 noundef zeroext %_32, i8 noundef zeroext 1) #62
+  %16 = tail call fastcc { i32, i16 } @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef align 4 dereferenceable(16) %self, i16 noundef zeroext %_32, i8 noundef zeroext 1) #62
   %.fr = freeze { i32, i16 } %16
   %_31.0 = extractvalue { i32, i16 } %.fr, 0
   %_31.1 = extractvalue { i32, i16 } %.fr, 1
@@ -766,7 +834,7 @@ bb72:                                             ; preds = %bb5.i34, %bb5.i, %b
   ret i1 %_0.sroa.0.1.shrunk
 }
 
-define dso_local noundef i32 @_RNvNtNtCseNHGzPW4rca_4core3str5count14do_count_chars(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %s.0, i32 noundef %s.1) unnamed_addr #15 !guid !3620 {
+define dso_local noundef i32 @_RNvNtNtCsil8zyICCfEh_4core3str5count14do_count_chars(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %s.0, i32 noundef %s.1) unnamed_addr #15 !guid !3620 {
 start:
   %_0.i.i.i = ptrtoint ptr %s.0 to i32
   %_9.i.i = add i32 %_0.i.i.i, 3
@@ -775,9 +843,9 @@ start:
   %_12.i.i = icmp ult i32 %byte_offset.i.i, 4
   tail call void @llvm.assume(i1 %_12.i.i)
   %_7.i = icmp samesign ugt i32 %byte_offset.i.i, %s.1
-  br i1 %_7.i, label %bb10, label %_RINvMNtCseNHGzPW4rca_4core5sliceSh8align_tojEB5_.exit
+  br i1 %_7.i, label %bb10, label %_RINvMNtCsil8zyICCfEh_4core5sliceSh8align_tojEB5_.exit
 
-_RINvMNtCseNHGzPW4rca_4core5sliceSh8align_tojEB5_.exit: ; preds = %start
+_RINvMNtCsil8zyICCfEh_4core5sliceSh8align_tojEB5_.exit: ; preds = %start
   %_0.i.i.i.i.i = getelementptr inbounds nuw i8, ptr %s.0, i32 %byte_offset.i.i
   %_9.i.i.i.i = sub nuw nsw i32 %s.1, %byte_offset.i.i
   %_82.i.i = lshr i32 %_9.i.i.i.i, 2
@@ -787,9 +855,9 @@ _RINvMNtCseNHGzPW4rca_4core5sliceSh8align_tojEB5_.exit: ; preds = %start
   %_0.i = icmp eq i32 %_82.i.i, 0
   br i1 %_0.i, label %bb10, label %bb13
 
-bb13:                                             ; preds = %_RINvMNtCseNHGzPW4rca_4core5sliceSh8align_tojEB5_.exit
+bb13:                                             ; preds = %_RINvMNtCsil8zyICCfEh_4core5sliceSh8align_tojEB5_.exit
   %_0.i6.i.i.i.i.i.i = icmp eq i32 %aligned_address.i.i, %_0.i.i.i
-  br i1 %_0.i6.i.i.i.i.i.i, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit, label %bb12.i.i.i.i.i.i
+  br i1 %_0.i6.i.i.i.i.i.i, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit, label %bb12.i.i.i.i.i.i
 
 bb12.i.i.i.i.i.i:                                 ; preds = %bb13, %bb12.i.i.i.i.i.i
   %i.sroa.0.0.i.i.i.i.i.i = phi i32 [ %_0.i.i.i.i.i.i.i, %bb12.i.i.i.i.i.i ], [ 0, %bb13 ]
@@ -801,18 +869,18 @@ bb12.i.i.i.i.i.i:                                 ; preds = %bb13, %bb12.i.i.i.i
   %_4.0.i.i.i.i.i.i.i.i = add i32 %init.sroa.0.0.i.i.i.i.i.i, %_0.i.i.i.i.i.i.i.i
   %_0.i.i.i.i.i.i.i = add nuw nsw i32 %i.sroa.0.0.i.i.i.i.i.i, 1
   %_25.i.i.i.i.i.i = icmp eq i32 %_0.i.i.i.i.i.i.i, %byte_offset.i.i
-  br i1 %_25.i.i.i.i.i.i, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit, label %bb12.i.i.i.i.i.i
+  br i1 %_25.i.i.i.i.i.i, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit, label %bb12.i.i.i.i.i.i
 
-_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit: ; preds = %bb12.i.i.i.i.i.i, %bb13
+_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit: ; preds = %bb12.i.i.i.i.i.i, %bb13
   %_0.sroa.0.0.i.i.i.i.i.i = phi i32 [ 0, %bb13 ], [ %_4.0.i.i.i.i.i.i.i.i, %bb12.i.i.i.i.i.i ]
   %_3.i.i.i = icmp ule i32 %_0.sroa.0.0.i.i.i.i.i.i, %byte_offset.i.i
   tail call void @llvm.assume(i1 %_3.i.i.i)
   %_0.i6.i.i.i.i.i.i14 = icmp samesign eq i32 %ts_len.i.i, 0
-  br i1 %_0.i6.i.i.i.i.i.i14, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27, label %bb12.i.i.i.i.i.i15
+  br i1 %_0.i6.i.i.i.i.i.i14, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27, label %bb12.i.i.i.i.i.i15
 
-bb12.i.i.i.i.i.i15:                               ; preds = %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit, %bb12.i.i.i.i.i.i15
-  %i.sroa.0.0.i.i.i.i.i.i16 = phi i32 [ %_0.i.i.i.i.i.i.i23, %bb12.i.i.i.i.i.i15 ], [ 0, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit ]
-  %init.sroa.0.0.i.i.i.i.i.i17 = phi i32 [ %_4.0.i.i.i.i.i.i.i.i22, %bb12.i.i.i.i.i.i15 ], [ 0, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit ]
+bb12.i.i.i.i.i.i15:                               ; preds = %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit, %bb12.i.i.i.i.i.i15
+  %i.sroa.0.0.i.i.i.i.i.i16 = phi i32 [ %_0.i.i.i.i.i.i.i23, %bb12.i.i.i.i.i.i15 ], [ 0, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit ]
+  %init.sroa.0.0.i.i.i.i.i.i17 = phi i32 [ %_4.0.i.i.i.i.i.i.i.i22, %bb12.i.i.i.i.i.i15 ], [ 0, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit ]
   %_3.i.i.i.i.i.i.i18 = getelementptr inbounds nuw i8, ptr %_0.i.i, i32 %i.sroa.0.0.i.i.i.i.i.i16
   %byte.i.i.i.i.i.i.i.i.i19 = load i8, ptr %_3.i.i.i.i.i.i.i18, align 1, !alias.scope !3631, !noalias !3638, !noundef !377
   %_0.i.i.i.i.i.i.i.i.i.i20 = icmp sgt i8 %byte.i.i.i.i.i.i.i.i.i19, -65
@@ -820,18 +888,18 @@ bb12.i.i.i.i.i.i15:                               ; preds = %_RNvNtNtCseNHGzPW4r
   %_4.0.i.i.i.i.i.i.i.i22 = add i32 %init.sroa.0.0.i.i.i.i.i.i17, %_0.i.i.i.i.i.i.i.i21
   %_0.i.i.i.i.i.i.i23 = add nuw nsw i32 %i.sroa.0.0.i.i.i.i.i.i16, 1
   %_25.i.i.i.i.i.i24 = icmp eq i32 %_0.i.i.i.i.i.i.i23, %ts_len.i.i
-  br i1 %_25.i.i.i.i.i.i24, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27, label %bb12.i.i.i.i.i.i15
+  br i1 %_25.i.i.i.i.i.i24, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27, label %bb12.i.i.i.i.i.i15
 
-_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27: ; preds = %bb12.i.i.i.i.i.i15, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit
-  %_0.sroa.0.0.i.i.i.i.i.i25 = phi i32 [ 0, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit ], [ %_4.0.i.i.i.i.i.i.i.i22, %bb12.i.i.i.i.i.i15 ]
+_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27: ; preds = %bb12.i.i.i.i.i.i15, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit
+  %_0.sroa.0.0.i.i.i.i.i.i25 = phi i32 [ 0, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit ], [ %_4.0.i.i.i.i.i.i.i.i22, %bb12.i.i.i.i.i.i15 ]
   %_3.i.i.i26 = icmp ule i32 %_0.sroa.0.0.i.i.i.i.i.i25, %ts_len.i.i
   tail call void @llvm.assume(i1 %_3.i.i.i26)
   %0 = add nuw nsw i32 %_0.sroa.0.0.i.i.i.i.i.i25, %_0.sroa.0.0.i.i.i.i.i.i
   br label %bb18
 
-bb10:                                             ; preds = %start, %_RINvMNtCseNHGzPW4rca_4core5sliceSh8align_tojEB5_.exit
+bb10:                                             ; preds = %start, %_RINvMNtCsil8zyICCfEh_4core5sliceSh8align_tojEB5_.exit
   %_0.i6.i.i.i.i.i.i28 = icmp samesign eq i32 %s.1, 0
-  br i1 %_0.i6.i.i.i.i.i.i28, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit41, label %bb12.i.i.i.i.i.i29
+  br i1 %_0.i6.i.i.i.i.i.i28, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit41, label %bb12.i.i.i.i.i.i29
 
 bb12.i.i.i.i.i.i29:                               ; preds = %bb10, %bb12.i.i.i.i.i.i29
   %i.sroa.0.0.i.i.i.i.i.i30 = phi i32 [ %_0.i.i.i.i.i.i.i37, %bb12.i.i.i.i.i.i29 ], [ 0, %bb10 ]
@@ -843,18 +911,18 @@ bb12.i.i.i.i.i.i29:                               ; preds = %bb10, %bb12.i.i.i.i
   %_4.0.i.i.i.i.i.i.i.i36 = add i32 %init.sroa.0.0.i.i.i.i.i.i31, %_0.i.i.i.i.i.i.i.i35
   %_0.i.i.i.i.i.i.i37 = add nuw nsw i32 %i.sroa.0.0.i.i.i.i.i.i30, 1
   %_25.i.i.i.i.i.i38 = icmp eq i32 %_0.i.i.i.i.i.i.i37, %s.1
-  br i1 %_25.i.i.i.i.i.i38, label %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit41, label %bb12.i.i.i.i.i.i29
+  br i1 %_25.i.i.i.i.i.i38, label %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit41, label %bb12.i.i.i.i.i.i29
 
-_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit41: ; preds = %bb12.i.i.i.i.i.i29, %bb10
+_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit41: ; preds = %bb12.i.i.i.i.i.i29, %bb10
   %_0.sroa.0.0.i.i.i.i.i.i39 = phi i32 [ 0, %bb10 ], [ %_4.0.i.i.i.i.i.i.i.i36, %bb12.i.i.i.i.i.i29 ]
   %_3.i.i.i40 = icmp ule i32 %_0.sroa.0.0.i.i.i.i.i.i39, %s.1
   tail call void @llvm.assume(i1 %_3.i.i.i40)
   br label %bb46
 
-bb18:                                             ; preds = %bb27, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27
-  %iter.sroa.0.0 = phi ptr [ %_0.i.i.i.i.i, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27 ], [ %_0.i.i.i.i.i44, %bb27 ]
-  %iter.sroa.5.0 = phi i32 [ %_82.i.i, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27 ], [ %_9.i.i.i.i45, %bb27 ]
-  %total.sroa.0.0 = phi i32 [ %0, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit27 ], [ %2, %bb27 ]
+bb18:                                             ; preds = %bb27, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27
+  %iter.sroa.0.0 = phi ptr [ %_0.i.i.i.i.i, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27 ], [ %_0.i.i.i.i.i44, %bb27 ]
+  %iter.sroa.5.0 = phi i32 [ %_82.i.i, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27 ], [ %_9.i.i.i.i45, %bb27 ]
+  %total.sroa.0.0 = phi i32 [ %0, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit27 ], [ %2, %bb27 ]
   %_0.i.i42 = icmp eq i32 %iter.sroa.5.0, 0
   br i1 %_0.i.i42, label %bb46, label %bb21
 
@@ -867,14 +935,14 @@ bb21:                                             ; preds = %bb18
   %_0.i.i.i.i.idx = and i32 %1, 1008
   %_0.i.i.i.i = getelementptr inbounds nuw i8, ptr %iter.sroa.0.0, i32 %_0.i.i.i.i.idx
   %_0.i.i48108 = icmp samesign eq i32 %_0.i.i.i.i.idx, 0
-  br i1 %_0.i.i48108, label %bb27, label %_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit
+  br i1 %_0.i.i48108, label %bb27, label %_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit
 
 bb24.loopexit:                                    ; preds = %bb31
   %_3.i.i = getelementptr inbounds nuw i8, ptr %iter1.sroa.0.0109, i32 16
   %_0.i.i48 = icmp eq ptr %_3.i.i, %_0.i.i.i.i
-  br i1 %_0.i.i48, label %bb27, label %_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit
+  br i1 %_0.i.i48, label %bb27, label %_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit
 
-_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit: ; preds = %bb21, %bb24.loopexit
+_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit: ; preds = %bb21, %bb24.loopexit
   %counts.sroa.0.0110 = phi i32 [ %5, %bb24.loopexit ], [ 0, %bb21 ]
   %iter1.sroa.0.0109 = phi ptr [ %_3.i.i, %bb24.loopexit ], [ %iter.sroa.0.0, %bb21 ]
   br label %bb31
@@ -922,13 +990,13 @@ bb42:                                             ; preds = %bb41
   %4 = add i32 %_0.i70, %2
   br label %bb46
 
-bb46:                                             ; preds = %bb18, %bb42, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit41
-  %total.sroa.0.2 = phi i32 [ %_0.sroa.0.0.i.i.i.i.i.i39, %_RNvNtNtCseNHGzPW4rca_4core3str5count23char_count_general_case.exit41 ], [ %4, %bb42 ], [ %total.sroa.0.0, %bb18 ]
+bb46:                                             ; preds = %bb18, %bb42, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit41
+  %total.sroa.0.2 = phi i32 [ %_0.sroa.0.0.i.i.i.i.i.i39, %_RNvNtNtCsil8zyICCfEh_4core3str5count23char_count_general_case.exit41 ], [ %4, %bb42 ], [ %total.sroa.0.0, %bb18 ]
   ret i32 %total.sroa.0.2
 
-bb31:                                             ; preds = %_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit, %bb31
-  %counts.sroa.0.1106 = phi i32 [ %counts.sroa.0.0110, %_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit ], [ %5, %bb31 ]
-  %iter2.sroa.0.0.idx105 = phi i32 [ 0, %_RNvXs2J_NtNtCseNHGzPW4rca_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit ], [ %iter2.sroa.0.0.add, %bb31 ]
+bb31:                                             ; preds = %_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit, %bb31
+  %counts.sroa.0.1106 = phi i32 [ %counts.sroa.0.0110, %_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit ], [ %5, %bb31 ]
+  %iter2.sroa.0.0.idx105 = phi i32 [ 0, %_RNvXs2J_NtNtCsil8zyICCfEh_4core5slice4iterINtB6_4IterAjj4_ENtNtNtNtBa_4iter6traits8iterator8Iterator4nextBa_.exit ], [ %iter2.sroa.0.0.add, %bb31 ]
   %iter2.sroa.0.0.ptr107 = getelementptr inbounds nuw i8, ptr %iter1.sroa.0.0109, i32 %iter2.sroa.0.0.idx105
   %iter2.sroa.0.0.add = add nuw nsw i32 %iter2.sroa.0.0.idx105, 4
   %word5 = load i32, ptr %iter2.sroa.0.0.ptr107, align 4, !noundef !377
@@ -942,7 +1010,7 @@ bb31:                                             ; preds = %_RNvXs2J_NtNtCseNHG
   br i1 %_0.i.i72, label %bb24.loopexit, label %bb31
 }
 
-define internal fastcc noundef zeroext i1 @_RNvNvMsa_NtCseNHGzPW4rca_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef nonnull readonly align 4 captures(none) dereferenceable(16) %f, i32 noundef range(i32 -1, 46) %0, ptr noalias nofree noundef readonly captures(address, read_provenance) %1, i32 %2) unnamed_addr #11 !guid !5265 {
+define internal fastcc noundef zeroext i1 @_RNvNvMsa_NtCsil8zyICCfEh_4core3fmtNtB7_9Formatter12pad_integral12write_prefix.m1(ptr noalias nofree noundef nonnull readonly align 4 captures(none) dereferenceable(16) %f, i32 noundef range(i32 -1, 46) %0, ptr noalias nofree noundef readonly captures(address, read_provenance) %1, i32 %2) unnamed_addr #11 !guid !5265 {
 start:
   %.not = icmp eq i32 %0, -1
   br i1 %.not, label %bb8, label %bb1
@@ -974,7 +1042,7 @@ bb9:                                              ; preds = %bb8
   br label %bb12
 }
 
-define internal fastcc { i32, i16 } @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef nonnull readonly align 4 captures(none) dereferenceable(16) %self, i16 noundef zeroext %padding, i8 noundef zeroext range(i8 0, 2) %default) unnamed_addr #5 !guid !3376 {
+define internal fastcc { i32, i16 } @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter7padding.m1(ptr noalias nofree noundef nonnull readonly align 4 captures(none) dereferenceable(16) %self, i16 noundef zeroext %padding, i8 noundef zeroext range(i8 0, 2) %default) unnamed_addr #5 !guid !3376 {
 start:
   %_6 = getelementptr inbounds nuw i8, ptr %self, i32 8
   %_3.i = load i32, ptr %_6, align 4, !alias.scope !3377, !noundef !377
@@ -984,29 +1052,29 @@ start:
   %1 = icmp samesign ult i32 %_2.i310, 1114112
   tail call void @llvm.assume(i1 %1)
   switch i32 %0, label %default.unreachable [
-    i32 0, label %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9
+    i32 0, label %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9
     i32 1, label %bb8
-    i32 2, label %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15
-    i32 3, label %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit
+    i32 2, label %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15
+    i32 3, label %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit
   ]
 
 default.unreachable:                              ; preds = %start
   unreachable
 
-_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15: ; preds = %start
+_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15: ; preds = %start
   %2 = lshr i16 %padding, 1
   br label %bb8
 
-_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9: ; preds = %start
+_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9: ; preds = %start
   br label %bb8
 
-_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit: ; preds = %start
+_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit: ; preds = %start
   %3 = icmp eq i8 %default, 0
   %spec.select = select i1 %3, i16 0, i16 %padding
   br label %bb8
 
-bb8:                                              ; preds = %start, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15
-  %padding_left.sroa.0.0 = phi i16 [ %2, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15 ], [ 0, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9 ], [ %spec.select, %_RNvMs_NtCseNHGzPW4rca_4core3fmtNtB4_17FormattingOptions9get_align.exit ], [ %padding, %start ]
+bb8:                                              ; preds = %start, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15
+  %padding_left.sroa.0.0 = phi i16 [ %2, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread15 ], [ 0, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit.thread9 ], [ %spec.select, %_RNvMs_NtCsil8zyICCfEh_4core3fmtNtB4_17FormattingOptions9get_align.exit ], [ %padding, %start ]
   %_23.0 = load ptr, ptr %self, align 4, !nonnull !377
   %4 = getelementptr inbounds nuw i8, ptr %self, i32 4
   %_23.1 = load ptr, ptr %4, align 4, !nonnull !377, !align !609
@@ -1040,7 +1108,7 @@ bb20:                                             ; preds = %bb12, %bb13
   ret { i32, i16 } %8
 }
 
-define dso_local noundef zeroext i1 @_RNvXs_NtNtCseNHGzPW4rca_4core3fmt3numnNtB6_7Display3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !8103 {
+define dso_local noundef zeroext i1 @_RNvXs_NtNtCsil8zyICCfEh_4core3fmt3numnNtB6_7Display3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !8103 {
 start:
   %buf = alloca [39 x i8], align 1
   call void @llvm.lifetime.start.p0(ptr nonnull %buf)
@@ -1048,16 +1116,16 @@ start:
   %is_nonnegative = icmp sgt i128 %_6, -1
   %storemerge.i.i = tail call i128 @llvm.abs.i128(i128 %_6, i1 false)
 ; call <u128>::_fmt_inner
-  %offset.i = call fastcc noundef i32 @_RNvMs0_NtNtCseNHGzPW4rca_4core3fmt3numo10__fmt_inner(i128 noundef %storemerge.i.i, ptr noalias nofree noundef nonnull %buf, i32 noundef 39) #62
+  %offset.i = call fastcc noundef i32 @_RNvMs0_NtNtCsil8zyICCfEh_4core3fmt3numo10__fmt_inner(i128 noundef %storemerge.i.i, ptr noalias nofree noundef nonnull %buf, i32 noundef 39) #62
   %new_len.i.i.i.i.i = sub nuw nsw i32 39, %offset.i
   %ptr.i.i.i.i.i.i = getelementptr inbounds nuw i8, ptr %buf, i32 %offset.i
 ; call <core::fmt::Formatter>::pad_integral
-  %_0 = call noundef zeroext i1 @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext %is_nonnegative, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) inttoptr (i32 1 to ptr), i32 noundef 0, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %ptr.i.i.i.i.i.i, i32 noundef %new_len.i.i.i.i.i) #62
+  %_0 = call noundef zeroext i1 @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext %is_nonnegative, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) inttoptr (i32 1 to ptr), i32 noundef 0, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %ptr.i.i.i.i.i.i, i32 noundef %new_len.i.i.i.i.i) #62
   call void @llvm.lifetime.end.p0(ptr nonnull %buf)
   ret i1 %_0
 }
 
-define dso_local noundef zeroext i1 @_RNvXsK_NtNtCseNHGzPW4rca_4core3fmt3numoNtB7_8LowerHex3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !7987 {
+define dso_local noundef zeroext i1 @_RNvXsK_NtNtCsil8zyICCfEh_4core3fmt3numoNtB7_8LowerHex3fmt(ptr noalias nofree noundef readonly align 8 captures(none) dereferenceable(16) %self, ptr noalias nofree noundef align 4 captures(none) dereferenceable(16) %f) unnamed_addr #5 !guid !7987 {
 start:
   %buf = alloca [32 x i8], align 1
   call void @llvm.lifetime.start.p0(ptr nonnull %buf)
@@ -1081,12 +1149,12 @@ bb5:                                              ; preds = %start, %bb5
 bb7:                                              ; preds = %bb5
   %new_len.i.i.i.i = sub i32 33, %offset.sroa.0.0
 ; call <core::fmt::Formatter>::pad_integral
-  %_0 = call noundef zeroext i1 @_RNvMsa_NtCseNHGzPW4rca_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext true, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_83d8d36e705c58ed11bda7b90dabc655.m1, i32 noundef 2, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %_13, i32 noundef %new_len.i.i.i.i) #62
+  %_0 = call noundef zeroext i1 @_RNvMsa_NtCsil8zyICCfEh_4core3fmtNtB5_9Formatter12pad_integral(ptr noalias nofree noundef nonnull align 4 dereferenceable(16) %f, i1 noundef zeroext true, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_83d8d36e705c58ed11bda7b90dabc655.m1, i32 noundef 2, ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) %_13, i32 noundef %new_len.i.i.i.i) #62
   call void @llvm.lifetime.end.p0(ptr nonnull %buf)
   ret i1 %_0
 }
 
-define dso_local noundef zeroext i1 @_RNvNtCseNHGzPW4rca_4core3fmt5write(ptr noundef nonnull %output.0, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) %output.1, ptr noundef nonnull captures(address, read_provenance) %0, ptr noundef nonnull %1) unnamed_addr #5 !guid !3552 {
+define dso_local noundef zeroext i1 @_RNvNtCsil8zyICCfEh_4core3fmt5write(ptr noundef nonnull %output.0, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) %output.1, ptr noundef nonnull captures(address, read_provenance) %0, ptr noundef nonnull %1) unnamed_addr #5 !guid !3552 {
 start:
   %_97 = alloca [16 x i8], align 4
   %_43 = alloca [16 x i8], align 4
@@ -1276,13 +1344,13 @@ bb102:                                            ; preds = %bb10, %bb43, %bb97,
   br i1 %26, label %bb107, label %bb9
 }
 
-define internal noundef zeroext i1 @_RNvXCsd7qesufPDyv_4progNtB2_3OutNtNtCseNHGzPW4rca_4core3fmt5Write9write_str(ptr noalias nofree nonnull readnone captures(none) %self, ptr noalias nofree noundef nonnull readonly captures(none) %s.0, i32 noundef %s.1) unnamed_addr #5 !guid !46 {
+define internal noundef zeroext i1 @_RNvXCsdbb8HG3aZrN_4progNtB2_3OutNtNtCsil8zyICCfEh_4core3fmt5Write9write_str(ptr noalias nofree nonnull readnone captures(none) %self, ptr noalias nofree noundef nonnull readonly captures(none) %s.0, i32 noundef %s.1) unnamed_addr #6 !guid !56 {
 start:
-  %_3 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull %s.0, i32 noundef %s.1) #10
+  %_3 = tail call noundef i32 @write(i32 noundef 1, ptr noundef nonnull %s.0, i32 noundef %s.1) #12
   ret i1 false
 }
 
-define internal noundef zeroext i1 @_RNvYNtCsd7qesufPDyv_4prog3OutNtNtCseNHGzPW4rca_4core3fmt5Write10write_charB4_(ptr noalias nofree nonnull readnone captures(none) %self, i32 noundef range(i32 0, 1114112) %c) unnamed_addr #5 !guid !47 {
+define internal noundef zeroext i1 @_RNvYNtCsdbb8HG3aZrN_4prog3OutNtNtCsil8zyICCfEh_4core3fmt5Write10write_charB4_(ptr noalias nofree nonnull readnone captures(none) %self, i32 noundef range(i32 0, 1114112) %c) unnamed_addr #6 !guid !57 {
 start:
   %_7 = alloca [4 x i8], align 4
   call void @llvm.lifetime.start.p0(ptr nonnull %_7)
@@ -1309,8 +1377,8 @@ bb2.i.i.i.i:                                      ; preds = %bb1.i.i.i
 
 bb2.i1.i.i:                                       ; preds = %start
   %3 = trunc nuw nsw i32 %c to i8
-  store i8 %3, ptr %_7, align 4, !alias.scope !48
-  br label %_RNvMNtNtCseNHGzPW4rca_4core4char7methodsc11encode_utf8.exit
+  store i8 %3, ptr %_7, align 4, !alias.scope !58
+  br label %_RNvMNtNtCsil8zyICCfEh_4core4char7methodsc11encode_utf8.exit
 
 bb4.i.i.i:                                        ; preds = %bb1.i.i.i
   %4 = trunc i32 %c to i8
@@ -1319,19 +1387,19 @@ bb4.i.i.i:                                        ; preds = %bb1.i.i.i
   %_1021.i.i.i = lshr i32 %c, 6
   %5 = trunc nuw nsw i32 %_1021.i.i.i to i8
   %6 = or disjoint i8 %5, -64
-  store i8 %6, ptr %_7, align 4, !alias.scope !48
+  store i8 %6, ptr %_7, align 4, !alias.scope !58
   %_0.i5.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 1
-  store i8 %last120.i.i.i, ptr %_0.i5.i.i.i, align 1, !alias.scope !48
-  br label %_RNvMNtNtCseNHGzPW4rca_4core4char7methodsc11encode_utf8.exit
+  store i8 %last120.i.i.i, ptr %_0.i5.i.i.i, align 1, !alias.scope !58
+  br label %_RNvMNtNtCsil8zyICCfEh_4core4char7methodsc11encode_utf8.exit
 
 bb7.i.i.i:                                        ; preds = %bb2.i.i.i.i
   %7 = or disjoint i8 %2, -32
-  store i8 %7, ptr %_7, align 4, !alias.scope !48
+  store i8 %7, ptr %_7, align 4, !alias.scope !58
   %_0.i4.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 1
-  store i8 %last2.i.i.i, ptr %_0.i4.i.i.i, align 1, !alias.scope !48
+  store i8 %last2.i.i.i, ptr %_0.i4.i.i.i, align 1, !alias.scope !58
   %_0.i3.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 2
-  store i8 %last1.i.i.i, ptr %_0.i3.i.i.i, align 2, !alias.scope !48
-  br label %_RNvMNtNtCseNHGzPW4rca_4core4char7methodsc11encode_utf8.exit
+  store i8 %last1.i.i.i, ptr %_0.i3.i.i.i, align 2, !alias.scope !58
+  br label %_RNvMNtNtCsil8zyICCfEh_4core4char7methodsc11encode_utf8.exit
 
 bb8.i.i.i:                                        ; preds = %bb2.i.i.i.i
   %_12.i.i.i = and i8 %2, 63
@@ -1339,34 +1407,38 @@ bb8.i.i.i:                                        ; preds = %bb2.i.i.i.i
   %_18.i.i.i = lshr i32 %c, 18
   %_16.i.i.i = trunc nuw nsw i32 %_18.i.i.i to i8
   %last4.i.i.i = or disjoint i8 %_16.i.i.i, -16
-  store i8 %last4.i.i.i, ptr %_7, align 4, !alias.scope !48
+  store i8 %last4.i.i.i, ptr %_7, align 4, !alias.scope !58
   %_0.i2.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 1
-  store i8 %last3.i.i.i, ptr %_0.i2.i.i.i, align 1, !alias.scope !48
+  store i8 %last3.i.i.i, ptr %_0.i2.i.i.i, align 1, !alias.scope !58
   %_0.i1.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 2
-  store i8 %last2.i.i.i, ptr %_0.i1.i.i.i, align 2, !alias.scope !48
+  store i8 %last2.i.i.i, ptr %_0.i1.i.i.i, align 2, !alias.scope !58
   %_0.i.i.i.i = getelementptr inbounds nuw i8, ptr %_7, i32 3
-  store i8 %last1.i.i.i, ptr %_0.i.i.i.i, align 1, !alias.scope !48
-  br label %_RNvMNtNtCseNHGzPW4rca_4core4char7methodsc11encode_utf8.exit
+  store i8 %last1.i.i.i, ptr %_0.i.i.i.i, align 1, !alias.scope !58
+  br label %_RNvMNtNtCsil8zyICCfEh_4core4char7methodsc11encode_utf8.exit
 
-_RNvMNtNtCseNHGzPW4rca_4core4char7methodsc11encode_utf8.exit: ; preds = %bb2.i1.i.i, %bb4.i.i.i, %bb7.i.i.i, %bb8.i.i.i
+_RNvMNtNtCsil8zyICCfEh_4core4char7methodsc11encode_utf8.exit: ; preds = %bb2.i1.i.i, %bb4.i.i.i, %bb7.i.i.i, %bb8.i.i.i
   %_0.sroa.0.0.i3.i.i = phi i32 [ 1, %bb2.i1.i.i ], [ 2, %bb4.i.i.i ], [ 3, %bb7.i.i.i ], [ 4, %bb8.i.i.i ]
-  %_3.i = call noundef i32 @write(i32 noundef 1, ptr noundef nonnull readonly %_7, i32 noundef %_0.sroa.0.0.i3.i.i) #10
+  %_3.i = call noundef i32 @write(i32 noundef 1, ptr noundef nonnull readonly %_7, i32 noundef %_0.sroa.0.0.i3.i.i) #12
   call void @llvm.lifetime.end.p0(ptr nonnull %_7)
   ret i1 false
 }
 
-define internal noundef zeroext i1 @_RNvYNtCsd7qesufPDyv_4prog3OutNtNtCseNHGzPW4rca_4core3fmt5Write9write_fmtB4_(ptr noalias nofree noundef nonnull %self, ptr noundef nonnull %args.0, ptr noundef nonnull %args.1) unnamed_addr #6 !guid !53 {
+define internal noundef zeroext i1 @_RNvYNtCsdbb8HG3aZrN_4prog3OutNtNtCsil8zyICCfEh_4core3fmt5Write9write_fmtB4_(ptr noalias nofree noundef nonnull %self, ptr noundef nonnull %args.0, ptr noundef nonnull %args.1) unnamed_addr #7 !guid !63 {
 start:
 ; call core::fmt::write
-  %0 = tail call noundef zeroext i1 @_RNvNtCseNHGzPW4rca_4core3fmt5write(ptr noundef nonnull %self, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) @vtable.0, ptr noundef nonnull %args.0, ptr noundef nonnull %args.1) #10, !inline_history !54
+  %0 = tail call noundef zeroext i1 @_RNvNtCsil8zyICCfEh_4core3fmt5write(ptr noundef nonnull %self, ptr noalias nofree noundef readonly align 4 captures(address, read_provenance) dereferenceable(24) @vtable.0, ptr noundef nonnull %args.0, ptr noundef nonnull %args.1) #12, !inline_history !64
   ret i1 %0
 }
 
 declare i128 @llvm.abs.i128(i128, i1 immarg) #61
-declare void @llvm.assume(i1 noundef) #52
-declare void @llvm.experimental.noalias.scope.decl(metadata) #59
-declare void @llvm.lifetime.end.p0(ptr captures(none)) #51
-declare void @llvm.lifetime.start.p0(ptr captures(none)) #51
-declare void @llvm.trap() #56
+declare void @llvm.assume(i1 noundef) #26
+declare i128 @llvm.bitreverse.i128(i128) #9
+declare i64 @llvm.bitreverse.i64(i64) #9
+declare i128 @llvm.bswap.i128(i128) #9
+declare i64 @llvm.bswap.i64(i64) #9
+declare void @llvm.experimental.noalias.scope.decl(metadata) #38
+declare void @llvm.lifetime.end.p0(ptr captures(none)) #27
+declare void @llvm.lifetime.start.p0(ptr captures(none)) #27
+declare void @llvm.trap() #35
 declare i32 @llvm.umin.i32(i32, i32) #54
-declare dso_local noundef i32 @write(i32 noundef, ptr noundef readonly captures(none), i32 noundef) unnamed_addr #5
+declare dso_local noundef i32 @write(i32 noundef, ptr noundef readonly captures(none), i32 noundef) unnamed_addr #6
