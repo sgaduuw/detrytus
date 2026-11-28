@@ -422,6 +422,44 @@ fn words_and_privileged_instructions_as_builtins() {
 }
 
 #[test]
+fn words_near_the_most_negative_come_back_whole() {
+    // A word within 2^32 of -(3^27 - 1)/2 once came back 1775 * 2^32
+    // too big: splitting it into limbs took its low limb away first,
+    // which went past the bottom of a word and wrapped (trylobite's file
+    // server wrote such a node sum). Each failed check sets a bit of the
+    // exit code; lw, tex and csrr all split a word.
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               declare i64 @detrytus.csrr(i32)\n\
+               declare void @detrytus.csrw(i32, i64)\n\
+               declare i64 @detrytus.tex(i64, i32, i32)\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 -3812798742493)\n\
+               \x20 call void @detrytus.sw(ptr %w2, i64 -3811482241349)\n\
+               \x20 %a = call i64 @detrytus.lw(ptr @testwords)\n\
+               \x20 %b = call i64 @detrytus.lw(ptr %w2)\n\
+               \x20 %ok1 = icmp eq i64 %a, -3812798742493\n\
+               \x20 %ok2 = icmp eq i64 %b, -3811482241349\n\
+               \x20 %c = call i64 @detrytus.tex(i64 %b, i32 0, i32 27)\n\
+               \x20 %ok3 = icmp eq i64 %c, -3811482241349\n\
+               \x20 call void @detrytus.csrw(i32 2192, i64 -3808503775198)\n\
+               \x20 %d = call i64 @detrytus.csrr(i32 2192)\n\
+               \x20 %ok4 = icmp eq i64 %d, -3808503775198\n\
+               \x20 %b1 = select i1 %ok1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %ok2, i32 0, i32 2\n\
+               \x20 %b3 = select i1 %ok3, i32 0, i32 4\n\
+               \x20 %b4 = select i1 %ok4, i32 0, i32 8\n\
+               \x20 %s1 = or i32 %b1, %b2\n\
+               \x20 %s2 = or i32 %s1, %b3\n\
+               \x20 %s3 = or i32 %s2, %b4\n\
+               \x20 ret i32 %s3\n}\n";
+    assert_eq!(run_text_with(src, &Default::default()), (0, String::new()));
+}
+
+#[test]
 fn lw32_reads_a_small_word_as_an_i32() {
     // A word that fits an i32, negative or not, comes back as that i32;
     // 7 when every check holds.

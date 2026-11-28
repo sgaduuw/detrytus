@@ -324,7 +324,7 @@ A word is an `i64` on the Rust side: its value, which a word holds up to
 ±(3²⁷ − 1)/2, about ±3.8 × 10¹², so an `i64` holds every one exactly and
 Rust's own arithmetic and comparisons work on it. The translator joins
 the two limbs into one word on the way in (`mul`, `add`) and splits a
-word into limbs on the way out (`band`, `sub`, `div`); a value outside
+word into limbs on the way out (`band`, `bsh`); a value outside
 a word's range does not survive the trip.
 
 | Builtin | Does |
