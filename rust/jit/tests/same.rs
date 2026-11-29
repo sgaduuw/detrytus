@@ -239,3 +239,41 @@ fn system_instructions_match_the_interpreter() {
         (o, r)
     });
 }
+
+/// Two stores to a word another hart has reserved, then a spin.
+const STORES: &str = r#"
+        li    s0, 19683
+        li    t0, 5
+        sw    t0, 0(s0)
+        sw    t0, 3(s0)
+1:      j     1b
+"#;
+
+/// A store breaks another hart's reservation on its word, compiled or
+/// not. Compiled code keeps the pages it may store to directly per view
+/// of memory, and whether another hart holds a reservation is part of
+/// the view: a page found once the store had broken the reservation
+/// belongs to the new view, not to the one the call began in, or the
+/// next time that hart reserves, stores skip breaking it.
+#[test]
+fn a_compiled_store_breaks_another_harts_reservation() {
+    let image = detrytus_asm::assembler::assemble(STORES, None).expect("assembles");
+    let mut bus = Bus::with_harts(9, &[0, 1]);
+    for (&addr, &tryte) in &image.trytes {
+        bus.poke(addr, tryte);
+    }
+    let mut hart = Hart::new(1);
+    let mut jit = Jit::with_threshold(1);
+    let reserve = |bus: &mut Bus| {
+        bus.current = 1;
+        bus.reserve(19683);
+        bus.current = 0;
+    };
+    for run in 0..2 {
+        reserve(&mut bus);
+        hart.pc = 0;
+        let ran = jit.run(&mut hart, &mut bus, 20);
+        assert!(ran >= 4, "run {run}: the stores ran compiled ({ran})");
+        assert!(!bus.holds_reservation(1), "run {run}: the store broke hart 1's reservation");
+    }
+}

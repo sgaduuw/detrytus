@@ -154,6 +154,9 @@ struct Ctx {
     before: i64,
     /// Set by a system instruction: return to the machine.
     stop: i64,
+    /// The view of memory `load_pages` and `store_pages` belong to: the
+    /// one the call began in.
+    view: MemoryView,
 }
 
 const CTX_REGS: i32 = 0;
@@ -252,6 +255,12 @@ fn new_module() -> (JITModule, Helpers) {
 /// Note the page an access at addr just reached, if compiled code may
 /// reach it directly from now on.
 fn remember(ctx: &mut Ctx, hart: &mut Hart, bus: &mut Bus, addr: i64, store: bool) {
+    // An access in this call can change the view, as a store breaking
+    // another hart's reservation does: what holds now is not for the
+    // view the tables belong to, which can come back.
+    if hart.jit_view(bus) != ctx.view {
+        return;
+    }
     if let Some(centre) = hart.jit_page(bus, addr, store) {
         let vpage = page_of(addr);
         let table = if store { ctx.store_pages } else { ctx.load_pages };
@@ -972,7 +981,8 @@ impl Accelerator for Jit {
                 self.blocks.insert(key, block);
             }
             let Some(Some(block)) = self.blocks.get(&key) else { break };
-            let pages = self.pages.get(hart.jit_view(bus));
+            let view = hart.jit_view(bus);
+            let pages = self.pages.get(view);
             let hart_ptr: *mut Hart = hart;
             let mut ctx = Ctx {
                 // SAFETY: hart_ptr comes from a live &mut Hart.
@@ -986,6 +996,7 @@ impl Accelerator for Jit {
                 store_pages: pages.store.as_mut_ptr(),
                 before: total as i64,
                 stop: 0,
+                view,
             };
             // SAFETY: the function was compiled for a Ctx like this one,
             // and hart and bus are not otherwise used during the call.
