@@ -834,16 +834,18 @@ fn a_block_read_onto_a_watched_word_wakes_its_watcher() {
 
 /// Harts +1 and −1 wait in `wrs` with a deadline `ticks` after the time
 /// they read, which `wrs` reaches a tick later; nobody stores. Hart 0
-/// works.
+/// works. Hart −1 starts first, so its deadline comes first: a hart
+/// before the runner wakes late if a batch runs past its deadline, where
+/// one after it is still woken by the rest of the batch's last round.
 fn deadline(ticks: i64) -> String {
     format!(
         "
         la    s1, watch
         li    s2, 1
-        li    t1, SLOTS + 27
+        li    t1, SLOTS - 27
         sw    s1, START_PC(t1)
         sw    s2, CONTROL(t1)
-        li    t1, SLOTS - 27
+        li    t1, SLOTS + 27
         sw    s1, START_PC(t1)
         sw    s2, CONTROL(t1)
         li    t0, 0

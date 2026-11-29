@@ -247,10 +247,11 @@ impl Machine {
     /// Run rounds in a tight loop while they need none of a round's
     /// bookkeeping: one hart running and not waiting, the others waiting
     /// with nothing to wake them (`lone_runner`), no events recorded by
-    /// the runner, and no device, hot-plug change or waiting hart's timer
-    /// due. Each is still one round, one tick and one instruction, exactly
-    /// as `round` would run it; the loop only skips work that would change
-    /// nothing, as a hart that cannot wake sits a round out. It stops
+    /// the runner, and no device, hot-plug change, waiting hart's timer or
+    /// `wrs` deadline due. Each is still one round, one tick and one
+    /// instruction, exactly as `round` would run it; the loop only skips
+    /// work that would change nothing, as a hart that cannot wake sits a
+    /// round out. It stops
     /// after an instruction that touched a device page, broke another
     /// hart's reservation (which may end a `wrs`) or began a wait, and
     /// finishes that round as `run_harts` would, so a hart after the

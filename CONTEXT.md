@@ -2199,6 +2199,10 @@ instruction runs in that call after a break. Compiled atomics already
 ended the run. A compiled store never takes the inline path while
 another hart holds a reservation (`Bus::ram_page` refuses store pages
 then), so every store that could break one goes through the helper.
+The cost: while any other hart holds a reservation, `view.reserved`
+empties the runner's table of pages it may store to directly, so every
+compiled store goes through `helper_store`. A per-page test in
+`ram_page` is the follow-up if that shows hot.
 
 - **A count, not a flag.** A flag cleared in `fast_rounds` goes stale
   when the JIT is driven on its own, as `jit/tests/same.rs` does.
