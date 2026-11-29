@@ -2123,7 +2123,9 @@ provided the batch stops at the first round in which one could wake:
   store can wake it, and stores do not end a batch. Rejected: checking
   the reservation after every step and keeping compiled code out while
   anyone watches, more code in the hot loop for a case trylobite only
-  meets while harts contend for a lock.
+  meets while harts contend for a lock. (Reversed: that case turned out
+  to be most rounds; see "Batches with harts waiting in `wrs`", below.
+  Stores that break a reservation now end a batch.)
 - **A waiting hart may hold a reservation** (`lr`, then `wfi`): the
   runner's stores break it, interpreted or compiled, and its `sc` fails
   when it wakes. This needed a fix in the JIT, which keeps the pages it
@@ -2167,3 +2169,54 @@ what any round does.
   queue does nothing, so an idle loopback link capped every batch at
   `POLL_ROUNDS` for no reason. NAT and UDP links return true and are
   unchanged. ssh with one hart: 16% fewer host instructions.
+
+### 2026-11-30 · Batches with harts waiting in `wrs`
+
+The entry above kept every round with a hart in `wrs` out of a batch,
+as a case met only under lock contention. On trylobite's three-hart
+benchmark it is the common one: of 468 million rounds, 138 million went
+through a full `round` (most of the run's time), and 75 million of
+those only because a hart waited in `wrs` for the kernel lock.
+
+A watching hart now sits a batch out like any other waiting hart. It
+can wake three ways, and each bounds or ends the batch:
+
+- **Its deadline** joins its timer in `lone_runner`'s first wake-up
+  time, so the batch's last round is the one before it.
+- **A store that breaks its reservation** ends the batch after that
+  instruction, which then finishes its round as `run_harts` would: a
+  watcher after the runner wakes in that round, one before it in the
+  next. The bus counts stores that broke another hart's reservation
+  (`Bus::reservations_broken`), and `fast_rounds` compares it with the
+  count it began with after each interpreted step and each compiled
+  run, beside `touched_device`. Atomics write through the same path.
+- **A block read or frame landing on its word** happens only in
+  `advance`, in a round no batch runs (`next_event`).
+
+Compiled code performs the store, then stops: `helper_store` sees the
+count move, sets `Ctx::stop` and leaves the block after the store, so no
+instruction runs in that call after a break. Compiled atomics already
+ended the run. A compiled store never takes the inline path while
+another hart holds a reservation (`Bus::ram_page` refuses store pages
+then), so every store that could break one goes through the helper.
+
+- **A count, not a flag.** A flag cleared in `fast_rounds` goes stale
+  when the JIT is driven on its own, as `jit/tests/same.rs` does.
+- **Any other hart's reservation ends a batch**, not only a watcher's:
+  a hart in `wfi` holding one costs a batch boundary, never a wrong
+  round. Rejected: a second predicate for "breaks a watcher's", a
+  second copy of the overlap rule to keep in step with the first.
+- **Rejected: refusing the store** and leaving it to the interpreter,
+  which a prototype showed exact too. Compiled code would have to know
+  before the store whether it breaks a reservation, a second copy of
+  the overlap rule; performing it and reading the count after needs
+  none.
+
+`rust/cli/tests/lockstep.rs` adds a program per way a watcher wakes
+(plain stores before and after the runner, one store for watchers on
+both sides, `amoswap` and `sc`, tryte stores inside and just outside
+the word, a block read, deadlines from already past to a few rounds
+on, the timer), a three-hart lock taken with `lr`, `wrs` and `sc`, and
+stores stopped every 2 to 24 rounds; each asserts the run batched,
+which each failed before this change. Snapshots now include whether the
+bus still holds each hart's reservation.

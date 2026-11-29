@@ -251,8 +251,9 @@ impl Machine {
     /// due. Each is still one round, one tick and one instruction, exactly
     /// as `round` would run it; the loop only skips work that would change
     /// nothing, as a hart that cannot wake sits a round out. It stops
-    /// after an instruction that touched a device page or began a wait,
-    /// and finishes that round as `run_harts` would, so a hart after the
+    /// after an instruction that touched a device page, broke another
+    /// hart's reservation (which may end a `wrs`) or began a wait, and
+    /// finishes that round as `run_harts` would, so a hart after the
     /// runner wakes in the round that woke it. Returns the rounds run, and
     /// the outcome if the program stopped (counted from `steps`, the
     /// rounds already run).
@@ -273,6 +274,7 @@ impl Machine {
         let mut done = 0;
         self.bus.current = h;
         self.bus.touched_device = false;
+        let broken = self.bus.reservations_broken();
         // Instructions to interpret before asking the accelerator again,
         // after it declined.
         let mut declined = 0;
@@ -290,7 +292,7 @@ impl Machine {
                         hart.time = self.time;
                         hart.retire(ran);
                         done += ran;
-                        if self.bus.touched_device {
+                        if self.bus.touched_device || self.bus.reservations_broken() != broken {
                             break;
                         }
                         continue;
@@ -308,7 +310,7 @@ impl Machine {
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
             }
-            if self.bus.touched_device || hart.waiting {
+            if self.bus.touched_device || self.bus.reservations_broken() != broken || hart.waiting {
                 break;
             }
         }
@@ -328,8 +330,10 @@ impl Machine {
     /// The hart a batch of rounds can run: the one running hart that is
     /// not waiting, while every other running hart waits with nothing to
     /// wake it now; with the first time one of them could wake on its
-    /// own, by its timer (i64::MAX if none can). None if the runner
-    /// records events, which compiled code would not.
+    /// own, by its timer or its `wrs` deadline (i64::MAX if none can).
+    /// None if the runner records events, which compiled code would not.
+    /// A hart in `wrs` also wakes when its reservation breaks, which ends
+    /// the batch (`fast_rounds`).
     fn lone_runner(&self) -> Option<(i64, i64)> {
         let mut runner = None;
         let mut wake = i64::MAX;
@@ -339,12 +343,12 @@ impl Machine {
                 if runner.replace(h).is_some() || hart.events.is_some() {
                     return None;
                 }
-            } else if hart.watching || can_wake(hart, &self.bus, h) {
-                // A watching hart wakes to an ordinary store, which ends
-                // no batch, so it gets single rounds.
+            } else if can_wake(hart, &self.bus, h) {
                 return None;
-            } else if let Some(t) = hart.timer_deadline() {
-                wake = wake.min(t);
+            } else {
+                // A deadline is only ever set while watching.
+                let first = hart.timer_deadline().into_iter().chain(hart.deadline).min();
+                wake = wake.min(first.unwrap_or(i64::MAX));
             }
         }
         Some((runner?, wake))

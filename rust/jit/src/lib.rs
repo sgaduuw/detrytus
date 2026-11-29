@@ -21,7 +21,10 @@
 //! back into the core (`Hart::jit_load`, `Hart::jit_store`), which
 //! refuses devices and anything that would trap, and fills the table
 //! if the page qualifies. A refusal ends the block before that
-//! instruction, and the interpreter runs it.
+//! instruction, and the interpreter runs it. A store that breaks
+//! another hart's reservation ends the run after it, as that hart may
+//! be waiting in `wrs`. Such a store never takes the inline path: no
+//! page qualifies for stores while another hart holds a reservation.
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Type, Value, types};
@@ -152,7 +155,8 @@ struct Ctx {
     /// Instructions run by earlier calls in this `run`, for the clock a
     /// system instruction reads.
     before: i64,
-    /// Set by a system instruction: return to the machine.
+    /// Set by a system instruction, or a store that broke another hart's
+    /// reservation: return to the machine.
     stop: i64,
     /// The view of memory `load_pages` and `store_pages` belong to: the
     /// one the call began in.
@@ -255,9 +259,9 @@ fn new_module() -> (JITModule, Helpers) {
 /// Note the page an access at addr just reached, if compiled code may
 /// reach it directly from now on.
 fn remember(ctx: &mut Ctx, hart: &mut Hart, bus: &mut Bus, addr: i64, store: bool) {
-    // An access in this call can change the view, as a store breaking
-    // another hart's reservation does: what holds now is not for the
-    // view the tables belong to, which can come back.
+    // What holds in another view is not for the one the tables belong
+    // to, which can come back. (A store that broke another hart's
+    // reservation changed the view, but returns before it gets here.)
     if hart.jit_view(bus) != ctx.view {
         return;
     }
@@ -284,15 +288,21 @@ extern "C" fn helper_load(ctx: *mut Ctx, addr: i64, width: i64) -> i64 {
     }
 }
 
-/// A store: 0 done, 1 refused, 2 done but it changed decoded code (so
-/// the block, and every other, may be stale).
+/// A store: 0 done, 1 refused, 2 done but the block must end after it:
+/// it changed decoded code (so the block, and every other, may be
+/// stale), or it broke another hart's reservation, which may end that
+/// hart's `wrs`, so the run ends too and the machine finishes the round.
 extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> i64 {
     // SAFETY: as for helper_load.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
-    let before = bus.code_writes();
+    let (before, broken) = (bus.code_writes(), bus.reservations_broken());
     match hart.jit_store(bus, addr, width as u32, value) {
         None => 1,
+        Some(()) if bus.reservations_broken() != broken => {
+            ctx.stop = 1;
+            2
+        }
         Some(()) if bus.code_writes() != before => 2,
         Some(()) => {
             remember(ctx, hart, bus, addr, true);
@@ -696,8 +706,8 @@ impl Jit {
                         let status = g.b.inst_results(call)[0];
                         let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
                         g.exit_if(refused, 0, pc);
-                        let changed = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                        g.exit_if(changed, 1, next);
+                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                        g.exit_if(ends, 1, next);
                         g.b.ins().jump(join, &[]);
                         g.b.switch_to_block(join);
                     }
