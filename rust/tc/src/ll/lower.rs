@@ -28,6 +28,12 @@ const MAX_BITS: u32 = 32;
 const WIDE_BITS: u32 = 256;
 /// 2^32 - 1, the mask of a low half.
 const M32: i128 = (1 << 32) - 1;
+
+/// The most an I- or S-type immediate holds: 16 trits (isa.md 6).
+const IMM_MAX: i128 = (43_046_721 - 1) / 2;
+/// The most an Addr's offset may be, leaving room for the offsets a
+/// load or store of an aggregate adds to it.
+const ADDR_OFF_MAX: i128 = IMM_MAX - 19_683;
 /// How many times a function makes a large constant before it is made
 /// once, at the start, instead (`share_constants`).
 const SHARE_AT: usize = 4;
@@ -803,12 +809,21 @@ impl<'m> Lower<'m> {
 
     fn materialise(&mut self, base: &'static str, off: i128) -> &'static str {
         let d = self.vreg();
+        self.add_imm(d, base, off);
+        d
+    }
+
+    /// `d = base + off`: an `addi` when `off` fits its 16 trits, else
+    /// the constant in a register first.
+    fn add_imm(&mut self, d: &str, base: &str, off: i128) {
         if off == 0 {
             self.emit(format!("mv    {d}, {base}"));
-        } else {
+        } else if off.abs() <= IMM_MAX {
             self.emit(format!("addi  {d}, {base}, {off}"));
+        } else {
+            let k = self.li(off);
+            self.emit(format!("add   {d}, {base}, {k}"));
         }
-        d
     }
 
     fn scalar(&mut self, v: &Val, t: &Ty) -> R<&'static str> {
@@ -850,11 +865,7 @@ impl<'m> Lower<'m> {
 
     /// The address `off(base)` into t5, for a helper.
     fn helper_address(&mut self, base: &str, off: i128) {
-        if off == 0 {
-            self.emit(format!("mv    t5, {base}"));
-        } else {
-            self.emit(format!("addi  t5, {base}, {off}"));
-        }
+        self.add_imm("t5", base, off);
     }
 
     /// The bytes a load or store of scalar `t` touches: LLVM's store size,
@@ -1956,6 +1967,13 @@ impl<'m> Lower<'m> {
                     }
                 }
                 let mut acc = b;
+                if off.abs() > ADDR_OFF_MAX {
+                    // Beyond what an Addr's users can add in one
+                    // instruction (a load or store, with its leaves'
+                    // offsets on top): into the base now.
+                    acc = self.materialise(acc, off);
+                    off = 0;
+                }
                 for (r, s) in terms {
                     let term = if s == 1 {
                         r
