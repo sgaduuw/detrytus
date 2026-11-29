@@ -72,6 +72,20 @@ impl Hart {
     /// Whether an interrupt is pending and enabled in `ie` in either
     /// bank, whatever the rings and IE bits: what ends a `wfi`.
     pub(crate) fn wakeable(&self) -> bool {
+        !self.asleep() && self.wakeable_slow()
+    }
+
+    /// Cheap test for the common case of `wakeable` being false: no line
+    /// is raised and each bank enables nothing, or has nothing pending
+    /// (no stored ip trit, timer not yet due). Never true when
+    /// `wakeable_slow` is.
+    fn asleep(&self) -> bool {
+        !self.external
+            && !self.doorbell
+            && self.banks.iter().all(|b| b[IE] == 0 || (b[IP] == 0 && self.time < b[TIMECMP]))
+    }
+
+    fn wakeable_slow(&self) -> bool {
         [0, 1].into_iter().any(|ring| {
             let (ip, ie) = (self.pending(ring), self.banks[bank_index(ring)][IE]);
             (1..=3).any(|i| field(ip, i, 1) == 1 && field(ie, i, 1) == 1)
@@ -233,5 +247,83 @@ impl Hart {
     /// pending, skipping time ahead if every hart is waiting.
     pub(crate) fn wfi(&mut self) {
         self.waiting = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hart in the given state; arrays are indexed by ring, 0 then +1.
+    fn hart(ie: [i64; 2], ip: [i64; 2], timecmp: [i64; 2], time: i64) -> Hart {
+        let mut h = Hart::new(0);
+        for ring in [0, 1] {
+            let bank = &mut h.banks[bank_index(ring)];
+            (bank[IE], bank[IP], bank[TIMECMP]) =
+                (ie[ring as usize], ip[ring as usize], timecmp[ring as usize]);
+        }
+        h.time = time;
+        h
+    }
+
+    #[test]
+    fn the_prefilter_never_says_asleep_when_the_slow_path_wakes() {
+        // Trit i is 3^i: 3 timer, 9 external, 27 software.
+        let ies = [0, 3, 9, 27, 39, -3];
+        let ips = [0, 3, 9, 27, 39, -3];
+        let cmps = [0, 5, 100];
+        let times = [0, 5, 100];
+        let idelegs = [0, 9, 27];
+        for ie0 in ies {
+            for ie1 in ies {
+                for ip0 in ips {
+                    for ip1 in ips {
+                        for c0 in cmps {
+                            for c1 in cmps {
+                                for time in times {
+                                    for ideleg in idelegs {
+                                        for (external, doorbell) in
+                                            [(false, false), (true, false), (false, true)]
+                                        {
+                                            let mut h =
+                                                hart([ie0, ie1], [ip0, ip1], [c0, c1], time);
+                                            h.csrs.insert(isa::IDELEG, ideleg);
+                                            (h.external, h.doorbell) = (external, doorbell);
+                                            assert!(
+                                                !h.asleep() || !h.wakeable_slow(),
+                                                "asleep yet wakeable: ie {ie0},{ie1} ip {ip0},{ip1} \
+                                                 cmp {c0},{c1} time {time} ideleg {ideleg} \
+                                                 ext {external} bell {doorbell}"
+                                            );
+                                            assert_eq!(h.wakeable(), h.wakeable_slow());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_prefilter_fires_for_banks_with_nothing_to_wake_them() {
+        // Ring +1 enables the timer, not yet due; ring 0 enables nothing
+        // and its timecmp is 0, so its timer is "due" but cannot wake.
+        let h = hart([0, 3], [0, 0], [0, 100], 5);
+        assert!(h.asleep() && !h.wakeable_slow());
+        // Both banks enable nothing: asleep whatever else.
+        assert!(hart([0, 0], [27, 27], [0, 0], 50).asleep());
+        // Enabled, pending, due or raised: not asleep.
+        assert!(!hart([0, 3], [0, 3], [0, 100], 5).asleep(), "stored ip trit");
+        assert!(!hart([0, 3], [0, 0], [0, 5], 5).asleep(), "time at timecmp");
+        assert!(!hart([0, 3], [0, 0], [0, 5], 6).asleep(), "time past timecmp");
+        let mut h = hart([0, 0], [0, 0], [0, 0], 0);
+        h.doorbell = true;
+        assert!(!h.asleep(), "doorbell");
+        let mut h = hart([0, 0], [0, 0], [0, 0], 0);
+        h.external = true;
+        assert!(!h.asleep(), "external line");
     }
 }

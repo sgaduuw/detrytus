@@ -13,6 +13,7 @@ use detrytus_core::accel::Accelerator;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
 use detrytus_core::machine::hart_numbers;
+use detrytus_core::net::Loopback;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use detrytus_jit::Jit;
 
@@ -460,6 +461,19 @@ fn a_waiting_harts_timer_ends_a_batch() {
         assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
     }
     assert_batched(TIMER, nothing);
+}
+
+/// An idle loopback link never brings a frame, so it does not cut a
+/// batch short at a poll round; batched runs stay what single rounds give.
+#[test]
+fn an_idle_loopback_link_leaves_batches_and_single_rounds_the_same() {
+    fn loopback(m: &mut Machine) {
+        m.bus.net.link = Some(Box::new(Loopback::default()));
+    }
+    for program in [DOORBELL, TIMER] {
+        check(program, loopback);
+        assert_batched(program, loopback);
+    }
 }
 
 #[test]

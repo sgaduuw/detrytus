@@ -2145,3 +2145,25 @@ every 2 to 24 rounds so stops fall where a batch ended; it also compares
 `mip` and `sip` as a tool reads them. Each was seen to fail without its
 part of the above. trylobite's login test with three
 harts: 62.5 s to 5.1 s; one hart unchanged at 5.3 s.
+
+### 2026-11-29 · Cheaper waits: a `wakeable` prefilter and a poll that needs a frame
+
+Two exact speedups for harts that wait, found by profiling the
+three-hart benchmark and an ssh login over `--net loop`. Neither changes
+what any round does.
+
+- **`Hart::wakeable` first asks `asleep`**: no external line, no
+  doorbell, and every bank either enables nothing (`IE == 0`) or has
+  nothing pending (`IP == 0` and `time < TIMECMP`). Then nothing can
+  wake the hart and `pending` need not build ip trit by trit. The
+  `IE == 0` clause is what makes it fire: ring +1's bank never has a
+  timer compare set, so `TIMECMP` is 0 and its timer reads as due, which
+  the first clause alone cannot rule out. The slow path stays as the
+  answer whenever the prefilter does not fire, and a test holds the two
+  equal over a grid of bank, line and time states. Three-hart benchmark:
+  20% fewer host instructions.
+- **`Bus::next_event` takes the poll round only if the link
+  `may_receive`**, as `net_wake` already did. Polling an empty loopback
+  queue does nothing, so an idle loopback link capped every batch at
+  `POLL_ROUNDS` for no reason. NAT and UDP links return true and are
+  unchanged. ssh with one hart: 16% fewer host instructions.
