@@ -358,14 +358,14 @@ impl Bus {
     }
 
     /// The first round after `now` in which `advance` may do anything:
-    /// a block command or send finishing, the link being looked at, or
-    /// a frame ready for the armed buffer. Until then a round's
+    /// a block command or send finishing, the link being looked at (if a
+    /// frame could come), or a frame ready for the armed buffer. Until then a round's
     /// `advance` changes nothing.
     pub(crate) fn next_event(&self, now: i64) -> i64 {
         if self.net.armed.is_some() && !self.net.arrived.is_empty() {
             return now + 1;
         }
-        let poll = self.net.link.as_ref().map(|_| {
+        let poll = self.net.link.as_ref().filter(|l| l.may_receive()).map(|_| {
             let next = now + 1;
             next + (POLL_ROUNDS - next.rem_euclid(POLL_ROUNDS)) % POLL_ROUNDS
         });
@@ -678,6 +678,34 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_loopback_link_does_not_cap_the_next_event() {
+        use crate::net::{Link, Loopback};
+        let mut bus = Bus::new(1);
+        bus.net.link = Some(Box::new(Loopback::default()));
+        // Nothing can arrive on an empty loopback: no round to look at it.
+        assert_eq!(bus.next_event(5), i64::MAX);
+        assert_eq!(bus.net_wake(5), None);
+        // With a frame queued it is looked at at the next poll round.
+        let mut link = Loopback::default();
+        link.send(&[1, 2, 3]);
+        bus.net.link = Some(Box::new(link));
+        assert_eq!(bus.next_event(5), crate::net::POLL_ROUNDS);
+        // A link that may always bring a frame keeps its poll round.
+        struct Open;
+        impl Link for Open {
+            fn send(&mut self, _: &[u8]) {}
+            fn receive(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn may_receive(&self) -> bool {
+                true
+            }
+        }
+        bus.net.link = Some(Box::new(Open));
+        assert_eq!(bus.next_event(5), crate::net::POLL_ROUNDS);
+    }
 
     #[test]
     fn words_are_centred_low_tryte_first() {
