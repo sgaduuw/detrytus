@@ -20,7 +20,10 @@ pub trait Accelerator {
     /// Run the hart from its pc for at most `budget` instructions,
     /// leaving pc at the next one, and say how many ran (0: the
     /// interpreter should run the next one). The machine counts the
-    /// rounds and the instructions retired.
+    /// rounds and the instructions retired. A run ends after an
+    /// instruction that broke another hart's reservation
+    /// ([`Bus::reservations_broken`]), as that hart may be waiting in
+    /// `wrs` and wake in this round.
     fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64;
 }
 

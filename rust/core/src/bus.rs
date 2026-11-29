@@ -169,6 +169,9 @@ pub struct Bus {
     pub current: i64,
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
+    /// How many stores have broken another hart's reservation
+    /// (`reservations_broken`).
+    broken: u64,
     /// Set by any access to a device page: the machine's fast loop
     /// (`Machine::run`) stops at once, as a device may have changed an
     /// interrupt line, started a hart or begun a transfer.
@@ -215,6 +218,7 @@ impl Bus {
             now: 0,
             current: 0,
             reservations: HashMap::default(),
+            broken: 0,
             touched_device: false,
             code: HashMap::default(),
             code_writes: 0,
@@ -442,7 +446,18 @@ impl Bus {
     fn break_reservations(&mut self, addr: i64, width: u32) {
         let (lo, hi) = if width == 3 { (addr - 1, addr + 1) } else { (addr, addr) };
         let current = self.current;
+        let held = self.reservations.len();
         self.reservations.retain(|&h, &mut r| h == current || r + 1 < lo || r - 1 > hi);
+        if self.reservations.len() != held {
+            self.broken += 1;
+        }
+    }
+
+    /// How many stores have broken another hart's reservation: a hart
+    /// waiting in `wrs` may wake, so a batch of rounds ends after one
+    /// (`Machine::fast_rounds`).
+    pub fn reservations_broken(&self) -> u64 {
+        self.broken
     }
 
     fn region(&self, addr: i64, access: Access) -> Result<Region, BusError> {
@@ -847,5 +862,29 @@ mod tests {
         assert!(bus.take_reservation());
         bus.current = 1;
         assert!(!bus.take_reservation());
+    }
+
+    #[test]
+    fn the_broken_count_moves_only_when_another_harts_reservation_goes() {
+        let mut bus = Bus::new(10);
+        let moved = |bus: &mut Bus, addr: i64, width: u32| {
+            let before = bus.reservations_broken();
+            bus.write(addr, width, 5).unwrap();
+            bus.reservations_broken() - before
+        };
+        assert_eq!(moved(&mut bus, PAGE, 3), 0, "no reservation at all");
+        bus.current = 1;
+        bus.reserve(PAGE);
+        assert_eq!(moved(&mut bus, PAGE, 3), 0, "the hart's own reservation");
+        bus.current = 2;
+        bus.reserve(PAGE + 9);
+        bus.current = 0;
+        assert_eq!(moved(&mut bus, PAGE + 2, 1), 0, "a tryte just outside the word");
+        assert_eq!(moved(&mut bus, PAGE - 3, 3), 0, "a word just outside it");
+        assert_eq!(moved(&mut bus, PAGE + 1, 1), 1, "a tryte of hart 1's word");
+        assert!(!bus.holds_reservation(1) && bus.holds_reservation(2));
+        assert_eq!(moved(&mut bus, PAGE + 1, 1), 0, "nothing left there to break");
+        assert_eq!(moved(&mut bus, PAGE + 11, 3), 1, "a word overlapping hart 2's");
+        assert!(!bus.holds_reservation(2));
     }
 }
