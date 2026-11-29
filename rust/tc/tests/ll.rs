@@ -267,6 +267,30 @@ fn a_pointer_may_be_negative_with_signed_pointers() {
 }
 
 #[test]
+fn a_constant_offset_past_an_immediate_goes_through_a_register() {
+    // getelementptr folds constant offsets into an address's offset; one
+    // past 16 trits (a kernel subtracting a region's base) cannot be an
+    // addi's or a load's immediate, so it goes into the base instead.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %buf = alloca [4 x i8], align 4\n\
+               \x20 store i8 7, ptr %buf\n\
+               \x20 %far = getelementptr i8, ptr %buf, i32 -129140163\n\
+               \x20 %back = getelementptr i8, ptr %far, i32 129140163\n\
+               \x20 %v = load i8, ptr %back\n\
+               \x20 %a = ptrtoint ptr %far to i32\n\
+               \x20 %b = ptrtoint ptr %buf to i32\n\
+               \x20 %d = sub i32 %b, %a\n\
+               \x20 %ok = icmp eq i32 %d, 129140163\n\
+               \x20 %r = select i1 %ok, i8 %v, i8 0\n\
+               \x20 %rr = zext i8 %r to i32\n\
+               \x20 %ret = sub i32 %rr, 7\n\
+               \x20 ret i32 %ret\n\
+               }\n";
+    assert_eq!(run_text(src), (0, String::new()));
+}
+
+#[test]
 fn an_odd_sized_integer_touches_only_its_own_bytes() {
     // LLVM loads and stores an i24 as 3 bytes and an i56 as 7, though
     // each takes 4 or 8 in an array; SROA makes them of a struct's
