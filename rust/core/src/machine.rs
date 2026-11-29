@@ -245,22 +245,31 @@ impl Machine {
     }
 
     /// Run rounds in a tight loop while they need none of a round's
-    /// bookkeeping: one hart running and not waiting, no events
-    /// recorded, and no device or hot-plug change due. Each is still one
-    /// round, one tick and one instruction, exactly as `round` would run
-    /// it; the loop only skips work that would change nothing. It stops
+    /// bookkeeping: one hart running and not waiting, the others waiting
+    /// with nothing to wake them (`lone_runner`), no events recorded by
+    /// the runner, and no device, hot-plug change or waiting hart's timer
+    /// due. Each is still one round, one tick and one instruction, exactly
+    /// as `round` would run it; the loop only skips work that would change
+    /// nothing, as a hart that cannot wake sits a round out. It stops
     /// after an instruction that touched a device page or began a wait,
-    /// whose effects the next full round takes up. Returns the rounds
-    /// run, and the outcome if the program stopped (counted from
-    /// `steps`, the rounds already run).
+    /// and finishes that round as `run_harts` would, so a hart after the
+    /// runner wakes in the round that woke it. Returns the rounds run, and
+    /// the outcome if the program stopped (counted from `steps`, the
+    /// rounds already run).
+    ///
+    /// Called right after a round, whose end left every hart's interrupt
+    /// lines current.
     fn fast_rounds(&mut self, steps: u64, max: u64) -> (u64, Option<Outcome>) {
-        let &[h] = self.bus.harts.running() else { return (0, None) };
-        let Some(hart) = self.harts.get_mut(&h) else { return (0, None) };
-        if hart.waiting || hart.events.is_some() {
+        let Some((h, wake)) = self.lone_runner() else { return (0, None) };
+        let plug = self.schedule.first().map_or(i64::MAX, |(t, _)| *t);
+        let until = self.bus.next_event(self.time).min(plug).min(wake);
+        if max == 0 || self.time + 1 >= until {
             return (0, None);
         }
-        let plug = self.schedule.first().map_or(i64::MAX, |(t, _)| *t);
-        let until = self.bus.next_event(self.time).min(plug);
+        let hart = self.harts.get_mut(&h).unwrap();
+        let mut order = std::mem::take(&mut self.order);
+        order.clear();
+        order.extend_from_slice(self.bus.harts.running());
         let mut done = 0;
         self.bus.current = h;
         self.bus.touched_device = false;
@@ -295,22 +304,60 @@ impl Machine {
             hart.time = self.time;
             done += 1;
             if let Err(stop) = hart.step(&mut self.bus) {
+                self.sat_out(&order, h);
+                self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
             }
             if self.bus.touched_device || hart.waiting {
                 break;
             }
         }
-        if done > 0 {
-            // What the end of `run_harts` does after the step.
-            self.start_and_stop(false);
-            for (&h, hart) in &mut self.harts {
-                hart.doorbell = self.bus.harts.doorbell(h);
-                hart.external = self.bus.external_pending(h);
+        // The rest of the last round, as `run_harts` runs it: a hart after
+        // this one may wake to what its last step did.
+        self.sat_out(&order, h);
+        self.start_and_stop();
+        let after = order.partition_point(|&w| w <= h);
+        let outcome = order[after..].iter().find_map(|&w| self.run_hart(w, steps + done));
+        if outcome.is_none() {
+            self.end_round();
+        }
+        self.order = order;
+        (done, outcome)
+    }
+
+    /// The hart a batch of rounds can run: the one running hart that is
+    /// not waiting, while every other running hart waits with nothing to
+    /// wake it now; with the first time one of them could wake on its
+    /// own, by its timer (i64::MAX if none can). None if the runner
+    /// records events, which compiled code would not.
+    fn lone_runner(&self) -> Option<(i64, i64)> {
+        let mut runner = None;
+        let mut wake = i64::MAX;
+        for &h in self.bus.harts.running() {
+            let hart = &self.harts[&h];
+            if !hart.waiting {
+                if runner.replace(h).is_some() || hart.events.is_some() {
+                    return None;
+                }
+            } else if hart.watching || can_wake(hart, &self.bus, h) {
+                // A watching hart wakes to an ordinary store, which ends
+                // no batch, so it gets single rounds.
+                return None;
+            } else if let Some(t) = hart.timer_deadline() {
+                wake = wake.min(t);
             }
         }
-        self.bus.current = 0;
-        (done, None)
+        Some((runner?, wake))
+    }
+
+    /// The other harts' clocks after a batch whose last round reached
+    /// hart `h`'s turn: a hart's clock is set as its turn comes round,
+    /// even one it sits out, so those before `h` (in number order) have
+    /// the last round's time, and those after it the round before's.
+    fn sat_out(&mut self, order: &[i64], h: i64) {
+        for &w in order.iter().filter(|&&w| w != h) {
+            self.harts.get_mut(&w).unwrap().time = if w < h { self.time } else { self.time - 1 };
+        }
     }
 
     /// Whether, since the last call, every running hart has waited with
@@ -388,31 +435,45 @@ impl Machine {
     }
 
     fn run_harts(&mut self, order: &[i64], steps: u64) -> Option<Outcome> {
-        let enabled = self.harts.get(&0).is_some_and(|h| h.events.is_some());
         for &h in order {
-            if self.bus.harts.state(h) != RUNNING {
-                continue; // stopped earlier in this round
+            if let Some(outcome) = self.run_hart(h, steps) {
+                return Some(outcome);
             }
-            let hart = self.harts.get_mut(&h).unwrap();
-            hart.time = self.time;
-            hart.doorbell = self.bus.harts.doorbell(h);
-            hart.external = self.bus.external_pending(h);
-            if hart.waiting && !can_wake(hart, &self.bus, h) {
-                continue;
-            }
-            wake(hart);
-            self.bus.current = h;
-            if let Err(stop) = hart.step(&mut self.bus) {
-                return Some(Self::outcome(h, stop, steps));
-            }
-            self.start_and_stop(enabled);
         }
+        self.end_round();
+        None
+    }
+
+    /// Hart `h`'s turn in a round: one step, unless it stopped earlier in
+    /// the round or waits with nothing to wake it.
+    fn run_hart(&mut self, h: i64, steps: u64) -> Option<Outcome> {
+        if self.bus.harts.state(h) != RUNNING {
+            return None; // stopped earlier in this round
+        }
+        let hart = self.harts.get_mut(&h).unwrap();
+        hart.time = self.time;
+        hart.doorbell = self.bus.harts.doorbell(h);
+        hart.external = self.bus.external_pending(h);
+        if hart.waiting && !can_wake(hart, &self.bus, h) {
+            return None;
+        }
+        wake(hart);
+        self.bus.current = h;
+        if let Err(stop) = hart.step(&mut self.bus) {
+            return Some(Self::outcome(h, stop, steps));
+        }
+        self.start_and_stop();
+        None
+    }
+
+    /// After the last hart's turn: every hart's interrupt lines as the
+    /// round left them, for tools and the next round.
+    fn end_round(&mut self) {
         self.bus.current = 0;
         for (&h, hart) in &mut self.harts {
             hart.doorbell = self.bus.harts.doorbell(h);
             hart.external = self.bus.external_pending(h);
         }
-        None
     }
 
     /// When every running hart waits, move the clock to just before the
@@ -484,8 +545,11 @@ impl Machine {
     /// Carry out the starts and stops the last step asked the controller
     /// for. A started hart begins afresh; a stopped one keeps its last
     /// state for tools, but runs no more and holds no reservation.
-    fn start_and_stop(&mut self, events: bool) {
-        for start in self.bus.harts.take_starts() {
+    fn start_and_stop(&mut self) {
+        let starts = self.bus.harts.take_starts();
+        // A hart started while harts record events records them too.
+        let events = !starts.is_empty() && self.harts.get(&0).is_some_and(|h| h.events.is_some());
+        for start in starts {
             let seed = self.seeds.next_seed();
             let mut hart = Hart::start(seed.unwrap_or(0), start.hart, start.pc, start.arg);
             if seed.is_none() {
