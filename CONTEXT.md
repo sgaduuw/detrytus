@@ -2097,3 +2097,51 @@ outputs, or guess.
   trits from a hardware source", only the source was wrong.
 - `/dev/urandom` is Unix's (Linux, macOS, the BSDs); the core keeps no
   dependencies, so no `getrandom` crate for other hosts.
+
+### 2026-11-29 · Batches of rounds with harts waiting
+
+The fast loop between deadlines (and with it the JIT) ran only while a
+single hart was started. trylobite parks its idle harts in `wfi`, so with
+`--harts 3` nearly every round had one hart stepping and two waiting,
+yet every round went through `round`: a login test took 62.5 s against
+5.3 s on one hart, and the JIT made no difference (on a 195 million
+step run, 26.8 s with it and 26.9 s without).
+
+A batch now runs whenever exactly one running hart is not waiting and
+every other one waits with nothing to wake it (`lone_runner`). A hart
+that cannot wake sits a round out, so leaving it out changes nothing,
+provided the batch stops at the first round in which one could wake:
+
+- **Its timer** bounds the batch, as `Bus::next_event` and hot-plug
+  changes already did.
+- **A doorbell or a device line** can only change through a device
+  access, which already ends the batch. But a hart numbered after the
+  runner sees that change in the same round, so the batch finishes its
+  last round as `run_harts` would (`run_hart` for each hart after the
+  runner, then `end_round`), rather than leaving it to the next.
+- **A hart watching a reservation (`wrs`) means no batch.** An ordinary
+  store can wake it, and stores do not end a batch. Rejected: checking
+  the reservation after every step and keeping compiled code out while
+  anyone watches, more code in the hot loop for a case trylobite only
+  meets while harts contend for a lock.
+- **A waiting hart may hold a reservation** (`lr`, then `wfi`): the
+  runner's stores break it, interpreted or compiled, and its `sc` fails
+  when it wakes. This needed a fix in the JIT, which keeps the pages it
+  may store to directly per view of memory, a view that includes whether
+  another hart holds a reservation: a page found after a store in the
+  same call had broken one went into the table of the view the call
+  began in, so when the hart reserved again, compiled stores skipped
+  breaking it. Pages are now noted only while the view is still the
+  call's. Rejected: no batch while a waiting hart holds a reservation,
+  which would have hidden the bug, not fixed it.
+- **The waiting harts' clocks** are set as `run_harts` leaves them: the
+  last round's time for harts before the runner, the round before's for
+  those after it when the runner stopped the machine.
+
+`rust/cli/tests/lockstep.rs` holds batched runs, interpreted and
+compiled, to single rounds (`Machine::step`, which never batches) at
+many stopping points, one program per way of waking, and one stopped
+every 2 to 24 rounds so stops fall where a batch ended; it also compares
+`mip` and `sip` as a tool reads them. Each was seen to fail without its
+part of the above. trylobite's login test with three
+harts: 62.5 s to 5.1 s; one hart unchanged at 5.3 s.
