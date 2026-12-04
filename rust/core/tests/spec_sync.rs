@@ -95,8 +95,10 @@ fn every_truth_table_matches_the_spec() {
 fn csr_numbers_match_the_spec() {
     use detrytus_core::isa::csr_by_name;
     let text = spec();
-    let names =
-        ["edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "fcsr"];
+    let names = [
+        "edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "timeh",
+        "fcsr",
+    ];
     for name in names {
         let number = csr_by_name(name).unwrap().to_string().replace('-', "\u{2212}");
         let found = text.lines().any(|l| {

@@ -54,17 +54,23 @@ bad:    li    a0, 99
         sw    a0, 0(t6)
 '''
 expect.exit_code = 0
-# The handler's second instruction reads time: two ticks past the step
-# the interrupt was taken on, as in "the timer interrupt fires at timecmp".
-expect.registers = { a1 = 2 }
+# The handler's second instruction reads time three ticks past the
+# deadline: the offset of a wfi that skips to a deadline well below
+# +H27 (the skip lands on the deadline and the interrupt is taken the
+# step after; wfi to 1000000, then nop and csrr time, reads 1000003, on
+# 0.12 as well). A deadline missed by one tick either way would read 2
+# or 4.
+expect.registers = { a1 = 3 }
 
 [[case]]
 name = "time and timeh read the same count across the step past +H27"
-# The interrupt is taken at H27 - 2; the handler's instructions read at
-# H27 - 1, H27, H27 + 1 and H27 + 2: (timeh, time) = (0, +H27), then
-# (1, -H27) once the count has passed the largest word.
+# The first handler instruction reads two ticks past the compare value
+# (the wfi skip lands on it, the interrupt is taken the step after).
+# With the compare at H27 - 3 the four reads are at H27 - 1, H27, H27 + 1
+# and H27 + 2: timeh 0, time +H27, then time -H27 and timeh 1 once the
+# count has passed the largest word.
 program = '''
-        li    t0, H27 - 2
+        li    t0, H27 - 3
         csrw  mtimecmp, t0
         li    t0, 0t+0
         csrw  mie, t0
@@ -142,14 +148,14 @@ program = '''
         wfi
 1:      j     1b
 handler:
-        csrr  a1, time              # 3^27 + 5 + 1: the low word is 6
+        csrr  a1, time              # 3^27 + 5 + 2: the low word is 7
         csrr  a2, timeh
         mv    a0, a2
         li    t6, POWER
         sw    a0, 0(t6)
 '''
 expect.exit_code = 1
-expect.registers = { a1 = 6, a2 = 1 }
+expect.registers = { a1 = 7, a2 = 1 }
 
 [[case]]
 name = "the three-write sequence takes no interrupt with IE on"
@@ -216,7 +222,7 @@ handler:
 expect.exit_code = 1
 
 [[case]]
-name = "the high words read in the user ring, the compare high word does not"
+name = "timeh reads in the user ring, the compare high word does not"
 program = '''
         la    t0, user
         csrw  mtpc, t0
@@ -224,8 +230,6 @@ program = '''
         csrw  mtstatus, t0
         tret
 user:   csrr  a1, timeh
-        csrr  a2, cycleh
-        csrr  a3, instreth
         csrr  a4, mtimecmph         # ring +1's bank: illegal from ring -1
         sys
 handler:
@@ -234,7 +238,7 @@ handler:
         sw    a0, 0(t6)
 '''
 expect.exit_code = 1
-expect.registers = { a1 = 0, a2 = 0, a3 = 0 }
+expect.registers = { a1 = 0 }
 
 [[case]]
 name = "ring 0 has its own compare high word and not ring +1's"

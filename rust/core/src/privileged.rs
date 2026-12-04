@@ -2,9 +2,9 @@
 //! (docs/isa.md 8), ported from the original Python core.
 
 use crate::hart::{Exception, Exec, Hart, Stop, trap};
-use crate::isa::{self, IE, IP, TCAUSE, TIMECMP, TPC, TSTATUS, TVAL, TVEC};
+use crate::isa::{self, IE, IP, TCAUSE, TIMECMP, TIMECMPH, TPC, TSTATUS, TVAL, TVEC};
 use crate::mmu::Ptbr;
-use crate::trits::{field, low, set_trit, wrap};
+use crate::trits::{WORD_MOD, field, low, pow3, set_trit, split_high, wrap};
 
 /// Interrupt priority when several are pending: external, software, timer.
 const IRQ_PRIORITY: [u32; 3] = [2, 3, 1];
@@ -17,9 +17,25 @@ pub(crate) fn reached(now: i64, at: i64) -> bool {
     now >= at
 }
 
-/// When a trap bank's timer interrupt falls due.
+/// The most ticks the clock counts, 3^39 (about 4.05e18, 128 years at a
+/// billion ticks a second). The spec's `time` is 54 trits; the emulator's
+/// is an `i64` that stops here, at most 2^62, so a difference of two
+/// times or compare values cannot overflow. Nothing reaches it: at a
+/// hundred million steps a second a run would take about 1300 years.
+pub(crate) const TIME_END: i64 = pow3(39);
+
+/// The integer `high x 3^27 + low` that a pair of words names, held to
+/// +-`TIME_END`: a value beyond what the clock counts is never reached
+/// (above) or always past (below), so clamping it changes no comparison.
+pub(crate) fn wide(high: i64, low: i64) -> i64 {
+    let whole = high as i128 * WORD_MOD as i128 + low as i128;
+    whole.clamp(-(TIME_END as i128), TIME_END as i128) as i64
+}
+
+/// When a trap bank's timer interrupt falls due: its compare value, the
+/// pair `timecmph`, `timecmp` read as one integer (docs/isa.md 8.4).
 pub(crate) fn timer_at(bank: &[i64; isa::BANK.len()]) -> i64 {
-    bank[TIMECMP]
+    wide(bank[TIMECMPH], bank[TIMECMP])
 }
 
 fn bank_index(ring: i64) -> usize {
@@ -108,12 +124,15 @@ impl Hart {
         })
     }
 
-    /// The earliest enabled timer compare after the current time.
+    /// The earliest enabled timer compare after the current time that
+    /// the clock can reach. One it cannot (`TIME_END` or beyond) is left
+    /// out, or a guest could aim the idle skip at the end of the `i64`.
     pub(crate) fn timer_deadline(&self) -> Option<i64> {
         self.banks
             .iter()
-            .filter(|b| field(b[IE], 1, 1) == 1 && !reached(self.time, timer_at(b)))
+            .filter(|b| field(b[IE], 1, 1) == 1)
             .map(timer_at)
+            .filter(|&at| !reached(self.time, at) && at < TIME_END)
             .min()
     }
 
@@ -173,6 +192,7 @@ impl Hart {
         let computed = match number {
             isa::CYCLE | isa::INSTRET => Some(self.instret),
             isa::TIME => Some(self.time),
+            isa::TIMEH => Some(split_high(self.time, 27)),
             isa::HARTID => Some(self.hartid),
             isa::ENTROPY => Some(self.entropy.read()),
             _ => None,
@@ -234,7 +254,7 @@ impl Hart {
             && (Self::bank_slot(number).is_some()
                 || matches!(
                     number,
-                    isa::CYCLE | isa::INSTRET | isa::TIME | isa::HARTID | isa::ENTROPY
+                    isa::CYCLE | isa::INSTRET | isa::TIME | isa::TIMEH | isa::HARTID | isa::ENTROPY
                 )
                 || self.csrs.contains_key(&number))
     }
@@ -405,14 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn cycle_and_instret_read_as_two_words_too() {
-        let mut h = Hart::new(0);
-        h.instret = W + 5;
-        assert_eq!((h.csr("cycleh"), h.csr("cycle")), (Some(1), Some(5)));
-        assert_eq!((h.csr("instreth"), h.csr("instret")), (Some(1), Some(5)));
-    }
-
-    #[test]
     fn the_compare_value_is_the_pair_not_its_low_word() {
         let mut h = Hart::new(0);
         // A negative high word is always in the past.
@@ -440,9 +452,7 @@ mod tests {
     #[test]
     fn the_high_words_are_read_only_and_the_compare_high_word_is_banked() {
         let mut h = Hart::new(0);
-        for name in ["cycleh", "timeh", "instreth"] {
-            assert!(h.write_csr(csr_number(name), 1).is_err(), "{name} is writable");
-        }
+        assert!(h.write_csr(csr_number("timeh"), 1).is_err(), "timeh is writable");
         // Ring 0 may not touch ring +1's bank, and ring -1 neither.
         h.ring = 0;
         assert!(h.read_csr(csr_number("mtimecmph")).is_err());

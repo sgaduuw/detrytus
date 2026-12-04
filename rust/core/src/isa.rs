@@ -414,8 +414,8 @@ pub const fn csr_writable(number: i64) -> bool {
 
 /// The trap bank each of rings +1 and 0 has, in order; the CSR names add
 /// an `m` or `s` prefix.
-pub const BANK: [&str; 9] =
-    ["tstatus", "tvec", "tpc", "tcause", "tval", "scratch", "ie", "ip", "timecmp"];
+pub const BANK: [&str; 10] =
+    ["tstatus", "tvec", "tpc", "tcause", "tval", "scratch", "ie", "ip", "timecmp", "timecmph"];
 pub const TSTATUS: usize = 0;
 pub const TVEC: usize = 1;
 pub const TPC: usize = 2;
@@ -424,6 +424,7 @@ pub const TVAL: usize = 4;
 pub const IE: usize = 6;
 pub const IP: usize = 7;
 pub const TIMECMP: usize = 8;
+pub const TIMECMPH: usize = 9;
 
 /// Trits of tstatus.
 pub const ST_PR: u32 = 0;
@@ -440,6 +441,7 @@ pub const ENTROPY: i64 = csr_number(0, -1, 0);
 pub const CYCLE: i64 = csr_number(-1, -1, 0);
 pub const TIME: i64 = csr_number(-1, -1, 1);
 pub const INSTRET: i64 = csr_number(-1, -1, 2);
+pub const TIMEH: i64 = csr_number(-1, -1, 4);
 pub const FCSR: i64 = csr_number(-1, 1, 0);
 
 /// CSRs that are plain storage; the others are computed or live in a
@@ -460,6 +462,7 @@ pub fn csr_name(number: i64) -> Option<String> {
         ("cycle", CYCLE),
         ("time", TIME),
         ("instret", INSTRET),
+        ("timeh", TIMEH),
         ("fcsr", FCSR),
     ];
     if let Some((name, _)) = fixed.iter().find(|(_, n)| *n == number) {
@@ -488,9 +491,10 @@ pub fn csrs() -> Vec<(String, i64)> {
             out.push((format!("{prefix}{b}"), csr_number(ring, 1, i as i64)));
         }
     }
-    for name in
-        ["edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "fcsr"]
-    {
+    for name in [
+        "edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "timeh",
+        "fcsr",
+    ] {
         out.push((name.into(), csr_by_name(name).unwrap()));
     }
     for i in 0..9 {
@@ -521,6 +525,7 @@ pub fn csr_by_name(name: &str) -> Option<i64> {
         "cycle" => Some(CYCLE),
         "time" => Some(TIME),
         "instret" => Some(INSTRET),
+        "timeh" => Some(TIMEH),
         "fcsr" => Some(FCSR),
         _ => None,
     };

@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.12, **draft**. Everything here may change until the emulator
+Version 0.13, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -264,7 +264,7 @@ and `lr` reservation. They share everything else: all of physical
 memory, which is coherent between them under the memory model above;
 the devices; and one clock, the `time` CSR (8.2), which reads the same
 on every hart. Each hart compares it against its own `timecmp`
-registers, so each has its own timer interrupt.
+registers (8.4), so each has its own timer interrupt.
 
 **Numbering.** A hart's number, read from `hartid`, is balanced and
 names its place in a tree of threes: the lowest trit is its position
@@ -906,10 +906,11 @@ while the firmware's state stays untouched.
 | 5     | `scratch` | free for the handler |
 | 6     | `ie`      | interrupt enables: trit `i` enables cause −`i` |
 | 7     | `ip`      | interrupts pending: trit `i` for cause −`i` |
-| 8     | `timecmp` | timer compare value |
+| 8     | `timecmp` | timer compare value, low word |
+| 9     | `timecmph` | timer compare value, high word (8.4) |
 
-Ring +1 bank numbers are 8748 + index (8748 .. 8756); ring 0 bank
-numbers are 2187 + index (2187 .. 2195). Assembly names them with an `m` prefix for
+Ring +1 bank numbers are 8748 + index (8748 .. 8757); ring 0 bank
+numbers are 2187 + index (2187 .. 2196). Assembly names them with an `m` prefix for
 ring +1 and `s` for ring 0: `mtvec`, `stvec`, and so on.
 
 Other CSRs:
@@ -922,9 +923,30 @@ Other CSRs:
 | `ptbr`    | 2197   | 0    | rw | page-table base and mode (9.2) |
 | `entropy` | −2187  | 0    | ro | a fresh random word from a hardware source (platform.md, The entropy source) |
 | `cycle`   | −8748  | −1   | ro | this hart's cycles since it started |
-| `time`    | −8747  | −1   | ro | wall-clock ticks, one clock shared by every hart, rate set by the platform |
+| `time`    | −8747  | −1   | ro | wall-clock ticks, one clock shared by every hart, rate set by the platform; the low word |
 | `instret` | −8746  | −1   | ro | instructions this hart has retired since it started |
+| `timeh`   | −8744  | −1   | ro | the high word of `time` |
 | `fcsr`    | −4374  | −1   | rw | float flags (trits 4..0: invalid, divide-by-zero, overflow, underflow, inexact) and rounding mode (trits 6..5) |
+
+**The 54-trit time.** `time` counts in 54 trits, read as two words: the
+value is `timeh × 3²⁷ + time`, the split `mul` and `mulh` give a product
+(7.1). `time` is 0 at reset and never wraps. A balanced word is the same
+integer in 54 trits as in 27, so a high word of 0 is exactly the value
+before 0.13. Read the high word, the low word and the high word again,
+and repeat if it changed:
+
+```
+1:      csrr  t1, timeh
+        csrr  t0, time
+        csrr  t2, timeh
+        bne   t1, t2, 1b
+```
+
+A difference of two low words, wrapped as `sub` wraps it, is the
+difference of the counts when that fits a word; a deadline needs both
+words, high first. A machine may count fewer than 54 trits, but it must
+stop rather than wrap, and a compare value beyond what it counts is
+never reached.
 
 `tstatus` fields:
 
@@ -974,9 +996,24 @@ full `sys`.
 An interrupt with cause −`i` is taken into its target ring `r` when
 `ip[i]` and `ie[i]` are both `+` in `r`'s bank, and either the current
 ring is below `r`, or it equals `r` with `IE = +`. Ring `r`'s timer
-interrupt is pending whenever `time ≥ timecmp`; software clears it by
-moving `timecmp` forward. Each hart has its own `timecmp` registers and
-so its own timer interrupt, all against the shared `time`.
+interrupt is pending whenever `time ≥ timecmph × 3²⁷ + timecmp`, with
+`time` the whole 54-trit count and the compare value from `r`'s bank:
+two integers compared, never their low words alone. Software clears it
+by moving the compare value forward. `timecmph` is 0 at reset, so
+software that writes `timecmp` alone sets a compare value within a word,
+as before 0.13; once `time` has passed the largest word, every such
+value is in the past. Nothing is latched: the interrupt follows the two
+words as they stand at each instruction. Each hart has its own compare
+registers and so its own timer interrupt, all against the shared `time`.
+
+Writing the pair is two instructions, so the compare value is briefly
+neither the old nor the new. Where the timer cannot be taken (in a
+handler, or with its enable `-`), write them in either order. Elsewhere,
+write the largest word to `timecmp`, then `timecmph`, then the new
+`timecmp`: the compare value never dips below the smaller of the old
+and the new one, so no interrupt comes that neither would have raised.
+Writing the low word first, then the high word, can pass through a value
+already in the past and take a spurious interrupt.
 
 ### 8.5 Causes
 
