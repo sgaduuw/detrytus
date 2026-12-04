@@ -906,7 +906,13 @@ impl Hart {
                 if self.reservation.is_some() && bus.holds_reservation(bus.current) {
                     self.waiting = true;
                     self.watching = true;
-                    self.deadline = (d.rs1 != 0).then(|| self.x(d.rs1));
+                    // r0 for both words means no deadline. Otherwise the
+                    // deadline is `rs2 x 3^27 + rs1`; one the clock cannot
+                    // reach is no deadline either, and one in the past
+                    // clamps to a value that is already due.
+                    self.deadline = (d.rs1 != 0 || d.rs2 != 0)
+                        .then(|| crate::privileged::wide(self.x(d.rs2), self.x(d.rs1)))
+                        .filter(|&at| at < crate::privileged::TIME_END);
                 }
             }
             Kind::Cas => {

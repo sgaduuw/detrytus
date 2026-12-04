@@ -96,8 +96,8 @@ fn csr_numbers_match_the_spec() {
     use detrytus_core::isa::csr_by_name;
     let text = spec();
     let names = [
-        "edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "timeh",
-        "fcsr",
+        "edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "cycleh",
+        "timeh", "instreth", "fcsr",
     ];
     for name in names {
         let number = csr_by_name(name).unwrap().to_string().replace('-', "\u{2212}");

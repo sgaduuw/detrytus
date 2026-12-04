@@ -609,7 +609,7 @@ the operation sequentially consistent. Assembler suffixes: `.aq`, `.rl`,
 | −25 | `amomax rd, rs2, (rs1)`   | `rd = mem`; `mem = max(rd, rs2)` |
 | −26 | `amotlut rd, rs2, (rs1), table` | `rd = mem`; `mem = tlut(rd, rs2, table)`, table in `fn[8:0]` |
 | −27 | `cas rd, rs2, (rs1)`      | if `mem = rd` then `mem = rs2`; `rd = ` the old `mem` |
-| −28 | `wrs rs1`                 | wait until the reserved word may have changed, an interrupt is pending, or `time ≥ rs1` (below) |
+| −28 | `wrs rs1, rs2`            | wait until the reserved word may have changed, an interrupt is pending, or `time ≥ rs2 × 3²⁷ + rs1` (below) |
 
 `amotlut` is one atomic instruction for every tritwise update: with
 `tmax` it sets trits, with `tmin` it clears them, with `tsum` it cycles
@@ -618,8 +618,8 @@ them, which covers what RISC-V spreads across `amoand`, `amoor` and
 unsigned variants. `cas` reads its expected value from `rd` (as x86's
 `cmpxchg` does) so that it fits a three-register format.
 
-**Waiting on a reservation.** `wrs rs1` (format I, `rd` and `imm` zero,
-no ordering trits) lets a hart sleep until another hart may have
+**Waiting on a reservation.** `wrs rs1, rs2` (format S with `imm` zero,
+`rs2` in the `rd` slot as a store's, no ordering trits) lets a hart sleep until another hart may have
 changed a word it is watching, instead of spinning on loads. The word is
 the one its last `lr` reserved. `wrs` returns, and execution goes on
 with the next instruction, at the latest when one of these holds:
@@ -628,8 +628,13 @@ with the next instruction, at the latest when one of these holds:
    instance to another hart's store to the reserved word (5.5).
 2. An interrupt is pending and enabled in `ie` in either bank, whatever
    the current ring and `IE` bits: what ends a `wfi`.
-3. `rs1` names a register other than `r0`, and `time ≥ rs1`: a
-   deadline, so that a waiter can give up and do something else.
+3. `rs1` or `rs2` names a register other than `r0`, and
+   `time ≥ rs2 × 3²⁷ + rs1`, with `time` the whole 54-trit count (8.2):
+   a deadline in two words, low in `rs1` and high in `rs2`, so that a
+   waiter can give up and do something else. `wrs rs1` is `wrs rs1, r0`,
+   a deadline in one word: a value within a word, which is long past
+   once `time` has passed the largest word. A deadline the machine
+   cannot count to is never reached.
 
 It may also return early for no reason, so it belongs in a loop that
 checks the word again; a hart that cannot wait may treat it as a no-op,
@@ -662,13 +667,22 @@ A new `lr` simply replaces the reservation:
 ```
 wait:    lr    t1, (a0)        # this queue's lock
          beqz  t1, take
-         wrs   s5              # sleep, but only until time s5
+         wrs   s5, s6          # sleep, but only until time s6:s5
+         csrr  t2, timeh
          csrr  t0, time
-         blt   t0, s5, wait    # woken before the deadline: look again
-         addi  a0, a0, STRIDE  # the holder is busy: try the next queue
+         blt   t2, s6, wait    # woken before the deadline: look again
+         bgt   t2, s6, late
+         blt   t0, s5, wait    # the same high word: the low words decide
+late:    addi  a0, a0, STRIDE  # the holder is busy: try the next queue
+         mv    s6, t2
          addi  s5, t0, PATIENCE
+         bge   s5, t0, wait
+         addi  s6, s6, 1       # the low word wrapped: carry into the high
          j     wait
 ```
+
+A stale high word only errs early, and `wrs` returns at once when its
+deadline is due, so the loop settles.
 
 The timer could end a wait too (rule 2), but it is the kernel's for
 scheduling; a deadline of the wait's own leaves it alone.
@@ -922,18 +936,21 @@ Other CSRs:
 | `hartid`  | 4374   | +1   | ro | this hart's number, balanced (5.6) |
 | `ptbr`    | 2197   | 0    | rw | page-table base and mode (9.2) |
 | `entropy` | −2187  | 0    | ro | a fresh random word from a hardware source (platform.md, The entropy source) |
-| `cycle`   | −8748  | −1   | ro | this hart's cycles since it started |
+| `cycle`   | −8748  | −1   | ro | this hart's cycles since it started; the low word |
 | `time`    | −8747  | −1   | ro | wall-clock ticks, one clock shared by every hart, rate set by the platform; the low word |
-| `instret` | −8746  | −1   | ro | instructions this hart has retired since it started |
+| `instret` | −8746  | −1   | ro | instructions this hart has retired since it started; the low word |
+| `cycleh`  | −8745  | −1   | ro | the high word of `cycle` |
 | `timeh`   | −8744  | −1   | ro | the high word of `time` |
+| `instreth` | −8743 | −1   | ro | the high word of `instret` |
 | `fcsr`    | −4374  | −1   | rw | float flags (trits 4..0: invalid, divide-by-zero, overflow, underflow, inexact) and rounding mode (trits 6..5) |
 
-**The 54-trit time.** `time` counts in 54 trits, read as two words: the
-value is `timeh × 3²⁷ + time`, the split `mul` and `mulh` give a product
-(7.1). `time` is 0 at reset and never wraps. A balanced word is the same
-integer in 54 trits as in 27, so a high word of 0 is exactly the value
-before 0.13. Read the high word, the low word and the high word again,
-and repeat if it changed:
+**The 54-trit counters.** `cycle`, `time` and `instret` count in 54
+trits, read as two words: the value is `high × 3²⁷ + low`, with `cycleh`,
+`timeh` and `instreth` the high words, the split `mul` and `mulh` give a
+product (7.1). `time` is 0 at reset and never wraps. A balanced word is
+the same integer in 54 trits as in 27, so a high word of 0 is exactly the
+value before 0.13. Read the high word, the low word and the high word
+again, and repeat if it changed:
 
 ```
 1:      csrr  t1, timeh

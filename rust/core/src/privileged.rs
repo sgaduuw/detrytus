@@ -192,6 +192,7 @@ impl Hart {
         let computed = match number {
             isa::CYCLE | isa::INSTRET => Some(self.instret),
             isa::TIME => Some(self.time),
+            isa::CYCLEH | isa::INSTRETH => Some(split_high(self.instret, 27)),
             isa::TIMEH => Some(split_high(self.time, 27)),
             isa::HARTID => Some(self.hartid),
             isa::ENTROPY => Some(self.entropy.read()),
@@ -254,7 +255,14 @@ impl Hart {
             && (Self::bank_slot(number).is_some()
                 || matches!(
                     number,
-                    isa::CYCLE | isa::INSTRET | isa::TIME | isa::TIMEH | isa::HARTID | isa::ENTROPY
+                    isa::CYCLE
+                        | isa::INSTRET
+                        | isa::CYCLEH
+                        | isa::INSTRETH
+                        | isa::TIME
+                        | isa::TIMEH
+                        | isa::HARTID
+                        | isa::ENTROPY
                 )
                 || self.csrs.contains_key(&number))
     }
@@ -425,6 +433,14 @@ mod tests {
     }
 
     #[test]
+    fn cycle_and_instret_read_as_two_words_too() {
+        let mut h = Hart::new(0);
+        h.instret = W + 5;
+        assert_eq!((h.csr("cycleh"), h.csr("cycle")), (Some(1), Some(5)));
+        assert_eq!((h.csr("instreth"), h.csr("instret")), (Some(1), Some(5)));
+    }
+
+    #[test]
     fn the_compare_value_is_the_pair_not_its_low_word() {
         let mut h = Hart::new(0);
         // A negative high word is always in the past.
@@ -452,7 +468,9 @@ mod tests {
     #[test]
     fn the_high_words_are_read_only_and_the_compare_high_word_is_banked() {
         let mut h = Hart::new(0);
-        assert!(h.write_csr(csr_number("timeh"), 1).is_err(), "timeh is writable");
+        for name in ["cycleh", "timeh", "instreth"] {
+            assert!(h.write_csr(csr_number(name), 1).is_err(), "{name} is writable");
+        }
         // Ring 0 may not touch ring +1's bank, and ring -1 neither.
         h.ring = 0;
         assert!(h.read_csr(csr_number("mtimecmph")).is_err());

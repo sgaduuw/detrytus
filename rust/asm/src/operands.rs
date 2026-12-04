@@ -307,18 +307,20 @@ impl<'a> Operands<'a> {
         let mut syntax: Vec<&str> =
             if op.syntax.is_empty() { vec![] } else { op.syntax.split(',').collect() };
         let mut texts = texts;
+        // wrs takes a deadline in one word or two; its second operand
+        // is optional and encodes as r0 when left out.
+        let optional = op.kind == isa::Kind::Wrs;
+        if optional && texts.len() == 1 {
+            syntax.truncate(1);
+        }
         if syntax == ["F"] {
             fields.set("imm", Self::fence(texts)?);
             syntax.clear();
             texts = &[];
         }
         if texts.len() != syntax.len() {
-            return fail(format!(
-                "{} takes {} operand(s), got {}",
-                op.name,
-                syntax.len(),
-                texts.len()
-            ));
+            let takes = if optional { "1 or 2".to_string() } else { syntax.len().to_string() };
+            return fail(format!("{} takes {takes} operand(s), got {}", op.name, texts.len()));
         }
         for (letter, text) in syntax.iter().zip(texts) {
             self.set(letter, op, text, pc, &mut fields)?;

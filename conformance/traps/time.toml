@@ -222,7 +222,7 @@ handler:
 expect.exit_code = 1
 
 [[case]]
-name = "timeh reads in the user ring, the compare high word does not"
+name = "the high words read in the user ring, the compare high word does not"
 program = '''
         la    t0, user
         csrw  mtpc, t0
@@ -230,6 +230,8 @@ program = '''
         csrw  mtstatus, t0
         tret
 user:   csrr  a1, timeh
+        csrr  a2, cycleh
+        csrr  a3, instreth
         csrr  a4, mtimecmph         # ring +1's bank: illegal from ring -1
         sys
 handler:
@@ -238,7 +240,7 @@ handler:
         sw    a0, 0(t6)
 '''
 expect.exit_code = 1
-expect.registers = { a1 = 0 }
+expect.registers = { a1 = 0, a2 = 0, a3 = 0 }
 
 [[case]]
 name = "ring 0 has its own compare high word and not ring +1's"

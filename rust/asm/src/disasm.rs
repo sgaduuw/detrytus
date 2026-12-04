@@ -149,7 +149,11 @@ pub fn disassemble(word: i64, pc: Option<i64>) -> String {
     };
     let letters: Vec<&str> =
         if d.op.syntax.is_empty() { vec![] } else { d.op.syntax.split(',').collect() };
-    let parts: Vec<String> = letters.iter().flat_map(|l| render(l, &d, pc)).collect();
+    let mut parts: Vec<String> = letters.iter().flat_map(|l| render(l, &d, pc)).collect();
+    // `wrs rs1` is `wrs rs1, r0`: show the short form the assembler reads.
+    if d.op.kind == isa::Kind::Wrs && d.rs2 == 0 {
+        parts.truncate(1);
+    }
     let name = mnemonic(&d);
     if parts.is_empty() { name } else { format!("{name} {}", parts.join(", ")) }
 }
@@ -163,6 +167,26 @@ mod tests {
         let jal = isa::encode(isa::by_name("jal").unwrap(), &[("imm", 2)]).unwrap();
         assert_eq!(disassemble(jal, Some(9)), "jal zero, 15");
         assert_eq!(disassemble(jal, Some(10)), "jal zero, 15");
+    }
+
+    #[test]
+    fn wrs_shows_its_second_register_only_when_it_has_one() {
+        let wrs = isa::by_name("wrs").unwrap();
+        let one = isa::encode(wrs, &[("rs1", 5)]).unwrap();
+        assert_eq!(disassemble(one, None), format!("wrs {}", reg(5)));
+        let two = isa::encode(wrs, &[("rs1", 5), ("rs2", 3)]).unwrap();
+        assert_eq!(disassemble(two, None), format!("wrs {}, {}", reg(5), reg(3)));
+        // What the disassembler prints, the assembler reads back.
+        for word in [one, two] {
+            let source = disassemble(word, None);
+            let image = crate::assembler::assemble(&source, None).unwrap();
+            let mut m = detrytus_core::Machine::new(9, 1);
+            for (&addr, &tryte) in &image.trytes {
+                m.bus.poke(addr, tryte);
+            }
+            let assembled = m.bus.peek(0, 3).unwrap();
+            assert_eq!(assembled, word, "{source}");
+        }
     }
 
     #[test]
