@@ -59,6 +59,7 @@ and hides a failure.
 | `docs/abi.md` | the ABI: data layout and the calling convention for compiled code |
 | `docs/trice.md` | the Trice language |
 | `docs/rust.md` | Rust programs: rustc's LLVM IR translated by `detrytus ll` |
+| `docs/wasm.md` | the WebAssembly module: building it, its exports, how a page drives it |
 | `docs/rust-plan.md` | how the Rust tools replaced the Python ones (history) |
 | `rust/core/src/trits.rs` | balanced-ternary arithmetic on `i64` |
 | `rust/core/src/isa.rs` | the instruction set as data: opcodes, formats, fields, CSRs, decode and encode |
@@ -71,7 +72,7 @@ and hides a failure.
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
 | `rust/core/src/net.rs` | the network device: its registers, the frame in flight, frames waiting for a buffer, and the `Link` trait with the loopback link |
-| `rust/core/src/clock.rs` | the real-time clock: Unix time from the host, or from a fixed start a microsecond a tick |
+| `rust/core/src/clock.rs` | the real-time clock: Unix time from the host, from a fixed start a microsecond a tick, or as the host last told it (WebAssembly) |
 | `rust/core/src/harts.rs` | the hart controller: hart states, mailboxes, group sends, hot-plug events |
 | `rust/core/src/image.rs` | the `.dti` image format: reading and writing |
 | `rust/core/src/entropy.rs` | the seeded entropy source |
@@ -83,6 +84,7 @@ and hides a failure.
 | `rust/core/src/accel.rs` | what a JIT plugs into: the `Accelerator` trait, and the narrow access compiled code has to a hart |
 | `rust/jit/` | the JIT: hot code within a page compiled to host code with Cranelift; `tests/same.rs` checks it against the interpreter |
 | `rust/cli/src/` | the `detrytus` command: `main.rs`, `program.rs` (loading files, linking objects, the boot ROM), `boot.s` (the boot ROM's source), `link.rs` (`link`), `disk.rs` (`--disk`), `net.rs` (`--net`, the UDP link), `mix.rs` (`--mix`), `tc.rs` (`tc`), `ll.rs` (`ll`), `debug/` (engine and shell) |
+| `rust/wasm/src/` | the machine as a WebAssembly module for a web page (`docs/wasm.md`); boots `rust/cli/src/boot.s` |
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does |
 | `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds |

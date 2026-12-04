@@ -2417,3 +2417,38 @@ all-or-nothing cases went red with a store that wrote as it
 translated, and the JIT test with each of: the top byte read from the
 wrong place, the signed threshold at 129, the last byte not stored, and
 no page bound on the fast path.
+
+### 2026-12-04 · The machine in a web page (`rust/wasm`)
+
+The detrytus site wanted trylobite bootable in the reader's browser.
+The core already compiled for `wasm32-unknown-unknown` (it has no
+dependencies), and booting trylobite to a shell and out takes 0.2 s
+natively with or without the JIT, so the interpreter alone is fast
+enough there. Two things in the core panic in a browser:
+`std::time::Instant::now()` and `SystemTime::now()`.
+
+- **A third clock source, `Source::Told`.** The host passes the Unix
+  microseconds and the nanoseconds since boot with `Clock::tell`
+  before each run; the clocks stand still within one. The monotonic
+  value never goes back, whatever is told. `Clock::default()` no
+  longer reads `Instant` on WebAssembly (`started` is an `Option`),
+  so building a machine there does not panic. `Host` and `Ticks` are
+  unchanged.
+- **Entropy stays as it is.** The page seeds the existing seeded
+  stream from `crypto.getRandomValues`; `Entropy::Host` (which opens
+  `/dev/urandom`) is not used there. 32 bits of seed is fine for a
+  demonstration and says so in `docs/wasm.md`.
+- **No wasm-bindgen.** The module exports eight plain functions and
+  imports nothing; bytes go through one input and one output buffer.
+  That keeps the crate free of dependencies beyond the core and the
+  assembler (for the boot ROM, `rust/cli/src/boot.s`, included as
+  is), and the build free of tools beyond cargo.
+- **The page keeps time and pacing.** `Session::run` runs a turn of up
+  to a budget of steps with `run_until_stalled`, and ends early when
+  the machine stalls or a paced skip covers a frame (16,667 ticks).
+  The page runs idle turns once a frame and busy ones at once, the
+  shape of `run --live`'s loop with frames for its 20 ms waits.
+- **CI builds the module**, so a core change that reads the host's
+  clock or files unguarded is caught there, not in a browser.
+
+Not done: a network link in the page, more than one hart, and the JIT.

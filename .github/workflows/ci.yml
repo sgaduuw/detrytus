@@ -18,3 +18,9 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      # std::time panics there, so a core change that reads the host's
+      # clock or files unguarded shows up only in a browser (docs/wasm.md).
+      - name: WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --release -p detrytus-wasm --target wasm32-unknown-unknown

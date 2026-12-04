@@ -9,7 +9,9 @@
 //!
 //! The time comes from the host, or, for a run that must repeat exactly,
 //! from the machine's own clock: a fixed start plus one microsecond per
-//! tick of `time`, the rate a live console paces idle time at.
+//! tick of `time`, the rate a live console paces idle time at. A host
+//! that cannot read a clock from here (WebAssembly in a browser, where
+//! `std::time` panics) tells the clock the time instead, between runs.
 //!
 //! Beside it, a monotonic clock: MONO, whole seconds since the machine
 //! started, and MONO_NANOS, the nanoseconds past that second, latched
@@ -32,14 +34,22 @@ pub enum Source {
     /// tick: the same every run. The monotonic clock is then the ticks
     /// alone, a microsecond each.
     Ticks { start: i64 },
+    /// What the host last said with `Clock::tell`: for a host whose
+    /// clocks `std::time` cannot read. Both clocks stand still between
+    /// two tellings, and read 0 before the first.
+    Told,
 }
 
 pub struct Clock {
     pub source: Source,
     /// The microseconds latched by each hart's last read of CLOCK.
     latched: HashMap<i64, i64>,
-    /// When the machine started, by the host's monotonic clock.
-    started: std::time::Instant,
+    /// When the machine started, by the host's monotonic clock; None
+    /// where `std::time` has no clock (WebAssembly), which uses `Told`.
+    started: Option<std::time::Instant>,
+    /// The time last told: microseconds since the epoch, and nanoseconds
+    /// since the machine started.
+    told: (i64, i64),
     /// The nanoseconds latched by each hart's last read of MONO.
     latched_nanos: HashMap<i64, i64>,
 }
@@ -49,13 +59,25 @@ impl Default for Clock {
         Clock {
             source: Source::Host,
             latched: HashMap::default(),
-            started: std::time::Instant::now(),
+            started: if cfg!(target_family = "wasm") {
+                None
+            } else {
+                Some(std::time::Instant::now())
+            },
+            told: (0, 0),
             latched_nanos: HashMap::default(),
         }
     }
 }
 
 impl Clock {
+    /// For `Source::Told`: the host's time now, as microseconds since the
+    /// epoch and nanoseconds since the machine started. The monotonic
+    /// clock never goes back, whatever the host says.
+    pub fn tell(&mut self, micros: i64, mono_nanos: i64) {
+        self.told = (micros, mono_nanos.max(self.told.1));
+    }
+
     /// Microseconds since the epoch at tick `now`.
     fn micros(&self, now: i64) -> i64 {
         match self.source {
@@ -68,6 +90,7 @@ impl Clock {
                 }
             }
             Source::Ticks { start } => start * MICROS + now,
+            Source::Told => self.told.0,
         }
     }
 
@@ -88,8 +111,9 @@ impl Clock {
     /// Nanoseconds since the machine started, at tick `now`.
     fn mono_nanos(&self, now: i64) -> i64 {
         match self.source {
-            Source::Host => self.started.elapsed().as_nanos() as i64,
+            Source::Host => self.started.map_or(0, |s| s.elapsed().as_nanos() as i64),
             Source::Ticks { .. } => now * (NANOS / MICROS),
+            Source::Told => self.told.1,
         }
     }
 
@@ -155,6 +179,25 @@ mod tests {
         let first = (c.mono_seconds(0, 0), c.nanos_latched(0));
         let second = (c.mono_seconds(0, 0), c.nanos_latched(0));
         assert!(first.0 >= 0 && second >= first);
+    }
+
+    #[test]
+    fn a_told_clock_reads_what_it_was_told() {
+        let mut c = Clock { source: Source::Told, ..Clock::default() };
+        assert_eq!((c.seconds(0, 99), c.mono_seconds(0, 99)), (0, 0));
+        c.tell(1_800_000_000 * MICROS + 250_000, 3 * NANOS + 7);
+        assert_eq!(c.seconds(0, 0), 1_800_000_000);
+        assert_eq!(c.micros_latched(0), 250_000);
+        assert_eq!(c.mono_seconds(0, 0), 3);
+        assert_eq!(c.nanos_latched(0), 7);
+    }
+
+    #[test]
+    fn a_told_monotonic_clock_never_goes_back() {
+        let mut c = Clock { source: Source::Told, ..Clock::default() };
+        c.tell(0, 5 * NANOS);
+        c.tell(0, NANOS);
+        assert_eq!(c.mono_seconds(0, 0), 5);
     }
 
     #[test]
