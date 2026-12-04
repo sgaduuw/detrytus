@@ -183,9 +183,57 @@ pub fn binary_shift(x: i64, n: i64) -> i64 {
     }
 }
 
+/// The value of a byte, and the binary width a binary load or store
+/// moves (7.8): 4 bytes, 32 bits.
+const BYTE: i64 = 256;
+const BINARY_MOD: i64 = 1 << 32;
+
+/// What `bld` (or `blds`, `signed`) loads from trytes `t`, lowest
+/// address first: t0 + t1·256 + t2·256² + t3·256³, with the top byte
+/// taken as signed for `blds` when it is 128 or more. Trytes outside
+/// 0..255 count at their value: the spec checks nothing.
+pub fn binary_join(t: [i64; 4], signed: bool) -> i64 {
+    let top = if signed && t[3] >= BYTE / 2 { t[3] - BYTE } else { t[3] };
+    ((top * BYTE + t[2]) * BYTE + t[1]) * BYTE + t[0]
+}
+
+/// The bytes `bst` stores for `v`, lowest address first: those of
+/// v mod 2³², so a negative value goes in as its two's complement.
+pub fn binary_split(v: i64) -> [i64; 4] {
+    let mut v = v.rem_euclid(BINARY_MOD);
+    let mut out = [0; 4];
+    for byte in &mut out {
+        *byte = v % BYTE;
+        v /= BYTE;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_values_split_and_join_back() {
+        // Bytes 01 82 02 C8, low first: every position different.
+        let v = 0xC8_02_82_01_i64;
+        assert_eq!(binary_split(v), [0x01, 0x82, 0x02, 0xC8]);
+        assert_eq!(binary_join([0x01, 0x82, 0x02, 0xC8], false), v);
+        assert_eq!(binary_join([0x01, 0x82, 0x02, 0xC8], true), v - (1 << 32));
+        for v in [0, 1, 255, 256, (1 << 31) - 1, 1 << 31, (1 << 32) - 1] {
+            assert_eq!(binary_join(binary_split(v), false), v, "{v}");
+        }
+        // Stored mod 2^32: a negative value comes back signed from blds.
+        for v in [-1, -(1 << 31), -12345] {
+            assert_eq!(binary_join(binary_split(v), true), v, "{v}");
+        }
+        assert_eq!(binary_split(1 << 32), [0; 4]);
+        assert_eq!(binary_split(-1), [255; 4]);
+        // Trytes that are not bytes count at their value.
+        assert_eq!(binary_join([-1, 0, 0, 0], false), -1);
+        assert_eq!(binary_join([0, 0, 0, 300], false), 300 << 24);
+        assert_eq!(binary_join([0, 0, 0, 300], true), 44 << 24);
+    }
     use crate::trits::WORD_MAX;
 
     #[test]

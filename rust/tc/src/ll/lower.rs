@@ -88,69 +88,19 @@ pub struct Lower<'m> {
     pub signed_ptrs: bool,
 }
 
-/// Helpers that load or store a 2- or 4-byte value, a byte a tryte, low
-/// byte first: called with `jal t6`, the address in t5 and the value in
-/// t4, changing only t2..t6 (alloc.rs, `hload` and `hstore`). One call
-/// takes the place of up to eleven instructions at every load or store.
-/// `ll$ld8` and `ll$st8` move two 4-byte values at once, the second
-/// (4 bytes on) in t1, which they change too: an i64 is mostly loaded
-/// and stored whole, and one call for both limbs saves a call, a return,
-/// an address and the 256 (`load_pair`, `store_pair`).
-const HELPERS: [(&str, &str); 10] = [
+/// Helpers that load or store a 2-byte value, a byte a tryte, low byte
+/// first: called with `jal t6`, the address in t5 and the value in t4,
+/// changing only t2..t6 (alloc.rs, `hload` and `hstore`). A 4-byte value
+/// needs none: `bld`, `blds` and `bst` move it in one instruction
+/// (isa.md 7.8).
+const HELPERS: [(&str, &str); 4] = [
     (
         "ll$ld2",
         "lt    t4, 1(t5)\nli    t3, 256\nmul   t4, t4, t3\nlt    t2, 0(t5)\nadd   t4, t4, t2",
     ),
     (
-        "ll$ld4",
-        "lt    t4, 3(t5)\nli    t3, 256\nmul   t4, t4, t3\nlt    t2, 2(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 1(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 0(t5)\nadd   t4, t4, t2",
-    ),
-    (
-        "ll$ld8",
-        "lt    t4, 3(t5)\nli    t3, 256\nmul   t4, t4, t3\nlt    t2, 2(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 1(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 0(t5)\nadd   t4, t4, t2\n\
-         lt    t1, 7(t5)\nmul   t1, t1, t3\nlt    t2, 6(t5)\nadd   t1, t1, t2\n\
-         mul   t1, t1, t3\nlt    t2, 5(t5)\nadd   t1, t1, t2\n\
-         mul   t1, t1, t3\nlt    t2, 4(t5)\nadd   t1, t1, t2",
-    ),
-    // A pointer: its 4 bytes are the address in two's complement, so the
-    // top byte is taken as signed (docs/rust.md, Pointers).
-    (
-        "ll$ldp",
-        "lt    t4, 3(t5)\nli    t2, 128\nblt   t4, t2, ll$ldp.up\naddi  t4, t4, -256\nll$ldp.up:\n\
-         li    t3, 256\nmul   t4, t4, t3\nlt    t2, 2(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 1(t5)\nadd   t4, t4, t2\n\
-         mul   t4, t4, t3\nlt    t2, 0(t5)\nadd   t4, t4, t2",
-    ),
-    (
         "ll$st2",
         "li    t3, 256\nrem   t2, t4, t3\nst    t2, 0(t5)\ndiv   t4, t4, t3\nst    t4, 1(t5)",
-    ),
-    (
-        "ll$st4",
-        "li    t3, 256\nrem   t2, t4, t3\nst    t2, 0(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 1(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 2(t5)\ndiv   t4, t4, t3\nst    t4, 3(t5)",
-    ),
-    (
-        "ll$st8",
-        "li    t3, 256\nrem   t2, t4, t3\nst    t2, 0(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 1(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 2(t5)\ndiv   t4, t4, t3\nst    t4, 3(t5)\n\
-         rem   t2, t1, t3\nst    t2, 4(t5)\ndiv   t1, t1, t3\n\
-         rem   t2, t1, t3\nst    t2, 5(t5)\ndiv   t1, t1, t3\n\
-         rem   t2, t1, t3\nst    t2, 6(t5)\ndiv   t1, t1, t3\nst    t1, 7(t5)",
-    ),
-    // A pointer: a negative address is stored as 2^32 more.
-    (
-        "ll$stp",
-        "bge   t4, zero, ll$stp.up\nli    t3, 4294967296\nadd   t4, t4, t3\nll$stp.up:\n\
-         li    t3, 256\nrem   t2, t4, t3\nst    t2, 0(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 1(t5)\ndiv   t4, t4, t3\n\
-         rem   t2, t4, t3\nst    t2, 2(t5)\ndiv   t4, t4, t3\nst    t4, 3(t5)",
     ),
     // Take and give back the lock around an atomic operation (ir.rs,
     // `expand_atomic`): a word that is 1 while held.
@@ -905,15 +855,17 @@ impl<'m> Lower<'m> {
         if bytes > 4 {
             return Err(format!("{}-byte values are not supported yet", bytes));
         }
-        if bytes == 2 || bytes == 4 {
-            let name = match bytes {
-                2 => "ll$ld2",
-                _ if self.signed_ptrs && self.resolve(t)? == Ty::Ptr => "ll$ldp",
-                _ => "ll$ld4",
-            };
+        if bytes == 4 {
+            // A signed pointer's top byte is signed (docs/rust.md, Pointers).
+            let op = if self.signed_ptrs && self.resolve(t)? == Ty::Ptr { "blds" } else { "bld" };
+            let d = self.vreg();
+            self.emit(format!("{op:<5} {d}, {off}({base})"));
+            return Ok(d);
+        }
+        if bytes == 2 {
             self.helper_address(base, off);
-            self.emit(format!("hload {name}"));
-            self.helpers.insert(name);
+            self.emit("hload ll$ld2");
+            self.helpers.insert("ll$ld2");
             let d = self.vreg();
             self.emit(format!("mv    {d}, t4"));
             return Ok(d);
@@ -932,42 +884,16 @@ impl<'m> Lower<'m> {
         Ok(d)
     }
 
-    /// Whether leaves `i` and `i + 1` are two plain 4-byte values side by
-    /// side (an i64's limbs, or two i32 fields), for `ll$ld8`/`ll$st8`.
-    /// A signed pointer has helpers of its own and is left to them.
-    fn pairs(&self, leaves: &[(u64, Ty)], i: usize) -> R<bool> {
-        let Some([(a, at), (b, bt)]) = leaves.get(i..i + 2) else { return Ok(false) };
-        let plain = |t: &Ty| -> R<bool> {
-            Ok(self.store_size(t)? == 4 && !(self.signed_ptrs && self.resolve(t)? == Ty::Ptr))
-        };
-        Ok(*b == a + 4 && plain(at)? && plain(bt)?)
-    }
-
-    /// The two 4-byte values at `off(base)` and 4 bytes on, in one call.
-    fn load_pair(&mut self, base: &str, off: i128) -> (&'static str, &'static str) {
-        self.helper_address(base, off);
-        self.emit("hload ll$ld8, 2");
-        self.helpers.insert("ll$ld8");
-        let lo = self.vreg();
-        self.emit(format!("mv    {lo}, t4"));
-        let hi = self.vreg();
-        self.emit(format!("mv    {hi}, t1"));
-        (lo, hi)
-    }
-
-    /// `lo` and `hi` stored at `off(base)` and 4 bytes on, in one call.
-    fn store_pair(&mut self, lo: &'static str, hi: &'static str, base: &str, off: i128) {
-        self.emit(format!("mv    t4, {lo}"));
-        self.emit(format!("mv    t1, {hi}"));
-        self.helper_address(base, off);
-        self.emit("hstore ll$st8, 2");
-        self.helpers.insert("ll$st8");
-    }
-
     fn store_scalar(&mut self, t: &Ty, v: &'static str, base: &str, off: i128) -> R<()> {
         let bytes = self.store_size(t)?;
         if bytes > 4 {
             return Err(format!("{}-byte values are not supported yet", bytes));
+        }
+        if bytes == 4 {
+            // bst stores mod 2^32, so a negative pointer goes in as its
+            // two's complement too.
+            self.emit(format!("bst   {v}, {off}({base})"));
+            return Ok(());
         }
         if bytes == 1 || v == "zero" {
             for k in 0..bytes {
@@ -975,16 +901,11 @@ impl<'m> Lower<'m> {
             }
             return Ok(());
         }
-        if bytes == 2 || bytes == 4 {
-            let name = match bytes {
-                2 => "ll$st2",
-                _ if self.signed_ptrs && self.resolve(t)? == Ty::Ptr => "ll$stp",
-                _ => "ll$st4",
-            };
+        if bytes == 2 {
             self.emit(format!("mv    t4, {v}"));
             self.helper_address(base, off);
-            self.emit(format!("hstore {name}"));
-            self.helpers.insert(name);
+            self.emit("hstore ll$st2");
+            self.helpers.insert("ll$st2");
             return Ok(());
         }
         let m = self.li(255);
@@ -1944,37 +1865,17 @@ impl<'m> Lower<'m> {
             Op::Phi { .. } => {}
             Op::Load { ty, p } => {
                 let (base, off) = self.addr(p)?;
-                let leaves = self.leaf_types(ty)?;
                 let mut regs = Vec::new();
-                let mut i = 0;
-                while i < leaves.len() {
-                    let (loff, lt) = &leaves[i];
-                    if self.pairs(&leaves, i)? {
-                        let (lo, hi) = self.load_pair(base, off + *loff as i128);
-                        regs.extend([lo, hi]);
-                        i += 2;
-                    } else {
-                        regs.push(self.load_scalar(lt, base, off + *loff as i128)?);
-                        i += 1;
-                    }
+                for (loff, lt) in self.leaf_types(ty)? {
+                    regs.push(self.load_scalar(&lt, base, off + loff as i128)?);
                 }
                 self.set(res, regs);
             }
             Op::Store { ty, v, p } => {
                 let regs = self.leaves_of(v, ty)?;
                 let (base, off) = self.addr(p)?;
-                let leaves = self.leaf_types(ty)?;
-                let mut i = 0;
-                while i < leaves.len() {
-                    let (loff, lt) = &leaves[i];
-                    // Zero is stored a tryte at a time, without a helper.
-                    if self.pairs(&leaves, i)? && regs[i] != "zero" && regs[i + 1] != "zero" {
-                        self.store_pair(regs[i], regs[i + 1], base, off + *loff as i128);
-                        i += 2;
-                    } else {
-                        self.store_scalar(lt, regs[i], base, off + *loff as i128)?;
-                        i += 1;
-                    }
+                for ((loff, lt), r) in self.leaf_types(ty)?.into_iter().zip(regs) {
+                    self.store_scalar(&lt, r, base, off + loff as i128)?;
                 }
             }
             Op::Alloca { .. } if res.as_ref().is_some_and(|r| self.aligned.contains_key(r)) => {

@@ -2378,3 +2378,42 @@ and `st` (seen red with `blds` moved to −8); `jit/tests/same.rs`
 checks that the three stop as unsupported by name inside a hot block,
 compiled and interpreted alike. `spec_sync` holds the table to the
 spec.
+
+### 2026-12-04 · Binary loads and stores carried out
+
+The second half of #97: the core, the JIT and `detrytus ll` now use
+`bld`, `blds` and `bst` as 0.14 specifies them.
+
+- **Core.** `Hart::binary_span` translates and checks every tryte,
+  lowest first, before any moves (`Bus::check` asks the region without
+  touching a device), so a fault on the second page or past the end of
+  RAM leaves memory and `rd` alone and names the lowest failing tryte.
+  The join and split are pure functions in `alu.rs`.
+- **JIT.** A binary access is `Class::Load(4)` / `Class::Store(4)`. The
+  fast path reads or writes the 4 trytes in the host page when the
+  page is known and the last tryte is in it too
+  (`offset <= PAGE/2 - 3`); otherwise the helpers call
+  `jit_binary_load` / `jit_binary_store`, which refuse anything but
+  RAM, and a refusal goes back to the interpreter for the all or
+  nothing rule. The helpers take the width as 4, or -4 for `blds`.
+- **Translator.** A 4-byte load is `bld` (`blds` for a signed pointer)
+  and a 4-byte store `bst`, straight to and from any register, so
+  `ll$ld4`, `ll$st4`, `ll$ldp`, `ll$stp` and #96's `ll$ld8`/`ll$st8`
+  are gone, with the `t1` pair contract in the allocator. A store of
+  zero is one `bst zero` instead of four `st`. `ll$ld2` and `ll$st2`
+  stay (16-bit forms were not taken).
+- **Debugger.** A watchpoint sees the 4 trytes from the address.
+
+Tests: conformance (`cpu/memory.toml`: every residue mod 3, signed and
+unsigned, values past 2^32 and negative, trytes that are not bytes, a
+span across two RAM pages, and stores and loads past the end of RAM;
+`paging/faults.toml`: a second page unmapped for a store and a load, a
+read-only first page, and a span across two mapped pages that land far
+apart physically); `alu.rs` join and split; a hot loop in
+`jit/tests/same.rs` across a page edge and into a fault, compiled
+against interpreted; the translator's i64 test now checks for `bld` and
+`bst`; a golden debugger session watching the last tryte. The
+all-or-nothing cases went red with a store that wrote as it
+translated, and the JIT test with each of: the top byte read from the
+wrong place, the signed threshold at 129, the last byte not stored, and
+no page bound on the fast path.

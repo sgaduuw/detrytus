@@ -478,6 +478,13 @@ impl Bus {
         }
     }
 
+    /// Whether an access to a physical address would reach anything,
+    /// without making it: for an access that must check every tryte
+    /// before it moves any (a binary load or store, isa.md 7.8).
+    pub(crate) fn check(&self, addr: i64, access: Access) -> Result<(), BusError> {
+        self.region(addr, access).map(|_| ())
+    }
+
     /// Whether compiled code may load (or store) at a physical address:
     /// RAM, the boot page for a load, and the binary floating point
     /// coprocessor, which only computes for the hart using it. Never

@@ -2581,3 +2581,28 @@ stdout = '''
 stopped: powered off with exit code 18
 '''
 stderr = ""
+
+[[case]]
+name = "watch the last tryte of a binary access"
+args = ["debug", "{here}/programs/binary.s", "-b", "start", "-x", "{tmp}/script.txt", "--batch"]
+script = '''
+w 19693
+w 19694
+w 19693 r
+c
+c
+c
+'''
+status = 0
+stdout = '''
+breakpoint 1 at 0 <start>
+watchpoint 2 on 19693..19693 (w), now 0
+watchpoint 3 on 19694..19694 (w), now 0
+watchpoint 4 on 19693..19693 (r), now 0
+stopped: watchpoint 2: write at 19690 <start+19690>: 0 -> 200
+=> 12 <start+12>  [ring +1]  bld a1, 0(t0)
+stopped: watchpoint 4: read at 19690 <start+19690>
+=> 15 <start+15>  [ring +1]  addi t6, zero, -39366
+stopped: powered off with exit code 0
+'''
+stderr = ""

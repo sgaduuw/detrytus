@@ -304,8 +304,7 @@ and trylobite have settled. Implemented in the emulator:
 - a console, a disk backed by a file, a real-time clock, a random
   source, and an Ethernet device
 
-Debug triggers and the binary loads and stores (`bld`, `blds`, `bst`)
-are specified but not implemented yet. A conformance
+Debug triggers are specified but not implemented yet. A conformance
 suite ([`conformance/`](conformance/README.md)) describes the machine's
 behaviour as data, so another implementation can check itself against
 it.

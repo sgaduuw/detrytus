@@ -392,6 +392,9 @@ pub fn by_name(name: &str) -> Option<&'static Op> {
 // --- trap causes (8.5) -------------------------------------------------------
 
 pub const ILLEGAL: i64 = 1;
+/// Trytes a binary load or store moves (7.8), one byte in each.
+pub const BINARY_TRYTES: usize = 4;
+
 pub const MISALIGNED: i64 = 2;
 pub const ACCESS_FAULT: i64 = 3;
 pub const SYSCALL: i64 = 4;

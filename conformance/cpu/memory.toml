@@ -113,3 +113,134 @@ done:
 '''
 expect.exit_code = 321
 
+
+# Binary loads and stores (docs/isa.md 7.8): a 32-bit value as 4 bytes,
+# one a tryte, least significant first, at any address. Bytes 01 82 02
+# C8 differ in every position, so a byte out of place shows.
+
+[[case]]
+name = "bst and bld at every residue mod 3"
+program = '''
+        li    t0, 39366          # centre of RAM page 2, 0 mod 3
+        li    t1, 3355607553     # 0xC8028201
+        bst   t1, 0(t0)
+        bld   a1, 0(t0)
+        bst   t1, 10(t0)         # 1 mod 3
+        bld   a2, 10(t0)
+        bst   t1, 20(t0)         # 2 mod 3
+        bld   a3, 20(t0)
+        sub   a0, a1, a2
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 3355607553, a2 = 3355607553, a3 = 3355607553 }
+expect.trytes = { "39386" = 1, "39387" = 130, "39388" = 2, "39389" = 200, "39390" = 0 }
+
+[[case]]
+name = "blds takes the top byte as signed"
+program = '''
+        li    t0, 39366
+        li    t1, 3355607553     # top byte 0xC8: negative as an i32
+        bst   t1, 1(t0)
+        blds  a1, 1(t0)
+        li    t1, 2097152001     # 0x7D000001: top byte below 128
+        bst   t1, 5(t0)
+        blds  a2, 5(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = -939359743, a2 = 2097152001 }
+
+[[case]]
+name = "bst stores its value mod 2**32"
+program = '''
+        li    t0, 39366
+        li    t1, -1
+        bst   t1, 2(t0)
+        bld   a1, 2(t0)          # 2**32 - 1
+        blds  a2, 2(t0)          # -1
+        li    t1, 4294967301     # 2**32 + 5
+        bst   t1, 7(t0)
+        bld   a3, 7(t0)
+        li    t1, -2147483648
+        bst   t1, 12(t0)
+        blds  a4, 12(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 4294967295, a2 = -1, a3 = 5, a4 = -2147483648 }
+expect.trytes = { "39368" = 255, "39371" = 255, "39373" = 5, "39374" = 0 }
+
+[[case]]
+name = "bld counts trytes that are not bytes at their value"
+program = '''
+        li    t0, 39366
+        li    t1, -1
+        st    t1, 0(t0)
+        st    zero, 1(t0)
+        st    zero, 2(t0)
+        li    t1, 300
+        st    t1, 3(t0)
+        bld   a1, 0(t0)          # -1 + 300 * 2**24
+        blds  a2, 0(t0)          # top byte 300 - 256 = 44
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 5033164799, a2 = 738197503 }
+
+[[case]]
+name = "a binary access spans two RAM pages"
+program = '''
+        li    t0, 29523          # page 1 ends at 29524
+        li    t1, 3355607553
+        bst   t1, 0(t0)
+        bld   a1, 0(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 3355607553 }
+expect.trytes = { "29523" = 1, "29524" = 130, "29525" = 2, "29526" = 200 }
+
+[[case]]
+name = "a bst past the end of RAM writes nothing"
+# RAM ends at 3 * 19683 + 9841 = 68890: the fourth tryte is an access
+# fault, and the three before it keep what they held. The handler
+# powers off with mtval.
+ram_pages = 3
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 68888
+        li    t1, 7
+        st    t1, 0(t0)
+        st    t1, 1(t0)
+        st    t1, 2(t0)
+        li    t1, 3355607553
+        bst   t1, 0(t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 68891
+expect.csrs = { mtcause = 3 }
+expect.trytes = { "68888" = 7, "68889" = 7, "68890" = 7 }
+
+[[case]]
+name = "a bld past the end of RAM leaves rd alone"
+ram_pages = 3
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 68888
+        li    a1, 42
+        bld   a1, 0(t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 68891
+expect.csrs = { mtcause = 3 }
+expect.registers = { a1 = 42 }
