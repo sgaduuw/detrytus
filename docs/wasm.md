@@ -5,7 +5,8 @@ WebAssembly module that a page can boot a disk in, as `detrytus run
 --live --disk FILE` does with no program: the boot ROM in page 0, the disk
 as the block device, the console as the page's terminal. There is no
 network device link and no JIT (Cranelift compiles for the host it runs
-on, not for WebAssembly), and one hart.
+on, not for WebAssembly). The harts are as many as `boot` asks for; they
+run in turns on the page's one thread, as they do in `detrytus run`.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -21,10 +22,15 @@ The module imports nothing and needs no generated glue.
 |--------|------|
 | `memory` | the module's memory |
 | `buffer(len) -> ptr` | a buffer of `len` bytes for the next `boot` or `feed` argument |
-| `boot(seed) -> i32` | boot the disk in the buffer (a `--disk` file's bytes: two per tryte, little-endian); `seed` seeds the entropy CSR. 0, or -1 with the reason in the output buffer |
+| `boot(seed, harts) -> i32` | boot the disk in the buffer (a `--disk` file's bytes: two per tryte, little-endian) on `harts` harts (1 to 729, as `--harts`); `seed` seeds the entropy CSR. 0, or -1 with the reason in the output buffer |
 | `feed()` | type the UTF-8 text in the buffer |
 | `resize(rows, columns)` | the console's size registers |
 | `run(micros, mono_nanos, budget) -> i32` | one turn: the time now, then up to `budget` steps. 0 busy, 1 idle, 2 powered off, 3 failed, -1 with nothing booted |
+
+A step is a round: every running hart executes once. With several busy
+harts a turn of the same budget does that many times the work, so a page
+that wants its turns to take the same time divides the budget by the
+harts.
 | `exit_code() -> i64` | how a machine that powered off exited |
 | `output_ptr()`, `output_len()` | the output buffer: what the console printed in the last turn, or a message |
 
