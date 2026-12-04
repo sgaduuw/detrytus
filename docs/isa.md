@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.13, **draft**. Everything here may change until the emulator
+Version 0.14, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -248,7 +248,9 @@ holds:
 - **Progress.** No store is delayed forever: each one precedes all but
   finitely many operations in global memory order.
 
-Aligned words and single trytes are single-copy atomic. Instruction
+Aligned words and single trytes are single-copy atomic. A binary load
+or store (7.8) is four tryte accesses, each single-copy atomic; the
+four are not atomic together. Instruction
 fetch and page-table walks are separate observers: they are guaranteed
 to see earlier stores only after `fence.i` and `fence.vm` respectively.
 
@@ -587,9 +589,38 @@ reach a global in one instruction.
 | −2 | `lw rd, imm(rs1)`  | I | load the aligned word at `rs1 + imm` |
 | −3 | `st rs2, imm(rs1)` | S | store trits 8..0 of `rs2` to the tryte at `rs1 + imm` |
 | −4 | `sw rs2, imm(rs1)` | S | store `rs2` to the aligned word at `rs1 + imm` |
+| −5 | `bld rd, imm(rs1)`  | I | load a 32-bit binary value from the 4 trytes at `rs1 + imm` |
+| −6 | `blds rd, imm(rs1)` | I | as `bld`, the top byte taken as signed |
+| −7 | `bst rs2, imm(rs1)` | S | store `rs2` mod 2³² as 4 bytes at `rs1 + imm` |
 
 Filling with zero trits preserves the value, so one tryte load does the
 work of a signed and an unsigned pair.
+
+**Binary loads and stores.** `bld`, `blds` and `bst` keep a 32-bit
+binary integer in memory as 4 bytes, one a tryte, least significant
+first, which is how binary data lives on detrytus (section 11). With
+`a = rs1 + imm` and `t₀..t₃` the trytes at `a .. a+3`:
+
+- `bld` sets `rd = t₀ + t₁·256 + t₂·256² + t₃·256³`.
+- `blds` does the same with `t₃ − 256` in place of `t₃` when
+  `t₃ ≥ 128`, so a value written as a two's-complement `i32` comes back
+  signed.
+- `bst` takes `v = rs2 mod 2³²` (0 ≤ `v` < 2³²) and stores byte `k` of
+  `v` (0..255) to `a + k`. A negative `rs2` is stored as its
+  two's-complement form, so `blds` returns it unchanged.
+
+Neither load checks that the trytes hold bytes: a tryte outside 0..255
+counts at its value, so the result is the same sum whatever memory
+holds.
+
+The address need not be aligned, since binary data sits at byte offsets
+that are any residue mod 3. Four trytes can therefore span two pages.
+The access is all or nothing: every tryte is translated and checked
+before any is read or written, so a page or access fault leaves memory
+and `rd` unchanged and the instruction restarts whole (9.6). For the
+memory model each tryte is its own single-copy atomic access; the four
+together are not one (5.5). Trytes in MMIO are read or written in
+ascending address order.
 
 ### 7.9 Atomics (R)
 
@@ -1188,7 +1219,10 @@ holds the faulting virtual address. An access fault (cause +3) also
 reports the virtual address.
 
 Alignment is checked before translation. Since a word never crosses a
-page (5.2), one translation always covers a whole access.
+page (5.2), one translation always covers a word access. A binary load
+or store (7.8) is never misaligned but may span two pages: both are
+translated and checked before any tryte moves, and `tval` holds the
+address of the lowest tryte that fails.
 
 ### 9.7 TLB and `fence.vm`
 
@@ -1252,6 +1286,9 @@ splits the range in thirds would make that division a shift.
 Files, networks and peripherals are binary. The ISA's part:
 
 - The binary operations of 7.6 handle bit-specified algorithms.
+- The binary loads and stores of 7.8 move a 32-bit value kept as 4
+  bytes, at any address, in one instruction. Code translated from a
+  binary language keeps its integers in memory that way.
 - A device moves data as one byte per tryte (values 0..255), through
   MMIO in the negative page range. This wastes about 44% of each tryte
   and keeps drivers simple.

@@ -228,6 +228,24 @@ fn memory_and_arithmetic_match_the_interpreter() {
 }
 
 #[test]
+fn specified_binary_loads_and_stores_stop_compiled_as_interpreted() {
+    // bld, blds and bst are in the table (isa.md 7.8) but not carried
+    // out yet. Inside a hot block, compiled code hands them back (the
+    // core computes nothing for them) and the interpreter stops on them
+    // by name.
+    for insn in ["bld   a1, 1(sp)", "blds  a1, 2(sp)", "bst   a1, 3(sp)"] {
+        let source = format!(
+            "        li    sp, 3000\n        li    a0, 50\n\
+             again:  addi  a0, a0, -1\n        bne   a0, r0, again\n        {insn}\n"
+        );
+        let name = insn.split_whitespace().next().unwrap();
+        let (compiled, _, _) = run(&source, "", true);
+        assert_eq!(compiled, Outcome::Unsupported(name.into()), "{insn}");
+        assert_eq!(compiled, run(&source, "", false).0, "{insn}");
+    }
+}
+
+#[test]
 fn system_instructions_match_the_interpreter() {
     let before = COMPILED.with(|c| c.get());
     let (outcome, _, regs) = run(SYSTEM, "", true);

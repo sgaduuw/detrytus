@@ -56,6 +56,9 @@ pub enum Kind {
     Lw,
     St,
     Sw,
+    Bld,
+    Blds,
+    Bst,
     Lr,
     Sc,
     Amoswap,
@@ -185,6 +188,9 @@ pub const OPS: &[Op] = &[
     op(Kind::Lw, "lw", -2, I, "d,m"),
     op(Kind::St, "st", -3, S, "t,m"),
     op(Kind::Sw, "sw", -4, S, "t,m"),
+    op(Kind::Bld, "bld", -5, I, "d,m"),
+    op(Kind::Blds, "blds", -6, I, "d,m"),
+    op(Kind::Bst, "bst", -7, S, "t,m"),
     // 7.9 atomics
     op(Kind::Lr, "lr", -20, R, "d,a"),
     op(Kind::Sc, "sc", -21, R, "d,t,a"),
@@ -745,6 +751,26 @@ mod tests {
         let word = encode(by_name("wrs").unwrap(), &[("rs1", 5), ("rs2", 3)]).unwrap();
         assert_eq!(word, one + 3 * pow3(5));
         assert!(decode(one + pow3(11)).is_err(), "imm must be zero");
+    }
+
+    #[test]
+    fn binary_loads_and_stores_sit_beside_the_word_ones() {
+        // bld and blds are format I like lt, bst format S like st, so
+        // the value register of a store sits in the rd slot.
+        for (name, kind, opcode) in
+            [("bld", Kind::Bld, -5), ("blds", Kind::Blds, -6), ("bst", Kind::Bst, -7)]
+        {
+            let op = by_name(name).unwrap();
+            assert_eq!((op.kind, op.opcode), (kind, opcode));
+            let reg = if kind == Kind::Bst { "rs2" } else { "rd" };
+            let word = encode(op, &[(reg, 4), ("rs1", -5), ("imm", -21_523_360)]).unwrap();
+            assert_eq!(low(word, 5), opcode);
+            let d = decode(word).unwrap();
+            let value_reg = if kind == Kind::Bst { d.rs2 } else { d.rd };
+            assert_eq!((d.op.kind, value_reg, d.rs1, d.imm), (kind, 4, -5, -21_523_360));
+        }
+        assert_eq!(by_name("lt").unwrap().syntax, by_name("bld").unwrap().syntax);
+        assert_eq!(by_name("st").unwrap().syntax, by_name("bst").unwrap().syntax);
     }
 
     #[test]
