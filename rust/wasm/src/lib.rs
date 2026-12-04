@@ -20,6 +20,7 @@ use detrytus_core::Machine;
 use detrytus_core::Outcome;
 use detrytus_core::block::{BLOCK_TRYTES, Disk, MemoryDisk};
 use detrytus_core::clock::Source;
+use detrytus_core::harts::HARTS;
 use detrytus_core::trits::TRYTE_MOD;
 
 /// The boot ROM, the same one `detrytus run` boots a disk with.
@@ -59,12 +60,15 @@ pub struct Session {
 }
 
 impl Session {
-    /// A machine with the boot ROM in page 0 and `disk` (the bytes of a
-    /// `--disk` file: two per tryte, little-endian) as its block device.
-    /// `seed` seeds the entropy CSR; the page draws it from the browser's
-    /// random source.
-    pub fn boot(disk: &[u8], seed: u32) -> Result<Session, String> {
-        let mut machine = Machine::new(RAM_PAGES, seed);
+    /// A machine with `harts` harts (1 to 729, as `--harts`), the boot ROM
+    /// in page 0 and `disk` (the bytes of a `--disk` file: two per tryte,
+    /// little-endian) as its block device. `seed` seeds the entropy CSR;
+    /// the page draws it from the browser's random source.
+    pub fn boot(disk: &[u8], seed: u32, harts: i64) -> Result<Session, String> {
+        if !(1..=HARTS).contains(&harts) {
+            return Err(format!("a machine has 1 to {HARTS} harts, not {harts}"));
+        }
+        let mut machine = Machine::with_harts(RAM_PAGES, seed, harts);
         machine.bus.clock.source = Source::Told;
         machine.set_pace(Some(TICKS_PER_FRAME));
         let rom = assemble(BOOT_ROM, Some("boot ROM")).map_err(|e| format!("{e:?}"))?;
@@ -181,13 +185,13 @@ pub extern "C" fn buffer(len: usize) -> *mut u8 {
     })
 }
 
-/// Boot the disk in the buffer. 0 on success; otherwise -1, with the
-/// reason in the output buffer.
+/// Boot the disk in the buffer on `harts` harts. 0 on success; otherwise
+/// -1, with the reason in the output buffer.
 #[unsafe(no_mangle)]
-pub extern "C" fn boot(seed: u32) -> i32 {
+pub extern "C" fn boot(seed: u32, harts: i32) -> i32 {
     MODULE.with_borrow_mut(|m| {
         let disk = std::mem::take(&mut m.input);
-        match Session::boot(&disk, seed) {
+        match Session::boot(&disk, seed, harts.into()) {
             Ok(session) => {
                 m.session = Some(session);
                 0
@@ -291,11 +295,22 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_has_1_to_729_harts() {
+        let disk = vec![0; 2 * BLOCK_TRYTES];
+        assert!(Session::boot(&disk, 1, 3).is_ok());
+        assert!(Session::boot(&disk, 1, HARTS).is_ok());
+        for bad in [0, -1, HARTS + 1] {
+            let why = Session::boot(&disk, 1, bad).err().unwrap();
+            assert!(why.contains("1 to 729 harts"), "{why}");
+        }
+    }
+
+    #[test]
     fn an_empty_disk_boots_and_fails_without_a_program() {
         // The boot ROM finds no program on a blank disk; whatever it does,
         // the session ends or waits rather than panicking, and a finished
         // session stays finished.
-        let Ok(mut s) = Session::boot(&vec![0; 2 * BLOCK_TRYTES], 1) else { panic!("boot") };
+        let Ok(mut s) = Session::boot(&vec![0; 2 * BLOCK_TRYTES], 1, 1) else { panic!("boot") };
         let mut turn = Turn::Busy;
         for _ in 0..100 {
             turn = s.run(0, 0, 1_000_000);

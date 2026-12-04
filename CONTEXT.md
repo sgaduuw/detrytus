@@ -2451,4 +2451,10 @@ enough there. Two things in the core panic in a browser:
 - **CI builds the module**, so a core change that reads the host's
   clock or files unguarded is caught there, not in a browser.
 
-Not done: a network link in the page, more than one hart, and the JIT.
+Not done: a network link in the page, and the JIT.
+
+Later the same day, `boot` takes a hart count (1 to 729, as `--harts`;
+out of range is an error, not `with_harts`' panic), so the site can
+boot trylobite on three. The harts take turns on the one thread, as in
+`run`. A step is a round of every running hart, so the page divides its
+budget by the harts to keep a turn's length.
