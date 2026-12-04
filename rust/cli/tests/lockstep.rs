@@ -312,7 +312,7 @@ struct HartState {
     reservation: Option<i64>,
     /// Whether the bus still holds the hart's reservation.
     held: bool,
-    banks: [[i64; 9]; 2],
+    banks: [[i64; detrytus_core::isa::BANK.len()]; 2],
     csrs: Vec<(i64, i64)>,
     /// `mip` and `sip` as a tool reads them: they show the hart's
     /// doorbell and external lines as the machine last refreshed them.
@@ -477,6 +477,63 @@ fn a_waiting_harts_timer_ends_a_batch() {
         assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
     }
     assert_batched(TIMER, nothing);
+}
+
+/// `TIMER`, with deadlines set as the two words they are, so the waiting
+/// harts keep their timers across +H27 (a low-only compare would be in
+/// the past for good once the clock passed it).
+const TIMER_WIDE: &str = "
+        la    s1, tick
+        li    s2, 1
+        li    t1, SLOTS + 27
+        li    t2, 777
+        sw    t2, START_ARG(t1)
+        sw    s1, START_PC(t1)
+        sw    s2, CONTROL(t1)
+        li    t1, SLOTS - 27
+        li    t2, 1001
+        sw    t2, START_ARG(t1)
+        sw    s1, START_PC(t1)
+        sw    s2, CONTROL(t1)
+        li    t0, 0
+1:      addi  t0, t0, 1
+        mul   t3, t0, t0
+        add   s4, s4, t3
+        li    t4, 15000
+        blt   t0, t4, 1b
+        li    t6, POWER
+        sw    zero, 0(t6)
+tick:   li    t0, 0t+0            # the timer ends wfi
+        csrw  mie, t0
+2:      csrr  t3, timeh
+        csrr  t1, time
+        csrr  t5, timeh
+        bne   t3, t5, 2b
+        add   t4, t1, a0
+        bge   t4, t1, 4f          # the low word wrapped: carry into the high
+        addi  t3, t3, 1
+4:      csrw  mtimecmph, t3
+        csrw  mtimecmp, t4
+        wfi
+        csrr  t2, time
+        add   s3, s3, t2
+        addi  s5, s5, 1
+        j     2b
+";
+
+/// A clock 20,000 ticks short of +H27, so a run crosses it.
+fn near_the_end_of_a_word(m: &mut Machine) {
+    m.time = detrytus_core::trits::WORD_MAX - 20_000;
+    m.bus.now = m.time;
+}
+
+#[test]
+fn waiting_harts_keep_their_timers_across_plus_h27() {
+    for m in &check(TIMER_WIDE, near_the_end_of_a_word) {
+        assert!(m.time > detrytus_core::trits::WORD_MAX, "the run crossed +H27");
+        assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
+    }
+    assert_batched(TIMER_WIDE, near_the_end_of_a_word);
 }
 
 /// An idle loopback link never brings a frame, so it does not cut a

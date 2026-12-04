@@ -2,12 +2,52 @@
 //! (docs/isa.md 8), ported from the original Python core.
 
 use crate::hart::{Exception, Exec, Hart, Stop, trap};
-use crate::isa::{self, IE, IP, TCAUSE, TIMECMP, TPC, TSTATUS, TVAL, TVEC};
+use crate::isa::{self, IE, IP, TCAUSE, TIMECMP, TIMECMPH, TPC, TSTATUS, TVAL, TVEC};
 use crate::mmu::Ptbr;
-use crate::trits::{field, low, set_trit, wrap};
+use crate::trits::{WORD_MOD, field, low, pow3, set_trit, split_high, wrap};
 
 /// Interrupt priority when several are pending: external, software, timer.
 const IRQ_PRIORITY: [u32; 3] = [2, 3, 1];
+
+/// The one comparison between the clock and a point in time, for every
+/// timer compare and `wrs` deadline: due once `now` has reached `at`.
+/// Whoever decides a deadline is due and whoever computes how long until
+/// it is must agree, so none of them writes this comparison itself.
+pub(crate) fn reached(now: i64, at: i64) -> bool {
+    now >= at
+}
+
+/// The most ticks the clock counts, 3^39 (about 4.05e18, 128 years at a
+/// billion ticks a second). The spec's `time` is 54 trits; the emulator's
+/// is an `i64` that stops at `TIME_END - 1` (`advance`), at most 2^62, so
+/// a difference of two times or compare values cannot overflow. A run
+/// would take about 1300 years at a hundred million steps a second to
+/// get there by stepping, but a guest can reach it at once by letting
+/// `wfi` skip to a compare just below, so the stop is enforced.
+pub(crate) const TIME_END: i64 = pow3(39);
+
+/// The clock after `by` more ticks, held at `TIME_END - 1`: it stops
+/// rather than wraps (docs/isa.md 8.2), so a compare value of `TIME_END`
+/// or beyond, which `wide` clamps to `TIME_END`, is never reached, and
+/// `timer_deadline` and `wrs` leave such a value out for the same reason.
+/// Every place the machine moves time forward goes through this.
+pub(crate) fn advance(now: i64, by: i64) -> i64 {
+    now.saturating_add(by).min(TIME_END - 1)
+}
+
+/// The integer `high x 3^27 + low` that a pair of words names, held to
+/// +-`TIME_END`: a value beyond what the clock counts is never reached
+/// (above) or always past (below), so clamping it changes no comparison.
+pub(crate) fn wide(high: i64, low: i64) -> i64 {
+    let whole = high as i128 * WORD_MOD as i128 + low as i128;
+    whole.clamp(-(TIME_END as i128), TIME_END as i128) as i64
+}
+
+/// When a trap bank's timer interrupt falls due: its compare value, the
+/// pair `timecmph`, `timecmp` read as one integer (docs/isa.md 8.4).
+pub(crate) fn timer_at(bank: &[i64; isa::BANK.len()]) -> i64 {
+    wide(bank[TIMECMPH], bank[TIMECMP])
+}
 
 fn bank_index(ring: i64) -> usize {
     debug_assert!(ring == 0 || ring == 1, "only rings 0 and +1 have banks");
@@ -57,7 +97,7 @@ impl Hart {
     /// them to (ring +1 unless delegated).
     fn pending(&self, ring: i64) -> i64 {
         let bank = &self.banks[bank_index(ring)];
-        let timer = if self.time >= bank[TIMECMP] { 1 } else { 0 };
+        let timer = if reached(self.time, timer_at(bank)) { 1 } else { 0 };
         let mut ip = set_trit(bank[IP], 1, timer);
         let ideleg = self.csrs[&isa::IDELEG];
         for (line, i) in [(self.external, 2), (self.doorbell, 3)] {
@@ -82,7 +122,10 @@ impl Hart {
     fn asleep(&self) -> bool {
         !self.external
             && !self.doorbell
-            && self.banks.iter().all(|b| b[IE] == 0 || (b[IP] == 0 && self.time < b[TIMECMP]))
+            && self
+                .banks
+                .iter()
+                .all(|b| b[IE] == 0 || (b[IP] == 0 && !reached(self.time, timer_at(b))))
     }
 
     fn wakeable_slow(&self) -> bool {
@@ -92,12 +135,15 @@ impl Hart {
         })
     }
 
-    /// The earliest enabled timer compare after the current time.
+    /// The earliest enabled timer compare after the current time that
+    /// the clock can reach. One it cannot (`TIME_END` or beyond) is left
+    /// out, or a guest could aim the idle skip at the end of the `i64`.
     pub(crate) fn timer_deadline(&self) -> Option<i64> {
         self.banks
             .iter()
-            .filter(|b| field(b[IE], 1, 1) == 1 && b[TIMECMP] > self.time)
-            .map(|b| b[TIMECMP])
+            .filter(|b| field(b[IE], 1, 1) == 1)
+            .map(timer_at)
+            .filter(|&at| !reached(self.time, at) && at < TIME_END)
             .min()
     }
 
@@ -120,7 +166,11 @@ impl Hart {
             // due, or a line raised: the common case, checked before
             // `pending` builds ip trit by trit.
             let bank = &self.banks[bank_index(ring)];
-            if bank[IP] == 0 && self.time < bank[TIMECMP] && !self.external && !self.doorbell {
+            if bank[IP] == 0
+                && !reached(self.time, timer_at(bank))
+                && !self.external
+                && !self.doorbell
+            {
                 continue;
             }
             let pending = self.pending(ring);
@@ -153,6 +203,8 @@ impl Hart {
         let computed = match number {
             isa::CYCLE | isa::INSTRET => Some(self.instret),
             isa::TIME => Some(self.time),
+            isa::CYCLEH | isa::INSTRETH => Some(split_high(self.instret, 27)),
+            isa::TIMEH => Some(split_high(self.time, 27)),
             isa::HARTID => Some(self.hartid),
             isa::ENTROPY => Some(self.entropy.read()),
             _ => None,
@@ -214,7 +266,14 @@ impl Hart {
             && (Self::bank_slot(number).is_some()
                 || matches!(
                     number,
-                    isa::CYCLE | isa::INSTRET | isa::TIME | isa::HARTID | isa::ENTROPY
+                    isa::CYCLE
+                        | isa::INSTRET
+                        | isa::CYCLEH
+                        | isa::INSTRETH
+                        | isa::TIME
+                        | isa::TIMEH
+                        | isa::HARTID
+                        | isa::ENTROPY
                 )
                 || self.csrs.contains_key(&number))
     }
@@ -253,6 +312,7 @@ impl Hart {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trits::split_high;
 
     /// A hart in the given state; arrays are indexed by ring, 0 then +1.
     fn hart(ie: [i64; 2], ip: [i64; 2], timecmp: [i64; 2], time: i64) -> Hart {
@@ -325,5 +385,150 @@ mod tests {
         let mut h = hart([0, 0], [0, 0], [0, 0], 0);
         h.external = true;
         assert!(!h.asleep(), "external line");
+    }
+
+    // --- the 54-trit time (docs/isa.md 8.2, 8.4; issue #94) ---------------
+
+    /// The largest word, which is also the first tick `time` wraps at.
+    const H27: i64 = crate::trits::WORD_MAX;
+    const W: i64 = crate::trits::WORD_MOD;
+    /// The most ticks the emulator counts: 3^39.
+    const TIME_END: i64 = crate::trits::pow3(39);
+
+    fn csr_number(name: &str) -> i64 {
+        isa::csr_by_name(name).unwrap_or_else(|| panic!("no CSR named {name}"))
+    }
+
+    fn write(h: &mut Hart, name: &str, value: i64) {
+        assert!(h.write_csr(csr_number(name), value).is_ok(), "{name} not writable");
+    }
+
+    fn timer_due(h: &Hart, ring: i64) -> bool {
+        field(h.pending(ring), 1, 1) == 1
+    }
+
+    /// Software sets a deadline the usual way, now plus a delay, as two
+    /// words (high first). Returns whether the timer trit is pending at
+    /// once.
+    fn due_at_once(raw_time: i64, delay: i64) -> bool {
+        let mut h = Hart::new(0);
+        h.time = raw_time;
+        let (high, low) = (h.csr("timeh").unwrap(), h.csr("time").unwrap());
+        assert_eq!(high * W + low, raw_time, "time reads back whole");
+        let at = raw_time + delay;
+        write(&mut h, "mtimecmph", split_high(at, 27));
+        write(&mut h, "mtimecmp", wrap(at));
+        timer_due(&h, 1)
+    }
+
+    #[test]
+    fn a_deadline_in_the_future_is_not_due() {
+        // Issue #94's test, with the deadline written as the pair it is.
+        assert!(!due_at_once(1_000, 1_000));
+        assert!(!due_at_once(H27 - 10_000, 1_000));
+        assert!(!due_at_once(H27 - 10, 1_000), "a deadline across the word boundary");
+        assert!(!due_at_once(H27 + 1, 1_000), "timer pending at once past +H27");
+        assert!(!due_at_once(3 * W + 7, 1_000));
+        assert!(!due_at_once(TIME_END - 5_000, 1_000));
+    }
+
+    #[test]
+    fn time_reads_as_two_words() {
+        let mut h = Hart::new(0);
+        for (raw, high, low) in
+            [(0, 0, 0), (H27, 0, H27), (H27 + 1, 1, -H27), (W + 5, 1, 5), (2 * W - 1, 2, -1)]
+        {
+            h.time = raw;
+            assert_eq!((h.csr("timeh"), h.csr("time")), (Some(high), Some(low)), "raw {raw}");
+        }
+    }
+
+    #[test]
+    fn cycle_and_instret_read_as_two_words_too() {
+        let mut h = Hart::new(0);
+        h.instret = W + 5;
+        assert_eq!((h.csr("cycleh"), h.csr("cycle")), (Some(1), Some(5)));
+        assert_eq!((h.csr("instreth"), h.csr("instret")), (Some(1), Some(5)));
+    }
+
+    #[test]
+    fn the_compare_value_is_the_pair_not_its_low_word() {
+        let mut h = Hart::new(0);
+        // A negative high word is always in the past.
+        h.time = 0;
+        write(&mut h, "mtimecmph", -1);
+        write(&mut h, "mtimecmp", H27);
+        assert!(timer_due(&h, 1));
+        // A high word of 1 puts the deadline a word's worth of ticks on.
+        write(&mut h, "mtimecmph", 1);
+        write(&mut h, "mtimecmp", 5);
+        h.time = W + 4;
+        assert!(!timer_due(&h, 1));
+        h.time = W + 5;
+        assert!(timer_due(&h, 1));
+        // A low-only compare past +H27 stays due: today's behaviour,
+        // pinned (the high word is 0 at reset).
+        let mut h = Hart::new(0);
+        write(&mut h, "mtimecmp", H27);
+        h.time = H27 - 1;
+        assert!(!timer_due(&h, 1));
+        h.time = H27 + 1;
+        assert!(timer_due(&h, 1));
+    }
+
+    #[test]
+    fn the_high_words_are_read_only_and_the_compare_high_word_is_banked() {
+        let mut h = Hart::new(0);
+        for name in ["cycleh", "timeh", "instreth"] {
+            assert!(h.write_csr(csr_number(name), 1).is_err(), "{name} is writable");
+        }
+        // Ring 0 may not touch ring +1's bank, and ring -1 neither.
+        h.ring = 0;
+        assert!(h.read_csr(csr_number("mtimecmph")).is_err());
+        assert!(h.read_csr(csr_number("stimecmph")).is_ok());
+        h.ring = -1;
+        assert!(h.read_csr(csr_number("stimecmph")).is_err());
+        assert!(h.read_csr(csr_number("timeh")).is_ok());
+    }
+
+    #[test]
+    fn the_prefilter_agrees_with_the_slow_path_around_the_word_boundary() {
+        let times = [0, H27 - 1, H27, H27 + 1, W - 1, W, W + 1, 2 * W];
+        let cmps = [(0, 0), (0, H27), (0, -H27), (1, 0), (1, -H27), (-1, 5), (2, 0)];
+        let mut checked = 0;
+        for time in times {
+            for (high, low) in cmps {
+                for ie in [0, 3] {
+                    let mut h = Hart::new(0);
+                    h.time = time;
+                    write(&mut h, "mie", ie);
+                    write(&mut h, "mtimecmph", high);
+                    write(&mut h, "mtimecmp", low);
+                    assert!(
+                        !h.asleep() || !h.wakeable_slow(),
+                        "asleep yet wakeable: time {time} cmp ({high},{low}) ie {ie}"
+                    );
+                    assert_eq!(h.wakeable(), h.wakeable_slow());
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 8 * 7 * 2);
+    }
+
+    #[test]
+    fn a_compare_no_clock_can_reach_is_neither_waited_for_nor_overflows() {
+        let mut h = Hart::new(0);
+        h.ring = 1;
+        write(&mut h, "mtstatus", 3);
+        write(&mut h, "mie", 3);
+        write(&mut h, "mtimecmph", H27);
+        write(&mut h, "mtimecmp", H27);
+        assert_eq!(h.timer_deadline(), None, "an unreachable compare aims the idle skip");
+        // quiet_steps subtracts: it must not overflow, and it is large.
+        assert!(h.quiet_steps() > 1_000_000);
+        write(&mut h, "mtimecmph", -H27);
+        assert_eq!(h.timer_deadline(), None, "a compare in the past is not ahead");
+        assert_eq!(h.quiet_steps(), 0);
     }
 }

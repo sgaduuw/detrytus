@@ -74,6 +74,19 @@ read 0, so runs stay deterministic.
 `time` forward to the earliest enabled timer compare, since a lone hart
 has nothing else to wait for.
 
+The clock is a 54-trit count that software reads as two words (`time`
+and `timeh`, `isa.md` 8.2), and a timer compare is two words too. The
+machine holds it in an `i64` that stops at 3^39 - 1 ticks (`TIME_END` is
+3^39, about 4.05 x 10^18), every advance saturating there, a guest
+skipping to a compare just below it included: at the million ticks a second of a live console's idle
+time that is about 128,000 years, at one tick per step and a hundred
+million steps a second about 1,300 years. A compare value or `wrs`
+deadline at or beyond it is never reached, and the idle skip leaves it
+out. Before 0.13 the clock was compared as it grew, against compare
+values limited to one word, so a timer stayed pending for good once
+`time` passed +H27 (3,812,798,742,493 ticks, about 44 days of idle
+time at that rate).
+
 With several harts, each step is a round: `time` advances by one, then
 every running hart takes one step, in hart-number order, so every hart
 reads the same clock and runs stay deterministic. A hart started during

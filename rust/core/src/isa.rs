@@ -194,7 +194,7 @@ pub const OPS: &[Op] = &[
     op(Kind::Amomax, "amomax", -25, R, "d,t,a"),
     op(Kind::Amotlut, "amotlut", -26, R, "d,t,a,x"),
     op(Kind::Cas, "cas", -27, R, "d,t,a"),
-    op(Kind::Wrs, "wrs", -28, I, "s"),
+    op(Kind::Wrs, "wrs", -28, S, "s,t"),
     // 7.10 control transfer
     op(Kind::Jal, "jal", -10, J, "d,L"),
     op(Kind::Jalr, "jalr", -11, I, "d,m"),
@@ -414,8 +414,8 @@ pub const fn csr_writable(number: i64) -> bool {
 
 /// The trap bank each of rings +1 and 0 has, in order; the CSR names add
 /// an `m` or `s` prefix.
-pub const BANK: [&str; 9] =
-    ["tstatus", "tvec", "tpc", "tcause", "tval", "scratch", "ie", "ip", "timecmp"];
+pub const BANK: [&str; 10] =
+    ["tstatus", "tvec", "tpc", "tcause", "tval", "scratch", "ie", "ip", "timecmp", "timecmph"];
 pub const TSTATUS: usize = 0;
 pub const TVEC: usize = 1;
 pub const TPC: usize = 2;
@@ -424,6 +424,7 @@ pub const TVAL: usize = 4;
 pub const IE: usize = 6;
 pub const IP: usize = 7;
 pub const TIMECMP: usize = 8;
+pub const TIMECMPH: usize = 9;
 
 /// Trits of tstatus.
 pub const ST_PR: u32 = 0;
@@ -440,6 +441,9 @@ pub const ENTROPY: i64 = csr_number(0, -1, 0);
 pub const CYCLE: i64 = csr_number(-1, -1, 0);
 pub const TIME: i64 = csr_number(-1, -1, 1);
 pub const INSTRET: i64 = csr_number(-1, -1, 2);
+pub const CYCLEH: i64 = csr_number(-1, -1, 3);
+pub const TIMEH: i64 = csr_number(-1, -1, 4);
+pub const INSTRETH: i64 = csr_number(-1, -1, 5);
 pub const FCSR: i64 = csr_number(-1, 1, 0);
 
 /// CSRs that are plain storage; the others are computed or live in a
@@ -460,6 +464,9 @@ pub fn csr_name(number: i64) -> Option<String> {
         ("cycle", CYCLE),
         ("time", TIME),
         ("instret", INSTRET),
+        ("cycleh", CYCLEH),
+        ("timeh", TIMEH),
+        ("instreth", INSTRETH),
         ("fcsr", FCSR),
     ];
     if let Some((name, _)) = fixed.iter().find(|(_, n)| *n == number) {
@@ -488,9 +495,10 @@ pub fn csrs() -> Vec<(String, i64)> {
             out.push((format!("{prefix}{b}"), csr_number(ring, 1, i as i64)));
         }
     }
-    for name in
-        ["edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "fcsr"]
-    {
+    for name in [
+        "edeleg", "ideleg", "hartid", "ptbr", "entropy", "cycle", "time", "instret", "cycleh",
+        "timeh", "instreth", "fcsr",
+    ] {
         out.push((name.into(), csr_by_name(name).unwrap()));
     }
     for i in 0..9 {
@@ -521,6 +529,9 @@ pub fn csr_by_name(name: &str) -> Option<i64> {
         "cycle" => Some(CYCLE),
         "time" => Some(TIME),
         "instret" => Some(INSTRET),
+        "cycleh" => Some(CYCLEH),
+        "timeh" => Some(TIMEH),
+        "instreth" => Some(INSTRETH),
         "fcsr" => Some(FCSR),
         _ => None,
     };
@@ -652,6 +663,13 @@ fn check_i(d: &Decoded) -> Result<(), Illegal> {
     }
 }
 
+fn check_s(d: &Decoded) -> Result<(), Illegal> {
+    let op = d.op;
+    zero(d.rs1, op.has("s") || op.has("m"), "rs1")?;
+    zero(d.rs2, op.has("t"), "rs2")?;
+    zero(d.imm, op.has("m"), "imm")
+}
+
 /// Decode a word, refusing any invalid encoding. Fields an instruction
 /// does not use must be zero (docs/isa.md 6), so they stay free for
 /// extensions.
@@ -662,6 +680,7 @@ pub fn decode(word: i64) -> Result<Decoded, Illegal> {
     match op.format {
         R => check_r(&d)?,
         I => check_i(&d)?,
+        S => check_s(&d)?,
         FB if cond_taken(d.cond, 0).is_none() => {
             return Err(Illegal(format!("reserved branch condition {}", d.cond)));
         }
@@ -712,6 +731,20 @@ mod tests {
     fn reserved_branch_conditions_are_illegal() {
         assert!(decode(-12 + 3 * pow3(5)).is_ok()); // ne
         assert!(decode(-12 + 4 * pow3(5)).is_err());
+    }
+
+    #[test]
+    fn wrs_takes_a_second_register_in_the_rd_slot_and_keeps_its_one_register_encoding() {
+        // Before 0.13 `wrs rs1` was format I with rd and imm zero: the
+        // same bits as rs2 = r0 in format S.
+        let one = -28 + 5 * pow3(8);
+        let d = decode(one).unwrap();
+        assert_eq!((d.op.kind, d.rs1, d.rs2, d.imm), (Kind::Wrs, 5, 0, 0));
+        let two = decode(one + 3 * pow3(5)).unwrap();
+        assert_eq!((two.rs1, two.rs2), (5, 3));
+        let word = encode(by_name("wrs").unwrap(), &[("rs1", 5), ("rs2", 3)]).unwrap();
+        assert_eq!(word, one + 3 * pow3(5));
+        assert!(decode(one + pow3(11)).is_err(), "imm must be zero");
     }
 
     #[test]

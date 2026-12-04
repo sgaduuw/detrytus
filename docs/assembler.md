@@ -319,5 +319,12 @@ size an `.assert` checks. A `sys` handler must resume at `tval`, not
 
 Ring +1's trap bank uses an `m` prefix and ring 0's an `s` prefix:
 `mtstatus`, `mtvec`, `mtpc`, `mtcause`, `mtval`, `mscratch`, `mie`, `mip`,
-`mtimecmp`, and `stvec` and so on. The other CSRs use their names from
-`isa.md` 8.2 and 8.6.
+`mtimecmp`, `mtimecmph`, and `stvec` and so on. The other CSRs use their
+names from `isa.md` 8.2 and 8.6, among them the high words `cycleh`,
+`timeh` and `instreth`.
+
+`wrs` takes a deadline in one word or two: `wrs rs1` (the low word, the
+high word 0) or `wrs rs1, rs2` (low, then high). `zero` for the low
+word is a deadline too when the high register is not `zero`: `wrs zero,
+s2` waits until `time` reaches `s2` words. Its disassembly shows
+the short form when the second register is `zero`.

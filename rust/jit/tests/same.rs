@@ -280,3 +280,52 @@ fn a_compiled_store_breaks_another_harts_reservation() {
         assert_eq!(hart.pc, second, "run {run}: the run ended after the store");
     }
 }
+
+/// Reads the high words of the clock, `cycle` and `instret` in a hot loop: a
+/// block that reads one goes through `read_csr` like any CSR, so compiled code must see the
+/// same count as the interpreter, across the step that passes +H27.
+const WIDE_TIME: &str = r#"
+        li    s0, 400
+        li    s1, 0
+        li    s2, 0
+1:      csrr  t1, timeh
+        csrr  t0, time
+        csrr  t2, cycleh
+        csrr  t3, instreth
+        add   s1, s1, t1
+        add   s2, s2, t0
+        add   s2, s2, t2
+        add   s2, s2, t3
+        addi  s0, s0, -1
+        bne   s0, r0, 1b
+        li    t6, -39366
+        sw    s1, 0(t6)
+"#;
+
+#[test]
+fn the_wide_time_reads_the_same_compiled_across_plus_h27() {
+    let word_max = 3_812_798_742_493;
+    let run_wide = |jit: bool| {
+        let image = detrytus_asm::assembler::assemble(WIDE_TIME, None).expect("assembles");
+        let mut m = Machine::new(729, 1);
+        for (&addr, &tryte) in &image.trytes {
+            m.bus.poke(addr, tryte);
+        }
+        // 200 ticks before the last word, so the loop crosses it early.
+        m.time = word_max - 200;
+        m.bus.now = m.time;
+        if jit {
+            let count = COMPILED.with(Rc::clone);
+            m.set_accelerator(Some(Box::new(Counting(Jit::with_threshold(1), count))));
+        }
+        (m.run(1_000_000), m.boot_hart().regs())
+    };
+    let before = COMPILED.with(|c| c.get());
+    let compiled = run_wide(true);
+    let ran = COMPILED.with(|c| c.get()) - before;
+    assert!(ran > 3500, "the loop ran compiled ({ran} instructions)");
+    assert_eq!(compiled, run_wide(false));
+    // Precondition: the loop did read a high word of 1, as the exit code.
+    let Outcome::Exit { code, .. } = compiled.0 else { panic!("{:?}", compiled.0) };
+    assert!((100..=400).contains(&code), "timeh read as 1 on {code} iterations");
+}

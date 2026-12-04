@@ -158,7 +158,7 @@ pub struct Hart {
     pub(crate) doorbell: bool,
     pub(crate) external: bool,
     /// The trap banks of rings 0 and +1, indexed by ring.
-    pub(crate) banks: [[i64; 9]; 2],
+    pub(crate) banks: [[i64; isa::BANK.len()]; 2],
     /// CSRs that are plain storage.
     pub(crate) csrs: HashMap<i64, i64>,
     pub(crate) ptbr: Ptbr,
@@ -203,7 +203,7 @@ impl Hart {
             deadline: None,
             doorbell: false,
             external: false,
-            banks: [[0; 9]; 2],
+            banks: [[0; isa::BANK.len()]; 2],
             csrs: isa::stored_csrs().map(|n| (n, 0)).collect(),
             ptbr: Ptbr::decode(0),
             mmu: Mmu::default(),
@@ -243,7 +243,7 @@ impl Hart {
 
     /// A trap bank (ring 0 or +1), in the order of [`isa::BANK`]. The
     /// stored ip, without the timer trit computed from time.
-    pub fn bank(&self, ring: i64) -> [i64; 9] {
+    pub fn bank(&self, ring: i64) -> [i64; isa::BANK.len()] {
         self.banks[ring as usize]
     }
 
@@ -290,8 +290,9 @@ impl Hart {
             if bank[isa::IP] != 0 || self.external || self.doorbell {
                 return 0;
             }
-            // A step at time t takes the timer once t >= timecmp.
-            let left = bank[isa::TIMECMP] - self.time - 1;
+            // A step at time t takes the timer once the clock has reached
+            // the compare value (`reached`).
+            let left = crate::privileged::timer_at(bank) - self.time - 1;
             quiet = quiet.min(left.max(0) as u64);
         }
         quiet
@@ -382,7 +383,7 @@ impl Hart {
                 // What `time`, `cycle` and `instret` read at this step,
                 // as the machine would have set them.
                 let (time, instret) = (self.time, self.instret);
-                self.time += ran as i64 + 1;
+                self.time = crate::privileged::advance(self.time, ran as i64 + 1);
                 self.instret += ran as i64;
                 self.pc = pc;
                 let done = self.system(d);
@@ -906,7 +907,13 @@ impl Hart {
                 if self.reservation.is_some() && bus.holds_reservation(bus.current) {
                     self.waiting = true;
                     self.watching = true;
-                    self.deadline = (d.rs1 != 0).then(|| self.x(d.rs1));
+                    // r0 for both words means no deadline. Otherwise the
+                    // deadline is `rs2 x 3^27 + rs1`; one the clock cannot
+                    // reach is no deadline either, and one in the past
+                    // clamps to a value that is already due.
+                    self.deadline = (d.rs1 != 0 || d.rs2 != 0)
+                        .then(|| crate::privileged::wide(self.x(d.rs2), self.x(d.rs1)))
+                        .filter(|&at| at < crate::privileged::TIME_END);
                 }
             }
             Kind::Cas => {

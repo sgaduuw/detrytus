@@ -16,6 +16,7 @@ use crate::entropy::Entropy;
 use crate::hart::{Event, Hart, Stop};
 use crate::harts::{self, RUNNING};
 use crate::image::Segment;
+use crate::privileged::{advance, reached};
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +76,7 @@ const DECLINED_STEPS: u32 = 8;
 fn can_wake(hart: &Hart, bus: &Bus, h: i64) -> bool {
     hart.wakeable()
         || hart.watching
-            && (!bus.holds_reservation(h) || hart.deadline.is_some_and(|d| hart.time >= d))
+            && (!bus.holds_reservation(h) || hart.deadline.is_some_and(|d| reached(hart.time, d)))
 }
 
 /// Stop waiting, as the hart runs again.
@@ -214,7 +215,7 @@ impl Machine {
         if order.iter().all(|h| self.harts[h].waiting) {
             self.skip_idle_time(&order);
         }
-        let time = self.time + 1;
+        let time = advance(self.time, 1);
         order
             .into_iter()
             .filter(|&h| {
@@ -265,7 +266,7 @@ impl Machine {
         let Some((h, wake)) = self.lone_runner() else { return (0, None) };
         let plug = self.schedule.first().map_or(i64::MAX, |(t, _)| *t);
         let until = self.bus.next_event(self.time).min(plug).min(wake);
-        if max == 0 || self.time + 1 >= until {
+        if max == 0 || reached(advance(self.time, 1), until) {
             return (0, None);
         }
         let hart = self.harts.get_mut(&h).unwrap();
@@ -279,7 +280,7 @@ impl Machine {
         // Instructions to interpret before asking the accelerator again,
         // after it declined.
         let mut declined = 0;
-        while done < max && self.time + 1 < until {
+        while done < max && !reached(advance(self.time, 1), until) {
             if let Some(accel) = &mut self.accel
                 && declined == 0
             {
@@ -288,7 +289,7 @@ impl Machine {
                 if budget > 1 {
                     let ran = accel.run(hart, &mut self.bus, budget);
                     if ran > 0 {
-                        self.time += ran as i64;
+                        self.time = advance(self.time, ran as i64);
                         self.bus.now = self.time;
                         hart.time = self.time;
                         hart.retire(ran);
@@ -302,7 +303,7 @@ impl Machine {
                 }
             }
             declined = declined.saturating_sub(1);
-            self.time += 1;
+            self.time = advance(self.time, 1);
             self.bus.now = self.time;
             hart.time = self.time;
             done += 1;
@@ -428,7 +429,7 @@ impl Machine {
         if order.iter().all(|h| self.harts[h].waiting) {
             self.skip_idle_time(&order);
         }
-        self.time += 1;
+        self.time = advance(self.time, 1);
         self.bus.now = self.time;
         self.bus.advance();
         if self.schedule.first().is_some_and(|(t, _)| *t <= self.time) {
@@ -501,7 +502,8 @@ impl Machine {
         }
         let now = self.time;
         let timers = waiting.iter().filter_map(|(_, hart)| hart.timer_deadline());
-        let deadlines = waiting.iter().filter_map(|(_, hart)| hart.deadline).filter(|&d| d > now);
+        let deadlines =
+            waiting.iter().filter_map(|(_, hart)| hart.deadline).filter(|&d| !reached(now, d));
         let plugs = self.schedule.iter().map(|(t, _)| t - 1).filter(|&t| t > now);
         let disk = self.bus.block.done_at().map(|t| t - 1).filter(|&t| t > now);
         let net = self.bus.net_wake(now);
@@ -511,15 +513,15 @@ impl Machine {
         match timers.chain(deadlines).chain(plugs).chain(disk).chain(net).min() {
             Some(t) => match self.pace {
                 Some(limit) if t - now > limit - self.skipped => {
-                    self.time = now + limit - self.skipped;
+                    self.time = advance(now, limit - self.skipped);
                     self.skipped = 0;
                     self.paced = true;
                 }
                 Some(_) => {
                     self.skipped += t - now;
-                    self.time = t;
+                    self.time = advance(now, t - now);
                 }
-                None => self.time = t,
+                None => self.time = advance(now, t - now),
             },
             None => {
                 for (_, hart) in waiting {

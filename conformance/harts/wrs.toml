@@ -199,5 +199,69 @@ expect.exit_code = 1
 
 [[case]]
 name = "wrs takes no destination register"
-program = "wrs t0, t1"
-expect.asm_error = "wrs takes 1 operand(s), got 2"
+# One operand is a one-word deadline, two a deadline in two words; a
+# third would be a destination, which wrs has not.
+program = "wrs t0, t1, t2"
+expect.asm_error = "wrs takes 1 or 2 operand(s), got 3"
+
+[[case]]
+name = "a two-word deadline past +H27 is waited for, a one-word one is past"
+# Time reaches +H27 by a timer skip. The deadline is then a million
+# ticks on, in two words, and wrs waits for it: time is at the deadline
+# when it returns (a1 = 1: the csrr after it reads a tick later). The same deadline's low word alone is a
+# value below time, so a one-word wrs returns at once (a2 stays small).
+harts = 1
+max_steps = 200
+program = '''
+        li    t0, 3812798742493
+        csrw  mtimecmp, t0
+        la    t0, handler
+        csrw  mtvec, t0
+        li    t0, 0t+0
+        csrw  mie, t0
+        csrw  mtstatus, t0
+        wfi
+1:      j     1b
+handler:
+        li    t0, 0
+        csrw  mie, t0               # the timer is not wanted again
+        li    s0, DATA
+        lr    t1, (s0)
+        csrr  s2, timeh
+        csrr  s1, time
+        li    t2, 1000000
+        add   s1, s1, t2            # the deadline, low word
+        wrs   s1, s2
+        csrr  t3, time
+        sub   a1, t3, s1            # 1: time stopped at the deadline, a tick ago
+        csrr  t4, time
+        wrs   s1                    # a one-word deadline: already past
+        csrr  t5, time
+        sub   a2, t5, t4
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 1, a2 = 2 }
+
+[[case]]
+name = "wrs zero, rs2 has a deadline of rs2 words"
+# rs1 = r0 does not mean no deadline when rs2 names a register: the
+# deadline is rs2 x 3^27, here one word's worth of ticks, so the wait
+# ends with time at 3^27 (timeh 1) rather than not waiting at all.
+harts = 1
+max_steps = 50
+program = '''
+        li    s0, DATA
+        li    s2, 1
+        lr    t0, (s0)
+        wrs   zero, s2
+        csrr  a1, timeh
+        csrr  a2, time
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 1 }
