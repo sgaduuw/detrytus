@@ -2313,3 +2313,68 @@ read-only and ring checks), two `wrs` cases in `harts/wrs.toml`,
 +H27 in `jit/tests/same.rs`, and a lockstep program whose waiting
 harts keep wide timers across +H27. Each was seen red against a
 mutated predicate or deadline.
+
+### 2026-12-04 · Binary loads and stores (ISA 0.14)
+
+Memory stays a byte a tryte for code translated from LLVM IR (see
+"Rust's `alloc` crate" and the helpers above), so every 32-bit integer
+in memory is four trytes joined or split in software. Measured on
+trylobite (detrytus 9fd91f6, local investigation notes), the
+`ll$ld4`/`ll$st4` helpers and their call sites were 10 to 19.5% of all
+steps across workloads, and about 30% of the file server's. The fused
+`ll$ld8`/`ll$st8` (#96) saved a call per i64; the rest of the cost is
+the joining itself, which only the machine can make cheaper (#97).
+
+Decided by the project owner, 2026-12-04:
+
+- **Three instructions beside the word loads and stores** (7.8):
+  `bld` (−5, format I), `blds` (−6, I) and `bst` (−7, S), each moving
+  a 32-bit value kept as 4 bytes, least significant first. Format and
+  operand syntax match `lt` and `st`, so the assembler and
+  disassembler need nothing new.
+- **Two loads, one store.** `blds` takes the top byte as signed, for
+  signed pointers (docs/rust.md, Pointers). `bst` stores `rs2` mod
+  2^32, which is what `ll$st4` does for an unsigned value and `ll$stp`
+  for a negative pointer, so one store serves both.
+- **Any address.** Binary data sits at byte offsets of every residue
+  mod 3; a rule that trapped on misalignment would leave the
+  instruction no client.
+- **All or nothing across a page.** Four trytes can span two pages,
+  which no word does. Every tryte is translated and checked before any
+  moves, so a fault leaves memory and `rd` unchanged, `tval` is the
+  lowest failing tryte, and the instruction restarts whole.
+- **No check that the trytes hold bytes.** A load sums `t_k * 256^k`
+  whatever the trytes hold, as the helpers do, so switching the
+  translator to the instructions changes no result.
+- **Not atomic as a whole**: four tryte accesses, each single-copy
+  atomic, as the helpers' four `lt` or `st` are. Rust's atomics go
+  through `ll$lock` and do not depend on it.
+
+Proposed with the spec and not yet confirmed: the mnemonics (`b` for
+binary, as in `band` and `bsh`), and that trytes in MMIO are accessed
+in ascending address order.
+
+Rejected:
+
+- **16-bit forms** (`ll$ld2`/`ll$st2`): two more opcodes for calls that
+  were not measured to matter. They can be added later at −8 and −9.
+- **Partial stores that restart**: simpler in hardware, but a restart
+  would repeat the earlier trytes into MMIO, and the spec would have
+  to say which trytes a fault left written.
+- **Trapping on a page crossing**: the translator cannot know the
+  address at compile time, so code could not use the instruction.
+- **Trapping on a tryte outside 0..255**: a check and a cause number
+  to catch reads of ternary data as bytes, which no measured program
+  does, and a change to what translated programs do today.
+
+This change is the specification and the opcode table only: the core
+stops on the three as unsupported, compiled code hands them back to
+the interpreter, which stops on them too. A second change carries them
+out in the core and the JIT's fast path, adds conformance cases, and
+switches the translator's helpers over.
+
+Tests: `isa.rs` checks the opcodes, formats and syntax against `lt`
+and `st` (seen red with `blds` moved to −8); `jit/tests/same.rs`
+checks that the three stop as unsupported by name inside a hot block,
+compiled and interpreted alike. `spec_sync` holds the table to the
+spec.
