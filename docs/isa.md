@@ -619,9 +619,9 @@ unsigned variants. `cas` reads its expected value from `rd` (as x86's
 `cmpxchg` does) so that it fits a three-register format.
 
 **Waiting on a reservation.** `wrs rs1, rs2` (format S with `imm` zero,
-`rs2` in the `rd` slot as a store's, no ordering trits) lets a hart sleep until another hart may have
-changed a word it is watching, instead of spinning on loads. The word is
-the one its last `lr` reserved. `wrs` returns, and execution goes on
+`rs2` in the `rd` slot as a store's, no ordering trits) lets a hart
+sleep until another hart may have changed a word it is watching, instead
+of spinning on loads. The word is the one its last `lr` reserved. `wrs` returns, and execution goes on
 with the next instruction, at the latest when one of these holds:
 
 1. The hart holds no reservation: it never took one, or lost it, for
@@ -946,7 +946,7 @@ Other CSRs:
 
 **The 54-trit counters.** `cycle`, `time` and `instret` count in 54
 trits, read as two words: the value is `high × 3²⁷ + low`, with `cycleh`,
-`timeh` and `instreth` the high words, the split `mul` and `mulh` give a
+`timeh` and `instreth` the high words, as the split `mul` and `mulh` give a
 product (7.1). `time` is 0 at reset and never wraps. A balanced word is
 the same integer in 54 trits as in 27, so a high word of 0 is exactly the
 value before 0.13. Read the high word, the low word and the high word

@@ -281,8 +281,8 @@ fn a_compiled_store_breaks_another_harts_reservation() {
     }
 }
 
-/// Reads both words of the clock in a hot loop: a block that reads `timeh`
-/// goes through `read_csr` like any CSR, so compiled code must see the
+/// Reads the high words of the clock, `cycle` and `instret` in a hot loop: a
+/// block that reads one goes through `read_csr` like any CSR, so compiled code must see the
 /// same count as the interpreter, across the step that passes +H27.
 const WIDE_TIME: &str = r#"
         li    s0, 400
@@ -290,8 +290,12 @@ const WIDE_TIME: &str = r#"
         li    s2, 0
 1:      csrr  t1, timeh
         csrr  t0, time
+        csrr  t2, cycleh
+        csrr  t3, instreth
         add   s1, s1, t1
         add   s2, s2, t0
+        add   s2, s2, t2
+        add   s2, s2, t3
         addi  s0, s0, -1
         bne   s0, r0, 1b
         li    t6, -39366
@@ -319,7 +323,7 @@ fn the_wide_time_reads_the_same_compiled_across_plus_h27() {
     let before = COMPILED.with(|c| c.get());
     let compiled = run_wide(true);
     let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(ran > 1000, "the loop ran compiled ({ran} instructions)");
+    assert!(ran > 3500, "the loop ran compiled ({ran} instructions)");
     assert_eq!(compiled, run_wide(false));
     // Precondition: the loop did read a high word of 1, as the exit code.
     let Outcome::Exit { code, .. } = compiled.0 else { panic!("{:?}", compiled.0) };

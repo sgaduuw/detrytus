@@ -324,5 +324,7 @@ names from `isa.md` 8.2 and 8.6, among them the high words `cycleh`,
 `timeh` and `instreth`.
 
 `wrs` takes a deadline in one word or two: `wrs rs1` (the low word, the
-high word 0) or `wrs rs1, rs2` (low, then high). Its disassembly shows
+high word 0) or `wrs rs1, rs2` (low, then high). `zero` for the low
+word is a deadline too when the high register is not `zero`: `wrs zero,
+s2` waits until `time` reaches `s2` words. Its disassembly shows
 the short form when the second register is `zero`.
