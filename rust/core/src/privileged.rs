@@ -9,6 +9,19 @@ use crate::trits::{field, low, set_trit, wrap};
 /// Interrupt priority when several are pending: external, software, timer.
 const IRQ_PRIORITY: [u32; 3] = [2, 3, 1];
 
+/// The one comparison between the clock and a point in time, for every
+/// timer compare and `wrs` deadline: due once `now` has reached `at`.
+/// Whoever decides a deadline is due and whoever computes how long until
+/// it is must agree, so none of them writes this comparison itself.
+pub(crate) fn reached(now: i64, at: i64) -> bool {
+    now >= at
+}
+
+/// When a trap bank's timer interrupt falls due.
+pub(crate) fn timer_at(bank: &[i64; isa::BANK.len()]) -> i64 {
+    bank[TIMECMP]
+}
+
 fn bank_index(ring: i64) -> usize {
     debug_assert!(ring == 0 || ring == 1, "only rings 0 and +1 have banks");
     ring as usize
@@ -57,7 +70,7 @@ impl Hart {
     /// them to (ring +1 unless delegated).
     fn pending(&self, ring: i64) -> i64 {
         let bank = &self.banks[bank_index(ring)];
-        let timer = if self.time >= bank[TIMECMP] { 1 } else { 0 };
+        let timer = if reached(self.time, timer_at(bank)) { 1 } else { 0 };
         let mut ip = set_trit(bank[IP], 1, timer);
         let ideleg = self.csrs[&isa::IDELEG];
         for (line, i) in [(self.external, 2), (self.doorbell, 3)] {
@@ -82,7 +95,10 @@ impl Hart {
     fn asleep(&self) -> bool {
         !self.external
             && !self.doorbell
-            && self.banks.iter().all(|b| b[IE] == 0 || (b[IP] == 0 && self.time < b[TIMECMP]))
+            && self
+                .banks
+                .iter()
+                .all(|b| b[IE] == 0 || (b[IP] == 0 && !reached(self.time, timer_at(b))))
     }
 
     fn wakeable_slow(&self) -> bool {
@@ -96,8 +112,8 @@ impl Hart {
     pub(crate) fn timer_deadline(&self) -> Option<i64> {
         self.banks
             .iter()
-            .filter(|b| field(b[IE], 1, 1) == 1 && b[TIMECMP] > self.time)
-            .map(|b| b[TIMECMP])
+            .filter(|b| field(b[IE], 1, 1) == 1 && !reached(self.time, timer_at(b)))
+            .map(timer_at)
             .min()
     }
 
@@ -120,7 +136,11 @@ impl Hart {
             // due, or a line raised: the common case, checked before
             // `pending` builds ip trit by trit.
             let bank = &self.banks[bank_index(ring)];
-            if bank[IP] == 0 && self.time < bank[TIMECMP] && !self.external && !self.doorbell {
+            if bank[IP] == 0
+                && !reached(self.time, timer_at(bank))
+                && !self.external
+                && !self.doorbell
+            {
                 continue;
             }
             let pending = self.pending(ring);

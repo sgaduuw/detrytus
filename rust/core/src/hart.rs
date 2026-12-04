@@ -158,7 +158,7 @@ pub struct Hart {
     pub(crate) doorbell: bool,
     pub(crate) external: bool,
     /// The trap banks of rings 0 and +1, indexed by ring.
-    pub(crate) banks: [[i64; 9]; 2],
+    pub(crate) banks: [[i64; isa::BANK.len()]; 2],
     /// CSRs that are plain storage.
     pub(crate) csrs: HashMap<i64, i64>,
     pub(crate) ptbr: Ptbr,
@@ -203,7 +203,7 @@ impl Hart {
             deadline: None,
             doorbell: false,
             external: false,
-            banks: [[0; 9]; 2],
+            banks: [[0; isa::BANK.len()]; 2],
             csrs: isa::stored_csrs().map(|n| (n, 0)).collect(),
             ptbr: Ptbr::decode(0),
             mmu: Mmu::default(),
@@ -243,7 +243,7 @@ impl Hart {
 
     /// A trap bank (ring 0 or +1), in the order of [`isa::BANK`]. The
     /// stored ip, without the timer trit computed from time.
-    pub fn bank(&self, ring: i64) -> [i64; 9] {
+    pub fn bank(&self, ring: i64) -> [i64; isa::BANK.len()] {
         self.banks[ring as usize]
     }
 
@@ -291,7 +291,7 @@ impl Hart {
                 return 0;
             }
             // A step at time t takes the timer once t >= timecmp.
-            let left = bank[isa::TIMECMP] - self.time - 1;
+            let left = crate::privileged::timer_at(bank) - self.time - 1;
             quiet = quiet.min(left.max(0) as u64);
         }
         quiet

@@ -16,6 +16,7 @@ use crate::entropy::Entropy;
 use crate::hart::{Event, Hart, Stop};
 use crate::harts::{self, RUNNING};
 use crate::image::Segment;
+use crate::privileged::reached;
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +76,7 @@ const DECLINED_STEPS: u32 = 8;
 fn can_wake(hart: &Hart, bus: &Bus, h: i64) -> bool {
     hart.wakeable()
         || hart.watching
-            && (!bus.holds_reservation(h) || hart.deadline.is_some_and(|d| hart.time >= d))
+            && (!bus.holds_reservation(h) || hart.deadline.is_some_and(|d| reached(hart.time, d)))
 }
 
 /// Stop waiting, as the hart runs again.
@@ -501,7 +502,8 @@ impl Machine {
         }
         let now = self.time;
         let timers = waiting.iter().filter_map(|(_, hart)| hart.timer_deadline());
-        let deadlines = waiting.iter().filter_map(|(_, hart)| hart.deadline).filter(|&d| d > now);
+        let deadlines =
+            waiting.iter().filter_map(|(_, hart)| hart.deadline).filter(|&d| !reached(now, d));
         let plugs = self.schedule.iter().map(|(t, _)| t - 1).filter(|&t| t > now);
         let disk = self.bus.block.done_at().map(|t| t - 1).filter(|&t| t > now);
         let net = self.bus.net_wake(now);
