@@ -191,15 +191,24 @@ fn effects(line: &Line) -> Effects {
                 // that links through t6 and leaves the rest alone: it
                 // reads an address in t5 (and, to store, a value in t4)
                 // and changes t2..t6, a loaded value coming back in t4
-                // (docs/rust.md, Size). `hcall SYM` reads nothing (the
-                // lock helpers). Each becomes `jal t6, SYM`.
+                // (docs/rust.md, Size). `hload SYM, 2` / `hstore SYM, 2`
+                // move two words, the second in t1, which they change
+                // too (`ll$ld8`, `ll$st8`). `hcall SYM` reads nothing
+                // (the lock helpers). Each becomes `jal t6, SYM`.
+                let pair = arg(1) == "2";
                 if op != "hcall" {
                     e.uses.push("t5".into());
                 }
                 if op == "hstore" {
                     e.uses.push("t4".into());
+                    if pair {
+                        e.uses.push("t1".into());
+                    }
                 }
                 e.defs = ["t2", "t3", "t4", "t5", "t6"].map(String::from).to_vec();
+                if pair {
+                    e.defs.push("t1".into());
+                }
                 e.keep = true;
             } else if op == "callr" {
                 // `callr reg, n`: a call through a register (a function

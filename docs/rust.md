@@ -356,6 +356,10 @@ simply live in a word there. What helps instead:
   value in `t4`. They change only `t2`..`t6`, which the register
   allocator knows (`hload` and `hstore` in alloc.rs), so values in
   other registers stay. Three instructions replace up to eleven.
+  Two 4-byte values side by side in one load or store (the limbs of
+  an `i64`, or two `i32` fields) take one call between them, to
+  `ll$ld8` or `ll$st8`, the second value in `t1`, which those two
+  change as well.
 - **Large constants made once.** A constant beyond `addi`'s range
   costs two instructions; one a function makes four times or more
   (mostly 2³² − 1, the mask that wraps 32-bit results) is made once at

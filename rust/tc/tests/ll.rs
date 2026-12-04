@@ -386,6 +386,97 @@ fn a_switch_on_a_wide_integer_matches_every_limb() {
     assert_eq!(run_text(src), (1_000_321, String::new()));
 }
 
+#[test]
+fn an_i64_moves_whole_through_one_helper_call() {
+    // An i64 load or store is one call to ll$ld8/ll$st8, which also
+    // change t1. Bytes 01 82 02 FF 80 7F A5 C8 (low first) use the
+    // whole 0..255 range and differ in every position, so a limb or a
+    // byte out of order shows. Each access sits at offsets 1, 2 and 3,
+    // every residue mod 3, so the bytes straddle words differently.
+    //
+    // `low` reads an i64 and uses only its low limb, so nothing reads
+    // t1 after the call: only the helper's clobber keeps the allocator
+    // from leaving a value there. Its seeds are loaded before the call
+    // and summed after, more values than the registers a helper leaves
+    // alone, so one would land in t1.
+    const SEEDS: i32 = 20;
+    const C: i64 = -3_988_641_702_955_810_303;
+    const LO: i32 = -16_612_863;
+    const HI: i32 = -928_678_016;
+    let mut src = format!("@seeds = global [{SEEDS} x i32] [");
+    src += &(1..=SEEDS).map(|k| format!("i32 {k}")).collect::<Vec<_>>().join(", ");
+    src += "]\ndefine i32 @low(ptr %p) {\nstart:\n";
+    for k in 0..SEEDS {
+        src += &format!(
+            "  %sp{k} = getelementptr inbounds i8, ptr @seeds, i32 {}\n  %s{k} = load i32, ptr %sp{k}\n",
+            4 * k
+        );
+    }
+    src += "  %x = load i64, ptr %p\n  %l = trunc i64 %x to i32\n  %sum0 = add i32 %s0, %l\n";
+    for k in 1..SEEDS {
+        src += &format!("  %sum{k} = add i32 %sum{}, %s{k}\n", k - 1);
+    }
+    src += &format!("  ret i32 %sum{}\n}}\n", SEEDS - 1);
+    src += "define i32 @main(i32 %argc, ptr %argv) {\nstart:\n";
+    src += "  %buf = alloca [24 x i8], align 8\n";
+    let mut checks = Vec::new();
+    for off in 1..=3 {
+        // A whole i64 stored and read back, then read by its parts.
+        src += &format!(
+            "  %p{off} = getelementptr inbounds i8, ptr %buf, i32 {off}\n\
+             \x20 store i64 {C}, ptr %p{off}\n\
+             \x20 %x{off} = load i64, ptr %p{off}\n\
+             \x20 %b{off} = load i8, ptr %p{off}\n\
+             \x20 %hp{off} = getelementptr inbounds i8, ptr %p{off}, i32 4\n\
+             \x20 %h{off} = load i32, ptr %hp{off}\n\
+             \x20 %t{off} = getelementptr inbounds i8, ptr %p{off}, i32 7\n\
+             \x20 %top{off} = load i8, ptr %t{off}\n"
+        );
+        checks.push(format!("icmp eq i64 %x{off}, {C}"));
+        checks.push(format!("icmp eq i8 %b{off}, 1"));
+        checks.push(format!("icmp eq i32 %h{off}, {HI}"));
+        checks.push(format!("icmp eq i8 %top{off}, -56"));
+        // Its parts stored apart and read back whole, and as a pair of
+        // i32 fields.
+        src += &format!(
+            "  %q{off} = getelementptr inbounds i8, ptr %buf, i32 {}\n\
+             \x20 store i32 {LO}, ptr %q{off}\n\
+             \x20 %qh{off} = getelementptr inbounds i8, ptr %q{off}, i32 4\n\
+             \x20 store i32 {HI}, ptr %qh{off}\n\
+             \x20 %y{off} = load i64, ptr %q{off}\n\
+             \x20 %f{off} = load {{ i32, i32 }}, ptr %q{off}\n\
+             \x20 %flo{off} = extractvalue {{ i32, i32 }} %f{off}, 0\n\
+             \x20 %fhi{off} = extractvalue {{ i32, i32 }} %f{off}, 1\n",
+            off + 9
+        );
+        checks.push(format!("icmp eq i64 %y{off}, {C}"));
+        checks.push(format!("icmp eq i32 %flo{off}, {LO}"));
+        checks.push(format!("icmp eq i32 %fhi{off}, {HI}"));
+    }
+    // Nothing stored after it overlaps the i64 at %p3.
+    src += "  %low = call i32 @low(ptr %p3)\n";
+    checks.push(format!("icmp eq i32 %low, {}", LO + SEEDS * (SEEDS + 1) / 2));
+    // Each failed check sets its own bit.
+    src += "  %e0 = add i32 0, 0\n";
+    for (i, c) in checks.iter().enumerate() {
+        src += &format!(
+            "  %ok{i} = {c}\n  %bit{i} = select i1 %ok{i}, i32 0, i32 {}\n  %e{} = or i32 %e{i}, %bit{i}\n",
+            1 << i,
+            i + 1
+        );
+    }
+    src += &format!("  ret i32 %e{}\n}}\n", checks.len());
+
+    let bare = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll/bare.s").display().to_string();
+    let out = detrytus_tc::ll::translate_text(&src, &[bare])
+        .unwrap_or_else(|e| panic!("does not translate: {e}"));
+    for call in ["jal   t6, ll$ld8", "jal   t6, ll$st8", "\nlow:"] {
+        assert!(out.assembly.contains(call), "no `{call}`:\n{}", out.assembly);
+    }
+    let (code, text) = execute("input", out);
+    assert_eq!((code, text.as_str()), (0, ""), "failed checks (bits): {code:#b}");
+}
+
 /// IR run with `options` on the bare machine.
 fn run_text_with(src: &str, options: &detrytus_tc::ll::Options) -> (i64, String) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll");
