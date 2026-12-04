@@ -259,6 +259,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "detrytus-wasm"
+version = "0.1.0"
+dependencies = [
+ "detrytus-asm",
+ "detrytus-core",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

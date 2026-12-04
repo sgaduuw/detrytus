@@ -1,0 +1,17 @@
+[package]
+name = "detrytus-wasm"
+version = "0.1.0"
+description = "The detrytus machine as a WebAssembly module, for a web page to boot a disk in"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# No wasm-bindgen: the page calls a handful of plain exports, so the module
+# needs no generated glue and no tool beyond cargo.
+[dependencies]
+detrytus-asm = { version = "0.1.0", path = "../asm" }
+detrytus-core = { version = "0.1.0", path = "../core" }
