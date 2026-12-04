@@ -2224,3 +2224,87 @@ on, the timer), a three-hart lock taken with `lr`, `wrs` and `sc`, and
 stores stopped every 2 to 24 rounds; each asserts the run batched,
 which each failed before this change. Snapshots now include whether the
 bus still holds each hart's reservation.
+
+### 2026-12-04 · A 54-trit time (ISA 0.13)
+
+The timer interrupt stayed pending for good once `time` passed +H27
+(#94). `time` was an `i64` that only grew, read through a wrap into
+one word, and compared raw against a `timecmp` that software can only
+write as a word. Past +H27 every value software could write was already
+in the past, so a kernel that re-armed its tick in the handler spun
+there, after about 44 days of idle time. Short runs and the test suites
+never came near it.
+
+Decided by the project owner, 2026-12-04:
+
+- **`cycle`, `time` and `instret` are 54-trit counts, read as two
+  words** (`cycleh`, `timeh`, `instreth`, read-only, ring -1; the value
+  is `high x 3^27 + low`, the split `mul` and `mulh` give a product). A
+  high word of 0 is exactly the old value, so software that reads and
+  compares `time` alone behaves as before at every tick.
+- **The compare value is a pair, `timecmph` (index 9 of each bank) and
+  `timecmp`**, compared as two integers: pending whenever
+  `time >= timecmph x 3^27 + timecmp`. `timecmph` is 0 at reset, so a
+  program that never learns of it keeps today's behaviour exactly,
+  including today's failure (a low-only compare is always due past
+  +H27): it gains the fix only by writing the pair, never loses
+  anything.
+- **`wrs rs1, rs2`**: the deadline is `rs2 x 3^27 + rs1`. `wrs rs1`
+  keeps its encoding, since rs2 = r0 is the same bits as the old format
+  I with rd zero.
+- **The interrupt is a level recomputed every instruction**, so nothing
+  is latched, and writing the pair is two instructions. The write
+  protocol keeps the compare value from dipping: the largest word to
+  `timecmp`, then `timecmph`, then the new `timecmp`, so it never goes
+  below the smaller of old and new. In a handler (or with the timer
+  disabled) either order will do.
+- **Latitude**: a machine may count fewer than 54 trits but must stop
+  rather than wrap, and a compare value beyond what it counts is never
+  reached. The emulator is an `i64` that stops at `TIME_END` = 3^39.
+
+How the emulator holds it. There was one comparison written out seven
+times (`pending`, the wake prefilter, `timer_deadline`, the prefilter in
+`take_interrupt`, quiet-time in `quiet_steps`, `can_wake`, and the idle
+skip's `wrs` deadlines), which is how a wrap that only one copy knew
+about got in. Now `privileged::reached(now, at)` is the comparison,
+`timer_at(bank)` is a bank's compare value (the clamped wide pair) and
+a `wrs` deadline is built with the same `wide`. Two things are easy to
+get wrong: the compare is clamped to +-`TIME_END` so `quiet_steps`'
+`timer_at - time - 1` cannot overflow, and `timer_deadline` leaves out
+a compare the clock cannot reach, or a guest could aim the idle skip at
+the end of the `i64`. A `wrs` deadline of `TIME_END` or beyond is
+stored as no deadline, for the same reason. `csr_readable` repeats
+`read_csr`'s list of computed CSRs (the JIT asks it whether a CSR read
+may be compiled): a name missing there silently sends reads to the
+interpreter, which the JIT test in `same.rs` catches by counting
+compiled instructions. Per-step cost was measured before caching
+anything: 80 million steps of a loop with the timer enabled, 1.94 s to
+1.98 s interpreted and 0.13 s to 0.14 s compiled (laptop, release
+build), so nothing is cached.
+
+Rejected:
+
+- **Latch on read** (reading `time` stores `timeh`): `time` is readable
+  in ring -1, so a trap or a thread migration between the two reads
+  leaves another context's latch, and the kernel cannot save a hidden
+  one. High, low, high again needs no state.
+- **A shadow `timecmph` committed by the low write**: a nested writer
+  turns a harmless spurious interrupt into a wrong deadline.
+- **`i128` or two words inside the emulator**: no benefit over a
+  clamped `i64` with a stated limit.
+- **Extending a one-word write to the nearest wide time** (what the
+  issue's modular comparison amounts to): modular comparison again,
+  with a 44-day horizon for any deadline.
+- **A one-word `wrs` deadline with an implied high word**: a second
+  rule for the same comparison.
+
+Tests: `conformance/traps/time.toml` (a deadline set past +H27 is not
+due at once and fires exactly at it; time and timeh across the step; a
+low-only compare past +H27 still due; negative `timecmph`; `timecmph`
+= 1 skipping `wfi`; the three-write sequence against low-then-high;
+read-only and ring checks), two `wrs` cases in `harts/wrs.toml`,
+`privileged.rs` unit tests (the prefilter grid extended with
+`timecmph` and times around +H27), a compiled read of `timeh` across
++H27 in `jit/tests/same.rs`, and a lockstep program whose waiting
+harts keep wide timers across +H27. Each was seen red against a
+mutated predicate or deadline.

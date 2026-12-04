@@ -290,7 +290,7 @@ the way down, and running Linux or existing C software is not a goal
 
 ## Status
 
-The instruction set is a draft, version 0.12, in
+The instruction set is a draft, version 0.13, in
 [`docs/isa.md`](docs/isa.md). It will keep changing until the emulator
 and trylobite have settled. Implemented in the emulator:
 
