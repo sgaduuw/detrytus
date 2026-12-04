@@ -505,12 +505,26 @@ impl Machine {
         let deadlines =
             waiting.iter().filter_map(|(_, hart)| hart.deadline).filter(|&d| !reached(now, d));
         let plugs = self.schedule.iter().map(|(t, _)| t - 1).filter(|&t| t > now);
-        let disk = self.bus.block.done_at().map(|t| t - 1).filter(|&t| t > now);
         let net = self.bus.net_wake(now);
         if net == Some(now) {
             return; // the next round moves a frame
         }
-        match timers.chain(deadlines).chain(plugs).chain(disk).chain(net).min() {
+        // The disk and a send are the machine's own work: they finish when
+        // they finish, with no real time to wait for, so skipping to them
+        // is never paced, nor are the link's poll rounds on the way. A live
+        // console paces only what the program asked to wait for, and the
+        // outside world when nothing else is in flight.
+        let disk = self.bus.block.done_at().map(|t| t - 1).filter(|&t| t > now);
+        let own = disk.into_iter().chain(self.bus.send_wake(now)).min();
+        let asked = timers.chain(deadlines).chain(plugs).min();
+        if let Some(t) = own.map(|t| net.map_or(t, |n| t.min(n)))
+            && asked.is_none_or(|p| t <= p)
+        {
+            self.time = advance(now, t - now);
+            return;
+        }
+        let paced = asked.into_iter().chain(net).min();
+        match paced {
             Some(t) => match self.pace {
                 Some(limit) if t - now > limit - self.skipped => {
                     self.time = advance(now, limit - self.skipped);

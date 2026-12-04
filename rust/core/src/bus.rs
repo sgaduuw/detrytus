@@ -317,20 +317,25 @@ impl Bus {
         }
     }
 
-    /// When the network device next needs a round, for a machine whose
-    /// harts all wait: the round before its send finishes, the round
-    /// before the link is next looked at if a frame could come, or now if
-    /// a frame is ready for the armed buffer.
+    /// When the network device next needs a round for the link, for a
+    /// machine whose harts all wait: now if a frame is ready for the
+    /// armed buffer, else the round before the link is next looked at if
+    /// a frame could come. The outside world brings those frames, so a
+    /// paced machine waits for them in real time.
     pub fn net_wake(&self, now: i64) -> Option<i64> {
         if self.net.armed.is_some() && !self.net.arrived.is_empty() {
             return Some(now);
         }
-        let poll = self.net.link.as_ref().filter(|l| l.may_receive()).map(|_| {
+        self.net.link.as_ref().filter(|l| l.may_receive()).map(|_| {
             let next = now + 1;
             next + (POLL_ROUNDS - next.rem_euclid(POLL_ROUNDS)) % POLL_ROUNDS - 1
-        });
-        let send = self.net.done_at().map(|t| (t - 1).max(now));
-        poll.into_iter().chain(send).min()
+        })
+    }
+
+    /// The round before the send in flight finishes, if one is: the
+    /// device's own work, which a paced machine need not wait for.
+    pub fn send_wake(&self, now: i64) -> Option<i64> {
+        self.net.done_at().map(|t| (t - 1).max(now))
     }
 
     /// Move frames: finish the send in flight onto the link, take what

@@ -102,11 +102,19 @@ waiting, time skips forward to the earliest moment one could wake: an
 enabled timer compare, a `wrs` deadline or a scheduled hot-plug change. If nothing could ever wake them, they all return from `wfi` at
 once, which the ISA allows.
 
-With a live console (`run` at a terminal, or `--live`) that skip takes
+With a live console (`run` at a terminal, or `--live`) that skip can take
 real time: the clock moves over idle time at about a million ticks a
-second, 20,000 ticks every 20 ms, waiting for a key in between. A
+second, 20,000 ticks every 20 ms, waiting for a key in between (1,000
+ticks every millisecond with a network link, so that a frame from the
+host waits at most about a millisecond). A
 program that sleeps a million ticks then sleeps about a second, as a
-person watching expects, rather than not at all. Running, the clock
+person watching expects, rather than not at all. Only what the program
+asked to wait for (a timer compare, a `wrs` deadline, a hot-plug
+change) and what the outside world brings (the link looked at for a
+frame) take real time. The machine's own work does not: a skip to a
+block command or a send finishing goes by at once, and so do the
+link's looks on the way while one is in flight, as the device would be
+done by then on a real machine running flat out. Running, the clock
 still moves one tick per step, however fast that is; a run with
 `--input` skips at once, as before, and stays deterministic.
 

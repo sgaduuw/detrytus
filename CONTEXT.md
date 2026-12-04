@@ -2458,3 +2458,52 @@ out of range is an error, not `with_harts`' panic), so the site can
 boot trylobite on three. The harts take turns on the one thread, as in
 `run`. A step is a round of every running hart, so the page divides its
 budget by the harts to keep a turn's length.
+
+### 2026-12-04 · A live machine waits in real time only for what is real (#103)
+
+A live run (`--live`, or `run` at a terminal) paced every idle skip at
+a million ticks a second, the disk and the network device's sends
+included. A send costs 100 + one round per octet and a block command
+1,000 + 100 per block, so a guest with nothing else to do sent at about
+an octet a microsecond: trylobite's httpd topped out at 1.1 MB/s with
+the emulator at half a core (trylobite #189). Those latencies are in
+rounds, the CPU's own clock, so that runs stay deterministic and a
+kernel has a real wait to fill; turning them into real time when the
+machine is idle was a slowdown of our own making, not a model of
+anything. detrytus aims to be a machine without limits it does not need.
+
+- **What takes real time.** A timer compare, a `wrs` deadline, a
+  hot-plug change: what the program asked to wait for. The link's
+  looks (every `POLL_ROUNDS`) when nothing of the machine's own is in
+  flight: the outside world. Not a block command or a send finishing,
+  nor the link's looks on the way to one. `Bus::net_wake` is now the
+  link alone and `Bus::send_wake` the send.
+- **Device latency stays as specified** in rounds. Making devices
+  instant while live was the alternative; it would make live runs
+  behave unlike `--input` ones and take away the overlap a kernel is
+  built around. A real fixed timebase (time moving with real time while
+  the CPU runs, too) would be the faithful end state for hardware that
+  does not exist yet; not now.
+- **A millisecond wait with a network link** (`LIVE_NET_WAIT`), the
+  link's poll at the live rate, instead of 20 ms: an idle machine only
+  wakes on a key, so a frame from the host waited up to 20 ms.
+
+Measured on trylobite 8c2ab1b's httpd, a 1,476,822-byte file through
+`--net user --forward --live` (fifth download): 1,124 KB/s at 52% CPU
+before, 1,888 to 1,927 KB/s at 98 to 100% after, emulation-bound; 20
+small requests in a row 33.8 ms each before, 16.3 ms after; an idle
+machine 1% CPU before, 4% after (the millisecond waits). A first cut
+that left the looks on the way to a send paced reached only 1,580 KB/s
+at 74%: a 1,514-octet send crosses a poll round, and that stretch was
+still real time. Looking at the link before every paced skip changed
+nothing (it was always empty) and was left out.
+
+The page (`rust/wasm`) paces through the same `run_until_stalled`, so
+its disk waits stop taking real time too.
+
+Tests (`cli/tests/pace.rs`): waiting for ten blocks or a full frame
+under a pace shorter than either is never paced; with a link the
+outside world may send on, the first pace comes after the send, not at
+the poll round inside it. Each went red against the old skip, the last
+also against a first cut that paced the poll rounds.
+
