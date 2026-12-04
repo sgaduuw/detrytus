@@ -424,6 +424,47 @@ impl Hart {
         bus.write(physical, width, value).ok()
     }
 
+    /// The physical addresses of a binary access's trytes, for compiled
+    /// code: None, having touched nothing, where any of them would trap
+    /// or reach a device.
+    fn jit_span(
+        &mut self,
+        bus: &mut Bus,
+        addr: i64,
+        store: bool,
+    ) -> Option<[i64; isa::BINARY_TRYTES]> {
+        let walk = if store { mmu::Access::Store } else { mmu::Access::Load };
+        let mut span = [0; isa::BINARY_TRYTES];
+        for (k, physical) in span.iter_mut().enumerate() {
+            *physical = self.translate(bus, wrap(addr + k as i64), walk).ok()?;
+            if !bus.is_memory(*physical, store) {
+                return None;
+            }
+        }
+        Some(span)
+    }
+
+    /// `bld` (or `blds`, `signed`) as compiled code makes it: None where
+    /// it would trap or reach a device.
+    pub fn jit_binary_load(&mut self, bus: &mut Bus, addr: i64, signed: bool) -> Option<i64> {
+        let span = self.jit_span(bus, addr, false)?;
+        let mut t = [0; isa::BINARY_TRYTES];
+        for (tryte, &physical) in t.iter_mut().zip(&span) {
+            *tryte = bus.read(physical, 1, Access::Load).ok()?;
+        }
+        Some(alu::binary_join(t, signed))
+    }
+
+    /// `bst` as compiled code makes it: None, having stored nothing,
+    /// where it would trap or reach a device.
+    pub fn jit_binary_store(&mut self, bus: &mut Bus, addr: i64, value: i64) -> Option<()> {
+        let span = self.jit_span(bus, addr, true)?;
+        for (byte, &physical) in alu::binary_split(value).into_iter().zip(&span) {
+            bus.write(physical, 1, byte).ok()?;
+        }
+        Some(())
+    }
+
     /// What compiled code's own map of pages (`jit_page`) depends on:
     /// while it stays the same, a page found earlier is still where an
     /// access would go, and still allowed. The hart's translations
@@ -653,6 +694,51 @@ impl Hart {
         Ok(())
     }
 
+    /// The physical addresses of the trytes a binary load or store
+    /// moves from addr, every one translated and checked, lowest first,
+    /// before any is touched: the access is all or nothing, and a fault
+    /// names the lowest tryte that fails (isa.md 7.8, 9.6).
+    fn binary_span(
+        &mut self,
+        bus: &mut Bus,
+        addr: i64,
+        store: bool,
+    ) -> Result<[i64; isa::BINARY_TRYTES], Exception> {
+        let (walk, access) = if store {
+            (mmu::Access::Store, Access::Store)
+        } else {
+            (mmu::Access::Load, Access::Load)
+        };
+        let mut span = [0; isa::BINARY_TRYTES];
+        for (k, physical) in span.iter_mut().enumerate() {
+            let at = wrap(addr + k as i64);
+            *physical = self.translate(bus, at, walk)?;
+            bus.check(*physical, access).map_err(Self::bus_error(at))?;
+        }
+        Ok(span)
+    }
+
+    /// `bld` and `blds`.
+    fn binary_load(&mut self, bus: &mut Bus, addr: i64, signed: bool) -> Result<i64, Exception> {
+        let span = self.binary_span(bus, addr, false)?;
+        let mut t = [0; isa::BINARY_TRYTES];
+        for (tryte, &physical) in t.iter_mut().zip(&span) {
+            *tryte = bus.read(physical, 1, Access::Load).map_err(Self::bus_error(addr))?;
+        }
+        self.record(Event::Access { addr, width: 4, kind: AccessKind::Read });
+        Ok(alu::binary_join(t, signed))
+    }
+
+    /// `bst`.
+    fn binary_store(&mut self, bus: &mut Bus, addr: i64, value: i64) -> Exec {
+        let span = self.binary_span(bus, addr, true)?;
+        for (byte, &physical) in alu::binary_split(value).into_iter().zip(&span) {
+            bus.write(physical, 1, byte).map_err(Self::bus_error(addr))?;
+        }
+        self.record(Event::Access { addr, width: 4, kind: AccessKind::Write });
+        Ok(())
+    }
+
     /// Where addr points for the current ring, without side effects: no
     /// permission check, nothing cached, None where nothing is mapped.
     /// For debuggers.
@@ -840,6 +926,11 @@ impl Hart {
             }
             Kind::St => self.store(bus, addr, 1, low(b, TRYTE_TRITS))?,
             Kind::Sw => self.store(bus, addr, 3, b)?,
+            Kind::Bld | Kind::Blds => {
+                let v = self.binary_load(bus, addr, d.op.kind == Kind::Blds)?;
+                self.set_x(d.rd, v);
+            }
+            Kind::Bst => self.binary_store(bus, addr, b)?,
             Kind::Jal => {
                 self.set_x(d.rd, self.next_pc);
                 self.next_pc = wrap(self.base() + 3 * d.imm);

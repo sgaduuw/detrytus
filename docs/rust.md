@@ -184,10 +184,9 @@ trytes balanced around 0 as the machine's addresses are. Where it
 meets memory or an integer it becomes its 32 bits in two's complement
 and back:
 
-- a pointer is stored and loaded through helpers of its own (`ll$stp`,
-  `ll$ldp`): a negative address is stored as 2³² more, and the top
-  byte is read back as signed, so the call site costs what a `u32`'s
-  does;
+- a pointer is stored with `bst`, which stores 2³² more for a
+  negative address, and loaded with `blds`, which reads the top byte
+  back as signed (isa.md 7.8), so it costs what a `u32` does;
 - `ptrtoint` gives the 32 bits (2³² more when the address is below 0),
   `inttoptr` takes the signed value of the low 32;
 - a pointer in static data is those bytes, worked out from the label
@@ -350,16 +349,13 @@ tryte, since LLVM reads integers as bytes and bytes as integers
 (`memcpy` of a struct, a `u64` read as two `u32`s), so a value cannot
 simply live in a word there. What helps instead:
 
-- **Helpers for loads and stores.** A 2- or 4-byte load or store is
-  a call, `jal t6`, to one of four helpers (`ll$ld2`, `ll$ld4`,
-  `ll$st2`, `ll$st4`) emitted once, with the address in `t5` and the
-  value in `t4`. They change only `t2`..`t6`, which the register
-  allocator knows (`hload` and `hstore` in alloc.rs), so values in
-  other registers stay. Three instructions replace up to eleven.
-  Two 4-byte values side by side in one load or store (the limbs of
-  an `i64`, or two `i32` fields) take one call between them, to
-  `ll$ld8` or `ll$st8`, the second value in `t1`, which those two
-  change as well.
+- **Binary loads and stores.** A 4-byte load or store is one
+  instruction, `bld` or `bst` (isa.md 7.8), at any address: the
+  machine joins or splits the bytes. A 2-byte one is a call, `jal t6`,
+  to a helper (`ll$ld2`, `ll$st2`) emitted once, with the address in
+  `t5` and the value in `t4`. The helpers change only `t2`..`t6`,
+  which the register allocator knows (`hload` and `hstore` in
+  alloc.rs), so values in other registers stay.
 - **Large constants made once.** A constant beyond `addi`'s range
   costs two instructions; one a function makes four times or more
   (mostly 2³² − 1, the mask that wraps 32-bit results) is made once at

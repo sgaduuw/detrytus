@@ -125,3 +125,73 @@ program = '''
 '''
 expect.exit_code = 7
 expect.registers = { a1 = 984153 }  # 50 * PAGE + 3
+
+# A binary load or store (docs/isa.md 7.8) may span two pages. Every
+# tryte is translated before any moves, so a fault on the second page
+# leaves the first untouched and tval names the lowest failing tryte.
+
+[[case]]
+name = "a bst whose second page is unmapped writes nothing"
+program = '''
+        .include "user.s"
+        li    t0, 50 * PAGE + 9840
+        li    t1, 3355607553
+        bst   t1, 0(t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + W + U + A + D + 60 * PAGE
+        .org  60 * PAGE + 9840
+        .word 5 * 19683 + 6 * 387420489   # trytes 0, 5, 6 at +9839..+9841
+'''
+expect.exit_code = 8
+expect.registers = { a1 = 993992 }  # 50 * PAGE + 9842
+expect.trytes = { "1190820" = 5, "1190821" = 6 }
+
+[[case]]
+name = "a bld whose second page is unmapped leaves rd alone"
+program = '''
+        .include "user.s"
+        li    t0, 50 * PAGE + 9840
+        li    a2, 42
+        bld   a2, 0(t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + W + U + A + D + 60 * PAGE
+'''
+expect.exit_code = 7
+expect.registers = { a1 = 993992, a2 = 42 }
+
+[[case]]
+name = "a bst on a page it may not write faults at its first tryte"
+program = '''
+        .include "user.s"
+        li    t0, 50 * PAGE + 9840
+        bst   t0, 0(t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + U + A + 60 * PAGE
+        .org  LEAF0 + 3 * 51
+        .word LEAF + R + W + U + A + D + 70 * PAGE
+'''
+expect.exit_code = 8
+expect.registers = { a1 = 993990 }  # 50 * PAGE + 9840
+
+[[case]]
+name = "a binary access spans two mapped pages"
+# Virtual pages 50 and 51 map to physical 60 and 70: the two trytes on
+# each side land far apart.
+program = '''
+        .include "user.s"
+        li    t0, 50 * PAGE + 9840
+        li    t1, 3355607553
+        bst   t1, 0(t0)
+        bld   a2, 0(t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + W + U + A + D + 60 * PAGE
+        .org  LEAF0 + 3 * 51
+        .word LEAF + R + W + U + A + D + 70 * PAGE
+'''
+expect.exit_code = 4
+expect.registers = { a2 = 3355607553 }
+expect.trytes = { "1190820" = 1, "1190821" = 130, "1367969" = 2, "1367970" = 200 }

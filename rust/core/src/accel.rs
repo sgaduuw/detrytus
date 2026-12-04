@@ -13,7 +13,7 @@
 
 use crate::bus::Bus;
 use crate::hart::Hart;
-use crate::isa::{Decoded, Kind};
+use crate::isa::{self, Decoded, Kind};
 
 /// Runs compiled code for a hart.
 pub trait Accelerator {
@@ -32,9 +32,11 @@ pub trait Accelerator {
 pub enum Class {
     /// Reads and writes only the hart's registers: [`Hart::jit_compute`].
     Compute,
-    /// A load of 1 or 3 trytes: [`Hart::jit_load`].
+    /// A load of 1 or 3 trytes ([`Hart::jit_load`]), or the 4 of a
+    /// binary load ([`Hart::jit_binary_load`]).
     Load(u32),
-    /// A store of 1 or 3 trytes: [`Hart::jit_store`].
+    /// A store of 1 or 3 trytes ([`Hart::jit_store`]), or the 4 of a
+    /// binary store ([`Hart::jit_binary_store`]).
     Store(u32),
     /// A jump or branch: ends a block.
     Control,
@@ -52,6 +54,8 @@ pub fn class(d: &Decoded) -> Class {
         Kind::Lw => Class::Load(3),
         Kind::St => Class::Store(1),
         Kind::Sw => Class::Store(3),
+        Kind::Bld | Kind::Blds => Class::Load(isa::BINARY_TRYTES as u32),
+        Kind::Bst => Class::Store(isa::BINARY_TRYTES as u32),
         Kind::Jal | Kind::Jalr | Kind::B | Kind::Br3 => Class::Control,
         Kind::Wrs
         | Kind::Sys

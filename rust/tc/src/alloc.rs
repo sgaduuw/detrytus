@@ -146,11 +146,11 @@ fn effects(line: &Line) -> Effects {
                 e.uses.extend(reg(arg(1)));
             } else if op == "li" || op == "la" {
                 e.defs.extend(reg(arg(0)));
-            } else if op == "lw" || op == "lt" {
+            } else if op == "lw" || op == "lt" || op == "bld" || op == "blds" {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
                 e.keep = true;
-            } else if op == "sw" || op == "st" {
+            } else if op == "sw" || op == "st" || op == "bst" {
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
                 e.keep = true;
@@ -191,24 +191,15 @@ fn effects(line: &Line) -> Effects {
                 // that links through t6 and leaves the rest alone: it
                 // reads an address in t5 (and, to store, a value in t4)
                 // and changes t2..t6, a loaded value coming back in t4
-                // (docs/rust.md, Size). `hload SYM, 2` / `hstore SYM, 2`
-                // move two words, the second in t1, which they change
-                // too (`ll$ld8`, `ll$st8`). `hcall SYM` reads nothing
-                // (the lock helpers). Each becomes `jal t6, SYM`.
-                let pair = arg(1) == "2";
+                // (docs/rust.md, Size). `hcall SYM` reads nothing (the
+                // lock helpers). Each becomes `jal t6, SYM`.
                 if op != "hcall" {
                     e.uses.push("t5".into());
                 }
                 if op == "hstore" {
                     e.uses.push("t4".into());
-                    if pair {
-                        e.uses.push("t1".into());
-                    }
                 }
                 e.defs = ["t2", "t3", "t4", "t5", "t6"].map(String::from).to_vec();
-                if pair {
-                    e.defs.push("t1".into());
-                }
                 e.keep = true;
             } else if op == "callr" {
                 // `callr reg, n`: a call through a register (a function
@@ -491,7 +482,7 @@ fn reuse(lines: &mut [Line]) {
             held.retain(|(k, v)| v != d && !mentions(k, d));
         }
         if let Line::Op { op, args } = &line
-            && (op == "sw" || op == "st")
+            && (op == "sw" || op == "st" || op == "bst")
         {
             held.retain(|(k, _)| !k.starts_with("lw ") && !k.starts_with("lt "));
             // A word stored to a global is what loading it gives.

@@ -387,18 +387,16 @@ fn a_switch_on_a_wide_integer_matches_every_limb() {
 }
 
 #[test]
-fn an_i64_moves_whole_through_one_helper_call() {
-    // An i64 load or store is one call to ll$ld8/ll$st8, which also
-    // change t1. Bytes 01 82 02 FF 80 7F A5 C8 (low first) use the
-    // whole 0..255 range and differ in every position, so a limb or a
-    // byte out of order shows. Each access sits at offsets 1, 2 and 3,
-    // every residue mod 3, so the bytes straddle words differently.
+fn i64s_and_i32_fields_load_and_store_through_binary_instructions() {
+    // Each 4-byte limb is one bld or bst (isa.md 7.8). Bytes 01 82 02 FF
+    // 80 7F A5 C8 (low first) use the whole 0..255 range and differ in
+    // every position, so a limb or a byte out of order shows. Each
+    // access sits at offsets 1, 2 and 3, every residue mod 3, so the
+    // bytes straddle words differently.
     //
-    // `low` reads an i64 and uses only its low limb, so nothing reads
-    // t1 after the call: only the helper's clobber keeps the allocator
-    // from leaving a value there. Its seeds are loaded before the call
-    // and summed after, more values than the registers a helper leaves
-    // alone, so one would land in t1.
+    // `low` reads an i64 and uses only its low limb while more values
+    // are live than there are registers, so the allocator spills around
+    // the loads.
     const SEEDS: i32 = 20;
     const C: i64 = -3_988_641_702_955_810_303;
     const LO: i32 = -16_612_863;
@@ -470,11 +468,29 @@ fn an_i64_moves_whole_through_one_helper_call() {
     let bare = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll/bare.s").display().to_string();
     let out = detrytus_tc::ll::translate_text(&src, &[bare])
         .unwrap_or_else(|e| panic!("does not translate: {e}"));
-    for call in ["jal   t6, ll$ld8", "jal   t6, ll$st8", "\nlow:"] {
-        assert!(out.assembly.contains(call), "no `{call}`:\n{}", out.assembly);
+    for wanted in ["        bld   ", "        bst   ", "\nlow:"] {
+        assert!(out.assembly.contains(wanted), "no `{wanted}`:\n{}", out.assembly);
     }
+    assert!(!out.assembly.contains("ll$ld4"), "a helper for 4 bytes:\n{}", out.assembly);
     let (code, text) = execute("input", out);
     assert_eq!((code, text.as_str()), (0, ""), "failed checks (bits): {code:#b}");
+}
+
+#[test]
+fn a_binary_store_is_seen_by_the_next_byte_load() {
+    // A byte of a global, loaded, then overwritten by a 4-byte store:
+    // loading the byte again must not reuse the first load.
+    let src = "@g = global [4 x i8] c\"\\01\\02\\03\\04\"\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = load i8, ptr @g\n\
+               \x20 store i32 -1, ptr @g\n\
+               \x20 %b = load i8, ptr @g\n\
+               \x20 %a32 = zext i8 %a to i32\n\
+               \x20 %b32 = zext i8 %b to i32\n\
+               \x20 %r = add i32 %a32, %b32\n\
+               \x20 ret i32 %r\n}\n";
+    assert_eq!(run_text(src), (256, String::new()));
 }
 
 /// IR run with `options` on the bare machine.

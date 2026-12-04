@@ -227,22 +227,48 @@ fn memory_and_arithmetic_match_the_interpreter() {
     });
 }
 
+/// Binary loads and stores (isa.md 7.8) in a hot loop: every residue
+/// mod 3, starting on either side of the page edge at 29524 so some
+/// accesses span two pages, with values whose bytes differ and top
+/// bytes on both sides of 128. Then a store whose last tryte is past
+/// the end of RAM, which must fault with nothing written.
+const BINARY: &str = r#"
+        li    s1, 0
+        li    s2, 0
+        li    s3, 0
+        li    s4, 29400          # page 1 ends at 29524
+        li    s5, 250
+again:  add   t0, s4, s5
+        li    t1, 16777259
+        mul   t1, t1, s5
+        addi  t1, t1, -100
+        bst   t1, 0(t0)
+        bld   a1, 0(t0)
+        blds  a2, 0(t0)
+        lt    a3, 3(t0)
+        add   s1, s1, a1
+        add   s2, s2, a2
+        add   s3, s3, a3
+        addi  s5, s5, -1
+        bne   s5, r0, again
+        li    t0, 14358746       # RAM ends at 729 * 19683 + 9841
+        li    t1, 7
+        st    t1, 0(t0)
+        bst   s1, 0(t0)
+"#;
+
 #[test]
-fn specified_binary_loads_and_stores_stop_compiled_as_interpreted() {
-    // bld, blds and bst are in the table (isa.md 7.8) but not carried
-    // out yet. Inside a hot block, compiled code hands them back (the
-    // core computes nothing for them) and the interpreter stops on them
-    // by name.
-    for insn in ["bld   a1, 1(sp)", "blds  a1, 2(sp)", "bst   a1, 3(sp)"] {
-        let source = format!(
-            "        li    sp, 3000\n        li    a0, 50\n\
-             again:  addi  a0, a0, -1\n        bne   a0, r0, again\n        {insn}\n"
-        );
-        let name = insn.split_whitespace().next().unwrap();
-        let (compiled, _, _) = run(&source, "", true);
-        assert_eq!(compiled, Outcome::Unsupported(name.into()), "{insn}");
-        assert_eq!(compiled, run(&source, "", false).0, "{insn}");
-    }
+fn binary_loads_and_stores_match_the_interpreter() {
+    let before = COMPILED.with(|c| c.get());
+    let (compiled, _, regs) = run(BINARY, "", true);
+    let ran = COMPILED.with(|c| c.get()) - before;
+    assert!(
+        matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
+        "{compiled:?}"
+    );
+    assert!(ran > 2000, "the loop ran compiled ({ran} instructions)");
+    let (plain, _, plain_regs) = run(BINARY, "", false);
+    assert_eq!((compiled, regs), (plain, plain_regs));
 }
 
 #[test]

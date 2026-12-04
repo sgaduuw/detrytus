@@ -53,6 +53,12 @@ const BLOCKS_MAX: usize = 1 << 16;
 /// What a load helper returns when it refuses: no word is this small.
 const REFUSED: i64 = i64::MIN;
 
+/// The width compiled code gives the load and store helpers for a
+/// binary access (isa.md 7.8), and for `blds` its signed form. Words
+/// and trytes are 3 and 1.
+const BINARY: i64 = detrytus_core::isa::BINARY_TRYTES as i64;
+const BINARY_SIGNED: i64 = -BINARY;
+
 /// Slots in each page table (a power of 3 would not help: slots are
 /// picked by the page number's low bits).
 const PAGE_SLOTS: usize = 256;
@@ -279,7 +285,12 @@ extern "C" fn helper_load(ctx: *mut Ctx, addr: i64, width: i64) -> i64 {
     // are live for the call; nothing else touches the hart or bus then.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
-    match hart.jit_load(bus, addr, width as u32) {
+    let loaded = match width {
+        BINARY => hart.jit_binary_load(bus, addr, false),
+        BINARY_SIGNED => hart.jit_binary_load(bus, addr, true),
+        w => hart.jit_load(bus, addr, w as u32),
+    };
+    match loaded {
         Some(v) => {
             remember(ctx, hart, bus, addr, false);
             v
@@ -297,7 +308,12 @@ extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> 
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
     let (before, broken) = (bus.code_writes(), bus.reservations_broken());
-    match hart.jit_store(bus, addr, width as u32, value) {
+    let stored = if width == BINARY {
+        hart.jit_binary_store(bus, addr, value)
+    } else {
+        hart.jit_store(bus, addr, width as u32, value)
+    };
+    match stored {
         None => 1,
         Some(()) if bus.reservations_broken() != broken => {
             ctx.stop = 1;
@@ -647,6 +663,68 @@ impl Jit {
                         let v = g.b.ins().select(is_neg, neg, v);
                         g.set(regs, d.rd, v);
                     }
+                    Kind::Bld | Kind::Blds => {
+                        let signed = d.op.kind == Kind::Blds;
+                        let a = g.reg(regs, d.rs1);
+                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
+                        let addr = g.reduce(addr);
+                        let (host, fast, slow) = g.find_page(addr, BINARY, false);
+                        let join = g.b.create_block();
+                        g.b.append_block_param(join, types::I64);
+                        g.b.switch_to_block(fast);
+                        // t0 + t1*256 + t2*256^2 + t3*256^3, the top byte
+                        // signed for blds (alu::binary_join).
+                        let mut v = g.b.ins().sload16(types::I64, trusted, host, 6);
+                        if signed {
+                            let big = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, v, 128);
+                            let less = g.b.ins().iadd_imm_s(v, -256);
+                            v = g.b.ins().select(big, less, v);
+                        }
+                        for k in [2, 1, 0] {
+                            let t = g.b.ins().sload16(types::I64, trusted, host, 2 * k);
+                            let up = g.b.ins().imul_imm_s(v, 256);
+                            v = g.b.ins().iadd(up, t);
+                        }
+                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
+                        g.b.switch_to_block(slow);
+                        let code = if signed { BINARY_SIGNED } else { BINARY };
+                        let w = g.b.ins().iconst(types::I64, code);
+                        let call = g.b.ins().call(load, &[cx, addr, w]);
+                        let v = g.b.inst_results(call)[0];
+                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, v, REFUSED);
+                        g.exit_if(refused, 0, pc);
+                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
+                        g.b.switch_to_block(join);
+                        let v = g.b.block_params(join)[0];
+                        g.set(regs, d.rd, v);
+                    }
+                    Kind::Bst => {
+                        let (a, value) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
+                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
+                        let addr = g.reduce(addr);
+                        let (host, fast, slow) = g.find_page(addr, BINARY, true);
+                        let join = g.b.create_block();
+                        g.b.switch_to_block(fast);
+                        // The bytes of value mod 2^32, low first
+                        // (alu::binary_split): in two's complement the
+                        // low 32 bits are exactly that.
+                        for k in 0..BINARY {
+                            let shifted = g.b.ins().ushr_imm_s(value, 8 * k);
+                            let byte = g.b.ins().band_imm_s(shifted, 255);
+                            g.b.ins().istore16(trusted, byte, host, 2 * k as i32);
+                        }
+                        g.b.ins().jump(join, &[]);
+                        g.b.switch_to_block(slow);
+                        let w = g.b.ins().iconst(types::I64, BINARY);
+                        let call = g.b.ins().call(store, &[cx, addr, w, value]);
+                        let status = g.b.inst_results(call)[0];
+                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
+                        g.exit_if(refused, 0, pc);
+                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                        g.exit_if(ends, 1, next);
+                        g.b.ins().jump(join, &[]);
+                        g.b.switch_to_block(join);
+                    }
                     Kind::Lt | Kind::Lw => {
                         let width = if d.op.kind == Kind::Lt { 1 } else { 3 };
                         let a = g.reg(regs, d.rs1);
@@ -917,7 +995,16 @@ impl Gen<'_> {
         let slot = self.b.ins().iadd(table, index);
         let known = self.b.ins().load(types::I64, self.trusted, slot, 0);
         let hit = self.b.ins().icmp(IntCC::Equal, known, vpage);
-        let hit = if width == 3 {
+        let hit = if width == BINARY {
+            // A binary access starts at addr: its last tryte must be in
+            // the page too, or the slow path makes it, all or nothing.
+            let inside = self.b.ins().icmp_imm_s(
+                IntCC::SignedLessThanOrEqual,
+                offset,
+                PAGE / 2 - (BINARY - 1),
+            );
+            self.b.ins().band(hit, inside)
+        } else if width == 3 {
             // Aligned: addr, and so its offset, a multiple of 3; offset
             // + PAGE/2 + 2 is one too and never negative.
             let x = self.b.ins().iadd_imm_s(offset, PAGE / 2 + 2);

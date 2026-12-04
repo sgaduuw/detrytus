@@ -55,7 +55,10 @@ pub struct Watch {
 
 impl Watch {
     fn hit(&self, addr: i64, width: u32, kind: &str) -> bool {
-        let (lo, hi) = if width == 3 { (addr - 1, addr + 1) } else { (addr, addr) };
+        // A word is centred on its address; a tryte, or the 4 trytes of
+        // a binary load or store, start there.
+        let (lo, hi) =
+            if width == 3 { (addr - 1, addr + 1) } else { (addr, addr + width as i64 - 1) };
         lo <= self.last && hi >= self.first && kind.chars().any(|k| self.kinds.contains(k))
     }
 }
