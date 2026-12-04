@@ -93,3 +93,113 @@ fn short_skips_to_look_at_a_link_add_up_to_a_paced_one() {
     assert!((10_000..10_100).contains(&m.time), "time {}", m.time);
     assert!(!m.take_stalled(), "a link that may bring a frame never stalls the machine");
 }
+
+/// Reads ten blocks into pages 2 to 11 (1,000 + 10 × 100 = 2,000 rounds),
+/// waits for them, and powers off with the block STATUS (0, done).
+const DISK_READER: &str = "
+        .equ  POWER, -39366
+        .equ  BLOCK, -275562
+        .equ  LIST, 19683
+        li    t0, LIST
+        li    t1, 2
+        li    t2, 12
+1:      sw    t1, 0(t0)
+        addi  t0, t0, 3
+        addi  t1, t1, 1
+        blt   t1, t2, 1b
+        li    s0, BLOCK
+        sw    r0, -6(s0)
+        li    t1, 10
+        sw    t1, -3(s0)
+        li    t0, LIST
+        sw    t0, 0(s0)
+        li    t1, 1
+        sw    t1, 3(s0)
+2:      wfi
+        lw    a0, 6(s0)
+        bne   a0, r0, 2b
+        li    t6, POWER
+        sw    a0, 0(t6)
+";
+
+/// Sends one full frame of zeros (100 + 1,514 = 1,614 rounds), waits
+/// for it to leave, and powers off with TX_STATUS (0, done).
+const SENDER: &str = "
+        .equ  POWER, -39366
+        .equ  NET, -314928
+        .equ  FRAME, 19683
+        li    s0, NET
+        li    t0, FRAME
+        sw    t0, -12(s0)
+        li    t1, 1514
+        sw    t1, -9(s0)
+        li    t1, 1
+        sw    t1, -6(s0)
+2:      wfi
+        lw    a0, -3(s0)
+        bne   a0, r0, 2b
+        li    t6, POWER
+        sw    a0, 0(t6)
+";
+
+/// A link frames go out on and never come back from.
+struct Sink;
+
+impl detrytus_core::net::Link for Sink {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    fn may_receive(&self) -> bool {
+        false
+    }
+}
+
+fn loaded(source: &str) -> Machine {
+    let mut m = Machine::new(729, 1);
+    for (addr, tryte) in assemble(source, None).unwrap().trytes {
+        m.bus.poke(addr, tryte);
+    }
+    m
+}
+
+#[test]
+fn waiting_for_the_disk_is_never_paced() {
+    let mut m = loaded(DISK_READER);
+    m.bus.block.disk = Some(Box::new(detrytus_core::block::MemoryDisk::new(20)));
+    m.set_pace(Some(1_000));
+    let (outcome, paced) = run_out(&mut m);
+    assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+    assert_eq!(paced, 0, "2,000 rounds of disk, paced 1,000 at a time, but not real time");
+}
+
+#[test]
+fn waiting_for_a_send_is_never_paced() {
+    let mut m = loaded(SENDER);
+    m.bus.net.link = Some(Box::new(Sink));
+    m.set_pace(Some(1_000));
+    let (outcome, paced) = run_out(&mut m);
+    assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+    assert_eq!(paced, 0, "1,614 rounds of send, paced 1,000 at a time, but not real time");
+}
+
+#[test]
+fn the_link_s_polls_during_a_send_are_not_paced_either() {
+    // A link the outside world may send on is looked at every 1,000
+    // rounds; the send's 1,614 rounds cross one of those, and neither
+    // stretch takes real time while the send is in flight.
+    // Quiet never lets the hart stall, so the run goes on after the send
+    // with paced polls; the first of them must come after the send.
+    let mut m = loaded(SENDER);
+    m.bus.net.link = Some(Box::new(Quiet));
+    m.set_pace(Some(500));
+    for _ in 0..100 {
+        m.run_until_stalled(100);
+        if m.take_paced() {
+            assert!(m.bus.net.done_at().is_none(), "paced at {} with the send in flight", m.time);
+            assert!(m.time > 1614, "paced at {}, before the send could finish", m.time);
+            return;
+        }
+    }
+    panic!("never paced");
+}

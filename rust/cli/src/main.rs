@@ -60,6 +60,10 @@ const LIVE_CHUNK: u64 = 10_000;
 /// How long a stalled machine (Machine::take_stalled) waits for a key
 /// before it runs on.
 const LIVE_WAIT: Duration = Duration::from_millis(20);
+/// The same wait with a network link attached: a frame from the host
+/// waits for the next one, so it is short, as long as the link's poll
+/// (POLL_ROUNDS at LIVE_TICKS_PER_SECOND).
+const LIVE_NET_WAIT: Duration = Duration::from_millis(1);
 /// With a live console, how fast the clock moves while every hart
 /// waits for it (a timer, a deadline, the disk): ticks per second, so
 /// that a program sleeping a million ticks sleeps about a second rather
@@ -415,10 +419,11 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
     // Without a live console nothing can type into a run: once its input
     // is read, no more comes. A live one runs until it powers off.
     let mut live = None;
+    let wait = if args.net.is_some() { LIVE_NET_WAIT } else { LIVE_WAIT };
     if args.live {
         let terminal = std::io::stdin().is_terminal();
         live = Some(live::Live::start(terminal, terminal && args.console_size.is_none()));
-        let per_wait = LIVE_TICKS_PER_SECOND * LIVE_WAIT.as_millis() as i64 / 1000;
+        let per_wait = LIVE_TICKS_PER_SECOND * wait.as_micros() as i64 / 1_000_000;
         machine.set_pace(Some(per_wait));
     } else {
         machine.bus.console.closed = true;
@@ -458,9 +463,9 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
             // just waits if no key can come.
             let keys = console.input.is_empty() && !console.closed;
             let waiting = (stalled || paced) && keys;
-            let typed = live.take(if waiting { LIVE_WAIT } else { Duration::ZERO });
+            let typed = live.take(if waiting { wait } else { Duration::ZERO });
             if paced && !keys {
-                std::thread::sleep(LIVE_WAIT);
+                std::thread::sleep(wait);
             }
             console.feed(&typed.text);
             console.closed |= typed.closed;
