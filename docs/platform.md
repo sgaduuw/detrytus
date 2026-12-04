@@ -76,8 +76,9 @@ has nothing else to wait for.
 
 The clock is a 54-trit count that software reads as two words (`time`
 and `timeh`, `isa.md` 8.2), and a timer compare is two words too. The
-machine holds it in an `i64` that stops at 3^39 ticks (`TIME_END`, about
-4.05 x 10^18): at the million ticks a second of a live console's idle
+machine holds it in an `i64` that stops at 3^39 - 1 ticks (`TIME_END` is
+3^39, about 4.05 x 10^18), every advance saturating there, a guest
+skipping to a compare just below it included: at the million ticks a second of a live console's idle
 time that is about 128,000 years, at one tick per step and a hundred
 million steps a second about 1,300 years. A compare value or `wrs`
 deadline at or beyond it is never reached, and the idle skip leaves it

@@ -19,10 +19,21 @@ pub(crate) fn reached(now: i64, at: i64) -> bool {
 
 /// The most ticks the clock counts, 3^39 (about 4.05e18, 128 years at a
 /// billion ticks a second). The spec's `time` is 54 trits; the emulator's
-/// is an `i64` that stops here, at most 2^62, so a difference of two
-/// times or compare values cannot overflow. Nothing reaches it: at a
-/// hundred million steps a second a run would take about 1300 years.
+/// is an `i64` that stops at `TIME_END - 1` (`advance`), at most 2^62, so
+/// a difference of two times or compare values cannot overflow. A run
+/// would take about 1300 years at a hundred million steps a second to
+/// get there by stepping, but a guest can reach it at once by letting
+/// `wfi` skip to a compare just below, so the stop is enforced.
 pub(crate) const TIME_END: i64 = pow3(39);
+
+/// The clock after `by` more ticks, held at `TIME_END - 1`: it stops
+/// rather than wraps (docs/isa.md 8.2), so a compare value of `TIME_END`
+/// or beyond, which `wide` clamps to `TIME_END`, is never reached, and
+/// `timer_deadline` and `wrs` leave such a value out for the same reason.
+/// Every place the machine moves time forward goes through this.
+pub(crate) fn advance(now: i64, by: i64) -> i64 {
+    now.saturating_add(by).min(TIME_END - 1)
+}
 
 /// The integer `high x 3^27 + low` that a pair of words names, held to
 /// +-`TIME_END`: a value beyond what the clock counts is never reached

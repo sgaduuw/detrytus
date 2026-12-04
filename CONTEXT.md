@@ -2239,7 +2239,7 @@ Decided by the project owner, 2026-12-04:
 
 - **`cycle`, `time` and `instret` are 54-trit counts, read as two
   words** (`cycleh`, `timeh`, `instreth`, read-only, ring -1; the value
-  is `high x 3^27 + low`, the split `mul` and `mulh` give a product). A
+  is `high x 3^27 + low`, as the split `mul` and `mulh` give a product). A
   high word of 0 is exactly the old value, so software that reads and
   compares `time` alone behaves as before at every tick.
 - **The compare value is a pair, `timecmph` (index 9 of each bank) and
@@ -2260,7 +2260,12 @@ Decided by the project owner, 2026-12-04:
   disabled) either order will do.
 - **Latitude**: a machine may count fewer than 54 trits but must stop
   rather than wrap, and a compare value beyond what it counts is never
-  reached. The emulator is an `i64` that stops at `TIME_END` = 3^39.
+  reached. The emulator is an `i64` that stops at `TIME_END` - 1 (3^39 - 1):
+  every place that moves time forward goes through `privileged::advance`,
+  which saturates, because a guest reaches the end at once by letting `wfi`
+  skip to a compare just below it, and a clock that passed `TIME_END` would
+  make a clamped compare of `TIME_END` due while `wrs` and `timer_deadline`
+  call it unreachable. Found in review (the clock was not stopped at first).
 
 How the emulator holds it. There was one comparison written out seven
 times (`pending`, the wake prefilter, `timer_deadline`, the prefilter in

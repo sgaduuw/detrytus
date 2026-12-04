@@ -290,7 +290,8 @@ impl Hart {
             if bank[isa::IP] != 0 || self.external || self.doorbell {
                 return 0;
             }
-            // A step at time t takes the timer once t >= timecmp.
+            // A step at time t takes the timer once the clock has reached
+            // the compare value (`reached`).
             let left = crate::privileged::timer_at(bank) - self.time - 1;
             quiet = quiet.min(left.max(0) as u64);
         }
@@ -382,7 +383,7 @@ impl Hart {
                 // What `time`, `cycle` and `instret` read at this step,
                 // as the machine would have set them.
                 let (time, instret) = (self.time, self.instret);
-                self.time += ran as i64 + 1;
+                self.time = crate::privileged::advance(self.time, ran as i64 + 1);
                 self.instret += ran as i64;
                 self.pc = pc;
                 let done = self.system(d);
