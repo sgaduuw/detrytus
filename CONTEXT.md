@@ -2509,8 +2509,11 @@ also against a first cut that paced the poll rounds.
 
 ### 2026-12-05 · Block operations and binary loads (ISA 0.15)
 
-With page-sized writes, trylobite's httpd spends 11.2 guest steps on
-each byte it serves (a trylobite profile, local investigation notes).
+Seventeen instructions, for the loops that dominate serving a file.
+Measured locally on trylobite 6b27bec (the ipd Rust port, Task 7) with
+a profiling build of detrytus `feat/page-sized-frames` 7913bd5, and
+httpd's `CHUNK` raised to 19,629 for page-sized writes, httpd spends
+11.2 guest steps on each byte it serves (21.3 with the stock 2,187).
 Most of them go to loops that a load/store machine runs a tryte or a
 word at a time: the kernel's `memcpy` 2.92 steps a byte, `ip_tcopy`
 0.82, the file server's `fs_sum` 1.69, `ip_sum` 0.96, ipd's header
@@ -2523,7 +2526,8 @@ What each addition targets:
 - **`tmove`** (−45): `memcpy` and `ip_tcopy`, a buffer copied in one
   instruction. **`tfill`**, **`tcmp`** and **`tscan`** (−46..−48) are
   the same mechanism for the fill, compare and search loops that
-  `memset`, `memcmp` and `memchr` stand for.
+  `memset`, `memcmp` and `memchr` stand for; `tfill rd, r0, rs2`
+  clears a buffer.
 - **`bsum`** (−49): `ip_sum`, the Internet checksum (RFC 1071) over
   bytes held a tryte each.
 - **`wsum`** (−50): `fs_sum`, a checksum over words of trits.
@@ -2540,7 +2544,8 @@ What each addition targets:
   arithmetic and multi-word multiplication, the integer partner of
   `fma`.
 
-The decisions in the spec:
+The decisions in the spec, proposed and awaiting the project owner's
+confirmation:
 
 - **Block operations restart, with operands that move.** Each one
   writes its registers back as it goes (addresses past what is done,
@@ -2548,8 +2553,10 @@ The decisions in the spec:
   and the `tret` that returns runs it again from where it was. A
   kernel needs nothing special for them, and a program cannot tell an
   interrupted one from an uninterrupted one except by time. `rd`,
-  `rs1` and `rs2` must be three different registers, none `r0`, so
-  the progress written back never lands on another operand.
+  `rs1` and `rs2` must be three different registers, so the progress
+  written back never lands on another operand, and no register a
+  block operation writes may be `r0`. The one register only read, the
+  tryte of `tfill` and `tscan` in `rs1`, may be `r0`.
 - **`tmove` is `memmove`**: correct when source and destination
   overlap, running from the top when the destination is above. A
   resumed `tmove` picks its direction again from its registers, and
@@ -2589,8 +2596,10 @@ illegal forms, and switches trylobite over, with its numbers.
 Tests: `isa.rs` checks each row's opcode, format and syntax (seen red
 with `madd` moved to 25), that `stx`/`swx` need `rd = r0` (seen red
 with `rd` allowed), that `lwm`/`swm` need `rd <= rs2`, and that a block
-operation needs three different registers none `r0` (both seen red
-before the rules); `asm` round-trips every new form through the
+operation needs three different registers, none it writes `r0` (both
+seen red before the rules), with `tfill` and `tscan` taking `r0` as
+their tryte (seen red before the ruling was coded, and with `r0`
+allowed for every block operation); `asm` round-trips every new form through the
 assembler and disassembler and checks the forms it refuses;
 `jit/tests/same.rs` checks that all seventeen stop as unsupported by
 name inside a hot block, compiled and interpreted alike (seen red with

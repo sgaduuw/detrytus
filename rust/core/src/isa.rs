@@ -683,10 +683,16 @@ fn check_r(d: &Decoded) -> Result<(), Illegal> {
     if matches!(op.kind, Kind::Lwm | Kind::Swm) && d.rd > d.rs2 {
         return Err(Illegal("rd must not be above rs2".into()));
     }
-    if op.block()
-        && (d.rd == d.rs1 || d.rd == d.rs2 || d.rs1 == d.rs2 || [d.rd, d.rs1, d.rs2].contains(&0))
-    {
-        return Err(Illegal("rd, rs1 and rs2 must be three different registers, none r0".into()));
+    if op.block() {
+        // rs1 is only read by tfill and tscan (their tryte), so it alone
+        // may be r0; every register written back may not.
+        let tryte = matches!(op.kind, Kind::Tfill | Kind::Tscan);
+        if d.rd == d.rs1 || d.rd == d.rs2 || d.rs1 == d.rs2 {
+            return Err(Illegal("rd, rs1 and rs2 must be three different registers".into()));
+        }
+        if d.rd == 0 || d.rs2 == 0 || (d.rs1 == 0 && !tryte) {
+            return Err(Illegal("a register a block operation writes must not be r0".into()));
+        }
     }
     if op.has("x") {
         zero(field(d.fn_, 9, 1), false, "fn[9]")
@@ -896,16 +902,25 @@ mod tests {
     }
 
     #[test]
-    fn block_operations_need_three_different_registers_none_r0() {
+    fn block_operations_need_three_different_registers_none_written_r0() {
         for opcode in -50..=-45 {
             assert!(decode(r(opcode, 1, 2, 3)).is_ok(), "{opcode}");
             assert!(decode(r(opcode, -13, 13, -1)).is_ok(), "{opcode}");
             for (rd, rs1, rs2) in
-                [(0, 2, 3), (1, 0, 3), (1, 2, 0), (1, 1, 3), (1, 2, 2), (3, 2, 3), (0, 0, 0)]
+                [(0, 2, 3), (1, 2, 0), (1, 1, 3), (1, 2, 2), (3, 2, 3), (0, 0, 0), (0, 0, 3)]
             {
                 assert!(decode(r(opcode, rd, rs1, rs2)).is_err(), "{opcode}: {rd} {rs1} {rs2}");
             }
             assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "no rs3");
+        }
+        // rs1 is the tryte of tfill and tscan, only read, so it may be
+        // r0 (`tfill rd, r0, rs2` clears a buffer); for the others it is
+        // an address written back.
+        for (opcode, r0_tryte) in [(-45, false), (-46, true), (-47, false), (-48, true)] {
+            assert_eq!(decode(r(opcode, 1, 0, 3)).is_ok(), r0_tryte, "{opcode}");
+        }
+        for opcode in [-49, -50] {
+            assert!(decode(r(opcode, 1, 0, 3)).is_err(), "{opcode}");
         }
     }
 
