@@ -41,7 +41,7 @@ use std::net::{
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use detrytus_core::net::Link;
+use detrytus_core::net::{FRAME_MAX, Link};
 
 /// The network the link plays, and the gateway's place on it.
 pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -70,8 +70,9 @@ const RST: u8 = 4;
 const PSH: u8 = 8;
 const ACK: u8 = 16;
 
-/// The largest segment the link sends, and asks for.
-const MSS: usize = 1460;
+/// The largest segment the link sends, and asks for: what a frame
+/// carries past its Ethernet, IP and TCP headers.
+const MSS: usize = FRAME_MAX - 14 - 20 - 20;
 /// What a TCP connection holds each way before it stops taking more.
 const BUFFER: usize = 65536;
 /// How long the link waits for an acknowledgment before sending again,
@@ -653,7 +654,7 @@ impl UserLink {
     }
 
     fn poll_ping(&mut self) {
-        let mut buf = [0u8; 1600];
+        let mut buf = [0u8; FRAME_MAX];
         loop {
             let Some(ping) = &self.ping else { return };
             let (n, from) = match ping.socket.recv_from(&mut buf) {
@@ -682,7 +683,7 @@ impl UserLink {
     }
 
     fn poll_udp(&mut self) {
-        let mut buf = [0u8; 1472];
+        let mut buf = [0u8; FRAME_MAX - 14 - 20 - 8];
         let now = Instant::now();
         self.udp.retain(|_, f| now.duration_since(f.used) < UDP_IDLE);
         let mut got = Vec::new();
