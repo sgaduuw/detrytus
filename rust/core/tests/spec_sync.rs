@@ -13,11 +13,12 @@ fn spec() -> String {
     fs::read_to_string(path).unwrap()
 }
 
-/// Rows like "| 34 | `addi rd, rs1, imm` | ..." in section 7, before the
-/// pseudo-instructions. The spec writes negatives with a true minus.
+/// Rows like "| 34 | `addi rd, rs1, imm` | ..." in section 7. The
+/// pseudo-instructions (7.13) have no opcode cell, so their rows are
+/// skipped. The spec writes negatives with a true minus.
 fn spec_opcodes(text: &str) -> BTreeMap<String, i64> {
     let start = text.find("## 7. Instructions").unwrap();
-    let end = text.find("### 7.13").unwrap();
+    let end = text.find("## 8. ").unwrap();
     let mut found = BTreeMap::new();
     for line in text[start..end].lines() {
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();

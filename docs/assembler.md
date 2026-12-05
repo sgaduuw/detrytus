@@ -177,7 +177,7 @@ and link them ([`linker.md`](linker.md)).
 | Form | Used by |
 |------|---------|
 | `imm(reg)` | loads, stores, `jalr` |
-| `(reg)` | atomics |
+| `(reg)` | atomics, `lwm`, `swm` |
 | `label` | branches and jumps: assembled as a word offset |
 | table name or number | `tlut`, `amotlut`: `tmin`, `tmax`, `tmul`, `tsum`, `tcons`, `tany`, `tabs` |
 | CSR name or number | `csrrw`, `csrrtmax`, `csrrtmin` |

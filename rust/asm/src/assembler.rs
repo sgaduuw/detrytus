@@ -723,7 +723,7 @@ impl Assembler {
                 ops.pending.replace(pending.clone());
                 unlinked(&ops, s)?;
             }
-            let d = isa::decode(word).expect("an encoded instruction decodes");
+            let d = crate::operands::decoded(&s.mnemonic, word)?;
             let slot = compressed::compress(&d).ok_or_else(|| {
                 OperandError::Message(format!("{} does not fit a slot", s.mnemonic))
             })?;
@@ -740,7 +740,7 @@ impl Assembler {
         let op = isa::by_name(op).expect("a c. form names a real instruction");
         let word = ops.encode_instruction(op, "", &texts, base, extra)?;
         unlinked(&ops, s)?;
-        let d = isa::decode(word).expect("an encoded instruction decodes");
+        let d = crate::operands::decoded(op.name, word)?;
         let slot = compressed::compress(&d).ok_or_else(|| {
             let full = crate::disasm::disassemble(word, Some(base as i64));
             OperandError::Message(format!("{full} does not fit {}", s.mnemonic))

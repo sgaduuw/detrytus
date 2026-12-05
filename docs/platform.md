@@ -93,6 +93,10 @@ reads the same clock and runs stay deterministic. A hart started during
 a round first runs in the next one. `--max-steps` and `--stats` count
 rounds. With one hart this is the same machine as before.
 
+A block operation (isa.md 7.14) takes a pending, enabled interrupt
+within one page, 19,683 trytes, of progress: that is the bound 7.14
+leaves to the platform.
+
 `wfi` waits: the hart sits rounds out until an interrupt is pending and
 enabled in its `ie` (in either bank, whatever the rings and `IE` bits).
 `wrs` waits the same way, and also ends once the hart's reservation is

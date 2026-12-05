@@ -189,6 +189,50 @@ mod tests {
         }
     }
 
+    fn assemble_word(source: &str) -> Result<i64, String> {
+        let image = crate::assembler::assemble(source, None).map_err(|e| e.message)?;
+        let mut m = detrytus_core::Machine::new(9, 1);
+        for (&addr, &tryte) in &image.trytes {
+            m.bus.poke(addr, tryte);
+        }
+        Ok(m.bus.peek(0, 3).unwrap())
+    }
+
+    #[test]
+    fn isa_0_15_forms_assemble_to_their_fields_and_read_back() {
+        let cases = [
+            ("lwm a0, a3, (sp)", "lwm", [1, -13, 4, 0]),
+            ("swm r-13, r13, (sp)", "swm", [-13, -13, 13, 0]),
+            ("tmove a0, a1, a2", "tmove", [1, 2, 3, 0]),
+            ("wsum a0, a1, a2", "wsum", [1, 2, 3, 0]),
+        ];
+        for (source, name, [rd, rs1, rs2, rs3]) in cases {
+            let word = assemble_word(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+            let d = isa::decode(word).unwrap();
+            assert_eq!((d.op.name, d.rd, d.rs1, d.rs2, d.rs3), (name, rd, rs1, rs2, rs3));
+            let text = disassemble(word, None);
+            assert_eq!(assemble_word(&text), Ok(word), "{source} read back as {text}");
+        }
+        assert_eq!(
+            disassemble(assemble_word("lwm a0, a3, (sp)").unwrap(), None),
+            "lwm a0, a3, (sp)"
+        );
+        for source in ["bldn a0, 5(sp)", "bldnh a0, -1(a1)", "bstn a2, 7(sp)", "bstnh a2, 0(a1)"] {
+            let word = assemble_word(source).unwrap();
+            assert_eq!(disassemble(word, None), source);
+        }
+    }
+
+    #[test]
+    fn isa_0_15_forms_refuse_what_they_cannot_encode() {
+        for (source, message) in [
+            ("lwm a0, a3, 3(sp)", "lwm takes no offset: write (reg)"),
+            ("swm a0, a3, -3(sp)", "swm takes no offset: write (reg)"),
+        ] {
+            assert_eq!(assemble_word(source), Err(message.to_string()), "{source}");
+        }
+    }
+
     #[test]
     fn float_rounding_modes_show_as_suffixes() {
         let op = isa::by_name("fcvt.i.f").unwrap();

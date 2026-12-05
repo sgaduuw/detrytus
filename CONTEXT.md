@@ -2548,3 +2548,124 @@ the device conformance cases and `examples/net.s` use the new
 and `..._does_not_scale_gets_plain_windows` check the options, the
 window offered and what is sent before an ACK; each failed with the
 machine's shift ignored, ours not applied, or windows left unscaled.
+
+### 2026-12-05 · Block operations and binary loads (ISA 0.15)
+
+Eleven instructions, for the loops that dominate serving a file.
+Measured locally on trylobite 6b27bec (the ipd Rust port, Task 7) with
+a profiling build of detrytus `feat/page-sized-frames` 7913bd5, and
+httpd's `CHUNK` raised to 19,629 for page-sized writes, httpd spends
+11.2 guest steps on each byte it serves (21.3 with the stock 2,187).
+Most of them go to loops that a load/store machine runs a tryte or a
+word at a time: the kernel's `memcpy` 2.92 steps a byte, `ip_tcopy`
+0.82, the file server's `fs_sum` 1.69, `ip_sum` 0.96, ipd's header
+`put_n`/`get_n` 0.20 (0.93 with small writes), and trap resume plus
+`ktrap` 0.64 (2.2 with small writes). Each is a loop's overhead, not
+its work, and only the machine can make it cheaper.
+
+What each addition targets:
+
+- **`tmove`** (−45): `memcpy`, `memmove` and `ip_tcopy`, a buffer
+  copied in one instruction. **`tfill`** (−46) is the same mechanism
+  for `memset`; `tfill rd, r0, rs2` clears a buffer.
+- **`bsum`** (−49): `ip_sum`, the Internet checksum (RFC 1071) over
+  bytes held a tryte each.
+- **`wsum`** (−50): `fs_sum`, a checksum over words of trits, with
+  `fs_sum`'s own definition, so the file server can adopt it without
+  changing the checksums it stores.
+- **`bldn`, `bldnh`, `bstn`, `bstnh`** (−16..−19): `put_n`/`get_n`,
+  network-order fields read and written without a byte at a time.
+- **`lwm`, `swm`** (−43, −44): the register save and restore of trap
+  entry and resume, one instruction for a range of registers.
+
+The first draft had seventeen. The project owner kept the eleven above,
+the ones the profile measures, and deferred six until numbers show a
+need: `tcmp` and `tscan` (`memcmp` and `memchr` barely appear in
+trylobite), `madd` (nothing in trylobite multiplies and accumulates
+much; it is a `mul` and an `add`), and the indexed `ltx`, `lwx`, `stx`,
+`swx` (loops step a pointer once the compiler strength-reduces them,
+so they would mostly save one `add`, for four opcodes and a store
+form that takes its value from `rs3`). Opcode space was not the
+reason: about 130 of the 243 major opcodes are free. Their opcodes
+(24, −8, −9, −14, −15, −47, −48) stay free, so the eleven keep the
+numbers the draft gave them.
+
+The decisions in the spec:
+
+- **Block operations restart, with operands that move.** Each one
+  works in units (a tryte, a word for `wsum`, a byte pair for `bsum`)
+  and writes its registers back as it goes (addresses past what is
+  done, the count falling). It may stop between units, never inside
+  one: for a pending interrupt within a bound the platform states (a
+  page, 19,683 trytes, on the reference platform); on a page, access
+  or misalignment fault or a load or store trigger, with the units
+  before the failing one in visit order done and `tval` the failing
+  address; and under single step, after some progress. The `tret` that
+  returns runs it again from where it was, and it retires once, so
+  `instret` counts it once. A kernel needs nothing special for them,
+  and a program cannot tell an interrupted one from an uninterrupted
+  one except by `cycle` and `time`. `rd`, `rs1` and `rs2` must be three
+  different registers, so the progress written back never lands on
+  another operand, and no register a block operation writes may be
+  `r0`. The one register only read, the tryte of `tfill` in `rs1`, may
+  be `r0`.
+- **`tmove` is `memmove`**, its direction set by `d = wrap(rd − rs1)`
+  alone: from the top when `d > 0` (only `rs2` falls), otherwise from
+  the bottom (`rd` and `rs1` advance). Neither direction changes `d`,
+  so a resumed `tmove` copies the same way and ends with the same
+  registers as an uninterrupted one, and the rule is defined on the
+  address ring. A first draft chose the direction from overlap and
+  chose again on resume, which could end with different registers
+  depending on when an interrupt came.
+- **`bsum` folds to 16 bits** with the end-around carry and takes each
+  tryte modulo 256, as `bst` stores it, so `rd` holds 0..65,535
+  wherever it can stop. A byte pair is one unit, so a resumed `bsum`
+  pairs bytes as an uninterrupted one would.
+- **A count of zero or below does nothing.**
+- **`wsum` is `rd = 2 × rd + w`** for each word, trylobite's `fs_sum`.
+  The draft had `rd = rot(rd, 1) + w`; review found that a trit
+  rotation's weights repeat every 27 words, so for small words (text,
+  bytes) swapping two words 27 apart left the sum unchanged in every
+  trial, where `2s + w` caught them all. Two is a unit modulo 3²⁷ with
+  order 2 × 3²⁶, so no such period exists.
+- **Network order is unsigned only.** What a header holds in network
+  order is unsigned, so there is no signed form. Besides the 32-bit
+  pair there is a 16-bit one (`bldnh`, `bstnh`).
+- **`lwm` and `swm` are all or nothing**, as the binary loads are:
+  every word is translated, checked and matched against the load or
+  store triggers before any moves, and a fault names the lowest
+  failing word in `tval`. A misaligned `rs1` traps with cause +2 and
+  `tval = rs1` before anything moves. A range that includes `r0` gives
+  it a word (0 stored, the load discarded), so `swm r-13, r13, (sp)`
+  saves the whole register file in 27 words. `rd ≤ rs2`, or the
+  instruction is illegal.
+
+This change is the specification and the opcode table only, the shape
+of 0.14's first half: the core stops on all eleven as unsupported, and
+compiled code hands them back to the interpreter, which stops on them
+too. `lwm` and `swm` use the atomics' `(rs1)` operand form. Decode
+enforces the register rules, and the assembler now decodes every word
+it encodes and refuses one decode would refuse, with decode's reason.
+The register rules are on values the syntax letters cannot see, so
+without that check the assembler emitted words that trapped at run
+time, and panicked under `.compress`; older value rules (a `tlut` table
+with trit 9 set, a CSR operand above 9 trits) were emitted the same way
+and are refused now too. `spec_sync` now reads all of section 7, so the
+7.14 table is held to the code too. A second change carries the
+instructions out in the core, adds the JIT's fast paths and conformance
+cases for their semantics, and switches trylobite over, with its
+numbers.
+
+Tests: `isa.rs` checks each row's opcode, format and syntax, that the
+deferred opcodes stay free, that `lwm`/`swm` need `rd ≤ rs2`, and that
+a block operation needs three different registers, none it writes
+`r0`, with `tfill` taking `r0` as its tryte. `asm` round-trips every
+new form through the assembler and disassembler and checks the forms
+it refuses; `asm/tests/illegal_registers.rs` checks that illegal
+register forms and the older value rules are refused, with and without
+`.compress`. Conformance: `traps/illegal.toml` holds illegal register
+forms as `.word`s that must trap illegal with the word in `mtval`, and
+`asm/errors.toml` the assembler's refusals. `jit/tests/same.rs` checks
+that all eleven stop as unsupported by name inside a hot block,
+compiled and interpreted alike. `spec_sync` holds the 7.8 and 7.14
+tables to the opcode table.
