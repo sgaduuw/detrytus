@@ -73,8 +73,13 @@ const ACK: u8 = 16;
 /// The largest segment the link sends, and asks for: what a frame
 /// carries past its Ethernet, IP and TCP headers.
 const MSS: usize = FRAME_MAX - 14 - 20 - 20;
-/// What a TCP connection holds each way before it stops taking more.
-const BUFFER: usize = 65536;
+/// The window scale the link asks for (RFC 7323): its windows are
+/// counted in units of 2^WSCALE octets when the machine scales too.
+const WSCALE: u8 = 4;
+/// What a TCP connection holds each way before it stops taking more:
+/// the most a scaled window can offer. A machine that does not scale
+/// sees at most 65,535 of it.
+const BUFFER: usize = 65535 << WSCALE;
 /// How long the link waits for an acknowledgment before sending again,
 /// how many times, and how long a host connect may take.
 const RTO: Duration = Duration::from_millis(1000);
@@ -157,7 +162,12 @@ struct TcpFlow {
     to_guest: VecDeque<u8>,
     /// What the machine sent, not yet written to the host.
     to_host: Vec<u8>,
+    /// The machine's window, in octets, and the shift its window field
+    /// takes (0 without scaling).
     window: usize,
+    snd_shift: u8,
+    /// The shift ours takes: WSCALE once both ends scale, else 0.
+    rcv_shift: u8,
     mss: usize,
     syn_acked: bool,
     guest_fin: bool,
@@ -458,7 +468,7 @@ impl UserLink {
                 return;
             }
             if flags & SYN != 0 && flags & ACK == 0 {
-                self.tcp_open(key, seq, window, mss_option(&s[20..off]));
+                self.tcp_open(key, seq, window, syn_options(&s[20..off]));
             } else {
                 self.reset_reply(key, seq, ack, flags, data.len());
             }
@@ -477,12 +487,17 @@ impl UserLink {
                 flow.rcv_nxt = seq.wrapping_add(1);
                 flow.syn_acked = true;
                 flow.snd_una = ack;
-                flow.window = window;
-                flow.mss = mss_option(&s[20..off]);
+                flow.window = window; // a SYN's window is never scaled
+                let (mss, wscale) = syn_options(&s[20..off]);
+                flow.mss = mss;
+                if let Some(shift) = wscale {
+                    flow.snd_shift = shift;
+                    flow.rcv_shift = WSCALE;
+                }
                 flow.tries = 0;
             }
-            let (snd_nxt, rcv_nxt, room) = (flow.snd_nxt, flow.rcv_nxt, flow.room());
-            self.send_tcp(key, ACK, snd_nxt, rcv_nxt, room, &[], false);
+            let (snd_nxt, rcv_nxt, room) = (flow.snd_nxt, flow.rcv_nxt, flow.offer());
+            self.send_tcp(key, ACK, snd_nxt, rcv_nxt, room, &[], None);
             return;
         }
         if flags & SYN != 0 {
@@ -498,7 +513,7 @@ impl UserLink {
         }
         let acked = ack.wrapping_sub(flow.snd_una);
         if acked <= flow.snd_nxt.wrapping_sub(flow.snd_una) {
-            flow.window = window;
+            flow.window = window << flow.snd_shift;
             let mut n = acked as usize;
             if n > 0 && !flow.syn_acked {
                 flow.syn_acked = true;
@@ -528,11 +543,17 @@ impl UserLink {
                 flow.rcv_nxt = flow.rcv_nxt.wrapping_add(1);
             }
         }
-        let (snd_nxt, rcv_nxt, room) = (flow.snd_nxt, flow.rcv_nxt, flow.room());
-        self.send_tcp(key, ACK, snd_nxt, rcv_nxt, room, &[], false);
+        let (snd_nxt, rcv_nxt, room) = (flow.snd_nxt, flow.rcv_nxt, flow.offer());
+        self.send_tcp(key, ACK, snd_nxt, rcv_nxt, room, &[], None);
     }
 
-    fn tcp_open(&mut self, key: FlowKey, seq: u32, window: usize, mss: usize) {
+    fn tcp_open(
+        &mut self,
+        key: FlowKey,
+        seq: u32,
+        window: usize,
+        (mss, wscale): (usize, Option<u8>),
+    ) {
         if self.tcp.len() >= 64 {
             return;
         }
@@ -553,6 +574,8 @@ impl UserLink {
                 to_guest: VecDeque::new(),
                 to_host: Vec::new(),
                 window,
+                snd_shift: wscale.unwrap_or(0),
+                rcv_shift: if wscale.is_some() { WSCALE } else { 0 },
                 mss,
                 syn_acked: false,
                 guest_fin: false,
@@ -601,6 +624,8 @@ impl UserLink {
                     to_guest: VecDeque::new(),
                     to_host: Vec::new(),
                     window: 0,
+                    snd_shift: 0,
+                    rcv_shift: 0,
                     mss: 536,
                     syn_acked: false,
                     guest_fin: false,
@@ -619,10 +644,10 @@ impl UserLink {
     /// Answer a segment that has no connection with a reset.
     fn reset_reply(&mut self, key: FlowKey, seq: u32, ack: u32, flags: u8, len: usize) {
         if flags & ACK != 0 {
-            self.send_tcp(key, RST, ack, 0, 0, &[], false);
+            self.send_tcp(key, RST, ack, 0, 0, &[], None);
         } else {
             let end = seq.wrapping_add(len as u32 + (flags & (SYN | FIN) != 0) as u32);
-            self.send_tcp(key, RST | ACK, 0, end, 0, &[], false);
+            self.send_tcp(key, RST | ACK, 0, end, 0, &[], None);
         }
     }
 
@@ -718,7 +743,7 @@ impl UserLink {
                     f.sent_at = Instant::now() - RTO; // send the SYN+ACK now
                 }
                 _ => {
-                    self.send_tcp(key, RST | ACK, 0, f.rcv_nxt, 0, &[], false);
+                    self.send_tcp(key, RST | ACK, 0, f.rcv_nxt, 0, &[], None);
                     return false;
                 }
             }
@@ -766,9 +791,12 @@ impl UserLink {
         }
         if !f.syn_acked {
             if f.snd_nxt == f.iss {
-                let room = f.room();
+                // A SYN's window is never scaled. Ours asks to scale when
+                // we open the connection, or when the machine asked.
+                let room = f.room().min(65535);
                 let (flags, ack) = if f.active { (SYN, 0) } else { (SYN | ACK, f.rcv_nxt) };
-                self.send_tcp(key, flags, f.iss, ack, room, &[], true);
+                let scale = (f.active || f.rcv_shift > 0).then_some(WSCALE);
+                self.send_tcp(key, flags, f.iss, ack, room, &[], Some(scale));
                 f.snd_nxt = f.iss.wrapping_add(1);
                 f.sent_at = now;
             }
@@ -787,8 +815,8 @@ impl UserLink {
             }
             let data: Vec<u8> = f.to_guest.range(out..out + n).copied().collect();
             let flags = ACK | if n > 0 { PSH } else { 0 } | if fin { FIN } else { 0 };
-            let room = f.room();
-            self.send_tcp(key, flags, f.snd_nxt, f.rcv_nxt, room, &data, false);
+            let room = f.offer();
+            self.send_tcp(key, flags, f.snd_nxt, f.rcv_nxt, room, &data, None);
             if f.snd_nxt == f.snd_una {
                 f.sent_at = now;
             }
@@ -802,7 +830,7 @@ impl UserLink {
     }
 
     fn abort(&mut self, key: FlowKey, f: &TcpFlow) -> bool {
-        self.send_tcp(key, RST | ACK, f.snd_nxt, f.rcv_nxt, 0, &[], false);
+        self.send_tcp(key, RST | ACK, f.snd_nxt, f.rcv_nxt, 0, &[], None);
         false
     }
 
@@ -815,11 +843,16 @@ impl UserLink {
         flags: u8,
         seq: u32,
         ack: u32,
-        room: usize,
+        window: usize,
         data: &[u8],
-        mss: bool,
+        syn: Option<Option<u8>>,
     ) {
-        let hl = if mss { 24 } else { 20 };
+        // A SYN's options: the MSS, and the window scale if asked for.
+        let hl = match syn {
+            None => 20,
+            Some(None) => 24,
+            Some(Some(_)) => 28,
+        };
         let mut s = Vec::with_capacity(hl + data.len());
         s.extend_from_slice(&key.to_port.to_be_bytes());
         s.extend_from_slice(&key.port.to_be_bytes());
@@ -827,11 +860,14 @@ impl UserLink {
         s.extend_from_slice(&ack.to_be_bytes());
         s.push((hl as u8 / 4) << 4);
         s.push(flags);
-        s.extend_from_slice(&(room.min(65535) as u16).to_be_bytes());
+        s.extend_from_slice(&(window.min(65535) as u16).to_be_bytes());
         s.extend_from_slice(&[0, 0, 0, 0]);
-        if mss {
+        if let Some(scale) = syn {
             s.extend_from_slice(&[2, 4]);
             s.extend_from_slice(&(MSS as u16).to_be_bytes());
+            if let Some(shift) = scale {
+                s.extend_from_slice(&[1, 3, 3, shift]);
+            }
         }
         s.extend_from_slice(data);
         let sum = pseudo(key.to, self.guest_ip, TCP, s.len());
@@ -881,6 +917,11 @@ impl TcpFlow {
     /// The window to offer the machine.
     fn room(&self) -> usize {
         BUFFER - self.to_host.len()
+    }
+
+    /// The window field to offer: the room in units of our scale.
+    fn offer(&self) -> usize {
+        (self.room() >> self.rcv_shift).min(65535)
     }
 }
 
@@ -1014,8 +1055,10 @@ fn dns_reply(query: &[u8], found: Option<&[Ipv4Addr]>) -> Vec<u8> {
     r
 }
 
-/// The MSS a SYN's options give, or TCP's default.
-fn mss_option(mut o: &[u8]) -> usize {
+/// The MSS a SYN's options give, or TCP's default; and its window
+/// scale, if it has one (at most 14, RFC 7323).
+fn syn_options(mut o: &[u8]) -> (usize, Option<u8>) {
+    let (mut mss, mut wscale) = (536, None);
     while !o.is_empty() {
         match o[0] {
             0 => break,
@@ -1026,13 +1069,16 @@ fn mss_option(mut o: &[u8]) -> usize {
                     break;
                 }
                 if kind == 2 && len == 4 {
-                    return (be16(&o[2..]) as usize).clamp(64, MSS);
+                    mss = (be16(&o[2..]) as usize).clamp(64, MSS);
+                }
+                if kind == 3 && len == 3 {
+                    wscale = Some(o[2].min(14));
                 }
                 o = &o[len..];
             }
         }
     }
-    536
+    (mss, wscale)
 }
 
 /// A socket for ICMP echo: an unprivileged ping socket if the host
@@ -1342,6 +1388,85 @@ mod tests {
         assert_eq!((last[13], be32(&last[8..])), (ACK, 106));
         link.receive();
         assert!(link.tcp.is_empty(), "closed both ways");
+    }
+
+    /// A segment from the machine with this window field and SYN options.
+    fn segment_opts(
+        dport: u16,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        window: u16,
+        opts: &[u8],
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut s = Vec::new();
+        s.extend_from_slice(&40000u16.to_be_bytes());
+        s.extend_from_slice(&dport.to_be_bytes());
+        s.extend_from_slice(&seq.to_be_bytes());
+        s.extend_from_slice(&ack.to_be_bytes());
+        s.push(((20 + opts.len()) as u8 / 4) << 4);
+        s.push(flags);
+        s.extend_from_slice(&window.to_be_bytes());
+        s.extend_from_slice(&[0, 0, 0, 0]);
+        s.extend_from_slice(opts);
+        s.extend_from_slice(data);
+        let sum = pseudo(GUEST, GATEWAY, TCP, s.len());
+        set_checksum(&mut s, 16, sum);
+        ip_frame(GATEWAY, TCP, &s)
+    }
+
+    /// Octets the link sends the machine before it stops for an ACK.
+    fn sent_before_stall(link: &mut UserLink) -> usize {
+        let mut n = 0;
+        for _ in 0..40 {
+            link.poll();
+            while let Some(f) = link.receive() {
+                let (_, _, s) = payload(&f);
+                n += s.len() - (s[12] >> 4) as usize * 4;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        n
+    }
+
+    #[test]
+    fn a_machine_that_scales_its_window_gets_scaled_windows() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut link = UserLink::new();
+        // MSS 1,000; window scale 2; a window field of 1,000.
+        let opts = [2, 4, 0x03, 0xe8, 1, 3, 3, 2];
+        link.send(&segment_opts(port, 100, 0, SYN, 1000, &opts, &[]));
+        let (mut host, _) = listener.accept().unwrap();
+        let (_, _, synack) = payload(&next(&mut link));
+        assert_eq!(synack[12] >> 4, 7, "MSS and window scale");
+        assert_eq!(&synack[24..28], &[1, 3, 3, WSCALE]);
+        assert_eq!(be16(&synack[14..]), 65535, "a SYN's window is not scaled");
+        let iss = be32(&synack[4..]);
+        link.send(&segment_opts(port, 101, iss + 1, ACK | PSH, 1000, &[], b"ping"));
+        let (_, _, ack) = payload(&next(&mut link));
+        assert_eq!(be16(&ack[14..]) as usize, (BUFFER - 4) >> WSCALE);
+        // The machine's window: 1,000 in units of 4.
+        host.write_all(&[7u8; 10_000]).unwrap();
+        assert_eq!(sent_before_stall(&mut link), 4000);
+    }
+
+    #[test]
+    fn a_machine_that_does_not_scale_gets_plain_windows() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut link = UserLink::new();
+        link.send(&segment_opts(port, 100, 0, SYN, 1000, &[2, 4, 0x03, 0xe8], &[]));
+        let (mut host, _) = listener.accept().unwrap();
+        let (_, _, synack) = payload(&next(&mut link));
+        assert_eq!(synack[12] >> 4, 6, "the MSS alone");
+        let iss = be32(&synack[4..]);
+        link.send(&segment_opts(port, 101, iss + 1, ACK | PSH, 1000, &[], b"ping"));
+        let (_, _, ack) = payload(&next(&mut link));
+        assert_eq!(be16(&ack[14..]), 65535);
+        host.write_all(&[7u8; 10_000]).unwrap();
+        assert_eq!(sent_before_stall(&mut link), 1000);
     }
 
     #[test]

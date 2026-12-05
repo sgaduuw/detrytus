@@ -2533,7 +2533,18 @@ the ternary machine it imagines, and chose a page over a jumbo frame's
   larger buffer drops the longest frames, as a wire that could not
   carry them would.
 
+- **`--net user` scales TCP windows** (RFC 7323), as 65,535 octets
+  is three such segments in flight: a SYN with the window-scale option
+  gets one back, shift 4, and the link holds up to 65,535 << 4 octets
+  each way (`BUFFER`). A machine that does not ask gets no option and
+  plain windows; a forwarded connection's SYN always asks, and scales
+  only if the machine's SYN+ACK does too. A SYN's own window is never
+  scaled.
+
 Tests: `net::tests::two_udp_links_carry_frames_both_ways` sends a
 page-long frame too, and fails without the larger buffers on macOS;
 the device conformance cases and `examples/net.s` use the new
-`FRAME_MAX`.
+`FRAME_MAX`. `nat::tests::a_machine_that_scales_its_window_gets_scaled_windows`
+and `..._does_not_scale_gets_plain_windows` check the options, the
+window offered and what is sent before an ACK; each failed with the
+machine's shift ignored, ours not applied, or windows left unscaled.
