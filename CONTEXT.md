@@ -2507,3 +2507,44 @@ outside world may send on, the first pace comes after the send, not at
 the poll round inside it. Each went red against the old skip, the last
 also against a first cut that paced the poll rounds.
 
+
+### 2026-12-05 · A frame is up to a page
+
+trylobite's httpd (sgaduuw/trylobite#189) spends most of what is left
+of each byte it serves on costs that come once a frame: the system
+calls, the scheduler, a segment's TCP work. A frame of 1,514 octets
+pays them about every 1,460 bytes. Eelco wants detrytus as limitless as
+the ternary machine it imagines, and chose a page over a jumbo frame's
+9,014: the interface's limit is RAM, not a wire.
+
+- **`FRAME_MAX` is 19,683,** a page of trytes, one octet each, so the
+  longest frame fills one page and a driver can give a page to each,
+  which also suits handing pages over rather than copying them. Shorter
+  frames work as before; a driver that gives smaller buffers gets
+  longer frames dropped and counted, as the device always did.
+  `NET_VERSION` stays 1: no register changed.
+- **`--net user` says and takes an MSS of 19,629** (a frame less the
+  Ethernet, IP and TCP headers), and its UDP and ping buffers hold a
+  frame's worth. It sends what the machine's own MSS allows, so a
+  machine asking for 1,460 still gets 1,460.
+- **`--net udp` raises its socket buffers** to four frames each way.
+  macOS refuses to send a datagram longer than the send buffer, 9,216
+  octets by default (`net.inet.udp.maxdgram`); a host that refuses the
+  larger buffer drops the longest frames, as a wire that could not
+  carry them would.
+
+- **`--net user` scales TCP windows** (RFC 7323), as 65,535 octets
+  is three such segments in flight: a SYN with the window-scale option
+  gets one back, shift 4, and the link holds up to 65,535 << 4 octets
+  each way (`BUFFER`). A machine that does not ask gets no option and
+  plain windows; a forwarded connection's SYN always asks, and scales
+  only if the machine's SYN+ACK does too. A SYN's own window is never
+  scaled.
+
+Tests: `net::tests::two_udp_links_carry_frames_both_ways` sends a
+page-long frame too, and fails without the larger buffers on macOS;
+the device conformance cases and `examples/net.s` use the new
+`FRAME_MAX`. `nat::tests::a_machine_that_scales_its_window_gets_scaled_windows`
+and `..._does_not_scale_gets_plain_windows` check the options, the
+window offered and what is sent before an ACK; each failed with the
+machine's shift ignored, ours not applied, or windows left unscaled.

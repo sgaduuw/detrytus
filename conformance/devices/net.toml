@@ -30,7 +30,7 @@ prelude = '''
         .equ  NET_BUSY, 1
         .equ  NET_DONE, 0
         .equ  NET_FAILED, -1
-        .equ  FRAME_MAX, 1514
+        .equ  FRAME_MAX, 19683
         .equ  IRQ, -255879
         .equ  CLAIM, -3
         .equ  COMPLETE, 0

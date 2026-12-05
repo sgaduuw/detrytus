@@ -532,7 +532,10 @@ Ethernet (ARP, IP, TCP) is software. CONTEXT.md gives the reasoning.
 one octet, 0 to 255, in wire order: destination address, source address,
 type, payload. There is no preamble and no frame check sequence, which
 the device adds and checks itself, as real interfaces do. A frame is
-`FRAME_MIN` (14, the header) to `FRAME_MAX` (1,514) octets.
+`FRAME_MIN` (14, the header) to `FRAME_MAX` (19,683) octets: at its
+longest it fills one page of RAM, so a driver can give a page to each
+frame. That is longer than Ethernet's 1,514, or a jumbo frame's 9,000
+or so; the interface is limited by RAM, not by a wire's errors.
 
 Page −16 is centred on `N = −314928`. Every register is one word.
 

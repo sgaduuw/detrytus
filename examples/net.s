@@ -16,7 +16,7 @@
         .equ  RX_LEN,      15
         .equ  NET_SEND,    1
         .equ  NET_RECEIVE, 1
-        .equ  FRAME_MAX,   1514
+        .equ  FRAME_MAX,   19683
         .equ  HEADER,      14
         .equ  CONSOLE_OUT, -19683
         .equ  POWER_OFF,   -39366
