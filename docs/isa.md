@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.14, **draft**. Everything here may change until the emulator
+Version 0.15, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -461,6 +461,12 @@ All integer results pass through `wrap`.
 | 6  | `rem rd, rs1, rs2`  | remainder of `div`, with the sign of `rs1` |
 | 7  | `divr rd, rs1, rs2` | quotient rounded to nearest, ties toward zero |
 | 8  | `remr rd, rs1, rs2` | remainder of `divr`, at most half of `rs2` in magnitude |
+| 24 | `madd rd, rs1, rs2, rs3` | low word of `rs1 × rs2 + rs3`, the sum exact before `wrap` |
+
+`madd` is the integer partner of `fma`: one instruction for the
+multiply-accumulate at the heart of hashing, address arithmetic and
+multi-word multiplication. Like every instruction it reads three
+registers at most.
 
 The 54-trit product splits uniquely as `hi × 3²⁷ + lo`, so one `mulh`
 does what RISC-V needs `mulh`, `mulhu` and `mulhsu` for.
@@ -592,6 +598,16 @@ reach a global in one instruction.
 | −5 | `bld rd, imm(rs1)`  | I | load a 32-bit binary value from the 4 trytes at `rs1 + imm` |
 | −6 | `blds rd, imm(rs1)` | I | as `bld`, the top byte taken as signed |
 | −7 | `bst rs2, imm(rs1)` | S | store `rs2` mod 2³² as 4 bytes at `rs1 + imm` |
+| −8 | `ltx rd, (rs1, rs2)`  | R | load the tryte at `rs1 + rs2`; upper trits are 0 |
+| −9 | `lwx rd, (rs1, rs2)`  | R | load the aligned word at `rs1 + 3 × rs2` |
+| −14 | `stx rs3, (rs1, rs2)` | R | store trits 8..0 of `rs3` to the tryte at `rs1 + rs2` |
+| −15 | `swx rs3, (rs1, rs2)` | R | store `rs3` to the aligned word at `rs1 + 3 × rs2` |
+| −16 | `bldn rd, imm(rs1)`  | I | load a 32-bit binary value from 4 trytes, most significant first |
+| −17 | `bldnh rd, imm(rs1)` | I | load a 16-bit binary value from 2 trytes, most significant first |
+| −18 | `bstn rs2, imm(rs1)`  | S | store `rs2` mod 2³² as 4 bytes, most significant first |
+| −19 | `bstnh rs2, imm(rs1)` | S | store `rs2` mod 2¹⁶ as 2 bytes, most significant first |
+| −43 | `lwm rd, rs2, (rs1)` | R | load registers `rd` to `rs2` from consecutive words at `rs1` |
+| −44 | `swm rd, rs2, (rs1)` | R | store registers `rd` to `rs2` to consecutive words at `rs1` |
 
 Filling with zero trits preserves the value, so one tryte load does the
 work of a signed and an unsigned pair.
@@ -621,6 +637,37 @@ and `rd` unchanged and the instruction restarts whole (9.6). For the
 memory model each tryte is its own single-copy atomic access; the four
 together are not one (5.5). Trytes in MMIO are read or written in
 ascending address order.
+
+**Indexed loads and stores.** `ltx`, `lwx`, `stx` and `swx` add a
+register to the base instead of an immediate, so a loop over a table
+steps one index register and keeps its base. The word forms scale the
+index by 3, the trytes in a word, so the index counts words. A store
+takes its value from `rs3`, the field every R instruction has, and
+`rd` must be `r0`. Alignment, faults and ordering are those of the
+immediate forms.
+
+**Network order.** `bldn`, `bldnh`, `bstn` and `bstnh` are the binary
+loads and stores with the bytes the other way round, most significant
+first, as network headers and most binary file formats keep them: with
+`t₀..t₃` the trytes at `a .. a+3`, `bldn` sets
+`rd = t₀·256³ + t₁·256² + t₂·256 + t₃`, and `bldnh` sets
+`rd = t₀·256 + t₁`. `bstnh` stores `v = rs2 mod 2¹⁶`, high byte first.
+Everything else (no alignment, all or nothing across a page, no check
+that a tryte holds a byte, one access a tryte in ascending order) is as
+for `bld`. There is no signed form: what a header holds in network order
+is unsigned.
+
+**Load and store multiple.** `lwm` and `swm` move the registers
+numbered `rd` to `rs2`, in increasing index order, to or from the words
+at `rs1`, `rs1 + 3`, and so on; `rd ≤ rs2` or the instruction is
+illegal. A range that includes `r0` gives it a word as any other
+register: `swm` stores 0 there and `lwm` reads and discards it, so a
+whole register file is `swm r-13, r13, (sp)`, 27 words. `rs1` must be
+word aligned. The access is all or nothing, as for the binary loads: every word
+is translated and checked before any moves, so a fault leaves memory
+and registers unchanged. `rs1` is read before any register is written,
+so `lwm` may load the base register itself. For the memory model each
+word is its own access, in ascending address order.
 
 ### 7.9 Atomics (R)
 
@@ -912,6 +959,90 @@ for drivers that share buffers with devices.
 | `ret`             | `jalr r0, 0(ra)` |
 | `csrr rd, csr`    | `csrrw rd, csr, r0` |
 | `tmin` etc.       | `tlut` with the table from 7.5 |
+
+### 7.14 Block operations (R)
+
+| Op  | Mnemonic | Semantics |
+|-----|----------|-----------|
+| −45 | `tmove rd, rs1, rs2` | copy `rs2` trytes from `rs1` to `rd`, correct when the two overlap |
+| −46 | `tfill rd, rs1, rs2` | store trits 8..0 of `rs1` to `rs2` trytes from `rd` |
+| −47 | `tcmp rd, rs1, rs2`  | compare `rs2` trytes at `rd` and `rs1`, stopping at the first that differ |
+| −48 | `tscan rd, rs1, rs2` | find trits 8..0 of `rs1` in `rs2` trytes from `rd` |
+| −49 | `bsum rd, rs1, rs2`  | add `rs2` bytes from `rs1`, as 16-bit network-order words, into the ones'-complement sum `rd` |
+| −50 | `wsum rd, rs1, rs2`  | fold `rs2` words from `rs1` into the checksum `rd` |
+
+A load/store machine still moves, fills, compares and checksums whole
+buffers, and a loop of single-tryte instructions spends most of its
+steps on loop overhead. These six do the whole buffer in one
+instruction, as the storage-to-storage instructions of System/360 and
+its successors (MVCL, CLCL, SRST, CKSM), the VAX string instructions
+and x86 `rep movs` do. They are the one place detrytus departs from
+load/store, and they keep the property that matters for an operating
+system: every one can stop part-way and start again.
+
+**Operands that move.** Each block operation reads its registers,
+works through the buffer, and writes the registers back as it goes:
+the addresses advance past what is done and the count falls by it. The
+instruction is complete when the count reaches 0, or when it stops for
+the reason its row gives. `rd`, `rs1` and `rs2` must be three different
+registers and none may be `r0`, or the instruction is illegal. A count
+of zero or below does nothing and leaves the registers as they are.
+
+**Stopping and resuming.** An implementation may stop a block operation
+after any amount of progress to take a pending interrupt, with `tpc` the
+block operation itself and the registers holding the progress so far
+(8.4). The `tret` that returns runs it again, and it carries on from
+where it was. A page or access fault does the same, with `tval` the
+address that failed: everything before it is done, nothing after it. A
+program can therefore never tell an interrupted block operation from an
+uninterrupted one, except by time, and a kernel need do nothing special
+for them. Each tryte (each word for `wsum`) is its own single-copy
+atomic access (5.5); the operation as a whole is not atomic. Trytes in
+MMIO are accessed in the order the operation visits them.
+
+**`tmove`.** Copies as if through a buffer: the result is the source as
+it was, wherever source and destination overlap. When `rd` is above
+`rs1` and the two ranges overlap, the copy runs from the top: the trytes
+at offset `rs2 − 1` first, and only `rs2` falls as it goes. Otherwise
+it runs from the bottom, with `rd` and `rs1` advancing and `rs2`
+falling. A resumed `tmove` chooses its direction again from its
+registers, and either choice then copies what is left correctly: what
+it has already written no longer overlaps what it has still to read.
+
+**`tfill`.** Stores the tryte `rs1[8:0]` at `rd`, `rd + 1`, ...;
+`rd` advances, `rs2` falls, `rs1` is unchanged.
+
+**`tcmp`.** Compares the tryte at `rd` with the tryte at `rs1`, and so
+on. It stops at the first pair that differ, with `rd` and `rs1` pointing
+at them and `rs2` the count left, that pair included. `rs2 = 0` after
+`tcmp` means the ranges were equal; otherwise `lt` of the two addresses
+and a `cmp` give the order. It needs no result register, and it is the
+three-way compare a sort wants.
+
+**`tscan`.** Looks for the tryte `rs1[8:0]` from `rd` upward. It stops
+on the first match, with `rd` its address and `rs2` the count left, the
+match included; `rs2 = 0` means there was none.
+
+**`bsum`.** The Internet checksum (RFC 1071), the one binary
+calculation every machine on a network does on every packet. The bytes
+from `rs1` are taken in pairs, `t₀·256 + t₁`, and a last odd byte as
+`t·256`; with `s = rd mod 2³²` to start, each pair is added and the sum
+kept at most 65,535 by adding any carry above 16 bits back into the
+bottom (the end-around carry). `rd` ends as that 16-bit sum, which is
+congruent to `rd` as it was plus the words, modulo 65,535; the checksum a header
+carries is `65,535 − rd`. `bsum` stops only after an even number of
+bytes, or at the end, so a resumed `bsum` pairs the bytes as an
+uninterrupted one would. As with `bld`, a tryte outside 0..255 counts
+at its value. Summing a buffer in pieces gives the same result as
+summing it whole, as long as every piece but the last has an even
+length.
+
+**`wsum`.** The native checksum, for data that lives in trits: for each
+word `w` from `rs1` (word aligned, `rs2` words), `rd = rot(rd, 1) + w`,
+through `wrap`. The rotation makes the order of the words count, so
+swapped words change the sum, as they would not in a plain sum; every
+trit of every word reaches every trit of the result. A buffer summed
+in pieces gives the same result as summed whole.
 
 ## 8. Privilege, traps and interrupts
 
@@ -1223,6 +1354,10 @@ page (5.2), one translation always covers a word access. A binary load
 or store (7.8) is never misaligned but may span two pages: both are
 translated and checked before any tryte moves, and `tval` holds the
 address of the lowest tryte that fails.
+
+`lwm` and `swm` are all or nothing in the same way. A block operation
+(7.14) is not: it faults with the work before the failing address
+done, its registers showing that progress, and resumes from there.
 
 ### 9.7 TLB and `fence.vm`
 
