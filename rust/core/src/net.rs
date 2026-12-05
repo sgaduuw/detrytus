@@ -45,10 +45,11 @@ pub const NET_DONE: i64 = 0;
 pub const NET_FAILED: i64 = -1;
 
 /// The shortest and longest frame: an Ethernet header (destination,
-/// source, type) and at most 1,500 octets of payload. No preamble and no
-/// frame check sequence.
+/// source, type), and at most a page: a frame of `FRAME_MAX` octets, one
+/// a tryte, fills one page of RAM. No preamble and no frame check
+/// sequence.
 pub const FRAME_MIN: usize = 14;
-pub const FRAME_MAX: usize = 1514;
+pub const FRAME_MAX: usize = 19_683;
 
 /// Frames that may wait in the device for a receive buffer; more are
 /// dropped and counted in DROPPED.

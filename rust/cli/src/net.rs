@@ -109,9 +109,38 @@ impl UdpLink {
         let socket = UdpSocket::bind(local_addr).map_err(|e| fail(local, e))?;
         socket.connect(peer_addr).map_err(|e| fail(peer, e))?;
         socket.set_nonblocking(true).map_err(|e| fail(local, e))?;
+        room_for_frames(&socket);
         Ok(UdpLink { socket })
     }
 }
+
+/// Socket buffers that hold a few of the longest frames each way. macOS
+/// and the BSDs refuse to send a datagram longer than the send buffer,
+/// 9,216 octets by default on macOS, which is shorter than a frame. A
+/// host that refuses a larger buffer keeps its own, and the longest
+/// frames are then dropped, as a wire that cannot carry them would.
+#[cfg(unix)]
+fn room_for_frames(socket: &UdpSocket) {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const OPTS: (i32, i32, i32) = (1, 7, 8); // SOL_SOCKET, SO_SNDBUF, SO_RCVBUF
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const OPTS: (i32, i32, i32) = (0xffff, 0x1001, 0x1002);
+    let (level, send, receive) = OPTS;
+    let size = (4 * FRAME_MAX) as i32;
+    for name in [send, receive] {
+        // SAFETY: setsockopt reads one i32 from a pointer valid for the
+        // call, on a descriptor the socket owns; its result is ignored, as
+        // a refused size leaves the host's own.
+        unsafe { setsockopt(socket.as_raw_fd(), level, name, &size, 4) };
+    }
+}
+
+#[cfg(not(unix))]
+fn room_for_frames(_: &UdpSocket) {}
 
 impl Link for UdpLink {
     fn send(&mut self, frame: &[u8]) {
@@ -184,5 +213,9 @@ mod tests {
         assert_eq!(wait(&mut right), vec![1, 2, 3]);
         assert_eq!(wait(&mut left), vec![4, 5]);
         assert_eq!(left.receive(), None);
+        // The longest frame, a page, longer than macOS sends by default.
+        let page: Vec<u8> = (0..FRAME_MAX).map(|i| (i % 251) as u8).collect();
+        left.send(&page);
+        assert_eq!(wait(&mut right), page);
     }
 }
