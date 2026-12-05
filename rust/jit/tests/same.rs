@@ -273,16 +273,11 @@ fn binary_loads_and_stores_match_the_interpreter() {
 
 #[test]
 fn specified_isa_0_15_instructions_stop_compiled_as_interpreted() {
-    // The 0.15 additions are in the table (isa.md 7.1, 7.8, 7.14) but
+    // The 0.15 additions are in the table (isa.md 7.8, 7.14) but
     // not carried out yet. Inside a hot block, compiled code hands them
     // back (the core computes nothing for them) and the interpreter
     // stops on them by name.
     for insn in [
-        "madd  a1, a2, a3, a4",
-        "ltx   a1, (sp, a2)",
-        "lwx   a1, (sp, a2)",
-        "stx   a1, (sp, a2)",
-        "swx   a1, (sp, a2)",
         "bldn  a1, 1(sp)",
         "bldnh a1, 2(sp)",
         "bstn  a1, 3(sp)",
@@ -291,8 +286,6 @@ fn specified_isa_0_15_instructions_stop_compiled_as_interpreted() {
         "swm   a1, a3, (sp)",
         "tmove a1, a2, a3",
         "tfill a1, a2, a3",
-        "tcmp  a1, a2, a3",
-        "tscan a1, a2, a3",
         "bsum  a1, a2, a3",
         "wsum  a1, a2, a3",
     ] {

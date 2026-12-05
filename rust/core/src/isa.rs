@@ -29,7 +29,6 @@ pub enum Kind {
     Rem,
     Divr,
     Remr,
-    Madd,
     Cmp,
     Min,
     Max,
@@ -60,10 +59,6 @@ pub enum Kind {
     Bld,
     Blds,
     Bst,
-    Ltx,
-    Lwx,
-    Stx,
-    Swx,
     Bldn,
     Bldnh,
     Bstn,
@@ -113,8 +108,6 @@ pub enum Kind {
     Fle,
     Tmove,
     Tfill,
-    Tcmp,
-    Tscan,
     Bsum,
     Wsum,
 }
@@ -122,7 +115,7 @@ pub enum Kind {
 /// One instruction: its mnemonic, opcode, format and operand syntax.
 ///
 /// Syntax letters, as in the Python table: d rd, s rs1, t rs2, u rs3,
-/// i immediate, m imm(rs1), a (rs1), X (rs1, rs2), L target, N/P br3
+/// i immediate, m imm(rs1), a (rs1), L target, N/P br3
 /// targets, x tlut table, c CSR, pos/len trit field, F fence sets.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Op {
@@ -145,7 +138,7 @@ impl Op {
     /// The block operations (7.14), whose three registers move as they
     /// work.
     pub fn block(&self) -> bool {
-        (-50..=-45).contains(&self.opcode)
+        matches!(self.kind, Kind::Tmove | Kind::Tfill | Kind::Bsum | Kind::Wsum)
     }
 
     /// Floating point arithmetic and conversions, which take a rounding
@@ -177,7 +170,6 @@ pub const OPS: &[Op] = &[
     op(Kind::Rem, "rem", 6, R, "d,s,t"),
     op(Kind::Divr, "divr", 7, R, "d,s,t"),
     op(Kind::Remr, "remr", 8, R, "d,s,t"),
-    op(Kind::Madd, "madd", 24, R, "d,s,t,u"),
     // 7.2 compare, select, min/max
     op(Kind::Cmp, "cmp", 9, R, "d,s,t"),
     op(Kind::Min, "min", 10, R, "d,s,t"),
@@ -215,10 +207,6 @@ pub const OPS: &[Op] = &[
     op(Kind::Bld, "bld", -5, I, "d,m"),
     op(Kind::Blds, "blds", -6, I, "d,m"),
     op(Kind::Bst, "bst", -7, S, "t,m"),
-    op(Kind::Ltx, "ltx", -8, R, "d,X"),
-    op(Kind::Lwx, "lwx", -9, R, "d,X"),
-    op(Kind::Stx, "stx", -14, R, "u,X"),
-    op(Kind::Swx, "swx", -15, R, "u,X"),
     op(Kind::Bldn, "bldn", -16, I, "d,m"),
     op(Kind::Bldnh, "bldnh", -17, I, "d,m"),
     op(Kind::Bstn, "bstn", -18, S, "t,m"),
@@ -273,8 +261,6 @@ pub const OPS: &[Op] = &[
     // 7.14 block operations
     op(Kind::Tmove, "tmove", -45, R, "d,s,t"),
     op(Kind::Tfill, "tfill", -46, R, "d,s,t"),
-    op(Kind::Tcmp, "tcmp", -47, R, "d,s,t"),
-    op(Kind::Tscan, "tscan", -48, R, "d,s,t"),
     op(Kind::Bsum, "bsum", -49, R, "d,s,t"),
     op(Kind::Wsum, "wsum", -50, R, "d,s,t"),
 ];
@@ -669,8 +655,8 @@ fn fields(op: &'static Op, word: i64) -> Decoded {
 fn check_r(d: &Decoded) -> Result<(), Illegal> {
     let op = d.op;
     zero(d.rd, op.has("d"), "rd")?;
-    zero(d.rs1, op.has("s") || op.has("a") || op.has("X"), "rs1")?;
-    zero(d.rs2, op.has("t") || op.has("X"), "rs2")?;
+    zero(d.rs1, op.has("s") || op.has("a"), "rs1")?;
+    zero(d.rs2, op.has("t"), "rs2")?;
     if op.atomic() {
         // rs3 carries the ordering: trit 0 aq, trit 1 rl, trit 2 zero.
         if field(d.rs3, 0, 1) < 0 || field(d.rs3, 1, 1) < 0 {
@@ -684,9 +670,9 @@ fn check_r(d: &Decoded) -> Result<(), Illegal> {
         return Err(Illegal("rd must not be above rs2".into()));
     }
     if op.block() {
-        // rs1 is only read by tfill and tscan (their tryte), so it alone
-        // may be r0; every register written back may not.
-        let tryte = matches!(op.kind, Kind::Tfill | Kind::Tscan);
+        // rs1 is only read by tfill (its tryte), so it alone may be r0;
+        // every register written back may not.
+        let tryte = op.kind == Kind::Tfill;
         if d.rd == d.rs1 || d.rd == d.rs2 || d.rs1 == d.rs2 {
             return Err(Illegal("rd, rs1 and rs2 must be three different registers".into()));
         }
@@ -833,14 +819,9 @@ mod tests {
 
     #[test]
     fn isa_0_15_rows_have_the_spec_opcodes_formats_and_syntax() {
-        // Each new row against the spec (7.1, 7.8, 7.14), and its syntax
+        // Each new row against the spec (7.8, 7.14), and its syntax
         // against the existing instruction it is shaped like.
         let rows = [
-            ("madd", Kind::Madd, 24, R, "fma"),
-            ("ltx", Kind::Ltx, -8, R, ""),
-            ("lwx", Kind::Lwx, -9, R, "ltx"),
-            ("stx", Kind::Stx, -14, R, ""),
-            ("swx", Kind::Swx, -15, R, "stx"),
             ("bldn", Kind::Bldn, -16, I, "bld"),
             ("bldnh", Kind::Bldnh, -17, I, "bld"),
             ("bstn", Kind::Bstn, -18, S, "bst"),
@@ -849,8 +830,6 @@ mod tests {
             ("swm", Kind::Swm, -44, R, "lwm"),
             ("tmove", Kind::Tmove, -45, R, "add"),
             ("tfill", Kind::Tfill, -46, R, "add"),
-            ("tcmp", Kind::Tcmp, -47, R, "add"),
-            ("tscan", Kind::Tscan, -48, R, "add"),
             ("bsum", Kind::Bsum, -49, R, "add"),
             ("wsum", Kind::Wsum, -50, R, "add"),
         ];
@@ -862,29 +841,18 @@ mod tests {
             }
             assert_eq!(by_opcode(opcode).map(|o| o.name), Some(name));
         }
-        assert_eq!(by_name("ltx").unwrap().syntax, "d,X");
-        assert_eq!(by_name("stx").unwrap().syntax, "u,X");
         assert_eq!(by_name("lwm").unwrap().syntax, "d,t,a");
         let blocks: Vec<&str> = OPS.iter().filter(|op| op.block()).map(|op| op.name).collect();
-        assert_eq!(blocks, ["tmove", "tfill", "tcmp", "tscan", "bsum", "wsum"]);
+        assert_eq!(blocks, ["tmove", "tfill", "bsum", "wsum"]);
+        // Deferred from 0.15 (tcmp, tscan, madd, the indexed forms): their
+        // opcodes stay free.
+        for opcode in [24, -8, -9, -14, -15, -47, -48] {
+            assert!(by_opcode(opcode).is_none(), "{opcode}");
+        }
     }
 
     fn r4(op: i64, rd: i64, rs1: i64, rs2: i64, rs3: i64) -> i64 {
         r(op, rd, rs1, rs2) + rs3 * pow3(14)
-    }
-
-    #[test]
-    fn indexed_stores_take_their_value_from_rs3_and_need_rd_r0() {
-        for opcode in [-14, -15] {
-            let d = decode(r4(opcode, 0, 2, 3, 4)).unwrap();
-            assert_eq!((d.rd, d.rs1, d.rs2, d.rs3), (0, 2, 3, 4));
-            assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "rd must be r0");
-        }
-        for opcode in [-8, -9] {
-            let d = decode(r(opcode, 1, 2, 3)).unwrap();
-            assert_eq!((d.rd, d.rs1, d.rs2), (1, 2, 3));
-            assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "loads have no rs3");
-        }
     }
 
     #[test]
@@ -903,7 +871,7 @@ mod tests {
 
     #[test]
     fn block_operations_need_three_different_registers_none_written_r0() {
-        for opcode in -50..=-45 {
+        for opcode in [-45, -46, -49, -50] {
             assert!(decode(r(opcode, 1, 2, 3)).is_ok(), "{opcode}");
             assert!(decode(r(opcode, -13, 13, -1)).is_ok(), "{opcode}");
             for (rd, rs1, rs2) in
@@ -913,14 +881,11 @@ mod tests {
             }
             assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "no rs3");
         }
-        // rs1 is the tryte of tfill and tscan, only read, so it may be
-        // r0 (`tfill rd, r0, rs2` clears a buffer); for the others it is
-        // an address written back.
-        for (opcode, r0_tryte) in [(-45, false), (-46, true), (-47, false), (-48, true)] {
+        // rs1 is the tryte of tfill, only read, so it may be r0
+        // (`tfill rd, r0, rs2` clears a buffer); for the others it is an
+        // address written back.
+        for (opcode, r0_tryte) in [(-45, false), (-46, true), (-49, false), (-50, false)] {
             assert_eq!(decode(r(opcode, 1, 0, 3)).is_ok(), r0_tryte, "{opcode}");
-        }
-        for opcode in [-49, -50] {
-            assert!(decode(r(opcode, 1, 0, 3)).is_err(), "{opcode}");
         }
     }
 

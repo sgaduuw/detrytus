@@ -10,8 +10,8 @@ const ILLEGAL: &[&str] = &[
     "tmove a1, a1, a2",
     "bsum  a1, a2, a2",
     "tfill r0, a1, a2",
-    "tcmp  a1, r0, a2",
-    "tscan a1, a2, r0",
+    "tmove a1, r0, a2",
+    "bsum  a1, a2, r0",
     "wsum  a1, r0, a2",
     "lwm   a3, a0, (sp)",
     "swm   r13, r-13, (sp)",
@@ -31,11 +31,11 @@ fn legal_neighbours_assemble() {
     for insn in [
         "tmove a1, a2, a3",
         "tfill a1, r0, a3",
-        "tscan a1, r0, a3",
         "lwm a0, a3, (sp)",
         "lwm a3, a3, (sp)",
         "swm r-13, r13, (sp)",
-        "stx a3, (a1, a2)",
+        "bsum a1, a2, a3",
+        "wsum a1, a2, a3",
         "tlut a0, a1, a2, 9841",
     ] {
         assert_eq!(outcome(&format!("        {insn}\n")), Ok(Ok(())), "{insn}");

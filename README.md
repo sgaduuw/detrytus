@@ -304,8 +304,8 @@ and trylobite have settled. Implemented in the emulator:
 - a console, a disk backed by a file, a real-time clock, a random
   source, and an Ethernet device
 
-Debug triggers and the 0.15 additions (block operations, network-order,
-indexed and multiple loads and stores, `madd`) are specified but not
+Debug triggers and the 0.15 additions (block operations, network-order
+and multiple loads and stores) are specified but not
 implemented yet. A conformance
 suite ([`conformance/`](conformance/README.md)) describes the machine's
 behaviour as data, so another implementation can check itself against

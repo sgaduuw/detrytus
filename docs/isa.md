@@ -463,13 +463,6 @@ All integer results pass through `wrap`.
 | 6  | `rem rd, rs1, rs2`  | remainder of `div`, with the sign of `rs1` |
 | 7  | `divr rd, rs1, rs2` | quotient rounded to nearest, ties toward zero |
 | 8  | `remr rd, rs1, rs2` | remainder of `divr`, at most half of `rs2` in magnitude |
-| 24 | `madd rd, rs1, rs2, rs3` | low word of `rs1 × rs2 + rs3`, the sum exact before `wrap` |
-
-`madd` is the integer partner of `fma`: one instruction for the
-multiply-accumulate at the heart of hashing, polynomial evaluation and
-address arithmetic. It gives the low word only; a multi-word multiply
-still takes the high word from `mulh` and handles the carry out of the
-add itself.
 
 The 54-trit product splits uniquely as `hi × 3²⁷ + lo`, so one `mulh`
 does what RISC-V needs `mulh`, `mulhu` and `mulhsu` for.
@@ -601,10 +594,6 @@ reach a global in one instruction.
 | −5 | `bld rd, imm(rs1)`  | I | load a 32-bit binary value from the 4 trytes at `rs1 + imm` |
 | −6 | `blds rd, imm(rs1)` | I | as `bld`, the top byte taken as signed |
 | −7 | `bst rs2, imm(rs1)` | S | store `rs2` mod 2³² as 4 bytes at `rs1 + imm` |
-| −8 | `ltx rd, (rs1, rs2)`  | R | load the tryte at `rs1 + rs2`; upper trits are 0 |
-| −9 | `lwx rd, (rs1, rs2)`  | R | load the aligned word at `rs1 + 3 × rs2` |
-| −14 | `stx rs3, (rs1, rs2)` | R | store trits 8..0 of `rs3` to the tryte at `rs1 + rs2` |
-| −15 | `swx rs3, (rs1, rs2)` | R | store `rs3` to the aligned word at `rs1 + 3 × rs2` |
 | −16 | `bldn rd, imm(rs1)`  | I | load a 32-bit binary value from 4 trytes, most significant first |
 | −17 | `bldnh rd, imm(rs1)` | I | load a 16-bit binary value from 2 trytes, most significant first |
 | −18 | `bstn rs2, imm(rs1)`  | S | store `rs2` mod 2³² as 4 bytes, most significant first |
@@ -640,14 +629,6 @@ and `rd` unchanged and the instruction restarts whole (9.6). For the
 memory model each tryte is its own single-copy atomic access; the four
 together are not one (5.5). Trytes in MMIO are read or written in
 ascending address order.
-
-**Indexed loads and stores.** `ltx`, `lwx`, `stx` and `swx` add a
-register to the base instead of an immediate, so a loop over a table
-steps one index register and keeps its base. The word forms scale the
-index by 3, the trytes in a word, so the index counts words. A store
-takes its value from `rs3`, the field every R instruction has, and
-`rd` must be `r0`. Alignment, faults and ordering are those of the
-immediate forms.
 
 **Network order.** `bldn`, `bldnh`, `bstn` and `bstnh` are the binary
 loads and stores with the bytes the other way round, most significant
@@ -970,14 +951,12 @@ for drivers that share buffers with devices.
 |-----|----------|-----------|
 | −45 | `tmove rd, rs1, rs2` | copy `rs2` trytes from `rs1` to `rd`, correct when the two overlap |
 | −46 | `tfill rd, rs1, rs2` | store trits 8..0 of `rs1` to `rs2` trytes from `rd` |
-| −47 | `tcmp rd, rs1, rs2`  | compare `rs2` trytes at `rd` and `rs1`, stopping at the first that differ |
-| −48 | `tscan rd, rs1, rs2` | find trits 8..0 of `rs1` in `rs2` trytes from `rd` |
 | −49 | `bsum rd, rs1, rs2`  | add `rs2` bytes from `rs1`, as 16-bit network-order words, into the ones'-complement sum `rd` |
 | −50 | `wsum rd, rs1, rs2`  | fold `rs2` words from `rs1` into the checksum `rd` |
 
-A load/store machine still moves, fills, compares and checksums whole
+A load/store machine still moves, fills and checksums whole
 buffers, and a loop of single-tryte instructions spends most of its
-steps on loop overhead. These six do the whole buffer in one
+steps on loop overhead. These four do the whole buffer in one
 instruction, as the storage-to-storage instructions of System/360 and
 its successors (MVCL, CLCL, SRST, CKSM), the VAX string instructions
 and x86 `rep movs` do. They are the one place detrytus departs from
@@ -987,15 +966,12 @@ system: every one can stop part-way and start again.
 **Operands that move.** Each block operation reads its registers,
 works through the buffer, and writes the registers back as it goes:
 the addresses advance past what is done and the count falls by it. The
-instruction is complete when the count reaches 0, or when it stops for
-the reason its row gives. `rd`, `rs1` and `rs2` must be three different
+instruction is complete when the count reaches 0. `rd`, `rs1` and `rs2` must be three different
 registers, or the instruction is illegal. Every register a block
 operation writes must not be `r0`; the one register only read, the
-tryte of `tfill` and `tscan` in `rs1`, may be `r0`, so `tfill rd, r0,
-rs2` clears a buffer. A count of zero or below does nothing and
-leaves the registers as they are; the results of `tcmp` and `tscan`
-below are stated so that such a count reads as "equal" and "not
-found".
+tryte of `tfill` in `rs1`, may be `r0`, so `tfill rd, r0, rs2` clears
+a buffer. A count of zero or below does nothing and leaves the
+registers as they are.
 
 **Stopping and resuming.** A block operation works in units: a tryte,
 a word for `wsum`, a pair of bytes for `bsum` (or the last odd byte).
@@ -1023,8 +999,7 @@ them. Each unit's accesses are single-copy atomic as 5.5 says; the
 operation as a whole is not atomic.
 
 Trytes in MMIO are accessed in the order the operation visits them, the
-source before the destination within a unit and `rd`'s tryte before
-`rs1`'s for `tcmp`. A unit that stops on a fault after reading MMIO is
+source before the destination within a unit. A unit that stops on a fault after reading MMIO is
 read again when the operation resumes, so a device whose reads have
 side effects should be read with single loads instead.
 
@@ -1041,17 +1016,6 @@ can name is.
 
 **`tfill`.** Stores the tryte `rs1[8:0]` at `rd`, `rd + 1`, ...;
 `rd` advances, `rs2` falls, `rs1` is unchanged.
-
-**`tcmp`.** Compares the tryte at `rd` with the tryte at `rs1`, and so
-on. It stops at the first pair that differ, with `rd` and `rs1` pointing
-at them and `rs2` the count left, that pair included. `rs2 ≤ 0` after
-`tcmp` means the ranges were equal; otherwise `lt` of the two addresses
-and a `cmp` give the order. It needs no result register, and it is the
-three-way compare a sort wants.
-
-**`tscan`.** Looks for the tryte `rs1[8:0]` from `rd` upward. It stops
-on the first match, with `rd` its address and `rs2` the count left, the
-match included; `rs2 ≤ 0` means there was none.
 
 **`bsum`.** The Internet checksum (RFC 1071), the one binary
 calculation every machine on a network does on every packet. Each tryte
@@ -1070,11 +1034,17 @@ the same result as summing it whole, as long as every piece but the
 last has an even length.
 
 **`wsum`.** The native checksum, for data that lives in trits: for each
-word `w` from `rs1` (word aligned, `rs2` words), `rd = rot(rd, 1) + w`,
-through `wrap`. The rotation makes the order of the words count, so
-swapped words change the sum, as they would not in a plain sum. A
-buffer summed
-in pieces gives the same result as summed whole.
+word `w` from `rs1` (word aligned, `rs2` words), `rd = 2 × rd + w`,
+through `wrap`. Two is a unit modulo 3²⁷ and its powers do not repeat
+for 2 × 3²⁶ words, so every word counts wherever it is. Swapping two
+different words `k` apart leaves the sum unchanged only when their
+difference times `2ᵏ − 1` is a multiple of 3²⁷, which for words that
+hold text or bytes never happens; a plain sum misses every swap, and a
+trit rotation, whose weights repeat every 27 words, misses swaps 27
+apart. A buffer summed in
+pieces gives the same result as summed whole. This is the sum
+trylobite's file server already stores, so adopting `wsum` leaves the
+checksums on disk as they are.
 
 ## 8. Privilege, traps and interrupts
 

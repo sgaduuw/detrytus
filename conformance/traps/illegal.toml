@@ -1,4 +1,4 @@
-# Register forms that decode refuses (docs/isa.md 6, 7.8, 7.14): each
+# Register forms that decode refuses (docs/isa.md 7.8, 7.14): each
 # word traps as an illegal instruction with the word in mtval. Built
 # with .word, since the assembler refuses them (asm/errors.toml).
 # Fields: op + rd*3^5 + rs1*3^8 + rs2*3^11 + rs3*3^14.
@@ -39,9 +39,3 @@ name = "lwm needs rd at or below rs2"
 program = ".word -43 + 4*243 - 13*6561 + 1*177147     # lwm a3, a0, (sp)"
 expect.exit_code = 1
 expect.csrs = { mtcause = 1, mtval = 92783 }
-
-[[case]]
-name = "an indexed store needs rd = r0"
-program = ".word -14 + 1*243 + 2*6561 + 3*177147 + 4*4782969   # stx a3, (a1, a2) with rd = a0"
-expect.exit_code = 1
-expect.csrs = { mtcause = 1, mtval = 19676668 }

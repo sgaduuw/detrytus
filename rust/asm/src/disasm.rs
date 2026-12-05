@@ -46,7 +46,6 @@ fn render(letter: &str, d: &Decoded, pc: Option<i64>) -> Vec<String> {
         "i" => vec![d.imm.to_string()],
         "m" => vec![format!("{}({})", d.imm, reg(d.rs1))],
         "a" => vec![format!("({})", reg(d.rs1))],
-        "X" => vec![format!("({}, {})", reg(d.rs1), reg(d.rs2))],
         "L" => vec![target(pc, if d.op.format == Format::B { d.off } else { d.imm })],
         "N" => vec![target(pc, d.offn)],
         "P" => vec![target(pc, d.offp)],
@@ -202,11 +201,6 @@ mod tests {
     #[test]
     fn isa_0_15_forms_assemble_to_their_fields_and_read_back() {
         let cases = [
-            ("madd a0, a1, a2, a3", "madd", [1, 2, 3, 4]),
-            ("ltx a0, (a1, a2)", "ltx", [1, 2, 3, 0]),
-            ("lwx t0, (sp, s1)", "lwx", [7, -13, -2, 0]),
-            ("stx a3, (a1, a2)", "stx", [0, 2, 3, 4]),
-            ("swx zero, (gp, t6)", "swx", [0, -10, 13, 0]),
             ("lwm a0, a3, (sp)", "lwm", [1, -13, 4, 0]),
             ("swm r-13, r13, (sp)", "swm", [-13, -13, 13, 0]),
             ("tmove a0, a1, a2", "tmove", [1, 2, 3, 0]),
@@ -220,10 +214,6 @@ mod tests {
             assert_eq!(assemble_word(&text), Ok(word), "{source} read back as {text}");
         }
         assert_eq!(
-            disassemble(assemble_word("stx a3, (a1, a2)").unwrap(), None),
-            "stx a3, (a1, a2)"
-        );
-        assert_eq!(
             disassemble(assemble_word("lwm a0, a3, (sp)").unwrap(), None),
             "lwm a0, a3, (sp)"
         );
@@ -236,12 +226,8 @@ mod tests {
     #[test]
     fn isa_0_15_forms_refuse_what_they_cannot_encode() {
         for (source, message) in [
-            ("ltx a0, 3(a1)", "expected (reg, reg), got '3(a1)'"),
-            ("ltx a0, (a1)", "expected (reg, reg), got '(a1)'"),
-            ("ltx a0, (a1, a2, a3)", "expected (reg, reg), got '(a1, a2, a3)'"),
-            ("ltx a0, (a1, 4)", "not a register: '4'"),
             ("lwm a0, a3, 3(sp)", "lwm takes no offset: write (reg)"),
-            ("stx a0, a1, a2", "stx takes 2 operand(s), got 3"),
+            ("swm a0, a3, -3(sp)", "swm takes no offset: write (reg)"),
         ] {
             assert_eq!(assemble_word(source), Err(message.to_string()), "{source}");
         }

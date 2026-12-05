@@ -339,8 +339,8 @@ expect.asm_error_line = 1
 
 [[case]]
 name = "a block operation may not write r0"
-program = "tcmp a1, r0, a2"
-expect.asm_error = "tcmp: a register a block operation writes must not be r0"
+program = "tmove a1, r0, a2"
+expect.asm_error = "tmove: a register a block operation writes must not be r0"
 expect.asm_error_line = 1
 
 [[case]]
