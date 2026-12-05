@@ -465,8 +465,7 @@ All integer results pass through `wrap`.
 
 `madd` is the integer partner of `fma`: one instruction for the
 multiply-accumulate at the heart of hashing, address arithmetic and
-multi-word multiplication. Like every instruction it reads three
-registers at most.
+multi-word multiplication.
 
 The 54-trit product splits uniquely as `hi × 3²⁷ + lo`, so one `mulh`
 does what RISC-V needs `mulh`, `mulhu` and `mulhsu` for.
@@ -587,7 +586,7 @@ makes position-independent code and relocatable kernels practical.
 With `gp` set (4.2), `addi rd, gp, imm` and a load or store from `gp`
 reach a global in one instruction.
 
-### 7.8 Loads and stores (I, S)
+### 7.8 Loads and stores (I, S, R)
 
 | Op | Mnemonic | Format | Semantics |
 |----|----------|--------|-----------|
@@ -985,7 +984,10 @@ works through the buffer, and writes the registers back as it goes:
 the addresses advance past what is done and the count falls by it. The
 instruction is complete when the count reaches 0, or when it stops for
 the reason its row gives. `rd`, `rs1` and `rs2` must be three different
-registers and none may be `r0`, or the instruction is illegal. A count
+registers, or the instruction is illegal. Every register a block
+operation writes must not be `r0`; the one register only read, the
+tryte of `tfill` and `tscan` in `rs1`, may be `r0`, so `tfill rd, r0,
+rs2` clears a buffer. A count
 of zero or below does nothing and leaves the registers as they are.
 
 **Stopping and resuming.** An implementation may stop a block operation
@@ -1028,8 +1030,9 @@ calculation every machine on a network does on every packet. The bytes
 from `rs1` are taken in pairs, `t₀·256 + t₁`, and a last odd byte as
 `t·256`; with `s = rd mod 2³²` to start, each pair is added and the sum
 kept at most 65,535 by adding any carry above 16 bits back into the
-bottom (the end-around carry). `rd` ends as that 16-bit sum, which is
-congruent to `rd` as it was plus the words, modulo 65,535; the checksum a header
+bottom (the end-around carry). With a count above zero, `rd` ends as
+that 16-bit sum, which is congruent to `rd mod 2³²` plus the words,
+modulo 65,535; the checksum a header
 carries is `65,535 − rd`. `bsum` stops only after an even number of
 bytes, or at the end, so a resumed `bsum` pairs the bytes as an
 uninterrupted one would. As with `bld`, a tryte outside 0..255 counts
