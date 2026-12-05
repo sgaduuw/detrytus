@@ -1,0 +1,47 @@
+# Register forms that decode refuses (docs/isa.md 6, 7.8, 7.14): each
+# word traps as an illegal instruction with the word in mtval. Built
+# with .word, since the assembler refuses them (asm/errors.toml).
+# Fields: op + rd*3^5 + rs1*3^8 + rs2*3^11 + rs3*3^14.
+
+[defaults]
+prelude = '''
+        la    t0, handler
+        csrw  mtvec, t0
+'''
+postlude = '''
+handler:
+        csrr  a1, mtcause
+        csrr  a2, mtval
+        li    t6, -39366
+        sw    a1, 0(t6)
+'''
+
+[[case]]
+name = "a block operation needs three different registers"
+program = ".word -45 + 2*243 + 2*6561 + 4*177147      # tmove a1, a1, a3"
+expect.exit_code = 1
+expect.csrs = { mtcause = 1, mtval = 722151 }
+
+[[case]]
+name = "a block operation may not write r0 through rd"
+program = ".word -46 + 0*243 + 2*6561 + 3*177147      # tfill r0, a1, a2"
+expect.exit_code = 1
+expect.csrs = { mtcause = 1, mtval = 544517 }
+
+[[case]]
+name = "bsum may not take r0 as its address"
+program = ".word -49 + 1*243 + 0*6561 + 3*177147      # bsum a0, r0, a2"
+expect.exit_code = 1
+expect.csrs = { mtcause = 1, mtval = 531635 }
+
+[[case]]
+name = "lwm needs rd at or below rs2"
+program = ".word -43 + 4*243 - 13*6561 + 1*177147     # lwm a3, a0, (sp)"
+expect.exit_code = 1
+expect.csrs = { mtcause = 1, mtval = 92783 }
+
+[[case]]
+name = "an indexed store needs rd = r0"
+program = ".word -14 + 1*243 + 2*6561 + 3*177147 + 4*4782969   # stx a3, (a1, a2) with rd = a0"
+expect.exit_code = 1
+expect.csrs = { mtcause = 1, mtval = 19676668 }

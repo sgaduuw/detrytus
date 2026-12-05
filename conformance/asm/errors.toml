@@ -330,3 +330,27 @@ name = "a float that is not a number"
 program = ".float 1.5, one"
 expect.asm_error = "not a floating point number: 'one'"
 expect.asm_error_line = 1
+
+[[case]]
+name = "a block operation needs three different registers"
+program = "tmove a1, a1, a2"
+expect.asm_error = "tmove: rd, rs1 and rs2 must be three different registers"
+expect.asm_error_line = 1
+
+[[case]]
+name = "a block operation may not write r0"
+program = "tcmp a1, r0, a2"
+expect.asm_error = "tcmp: a register a block operation writes must not be r0"
+expect.asm_error_line = 1
+
+[[case]]
+name = "lwm needs rd at or below rs2"
+program = "lwm a3, a0, (sp)"
+expect.asm_error = "lwm: rd must not be above rs2"
+expect.asm_error_line = 1
+
+[[case]]
+name = "a tlut table has no trit 9"
+program = "tlut a0, a1, a2, 19683"
+expect.asm_error = "tlut: fn[9] must be zero"
+expect.asm_error_line = 1

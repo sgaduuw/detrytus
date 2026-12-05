@@ -346,8 +346,19 @@ impl<'a> Operands<'a> {
         }
         combine_trit_field(&mut fields)?;
         apply_suffix(op, suffix, &mut fields)?;
-        encode(op, &fields)
+        let word = encode(op, &fields)?;
+        decoded(op.name, word)?;
+        Ok(word)
     }
+}
+
+/// The word decoded, or decode's reason as an operand error. The syntax
+/// letters keep each field in its place, but some rules are on the values
+/// themselves (lwm/swm's register order, the block operations' registers,
+/// the unused trits of a table or CSR operand), so a word is checked here
+/// rather than trusted to decode.
+pub fn decoded(name: &str, word: i64) -> Result<isa::Decoded, OperandError> {
+    isa::decode(word).map_err(|e| OperandError::Message(format!("{name}: {}", e.0)))
 }
 
 fn combine_trit_field(fields: &mut Fields) -> Result<(), OperandError> {

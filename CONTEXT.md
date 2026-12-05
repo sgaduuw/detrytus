@@ -2548,23 +2548,37 @@ The decisions in the spec, proposed and awaiting the project owner's
 confirmation:
 
 - **Block operations restart, with operands that move.** Each one
-  writes its registers back as it goes (addresses past what is done,
-  the count falling), so an interrupt or a fault can stop it anywhere
-  and the `tret` that returns runs it again from where it was. A
-  kernel needs nothing special for them, and a program cannot tell an
-  interrupted one from an uninterrupted one except by time. `rd`,
-  `rs1` and `rs2` must be three different registers, so the progress
-  written back never lands on another operand, and no register a
-  block operation writes may be `r0`. The one register only read, the
-  tryte of `tfill` and `tscan` in `rs1`, may be `r0`.
-- **`tmove` is `memmove`**: correct when source and destination
-  overlap, running from the top when the destination is above. A
-  resumed `tmove` picks its direction again from its registers, and
-  either choice is then correct.
-- **`bsum` folds to 16 bits** with the end-around carry, so `rd` is
-  always the running ones'-complement sum, and it stops only after an
-  even number of bytes, so a resumed `bsum` pairs bytes as an
-  uninterrupted one would.
+  works in units (a tryte, a word for `wsum`, a byte pair for `bsum`)
+  and writes its registers back as it goes (addresses past what is
+  done, the count falling). It may stop between units, never inside
+  one: for a pending interrupt within a bound the platform states (a
+  page, 19,683 trytes, on the reference platform); on a page, access
+  or misalignment fault or a load or store trigger, with the units
+  before the failing one in visit order done and `tval` the failing
+  address; and under single step, after some progress. The `tret` that
+  returns runs it again from where it was, and it retires once, so
+  `instret` counts it once. A kernel needs nothing special for them,
+  and a program cannot tell an interrupted one from an uninterrupted
+  one except by `cycle` and `time`. `rd`, `rs1` and `rs2` must be three
+  different registers, so the progress written back never lands on
+  another operand, and no register a block operation writes may be
+  `r0`. The one register only read, the tryte of `tfill` and `tscan`
+  in `rs1`, may be `r0`.
+- **`tmove` is `memmove`**, its direction set by `d = wrap(rd − rs1)`
+  alone: from the top when `d > 0` (only `rs2` falls), otherwise from
+  the bottom (`rd` and `rs1` advance). Neither direction changes `d`,
+  so a resumed `tmove` copies the same way and ends with the same
+  registers as an uninterrupted one, and the rule is defined on the
+  address ring. A first draft chose the direction from overlap and
+  chose again on resume, which could end with different registers
+  depending on when an interrupt came.
+- **`bsum` folds to 16 bits** with the end-around carry and takes each
+  tryte modulo 256, as `bst` stores it, so `rd` holds 0..65,535
+  wherever it can stop. A byte pair is one unit, so a resumed `bsum`
+  pairs bytes as an uninterrupted one would.
+- **A count of zero or below does nothing**, and `tcmp` and `tscan`
+  read `rs2 ≤ 0` as "equal" and "not found", so a negative length
+  cannot look like a match.
 - **`wsum` is `rd = rot(rd, 1) + w`** for each word: the rotation
   makes order count and spreads every trit over the result, where a
   plain sum would miss swapped words.
@@ -2572,10 +2586,13 @@ confirmation:
   order is unsigned, so there is no signed form. Besides the 32-bit
   pair there is a 16-bit one (`bldnh`, `bstnh`).
 - **`lwm` and `swm` are all or nothing**, as the binary loads are:
-  every word is translated and checked before any moves. A range that
-  includes `r0` gives it a word (0 stored, the load discarded), so
-  `swm r-13, r13, (sp)` saves the whole register file in 27 words.
-  `rd > rs2` is illegal.
+  every word is translated, checked and matched against the load or
+  store triggers before any moves, and a fault names the lowest
+  failing word in `tval`. A misaligned `rs1` traps with cause +2 and
+  `tval = rs1` before anything moves. A range that includes `r0` gives
+  it a word (0 stored, the load discarded), so `swm r-13, r13, (sp)`
+  saves the whole register file in 27 words. `rd ≤ rs2`, or the
+  instruction is illegal.
 - **Indexed word forms scale the index by 3**, so the index counts
   words, as a table loop does.
 - **Indexed stores take their value from `rs3`**, the field every R
@@ -2588,19 +2605,32 @@ and compiled code hands them back to the interpreter, which stops on
 them too. The assembler and disassembler gain one operand form,
 `(rs1, rs2)` (syntax letter `X`), for the indexed loads and stores;
 `lwm` and `swm` use the atomics' `(rs1)`. Decode enforces the register
-rules. `spec_sync` now reads all of section 7, so the 7.14 table is
-held to the code too. A second change carries them out in the core,
-adds the JIT's fast paths, conformance cases for their semantics and
-illegal forms, and switches trylobite over, with its numbers.
+rules, and the assembler now decodes every word it encodes and refuses
+one decode would refuse, with decode's reason. The register rules are
+on values the syntax letters cannot see, so without that check the
+assembler emitted words that trapped at run time, and panicked under
+`.compress`; older value rules (a `tlut` table with trit 9 set, a CSR
+operand above 9 trits) were emitted the same way and are refused now
+too. `spec_sync` now reads all of section 7, so the 7.14 table is held
+to the code too. A second change carries the instructions out in the
+core, adds the JIT's fast paths and conformance cases for their
+semantics, and switches trylobite over, with its numbers.
 
 Tests: `isa.rs` checks each row's opcode, format and syntax (seen red
 with `madd` moved to 25), that `stx`/`swx` need `rd = r0` (seen red
-with `rd` allowed), that `lwm`/`swm` need `rd <= rs2`, and that a block
+with `rd` allowed), that `lwm`/`swm` need `rd ≤ rs2`, and that a block
 operation needs three different registers, none it writes `r0` (both
 seen red before the rules), with `tfill` and `tscan` taking `r0` as
 their tryte (seen red before the ruling was coded, and with `r0`
-allowed for every block operation); `asm` round-trips every new form through the
-assembler and disassembler and checks the forms it refuses;
+allowed for every block operation). `asm` round-trips every new form
+through the assembler and disassembler and checks the forms it
+refuses; `asm/tests/illegal_registers.rs` checks that illegal register
+forms and the older value rules are refused, with and without
+`.compress` (seen red: assembled, and a panic). Conformance:
+`traps/illegal.toml` holds each illegal register form as a `.word`
+that must trap illegal with the word in `mtval`, and `asm/errors.toml`
+the assembler's refusals (seen red with the distinct-register rule
+dropped from decode, and with the assembler's check removed).
 `jit/tests/same.rs` checks that all seventeen stop as unsupported by
 name inside a hot block, compiled and interpreted alike (seen red with
 `madd` computing). `spec_sync` went red with the spec's `tscan` row
