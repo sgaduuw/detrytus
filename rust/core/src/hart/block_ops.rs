@@ -259,7 +259,7 @@ impl Hart {
             // as the bus.
             unsafe {
                 let p = p.offset(from_centre(from));
-                for pair in std::slice::from_raw_parts(p, k as usize).chunks_exact(2) {
+                for pair in std::slice::from_raw_parts(p, k as usize).as_chunks::<2>().0 {
                     pairs += byte(pair[0] as i64) << 8 | byte(pair[1] as i64);
                 }
             }
@@ -329,7 +329,7 @@ impl Hart {
             // as long as the bus.
             unsafe {
                 let first = p.offset(from_centre(from) - 1);
-                for w in std::slice::from_raw_parts(first, 3 * k as usize).chunks_exact(3) {
+                for w in std::slice::from_raw_parts(first, 3 * k as usize).as_chunks::<3>().0 {
                     let word = (w[2] as i64 * TRYTE_MOD + w[1] as i64) * TRYTE_MOD + w[0] as i64;
                     s = wrap(2 * s + word);
                 }
