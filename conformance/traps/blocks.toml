@@ -1,0 +1,188 @@
+# Block operations stopping part-way (docs/isa.md 7.14): on a fault,
+# with the units before the failing one done and their progress in the
+# registers; for an interrupt or single step, carrying on when run
+# again. Plain semantics are in cpu/blocks.toml. With ram_pages = 3,
+# RAM ends at 3 * 19683 + 9841 = 68890.
+
+[defaults]
+prelude = '''
+        .equ  POWER, -39366
+        la    t0, handler
+        csrw  mtvec, t0
+'''
+postlude = '''
+        li    a0, -1             # not reached
+        li    t6, POWER
+        sw    a0, 0(t6)
+handler:
+        csrr  a0, mtcause
+        csrr  a4, mtval
+        csrr  a5, mtpc
+        la    t0, op
+        sub   a5, a5, t0         # 0: tpc is the block operation
+        li    t6, POWER
+        sw    a0, 0(t6)
+'''
+
+[[case]]
+name = "tfill stops at the end of RAM with what it stored kept"
+ram_pages = 3
+program = '''
+        li    a1, 68880
+        li    a2, 6
+        li    a3, 20
+op:     tfill a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 68891, a3 = 9, a4 = 68891, a5 = 0 }
+expect.trytes = { "68880" = 6, "68890" = 6 }
+
+[[case]]
+name = "an upward tmove stops at a failing source"
+ram_pages = 3
+program = '''
+        li    t0, 68890
+        li    t1, 4
+        st    t1, 0(t0)
+        li    a1, 39366
+        li    a2, 68880
+        li    a3, 20
+op:     tmove a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 39377, a2 = 68891, a3 = 9, a4 = 68891, a5 = 0 }
+expect.trytes = { "39376" = 4, "39377" = 0 }
+
+[[case]]
+name = "a tmove from the top faults on its first tryte with nothing done"
+# The destination is above the source, so the copy starts at its top
+# tryte, 68899, which is past the end of RAM.
+ram_pages = 3
+program = '''
+        li    t0, 39366
+        li    t1, 4
+        st    t1, 0(t0)
+        li    a1, 68880
+        li    a2, 39366
+        li    a3, 20
+op:     tmove a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 68880, a2 = 39366, a3 = 20, a4 = 68899, a5 = 0 }
+expect.trytes = { "68880" = 0 }
+
+[[case]]
+name = "bsum stops before a pair whose second byte fails"
+# Five pairs of zeros are added (0x10005 folds to 6); the sixth pair,
+# 68890 and 68891, is not.
+ram_pages = 3
+program = '''
+        li    a1, 0x10005
+        li    a2, 68880
+        li    a3, 20
+op:     bsum  a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 6, a2 = 68890, a3 = 10, a4 = 68891, a5 = 0 }
+
+[[case]]
+name = "bsum that fails on its first pair leaves rd as it was"
+ram_pages = 3
+program = '''
+        li    a1, 4294967301     # not reduced mod 2**32: untouched
+        li    a2, 68890
+        li    a3, 4
+op:     bsum  a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 4294967301, a2 = 68890, a3 = 4, a4 = 68891, a5 = 0 }
+
+[[case]]
+name = "wsum stops at the first word past the end of RAM"
+ram_pages = 3
+program = '''
+        li    a1, 1
+        li    a2, 68883
+        li    a3, 5
+op:     wsum  a1, a2, a3
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 8, a2 = 68892, a3 = 2, a4 = 68892, a5 = 0 }
+
+[[case]]
+name = "single step stops a long tmove after a page of progress"
+program = '''
+        la    t0, user
+        csrw  mtpc, t0
+        li    a1, 39366
+        li    a2, 1000000
+        li    a3, 50000
+        li    t0, 0t+000-        # SS (trit 4) = +, PR = -1
+        csrw  mtstatus, t0
+        tret
+user:
+op:     tmove a1, a2, a3
+'''
+expect.exit_code = 9
+expect.registers = { a1 = 59049, a2 = 1019683, a3 = 30317, a5 = 0 }
+
+[[case]]
+name = "single step after a block operation that finished goes on past it"
+program = '''
+        la    t0, user
+        csrw  mtpc, t0
+        li    a1, 39366
+        li    a2, 1000000
+        li    a3, 5
+        li    t0, 0t+000-
+        csrw  mtstatus, t0
+        tret
+user:   tmove a1, a2, a3
+op:     nop
+'''
+expect.exit_code = 9
+expect.registers = { a1 = 39371, a3 = 0, a5 = 0 }
+
+[[case]]
+name = "a timer interrupt stops a long tmove, which resumes and finishes"
+# 200,000 trytes take eleven steps. The timer fires a few steps in; the
+# handler notes where the tmove was, moves the deadline far off and
+# returns, and the tmove carries on to the end, copying every tryte.
+postlude = '''
+        la    t0, op
+        sub   s1, s1, t0
+        li    t6, POWER
+        sw    a0, 0(t6)
+handler:
+        addi  s0, s0, 1
+        csrr  s1, mtpc
+        mv    s2, a3
+        li    t0, 3812798742493
+        csrw  mtimecmp, t0
+        tret
+'''
+program = '''
+        li    t0, 1000000
+        li    t1, 77
+        st    t1, 0(t0)
+        li    t2, 199999
+        add   t2, t0, t2
+        li    t1, 88
+        st    t1, 0(t2)
+        li    a1, 39366
+        li    a2, 1000000
+        li    a3, 200000
+        csrr  t0, time
+        addi  t0, t0, 12
+        csrw  mtimecmp, t0
+        li    t0, 0t+0           # ie trit 1: timer; tstatus.IE = +
+        csrw  mie, t0
+        csrw  mtstatus, t0
+op:     tmove a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+# The interrupt came after six steps of a page each: 200,000 - 6 * 19,683
+# trytes were left.
+expect.registers = { s0 = 1, s1 = 0, s2 = 81902, a1 = 239366, a3 = 0 }
+expect.trytes = { "39366" = 77, "239365" = 88, "239366" = 0 }

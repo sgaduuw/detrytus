@@ -209,6 +209,25 @@ pub fn binary_split(v: i64) -> [i64; 4] {
     out
 }
 
+/// What `bldn` (4 trytes) or `bldnh` (2) loads from trytes `t`, lowest
+/// address first: the most significant byte first, as network headers
+/// keep them. Trytes outside 0..255 count at their value, as for `bld`.
+pub fn network_join(t: &[i64]) -> i64 {
+    t.iter().fold(0, |v, &byte| v * BYTE + byte)
+}
+
+/// The bytes `bstn` (N = 4) or `bstnh` (N = 2) stores for `v`, lowest
+/// address first: those of v mod 2^(8N), most significant first.
+pub fn network_split<const N: usize>(v: i64) -> [i64; N] {
+    let mut v = v.rem_euclid(1 << (8 * N));
+    let mut out = [0; N];
+    for byte in out.iter_mut().rev() {
+        *byte = v % BYTE;
+        v /= BYTE;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +252,22 @@ mod tests {
         assert_eq!(binary_join([-1, 0, 0, 0], false), -1);
         assert_eq!(binary_join([0, 0, 0, 300], false), 300 << 24);
         assert_eq!(binary_join([0, 0, 0, 300], true), 44 << 24);
+    }
+
+    #[test]
+    fn network_order_is_most_significant_first() {
+        assert_eq!(network_split::<4>(0xC802_8201), [0xC8, 0x02, 0x82, 0x01]);
+        assert_eq!(network_join(&[0xC8, 0x02, 0x82, 0x01]), 0xC802_8201);
+        assert_eq!(network_split::<2>(0x1_ABCD), [0xAB, 0xCD]);
+        assert_eq!(network_split::<2>(-1), [255, 255]);
+        assert_eq!(network_join(&[0xAB, 0xCD]), 0xABCD);
+        for v in [0, 1, 255, 256, (1 << 32) - 1] {
+            assert_eq!(network_join(&network_split::<4>(v)), v, "{v}");
+            let mut low_first = binary_split(v);
+            low_first.reverse();
+            assert_eq!(network_split::<4>(v), low_first, "{v}");
+        }
+        assert_eq!(network_join(&[300, 0]), 300 * 256);
     }
     use crate::trits::WORD_MAX;
 

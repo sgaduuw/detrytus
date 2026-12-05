@@ -271,35 +271,90 @@ fn binary_loads_and_stores_match_the_interpreter() {
     assert_eq!((compiled, regs), (plain, plain_regs));
 }
 
+/// The ISA 0.15 additions in a hot loop: network-order loads and
+/// stores (inline, and across a page through the core), `lwm`/`swm`,
+/// and block operations small enough to run whole, one long enough to
+/// take several steps (left to the interpreter), and one that rewrites
+/// code already run. Each ends at a fault past the end of RAM.
+const ISA_0_15: &str = r#"
+        li    s4, 39366
+        li    s5, 120
+        li    s1, 0
+        li    s2, 0
+        li    s3, 0
+again:  add   t0, s4, s5
+        li    t1, 16777259
+        mul   t1, t1, s5
+        bstn  t1, 0(t0)
+        bldn  a1, 0(t0)
+        bstnh t1, 5(t0)
+        bldnh a2, 5(t0)
+        li    t2, 29523          # across the top of page 1
+        bstn  t1, 0(t2)
+        bldn  a3, 0(t2)
+        add   s1, s1, a1
+        add   s1, s1, a2
+        add   s1, s1, a3
+        li    t2, 59049
+        swm   a1, a3, (t2)
+        lwm   t3, t5, (t2)
+        add   s2, s2, t5
+        mv    a1, t2
+        li    a2, 1000000
+        mv    a3, s5
+        tmove a2, a1, a3         # small: run whole
+        li    a1, 0
+        li    a2, 1000000
+        mv    a3, s5
+        bsum  a1, a2, a3
+        add   s3, s3, a1
+        li    a1, 3
+        li    a2, 59049
+        li    a3, 4
+        wsum  a1, a2, a3
+        add   s3, s3, a1
+        li    a1, 2000000
+        mv    a2, s5
+        li    a3, 30
+        tfill a1, a2, a3
+        addi  s5, s5, -1
+        bne   s5, r0, again
+        li    a1, 3000000
+        li    a2, 39366
+        li    a3, 50000          # several steps
+        tmove a1, a2, a3
+        li    a1, 19682          # code in RAM (words centred on 19683 and up)
+        li    a2, first - 1
+        li    a3, 6
+        tmove a1, a2, a3
+        li    t0, 19683
+        jalr  ra, 0(t0)
+        li    a1, 19682
+        li    a2, second - 1
+        li    a3, 3
+        tmove a1, a2, a3         # rewrites code already run
+        jalr  ra, 0(t0)
+        li    a1, 14358740       # RAM ends at 14358748
+        li    a2, 7
+        li    a3, 20
+        tfill a1, a2, a3
+first:  addi  s3, s3, 1000
+        jalr  r0, 0(ra)
+second: addi  s3, s3, 7
+"#;
+
 #[test]
-fn specified_isa_0_15_instructions_stop_compiled_as_interpreted() {
-    // The 0.15 additions are in the table (isa.md 7.8, 7.14) but
-    // not carried out yet. Inside a hot block, compiled code hands them
-    // back (the core computes nothing for them) and the interpreter
-    // stops on them by name.
-    for insn in [
-        "bldn  a1, 1(sp)",
-        "bldnh a1, 2(sp)",
-        "bstn  a1, 3(sp)",
-        "bstnh a1, 4(sp)",
-        "lwm   a1, a3, (sp)",
-        "swm   a1, a3, (sp)",
-        "tmove a1, a2, a3",
-        "tfill a1, a2, a3",
-        "bsum  a1, a2, a3",
-        "wsum  a1, a2, a3",
-    ] {
-        let source = format!(
-            "        li    sp, 3000\n        li    a0, 50\n\
-             again:  addi  a0, a0, -1\n        bne   a0, r0, again\n        {insn}\n"
-        );
-        let name = insn.split_whitespace().next().unwrap();
-        let before = COMPILED.with(|c| c.get());
-        let (compiled, _, _) = run(&source, "", true);
-        assert!(COMPILED.with(|c| c.get()) - before > 50, "{insn}: the loop ran compiled");
-        assert_eq!(compiled, Outcome::Unsupported(name.into()), "{insn}");
-        assert_eq!(compiled, run(&source, "", false).0, "{insn}");
-    }
+fn isa_0_15_instructions_match_the_interpreter() {
+    let before = COMPILED.with(|c| c.get());
+    let (compiled, _, regs) = run(ISA_0_15, "", true);
+    let ran = COMPILED.with(|c| c.get()) - before;
+    assert!(
+        matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
+        "{compiled:?}"
+    );
+    assert!(ran > 3000, "the loop ran compiled ({ran} instructions)");
+    let (plain, _, plain_regs) = run(ISA_0_15, "", false);
+    assert_eq!((compiled, regs), (plain, plain_regs));
 }
 
 #[test]

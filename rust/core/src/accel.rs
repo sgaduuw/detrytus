@@ -33,11 +33,16 @@ pub enum Class {
     /// Reads and writes only the hart's registers: [`Hart::jit_compute`].
     Compute,
     /// A load of 1 or 3 trytes ([`Hart::jit_load`]), or the 4 of a
-    /// binary load ([`Hart::jit_binary_load`]).
+    /// binary load ([`Hart::jit_binary_load`]), or the 4 or 2 of one in
+    /// network order ([`Hart::jit_network_load`]).
     Load(u32),
     /// A store of 1 or 3 trytes ([`Hart::jit_store`]), or the 4 of a
-    /// binary store ([`Hart::jit_binary_store`]).
+    /// binary store ([`Hart::jit_binary_store`]), or the 4 or 2 of one in
+    /// network order ([`Hart::jit_network_store`]).
     Store(u32),
+    /// Loads and stores the core makes whole, or not at all
+    /// ([`Hart::jit_memory`]): `lwm`, `swm` and the block operations.
+    Memory,
     /// A jump or branch: ends a block.
     Control,
     /// A CSR access, `tret` or an atomic: [`Hart::jit_system`]. Ends a
@@ -56,6 +61,13 @@ pub fn class(d: &Decoded) -> Class {
         Kind::Sw => Class::Store(3),
         Kind::Bld | Kind::Blds => Class::Load(isa::BINARY_TRYTES as u32),
         Kind::Bst => Class::Store(isa::BINARY_TRYTES as u32),
+        Kind::Bldn => Class::Load(4),
+        Kind::Bldnh => Class::Load(2),
+        Kind::Bstn => Class::Store(4),
+        Kind::Bstnh => Class::Store(2),
+        Kind::Lwm | Kind::Swm | Kind::Tmove | Kind::Tfill | Kind::Bsum | Kind::Wsum => {
+            Class::Memory
+        }
         Kind::Jal | Kind::Jalr | Kind::B | Kind::Br3 => Class::Control,
         Kind::Wrs
         | Kind::Sys

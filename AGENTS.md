@@ -66,6 +66,7 @@ and hides a failure.
 | `rust/core/src/compressed.rs` | compressed bundles: slots, what a slot expands to, and which slot a full instruction fits |
 | `rust/core/src/alu.rs` | integer and tritwise operations as pure functions |
 | `rust/core/src/hart.rs` | one hart: the fetch loop and what each instruction does, and the events a debugger reads |
+| `rust/core/src/hart/block_ops.rs` | the block operations (`tmove`, `tfill`, `bsum`, `wsum`): a step's work, progress in the registers, and the fast path on RAM pages |
 | `rust/core/src/privileged.rs` | traps, interrupts, CSRs, `tret`, `wfi` |
 | `rust/core/src/mmu.rs` | paged virtual memory: the walk, permission checks, the TLB |
 | `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers |

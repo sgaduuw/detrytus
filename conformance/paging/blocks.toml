@@ -1,0 +1,63 @@
+# A block operation that page-faults part-way resumes from where it
+# stopped once the kernel maps the page (docs/isa.md 7.14, 9.6). The
+# program runs in ring -1. Virtual page 49 maps to physical page 59 and
+# 51 to 61; page 50 is mapped by the handler on the first fault.
+
+[[case]]
+name = "tmove resumes after the kernel maps the page it faulted on"
+# The destination starts 5 trytes below the top of page 49: those 5 are
+# copied, the store to page 50 faults, and the copy finishes after tret.
+program = '''
+        .include "tables.s"
+        .equ  PTBR, 1 + ROOT * PAGE
+        .equ  POWER, -39366
+        .org  LEAF0 + 3 * CODE
+        .word LEAF + R + X + U + A + CODE * PAGE
+        .org  LEAF0 + 3 * 49
+        .word LEAF + R + W + U + A + D + 59 * PAGE
+        .org  LEAF0 + 3 * 51
+        .word LEAF + R + U + A + 61 * PAGE
+        .org  61 * PAGE
+        .tryte 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+        .org  0
+        li    t0, PTBR
+        csrw  ptbr, t0
+        la    t0, handler
+        csrw  mtvec, t0
+        li    t0, CODE * PAGE
+        csrw  mtpc, t0
+        li    t0, -1
+        csrw  mtstatus, t0
+        tret
+handler:
+        csrr  t0, mtcause
+        li    t1, 4                # the user's sys: done
+        beq   t0, t1, finish
+        addi  s4, s4, 1
+        mv    s1, t0
+        csrr  s2, mtval
+        csrr  s3, mtpc
+        la    t1, op
+        sub   s3, s3, t1           # 0: tpc is the tmove
+        mv    s5, a3               # trytes left at the fault
+        li    t0, LEAF0 + 3 * 50
+        li    t1, LEAF + R + W + U + A + D + 60 * PAGE
+        sw    t1, 0(t0)
+        fence.vm zero, zero
+        tret
+finish:
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+
+        .org  CODE * PAGE
+        li    a1, 49 * PAGE + 9837
+        li    a2, 51 * PAGE - 1
+        li    a3, 20
+op:     tmove a1, a2, a3
+        sys
+'''
+expect.exit_code = 0
+expect.registers = { s4 = 1, s1 = 8, s2 = 974309, s3 = 0, s5 = 15, a1 = 974324, a2 = 1003852, a3 = 0 }
+# 59 * PAGE + 9837 = 1171134, 60 * PAGE - 9841 = 1171139, 60 * PAGE - 9827 = 1171153
+expect.trytes = { "1171134" = 1, "1171138" = 5, "1171139" = 6, "1171153" = 20, "1171154" = 0 }

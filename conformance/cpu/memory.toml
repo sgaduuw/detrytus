@@ -244,3 +244,195 @@ done:
 expect.exit_code = 68891
 expect.csrs = { mtcause = 3 }
 expect.registers = { a1 = 42 }
+
+[[case]]
+name = "bstn and bldn keep the most significant byte first"
+program = '''
+        li    t0, 39366
+        li    t1, 3355607553     # 0xC8028201
+        bstn  t1, 0(t0)
+        bldn  a1, 0(t0)
+        bld   a2, 0(t0)          # the same bytes, low first: 0x018202C8
+        bstn  t1, 10(t0)         # 1 mod 3
+        bldn  a3, 10(t0)
+        li    t1, -1
+        bstn  t1, 20(t0)         # stored mod 2**32
+        bldn  a4, 20(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 3355607553, a2 = 25297608, a3 = 3355607553, a4 = 4294967295 }
+expect.trytes = { "39366" = 200, "39367" = 2, "39368" = 130, "39369" = 1 }
+
+[[case]]
+name = "bstnh and bldnh move 16 bits, high byte first"
+program = '''
+        li    t0, 39366
+        li    t1, 0x1ABCD        # stored mod 2**16
+        bstnh t1, 1(t0)
+        bldnh a1, 1(t0)
+        li    t1, -2
+        bstnh t1, 3(t0)
+        bldnh a2, 3(t0)
+        li    t1, 300            # not a byte: counts at its value
+        st    t1, 5(t0)
+        st    zero, 6(t0)
+        bldnh a3, 5(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 0xABCD, a2 = 0xFFFE, a3 = 76800 }
+expect.trytes = { "39367" = 0xAB, "39368" = 0xCD, "39369" = 0xFF, "39370" = 0xFE }
+
+[[case]]
+name = "a network-order access spans two RAM pages"
+program = '''
+        li    t0, 29523          # page 1 ends at 29524
+        li    t1, 3355607553
+        bstn  t1, 0(t0)
+        bldn  a1, 0(t0)
+        li    t1, 0x1234
+        bstnh t1, 1(t0)
+        bldnh a2, 1(t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 3355607553, a2 = 0x1234 }
+expect.trytes = { "29523" = 200, "29524" = 0x12, "29525" = 0x34, "29526" = 1 }
+
+[[case]]
+name = "a bstn past the end of RAM stores nothing"
+ram_pages = 3
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 68889          # RAM ends at 68890
+        li    t1, 3355607553
+        bstnh t1, 0(t0)          # fits
+        li    t1, 7
+        bstn  t1, 0(t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 68891
+expect.csrs = { mtcause = 3 }
+expect.trytes = { "68889" = 0x82, "68890" = 0x01 }
+
+[[case]]
+name = "swm and lwm move a range of registers"
+program = '''
+        li    t0, 39366
+        li    a1, 11
+        li    a2, -22
+        li    a3, 33
+        swm   a1, a3, (t0)
+        lw    s1, 0(t0)
+        lw    s2, 3(t0)
+        lw    s3, 6(t0)
+        li    a1, 0
+        li    a2, 0
+        li    a3, 0
+        lwm   a1, a3, (t0)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 11, a2 = -22, a3 = 33, s1 = 11, s2 = -22, s3 = 33 }
+expect.words = { "39366" = 11, "39369" = -22, "39372" = 33 }
+
+[[case]]
+name = "swm gives r0 a word and lwm discards it"
+# r-1 to r1, with r0 in the middle.
+program = '''
+        li    t0, 39366
+        li    t1, 5
+        sw    t1, 3(t0)
+        li    r-1, 7
+        li    r1, 8
+        swm   r-1, r1, (t0)
+        lw    s1, 3(t0)          # r0's word: 0
+        li    t1, 9
+        sw    t1, 3(t0)
+        lwm   r-1, r1, (t0)
+        mv    s2, r0             # r1 is a0: the exit code
+'''
+expect.exit_code = 8
+expect.registers = { r-1 = 7, s1 = 0, s2 = 0 }
+
+[[case]]
+name = "lwm may load its own base register"
+program = '''
+        li    t0, 39366
+        li    t1, 4
+        sw    t1, 0(t0)
+        li    t1, 5
+        sw    t1, 3(t0)
+        mv    a1, t0
+        lwm   a1, a2, (a1)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 4, a2 = 5 }
+
+[[case]]
+name = "a misaligned lwm traps before anything moves"
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 39367
+        li    a1, 42
+        lwm   a1, a2, (t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 39367
+expect.csrs = { mtcause = 2 }
+expect.registers = { a1 = 42 }
+
+[[case]]
+name = "swm is all or nothing at the end of RAM"
+ram_pages = 3
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 68886          # words 68886 and 68889 fit, 68892 does not
+        li    a1, 1
+        li    a2, 2
+        li    a3, 3
+        swm   a1, a3, (t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 68892
+expect.csrs = { mtcause = 3 }
+expect.words = { "68886" = 0, "68889" = 0 }
+
+[[case]]
+name = "lwm is all or nothing at the end of RAM"
+ram_pages = 3
+program = '''
+        la    t2, handler
+        csrw  mtvec, t2
+        li    t0, 68886
+        li    t1, 9
+        sw    t1, 0(t0)
+        li    a1, 1
+        li    a2, 2
+        lwm   a1, a3, (t0)
+        li    a0, -1             # not reached
+        j     done
+handler:
+        csrr  a0, mtval
+done:
+'''
+expect.exit_code = 68892
+expect.csrs = { mtcause = 3 }
+expect.registers = { a1 = 1, a2 = 2 }
