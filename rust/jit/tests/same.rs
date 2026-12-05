@@ -272,6 +272,44 @@ fn binary_loads_and_stores_match_the_interpreter() {
 }
 
 #[test]
+fn specified_isa_0_15_instructions_stop_compiled_as_interpreted() {
+    // The 0.15 additions are in the table (isa.md 7.1, 7.8, 7.14) but
+    // not carried out yet. Inside a hot block, compiled code hands them
+    // back (the core computes nothing for them) and the interpreter
+    // stops on them by name.
+    for insn in [
+        "madd  a1, a2, a3, a4",
+        "ltx   a1, (sp, a2)",
+        "lwx   a1, (sp, a2)",
+        "stx   a1, (sp, a2)",
+        "swx   a1, (sp, a2)",
+        "bldn  a1, 1(sp)",
+        "bldnh a1, 2(sp)",
+        "bstn  a1, 3(sp)",
+        "bstnh a1, 4(sp)",
+        "lwm   a1, a3, (sp)",
+        "swm   a1, a3, (sp)",
+        "tmove a1, a2, a3",
+        "tfill a1, a2, a3",
+        "tcmp  a1, a2, a3",
+        "tscan a1, a2, a3",
+        "bsum  a1, a2, a3",
+        "wsum  a1, a2, a3",
+    ] {
+        let source = format!(
+            "        li    sp, 3000\n        li    a0, 50\n\
+             again:  addi  a0, a0, -1\n        bne   a0, r0, again\n        {insn}\n"
+        );
+        let name = insn.split_whitespace().next().unwrap();
+        let before = COMPILED.with(|c| c.get());
+        let (compiled, _, _) = run(&source, "", true);
+        assert!(COMPILED.with(|c| c.get()) - before > 50, "{insn}: the loop ran compiled");
+        assert_eq!(compiled, Outcome::Unsupported(name.into()), "{insn}");
+        assert_eq!(compiled, run(&source, "", false).0, "{insn}");
+    }
+}
+
+#[test]
 fn system_instructions_match_the_interpreter() {
     let before = COMPILED.with(|c| c.get());
     let (outcome, _, regs) = run(SYSTEM, "", true);

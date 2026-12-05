@@ -2507,3 +2507,92 @@ outside world may send on, the first pace comes after the send, not at
 the poll round inside it. Each went red against the old skip, the last
 also against a first cut that paced the poll rounds.
 
+### 2026-12-05 · Block operations and binary loads (ISA 0.15)
+
+With page-sized writes, trylobite's httpd spends 11.2 guest steps on
+each byte it serves (a trylobite profile, local investigation notes).
+Most of them go to loops that a load/store machine runs a tryte or a
+word at a time: the kernel's `memcpy` 2.92 steps a byte, `ip_tcopy`
+0.82, the file server's `fs_sum` 1.69, `ip_sum` 0.96, ipd's header
+`put_n`/`get_n` 0.20 (0.93 with small writes), and trap resume plus
+`ktrap` 0.64 (2.2 with small writes). Each is a loop's overhead, not
+its work, and only the machine can make it cheaper.
+
+What each addition targets:
+
+- **`tmove`** (−45): `memcpy` and `ip_tcopy`, a buffer copied in one
+  instruction. **`tfill`**, **`tcmp`** and **`tscan`** (−46..−48) are
+  the same mechanism for the fill, compare and search loops that
+  `memset`, `memcmp` and `memchr` stand for.
+- **`bsum`** (−49): `ip_sum`, the Internet checksum (RFC 1071) over
+  bytes held a tryte each.
+- **`wsum`** (−50): `fs_sum`, a checksum over words of trits.
+  `fs_sum` today computes `s = 2s + w`, not `wsum`'s rotation, so
+  adopting `wsum` changes the checksums the file server stores; that is
+  trylobite's to decide when it switches over.
+- **`bldn`, `bldnh`, `bstn`, `bstnh`** (−16..−19): `put_n`/`get_n`,
+  network-order fields read and written without a byte at a time.
+- **`lwm`, `swm`** (−43, −44): the register save and restore of trap
+  entry and resume, one instruction for a range of registers.
+- **`ltx`, `lwx`, `stx`, `swx`** (−8, −9, −14, −15): table loops that
+  step an index register and keep their base.
+- **`madd`** (24): the multiply-accumulate of hashing, address
+  arithmetic and multi-word multiplication, the integer partner of
+  `fma`.
+
+The decisions in the spec:
+
+- **Block operations restart, with operands that move.** Each one
+  writes its registers back as it goes (addresses past what is done,
+  the count falling), so an interrupt or a fault can stop it anywhere
+  and the `tret` that returns runs it again from where it was. A
+  kernel needs nothing special for them, and a program cannot tell an
+  interrupted one from an uninterrupted one except by time. `rd`,
+  `rs1` and `rs2` must be three different registers, none `r0`, so
+  the progress written back never lands on another operand.
+- **`tmove` is `memmove`**: correct when source and destination
+  overlap, running from the top when the destination is above. A
+  resumed `tmove` picks its direction again from its registers, and
+  either choice is then correct.
+- **`bsum` folds to 16 bits** with the end-around carry, so `rd` is
+  always the running ones'-complement sum, and it stops only after an
+  even number of bytes, so a resumed `bsum` pairs bytes as an
+  uninterrupted one would.
+- **`wsum` is `rd = rot(rd, 1) + w`** for each word: the rotation
+  makes order count and spreads every trit over the result, where a
+  plain sum would miss swapped words.
+- **Network order is unsigned only.** What a header holds in network
+  order is unsigned, so there is no signed form. Besides the 32-bit
+  pair there is a 16-bit one (`bldnh`, `bstnh`).
+- **`lwm` and `swm` are all or nothing**, as the binary loads are:
+  every word is translated and checked before any moves. A range that
+  includes `r0` gives it a word (0 stored, the load discarded), so
+  `swm r-13, r13, (sp)` saves the whole register file in 27 words.
+  `rd > rs2` is illegal.
+- **Indexed word forms scale the index by 3**, so the index counts
+  words, as a table loop does.
+- **Indexed stores take their value from `rs3`**, the field every R
+  instruction has, since `rs1` and `rs2` form the address; `rd` must be
+  `r0`.
+
+This change is the specification and the opcode table only, the shape
+of 0.14's first half: the core stops on all seventeen as unsupported,
+and compiled code hands them back to the interpreter, which stops on
+them too. The assembler and disassembler gain one operand form,
+`(rs1, rs2)` (syntax letter `X`), for the indexed loads and stores;
+`lwm` and `swm` use the atomics' `(rs1)`. Decode enforces the register
+rules. `spec_sync` now reads all of section 7, so the 7.14 table is
+held to the code too. A second change carries them out in the core,
+adds the JIT's fast paths, conformance cases for their semantics and
+illegal forms, and switches trylobite over, with its numbers.
+
+Tests: `isa.rs` checks each row's opcode, format and syntax (seen red
+with `madd` moved to 25), that `stx`/`swx` need `rd = r0` (seen red
+with `rd` allowed), that `lwm`/`swm` need `rd <= rs2`, and that a block
+operation needs three different registers none `r0` (both seen red
+before the rules); `asm` round-trips every new form through the
+assembler and disassembler and checks the forms it refuses;
+`jit/tests/same.rs` checks that all seventeen stop as unsupported by
+name inside a hot block, compiled and interpreted alike (seen red with
+`madd` computing). `spec_sync` went red with the spec's `tscan` row
+(7.14) and, separately, its `lwm` row (7.8) changed to −51.

@@ -177,6 +177,17 @@ impl<'a> Operands<'a> {
         Ok((imm, Self::reg(&text[open + 1..text.len() - 1])?))
     }
 
+    /// '(reg, reg)' as (rs1, rs2): the indexed loads and stores.
+    fn indexed(text: &str) -> Result<(Value, Value), OperandError> {
+        let text = strip(text);
+        let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+        let parts: Vec<&str> = inner.map(|t| t.split(',').map(strip).collect()).unwrap_or_default();
+        let [base, index] = parts[..] else {
+            return fail(format!("expected (reg, reg), got {}", repr(text)));
+        };
+        Ok((Self::reg(base)?, Self::reg(index)?))
+    }
+
     /// A branch target as a word offset from pc, in `field`. A target in
     /// another section, or outside the object, is the linker's.
     pub fn offset(
@@ -267,9 +278,17 @@ impl<'a> Operands<'a> {
             "a" => {
                 let (imm, rs1) = self.mem(text, pc)?;
                 f.set("rs1", rs1);
-                if imm != 0 {
+                if imm != 0 && op.atomic() {
                     return fail("atomics take no offset: write (reg)");
                 }
+                if imm != 0 {
+                    return fail(format!("{} takes no offset: write (reg)", op.name));
+                }
+            }
+            "X" => {
+                let (rs1, rs2) = Self::indexed(text)?;
+                f.set("rs1", rs1);
+                f.set("rs2", rs2);
             }
             "L" => {
                 let field = if op.format == Format::B { "off" } else { "imm" };

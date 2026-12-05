@@ -29,6 +29,7 @@ pub enum Kind {
     Rem,
     Divr,
     Remr,
+    Madd,
     Cmp,
     Min,
     Max,
@@ -59,6 +60,16 @@ pub enum Kind {
     Bld,
     Blds,
     Bst,
+    Ltx,
+    Lwx,
+    Stx,
+    Swx,
+    Bldn,
+    Bldnh,
+    Bstn,
+    Bstnh,
+    Lwm,
+    Swm,
     Lr,
     Sc,
     Amoswap,
@@ -100,13 +111,19 @@ pub enum Kind {
     Feq,
     Flt,
     Fle,
+    Tmove,
+    Tfill,
+    Tcmp,
+    Tscan,
+    Bsum,
+    Wsum,
 }
 
 /// One instruction: its mnemonic, opcode, format and operand syntax.
 ///
 /// Syntax letters, as in the Python table: d rd, s rs1, t rs2, u rs3,
-/// i immediate, m imm(rs1), a (rs1), L target, N/P br3 targets, x tlut
-/// table, c CSR, pos/len trit field, F fence sets.
+/// i immediate, m imm(rs1), a (rs1), X (rs1, rs2), L target, N/P br3
+/// targets, x tlut table, c CSR, pos/len trit field, F fence sets.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Op {
     pub kind: Kind,
@@ -123,6 +140,12 @@ impl Op {
 
     pub fn atomic(&self) -> bool {
         (-27..=-20).contains(&self.opcode)
+    }
+
+    /// The block operations (7.14), whose three registers move as they
+    /// work.
+    pub fn block(&self) -> bool {
+        (-50..=-45).contains(&self.opcode)
     }
 
     /// Floating point arithmetic and conversions, which take a rounding
@@ -154,6 +177,7 @@ pub const OPS: &[Op] = &[
     op(Kind::Rem, "rem", 6, R, "d,s,t"),
     op(Kind::Divr, "divr", 7, R, "d,s,t"),
     op(Kind::Remr, "remr", 8, R, "d,s,t"),
+    op(Kind::Madd, "madd", 24, R, "d,s,t,u"),
     // 7.2 compare, select, min/max
     op(Kind::Cmp, "cmp", 9, R, "d,s,t"),
     op(Kind::Min, "min", 10, R, "d,s,t"),
@@ -191,6 +215,16 @@ pub const OPS: &[Op] = &[
     op(Kind::Bld, "bld", -5, I, "d,m"),
     op(Kind::Blds, "blds", -6, I, "d,m"),
     op(Kind::Bst, "bst", -7, S, "t,m"),
+    op(Kind::Ltx, "ltx", -8, R, "d,X"),
+    op(Kind::Lwx, "lwx", -9, R, "d,X"),
+    op(Kind::Stx, "stx", -14, R, "u,X"),
+    op(Kind::Swx, "swx", -15, R, "u,X"),
+    op(Kind::Bldn, "bldn", -16, I, "d,m"),
+    op(Kind::Bldnh, "bldnh", -17, I, "d,m"),
+    op(Kind::Bstn, "bstn", -18, S, "t,m"),
+    op(Kind::Bstnh, "bstnh", -19, S, "t,m"),
+    op(Kind::Lwm, "lwm", -43, R, "d,t,a"),
+    op(Kind::Swm, "swm", -44, R, "d,t,a"),
     // 7.9 atomics
     op(Kind::Lr, "lr", -20, R, "d,a"),
     op(Kind::Sc, "sc", -21, R, "d,t,a"),
@@ -236,6 +270,13 @@ pub const OPS: &[Op] = &[
     op(Kind::Cclean, "cclean", -40, R, "s"),
     op(Kind::Cflush, "cflush", -41, R, "s"),
     op(Kind::Cinval, "cinval", -42, R, "s"),
+    // 7.14 block operations
+    op(Kind::Tmove, "tmove", -45, R, "d,s,t"),
+    op(Kind::Tfill, "tfill", -46, R, "d,s,t"),
+    op(Kind::Tcmp, "tcmp", -47, R, "d,s,t"),
+    op(Kind::Tscan, "tscan", -48, R, "d,s,t"),
+    op(Kind::Bsum, "bsum", -49, R, "d,s,t"),
+    op(Kind::Wsum, "wsum", -50, R, "d,s,t"),
 ];
 
 /// The opcode of a compressed bundle (6.1).
@@ -628,8 +669,8 @@ fn fields(op: &'static Op, word: i64) -> Decoded {
 fn check_r(d: &Decoded) -> Result<(), Illegal> {
     let op = d.op;
     zero(d.rd, op.has("d"), "rd")?;
-    zero(d.rs1, op.has("s") || op.has("a"), "rs1")?;
-    zero(d.rs2, op.has("t"), "rs2")?;
+    zero(d.rs1, op.has("s") || op.has("a") || op.has("X"), "rs1")?;
+    zero(d.rs2, op.has("t") || op.has("X"), "rs2")?;
     if op.atomic() {
         // rs3 carries the ordering: trit 0 aq, trit 1 rl, trit 2 zero.
         if field(d.rs3, 0, 1) < 0 || field(d.rs3, 1, 1) < 0 {
@@ -638,6 +679,14 @@ fn check_r(d: &Decoded) -> Result<(), Illegal> {
         zero(field(d.rs3, 2, 1), false, "rs3[2]")?;
     } else {
         zero(d.rs3, op.has("u"), "rs3")?;
+    }
+    if matches!(op.kind, Kind::Lwm | Kind::Swm) && d.rd > d.rs2 {
+        return Err(Illegal("rd must not be above rs2".into()));
+    }
+    if op.block()
+        && (d.rd == d.rs1 || d.rd == d.rs2 || d.rs1 == d.rs2 || [d.rd, d.rs1, d.rs2].contains(&0))
+    {
+        return Err(Illegal("rd, rs1 and rs2 must be three different registers, none r0".into()));
     }
     if op.has("x") {
         zero(field(d.fn_, 9, 1), false, "fn[9]")
@@ -774,6 +823,90 @@ mod tests {
         }
         assert_eq!(by_name("lt").unwrap().syntax, by_name("bld").unwrap().syntax);
         assert_eq!(by_name("st").unwrap().syntax, by_name("bst").unwrap().syntax);
+    }
+
+    #[test]
+    fn isa_0_15_rows_have_the_spec_opcodes_formats_and_syntax() {
+        // Each new row against the spec (7.1, 7.8, 7.14), and its syntax
+        // against the existing instruction it is shaped like.
+        let rows = [
+            ("madd", Kind::Madd, 24, R, "fma"),
+            ("ltx", Kind::Ltx, -8, R, ""),
+            ("lwx", Kind::Lwx, -9, R, "ltx"),
+            ("stx", Kind::Stx, -14, R, ""),
+            ("swx", Kind::Swx, -15, R, "stx"),
+            ("bldn", Kind::Bldn, -16, I, "bld"),
+            ("bldnh", Kind::Bldnh, -17, I, "bld"),
+            ("bstn", Kind::Bstn, -18, S, "bst"),
+            ("bstnh", Kind::Bstnh, -19, S, "bst"),
+            ("lwm", Kind::Lwm, -43, R, ""),
+            ("swm", Kind::Swm, -44, R, "lwm"),
+            ("tmove", Kind::Tmove, -45, R, "add"),
+            ("tfill", Kind::Tfill, -46, R, "add"),
+            ("tcmp", Kind::Tcmp, -47, R, "add"),
+            ("tscan", Kind::Tscan, -48, R, "add"),
+            ("bsum", Kind::Bsum, -49, R, "add"),
+            ("wsum", Kind::Wsum, -50, R, "add"),
+        ];
+        for (name, kind, opcode, format, like) in rows {
+            let op = by_name(name).unwrap_or_else(|| panic!("{name} is not in the table"));
+            assert_eq!((op.kind, op.opcode, op.format), (kind, opcode, format), "{name}");
+            if !like.is_empty() {
+                assert_eq!(op.syntax, by_name(like).unwrap().syntax, "{name} like {like}");
+            }
+            assert_eq!(by_opcode(opcode).map(|o| o.name), Some(name));
+        }
+        assert_eq!(by_name("ltx").unwrap().syntax, "d,X");
+        assert_eq!(by_name("stx").unwrap().syntax, "u,X");
+        assert_eq!(by_name("lwm").unwrap().syntax, "d,t,a");
+        let blocks: Vec<&str> = OPS.iter().filter(|op| op.block()).map(|op| op.name).collect();
+        assert_eq!(blocks, ["tmove", "tfill", "tcmp", "tscan", "bsum", "wsum"]);
+    }
+
+    fn r4(op: i64, rd: i64, rs1: i64, rs2: i64, rs3: i64) -> i64 {
+        r(op, rd, rs1, rs2) + rs3 * pow3(14)
+    }
+
+    #[test]
+    fn indexed_stores_take_their_value_from_rs3_and_need_rd_r0() {
+        for opcode in [-14, -15] {
+            let d = decode(r4(opcode, 0, 2, 3, 4)).unwrap();
+            assert_eq!((d.rd, d.rs1, d.rs2, d.rs3), (0, 2, 3, 4));
+            assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "rd must be r0");
+        }
+        for opcode in [-8, -9] {
+            let d = decode(r(opcode, 1, 2, 3)).unwrap();
+            assert_eq!((d.rd, d.rs1, d.rs2), (1, 2, 3));
+            assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "loads have no rs3");
+        }
+    }
+
+    #[test]
+    fn load_and_store_multiple_need_rd_at_or_below_rs2() {
+        for opcode in [-43, -44] {
+            for (rd, rs2) in [(-13, 13), (0, 0), (3, 3), (-2, 5), (0, 13)] {
+                assert!(decode(r(opcode, rd, -13, rs2)).is_ok(), "{opcode}: {rd}..{rs2}");
+            }
+            for (rd, rs2) in [(1, 0), (13, -13), (5, 4)] {
+                assert!(decode(r(opcode, rd, -13, rs2)).is_err(), "{opcode}: {rd}..{rs2}");
+            }
+            assert!(decode(r4(opcode, 1, -13, 2, 1)).is_err(), "no rs3");
+            assert!(decode(r(opcode, 1, -13, 2) + pow3(17)).is_err(), "no fn");
+        }
+    }
+
+    #[test]
+    fn block_operations_need_three_different_registers_none_r0() {
+        for opcode in -50..=-45 {
+            assert!(decode(r(opcode, 1, 2, 3)).is_ok(), "{opcode}");
+            assert!(decode(r(opcode, -13, 13, -1)).is_ok(), "{opcode}");
+            for (rd, rs1, rs2) in
+                [(0, 2, 3), (1, 0, 3), (1, 2, 0), (1, 1, 3), (1, 2, 2), (3, 2, 3), (0, 0, 0)]
+            {
+                assert!(decode(r(opcode, rd, rs1, rs2)).is_err(), "{opcode}: {rd} {rs1} {rs2}");
+            }
+            assert!(decode(r4(opcode, 1, 2, 3, 4)).is_err(), "no rs3");
+        }
     }
 
     #[test]
