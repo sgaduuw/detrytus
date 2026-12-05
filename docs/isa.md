@@ -669,8 +669,9 @@ whole register file is `swm r-13, r13, (sp)`, 27 words. `rs1` must be
 word aligned. The access is all or nothing, as for the binary loads:
 every word is translated and checked, and matched against the load or
 store triggers (8.6), before any moves, so a fault or trigger leaves
-memory and registers unchanged. `rs1` is read before any register is written,
-so `lwm` may load the base register itself. Words in MMIO are accessed in ascending address order.
+memory and registers unchanged. `rs1` is read before any register is
+written, so `lwm` may load the base register itself. Words in MMIO are
+accessed in ascending address order.
 
 ### 7.9 Atomics (R)
 
@@ -1058,8 +1059,9 @@ counts as a byte, its value modulo 256 (0..255), as `bst` stores it.
 The bytes from `rs1` are taken in pairs, `t₀·256 + t₁`, and a last odd
 byte as `t·256`. With `s = rd mod 2³²` to start, each pair is added and
 the sum kept at most 65,535 by adding any carry above 16 bits back into
-the bottom (the end-around carry), so `rd` holds a value from 0 to
-65,535 at every point where `bsum` can stop. With a count above zero,
+the bottom (the end-around carry), so once the first pair is added
+`rd` holds a value from 0 to 65,535 at every point where `bsum` can
+stop; before it, `rd` is as it was. With a count above zero,
 `rd` ends as that 16-bit sum, which is congruent to `rd mod 2³²` plus
 the pairs, modulo 65,535; the checksum a header carries is
 `65,535 − rd`. Because a pair is one unit, a resumed `bsum` pairs the
@@ -1070,7 +1072,8 @@ last has an even length.
 **`wsum`.** The native checksum, for data that lives in trits: for each
 word `w` from `rs1` (word aligned, `rs2` words), `rd = rot(rd, 1) + w`,
 through `wrap`. The rotation makes the order of the words count, so
-swapped words change the sum, as they would not in a plain sum. A buffer summed
+swapped words change the sum, as they would not in a plain sum. A
+buffer summed
 in pieces gives the same result as summed whole.
 
 ## 8. Privilege, traps and interrupts
@@ -1164,7 +1167,7 @@ never reached.
 | 1    | `IE`  | interrupts for this ring: `+` enabled, `-` disabled |
 | 2    | `PIE` | `IE` before the last trap |
 | 3    | `SUA` | ring 0 bank only: `+` lets the kernel access user pages |
-| 4    | `SS`  | single step: `+` makes `tret` run one instruction, then trap with cause +9 |
+| 4    | `SS`  | single step: `+` makes `tret` run one instruction, then trap with cause +9 (a block operation may trap part-way, 7.14) |
 
 `tvec` trit 0 selects the mode, and the rest is the handler address
 with that trit taken as 0:
@@ -1387,9 +1390,10 @@ address of the lowest tryte that fails.
 `lwm` and `swm` are all or nothing in the same way, with `tval` the
 address of the lowest word that fails; a misaligned `rs1` traps with
 cause +2 and `tval` = `rs1` before anything moves. A block operation
-(7.14) is not all or nothing: it faults with the work before the
-failing access done, in the order it visits memory, its registers
-showing that progress, and resumes from there.
+(7.14) is not all or nothing: it faults with the units before the
+failing access done, in the order it visits memory, and the unit that
+holds it not, its registers showing that progress, and resumes from
+there.
 
 ### 9.7 TLB and `fence.vm`
 
