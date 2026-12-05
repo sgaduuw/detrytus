@@ -5,7 +5,8 @@
 //! (docs/isa.md 7), ported from the original Python core, and compressed
 //! bundles (6.1), whose slots run as the full instructions they expand
 //! to. Floating point (7.11) is `float.rs`; this file reads the
-//! rounding mode and records the flags in `fcsr`.
+//! rounding mode and records the flags in `fcsr`. The block operations
+//! (7.14) are `hart/block_ops.rs`.
 //!
 //! The machine steps harts one instruction at a time with no store
 //! buffering, so memory is sequentially consistent and fences are
@@ -14,6 +15,8 @@
 //! a later `sc`, or another hart's store (kept by the bus).
 
 use crate::fastmap::FastMap as HashMap;
+
+mod block_ops;
 
 use crate::alu;
 use crate::bus::{Access, Bus, BusError, PAGE, page_of};
@@ -166,6 +169,9 @@ pub struct Hart {
     pub(crate) reservation: Option<i64>,
     /// The bank to trap into after one more instruction (single step).
     pub(crate) step_ring: Option<i64>,
+    /// Set by a block operation (isa.md 7.14) that stopped part-way to
+    /// let an interrupt in: pc stays on it and it does not retire.
+    unfinished: bool,
     pub(crate) entropy: Entropy,
     cache: HashMap<i64, Result<Decoded, isa::Illegal>>,
     /// Slots by bundle and slot (word × 2 + slot), expanded and
@@ -209,6 +215,7 @@ impl Hart {
             mmu: Mmu::default(),
             reservation: None,
             step_ring: None,
+            unfinished: false,
             entropy: Entropy::new(seed),
             cache: HashMap::default(),
             slot_cache: HashMap::default(),
@@ -427,14 +434,14 @@ impl Hart {
     /// The physical addresses of a binary access's trytes, for compiled
     /// code: None, having touched nothing, where any of them would trap
     /// or reach a device.
-    fn jit_span(
+    fn jit_span<const N: usize>(
         &mut self,
         bus: &mut Bus,
         addr: i64,
         store: bool,
-    ) -> Option<[i64; isa::BINARY_TRYTES]> {
+    ) -> Option<[i64; N]> {
         let walk = if store { mmu::Access::Store } else { mmu::Access::Load };
-        let mut span = [0; isa::BINARY_TRYTES];
+        let mut span = [0; N];
         for (k, physical) in span.iter_mut().enumerate() {
             *physical = self.translate(bus, wrap(addr + k as i64), walk).ok()?;
             if !bus.is_memory(*physical, store) {
@@ -447,22 +454,89 @@ impl Hart {
     /// `bld` (or `blds`, `signed`) as compiled code makes it: None where
     /// it would trap or reach a device.
     pub fn jit_binary_load(&mut self, bus: &mut Bus, addr: i64, signed: bool) -> Option<i64> {
-        let span = self.jit_span(bus, addr, false)?;
-        let mut t = [0; isa::BINARY_TRYTES];
-        for (tryte, &physical) in t.iter_mut().zip(&span) {
-            *tryte = bus.read(physical, 1, Access::Load).ok()?;
-        }
+        let t = self.jit_binary_read::<{ isa::BINARY_TRYTES }>(bus, addr)?;
         Some(alu::binary_join(t, signed))
     }
 
     /// `bst` as compiled code makes it: None, having stored nothing,
     /// where it would trap or reach a device.
     pub fn jit_binary_store(&mut self, bus: &mut Bus, addr: i64, value: i64) -> Option<()> {
-        let span = self.jit_span(bus, addr, true)?;
-        for (byte, &physical) in alu::binary_split(value).into_iter().zip(&span) {
+        self.jit_binary_write(bus, addr, alu::binary_split(value))
+    }
+
+    /// `bldn` (4 trytes) or `bldnh` (2) as compiled code makes it: None
+    /// where it would trap or reach a device.
+    pub fn jit_network_load(&mut self, bus: &mut Bus, addr: i64, trytes: usize) -> Option<i64> {
+        Some(match trytes {
+            2 => alu::network_join(&self.jit_binary_read::<2>(bus, addr)?),
+            _ => alu::network_join(&self.jit_binary_read::<4>(bus, addr)?),
+        })
+    }
+
+    /// `bstn` (4 trytes) or `bstnh` (2) as compiled code makes it: None,
+    /// having stored nothing, where it would trap or reach a device.
+    pub fn jit_network_store(
+        &mut self,
+        bus: &mut Bus,
+        addr: i64,
+        trytes: usize,
+        value: i64,
+    ) -> Option<()> {
+        match trytes {
+            2 => self.jit_binary_write(bus, addr, alu::network_split::<2>(value)),
+            _ => self.jit_binary_write(bus, addr, alu::network_split::<4>(value)),
+        }
+    }
+
+    fn jit_binary_read<const N: usize>(&mut self, bus: &mut Bus, addr: i64) -> Option<[i64; N]> {
+        let span = self.jit_span::<N>(bus, addr, false)?;
+        let mut t = [0; N];
+        for (tryte, &physical) in t.iter_mut().zip(&span) {
+            *tryte = bus.read(physical, 1, Access::Load).ok()?;
+        }
+        Some(t)
+    }
+
+    fn jit_binary_write<const N: usize>(
+        &mut self,
+        bus: &mut Bus,
+        addr: i64,
+        bytes: [i64; N],
+    ) -> Option<()> {
+        let span = self.jit_span::<N>(bus, addr, true)?;
+        for (byte, &physical) in bytes.into_iter().zip(&span) {
             bus.write(physical, 1, byte).ok()?;
         }
         Some(())
+    }
+
+    /// Run a [`Class::Memory`](crate::accel::Class) instruction at pc
+    /// whole, as the interpreter would in one step: false, having
+    /// changed nothing, where it would trap, reach a device, or (a
+    /// block operation) not finish in one step. Every page it would
+    /// touch is translated and checked first, which has no effect the
+    /// interpreter's run would not have.
+    pub fn jit_memory(&mut self, bus: &mut Bus, d: &Decoded, pc: i64) -> bool {
+        let Some(ranges) = self.memory_ranges(d) else { return false };
+        for (lo, len, store) in ranges.into_iter().flatten() {
+            let walk = if store { mmu::Access::Store } else { mmu::Access::Load };
+            let mut offset = 0;
+            while offset < len {
+                let at = wrap(lo + offset);
+                let Ok(physical) = self.translate(bus, at, walk) else { return false };
+                if !bus.is_memory(physical, store) {
+                    return false;
+                }
+                offset += block_ops::room_up(at);
+            }
+        }
+        self.pc = pc;
+        let done = match d.op.kind {
+            Kind::Lwm | Kind::Swm => self.multiple(bus, d).is_ok(),
+            _ => matches!(self.block_op(bus, d), Ok(true)),
+        };
+        debug_assert!(done, "checked before it ran");
+        done
     }
 
     /// What compiled code's own map of pages (`jit_page`) depends on:
@@ -512,13 +586,19 @@ impl Hart {
         let pc = self.pc;
         match self.execute(bus, pc) {
             Ok(()) => {
-                self.instret += 1;
+                // A block operation retires once, when it completes.
+                if !std::mem::take(&mut self.unfinished) {
+                    self.instret += 1;
+                }
                 match stepping {
                     Some(ring) => self.enter_trap(isa::SINGLE_STEP, self.pc, self.pc, Some(ring)),
                     None => Ok(()),
                 }
             }
-            Err(Exception::Trap { cause, tval }) => self.enter_trap(cause, tval, pc, None),
+            Err(Exception::Trap { cause, tval }) => {
+                self.unfinished = false;
+                self.enter_trap(cause, tval, pc, None)
+            }
             Err(Exception::Stop(stop)) => Err(stop),
         }
     }
@@ -694,22 +774,22 @@ impl Hart {
         Ok(())
     }
 
-    /// The physical addresses of the trytes a binary load or store
+    /// The physical addresses of the N trytes a binary load or store
     /// moves from addr, every one translated and checked, lowest first,
     /// before any is touched: the access is all or nothing, and a fault
     /// names the lowest tryte that fails (isa.md 7.8, 9.6).
-    fn binary_span(
+    fn binary_span<const N: usize>(
         &mut self,
         bus: &mut Bus,
         addr: i64,
         store: bool,
-    ) -> Result<[i64; isa::BINARY_TRYTES], Exception> {
+    ) -> Result<[i64; N], Exception> {
         let (walk, access) = if store {
             (mmu::Access::Store, Access::Store)
         } else {
             (mmu::Access::Load, Access::Load)
         };
-        let mut span = [0; isa::BINARY_TRYTES];
+        let mut span = [0; N];
         for (k, physical) in span.iter_mut().enumerate() {
             let at = wrap(addr + k as i64);
             *physical = self.translate(bus, at, walk)?;
@@ -718,24 +798,70 @@ impl Hart {
         Ok(span)
     }
 
-    /// `bld` and `blds`.
-    fn binary_load(&mut self, bus: &mut Bus, addr: i64, signed: bool) -> Result<i64, Exception> {
-        let span = self.binary_span(bus, addr, false)?;
-        let mut t = [0; isa::BINARY_TRYTES];
+    /// The N trytes of a binary load from addr, lowest address first.
+    fn binary_read<const N: usize>(
+        &mut self,
+        bus: &mut Bus,
+        addr: i64,
+    ) -> Result<[i64; N], Exception> {
+        let span = self.binary_span::<N>(bus, addr, false)?;
+        let mut t = [0; N];
         for (tryte, &physical) in t.iter_mut().zip(&span) {
             *tryte = bus.read(physical, 1, Access::Load).map_err(Self::bus_error(addr))?;
         }
-        self.record(Event::Access { addr, width: 4, kind: AccessKind::Read });
-        Ok(alu::binary_join(t, signed))
+        self.record(Event::Access { addr, width: N as u32, kind: AccessKind::Read });
+        Ok(t)
     }
 
-    /// `bst`.
-    fn binary_store(&mut self, bus: &mut Bus, addr: i64, value: i64) -> Exec {
-        let span = self.binary_span(bus, addr, true)?;
-        for (byte, &physical) in alu::binary_split(value).into_iter().zip(&span) {
+    /// Store the N bytes of a binary store at addr, lowest address first.
+    fn binary_write<const N: usize>(&mut self, bus: &mut Bus, addr: i64, bytes: [i64; N]) -> Exec {
+        let span = self.binary_span::<N>(bus, addr, true)?;
+        for (byte, &physical) in bytes.into_iter().zip(&span) {
             bus.write(physical, 1, byte).map_err(Self::bus_error(addr))?;
         }
-        self.record(Event::Access { addr, width: 4, kind: AccessKind::Write });
+        self.record(Event::Access { addr, width: N as u32, kind: AccessKind::Write });
+        Ok(())
+    }
+
+    /// `lwm` and `swm` (isa.md 7.8): every word translated and checked,
+    /// lowest first, before any moves, so a fault names the lowest word
+    /// that fails and changes nothing.
+    fn multiple(&mut self, bus: &mut Bus, d: &Decoded) -> Exec {
+        let base = self.x(d.rs1);
+        if low(base, 1) != 0 {
+            return Err(trap(isa::MISALIGNED, base));
+        }
+        let store = d.op.kind == Kind::Swm;
+        let (walk, access) = if store {
+            (mmu::Access::Store, Access::Store)
+        } else {
+            (mmu::Access::Load, Access::Load)
+        };
+        let n = (d.rs2 - d.rd + 1) as usize;
+        let mut span = [0; 27];
+        for (k, physical) in span[..n].iter_mut().enumerate() {
+            let at = wrap(base + 3 * k as i64);
+            *physical = self.translate(bus, at, walk)?;
+            bus.check(*physical, access).map_err(Self::bus_error(at))?;
+        }
+        let mut values = [0; 27];
+        for (k, &physical) in span[..n].iter().enumerate() {
+            let at = wrap(base + 3 * k as i64);
+            let r = d.rd + k as i64;
+            if store {
+                bus.write(physical, 3, self.x(r)).map_err(Self::bus_error(at))?;
+                self.record(Event::Access { addr: at, width: 3, kind: AccessKind::Write });
+            } else {
+                values[k] = bus.read(physical, 3, Access::Load).map_err(Self::bus_error(at))?;
+                self.record(Event::Access { addr: at, width: 3, kind: AccessKind::Read });
+            }
+        }
+        // Loaded only once every word is read: rs1 may be in the range.
+        if !store {
+            for (k, &v) in values[..n].iter().enumerate() {
+                self.set_x(d.rd + k as i64, v);
+            }
+        }
         Ok(())
     }
 
@@ -927,10 +1053,27 @@ impl Hart {
             Kind::St => self.store(bus, addr, 1, low(b, TRYTE_TRITS))?,
             Kind::Sw => self.store(bus, addr, 3, b)?,
             Kind::Bld | Kind::Blds => {
-                let v = self.binary_load(bus, addr, d.op.kind == Kind::Blds)?;
-                self.set_x(d.rd, v);
+                let t = self.binary_read::<{ isa::BINARY_TRYTES }>(bus, addr)?;
+                self.set_x(d.rd, alu::binary_join(t, d.op.kind == Kind::Blds));
             }
-            Kind::Bst => self.binary_store(bus, addr, b)?,
+            Kind::Bst => self.binary_write(bus, addr, alu::binary_split(b))?,
+            Kind::Bldn => {
+                let t = self.binary_read::<4>(bus, addr)?;
+                self.set_x(d.rd, alu::network_join(&t));
+            }
+            Kind::Bldnh => {
+                let t = self.binary_read::<2>(bus, addr)?;
+                self.set_x(d.rd, alu::network_join(&t));
+            }
+            Kind::Bstn => self.binary_write(bus, addr, alu::network_split::<4>(b))?,
+            Kind::Bstnh => self.binary_write(bus, addr, alu::network_split::<2>(b))?,
+            Kind::Lwm | Kind::Swm => self.multiple(bus, d)?,
+            Kind::Tmove | Kind::Tfill | Kind::Bsum | Kind::Wsum => {
+                if !self.block_op(bus, d)? {
+                    self.unfinished = true;
+                    self.next_pc = self.pc;
+                }
+            }
             Kind::Jal => {
                 self.set_x(d.rd, self.next_pc);
                 self.next_pc = wrap(self.base() + 3 * d.imm);

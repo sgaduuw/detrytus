@@ -2669,3 +2669,74 @@ forms as `.word`s that must trap illegal with the word in `mtval`, and
 that all eleven stop as unsupported by name inside a hot block,
 compiled and interpreted alike. `spec_sync` holds the 7.8 and 7.14
 tables to the opcode table.
+
+### 2026-12-05 · ISA 0.15 carried out
+
+The second change of 0.15: the core and the JIT carry out all eleven
+instructions as the spec has them. trylobite switches over in a change
+of its own.
+
+- **Network order.** `bldn`, `bldnh`, `bstn` and `bstnh` share the
+  binary loads' all or nothing path, now generic over the trytes moved
+  (`Hart::binary_span::<N>`); the join and split are `alu.rs`'s
+  `network_join` and `network_split`.
+- **`lwm` and `swm`** translate and check every word, lowest first,
+  before any moves, and load the registers only once every word is
+  read, so `lwm` may load its own base.
+- **Block operations** are in `hart/block_ops.rs`, a child of
+  `hart.rs` so it can translate and read registers as the rest of the
+  hart does. A step does at most a page of trytes (a page of bytes
+  less one for `bsum`, so its pairs stay whole; 6,561 words for
+  `wsum`), the bound platform.md states, and then returns with pc on
+  the instruction and its progress in the registers; the hart's
+  `unfinished` flag keeps such a step from retiring, so `instret`
+  counts the operation once, and single step traps on it with `tpc`
+  the operation, as 7.14 says. A trap writes the progress up to the
+  failing unit before it is taken. Within a step, a run of units in
+  plain RAM, while the page holds no decoded code and no other hart
+  holds a reservation (`Bus::ram_page`), is done straight on the
+  page's memory: a memcpy where the two runs do not overlap in host
+  memory, otherwise a tryte at a time in the operation's direction, so
+  two virtual pages mapping one physical page copy exactly as the
+  definition does. Anything else (a device, the boot page, decoded
+  code, a debugger recording events, a pair across a page edge) goes a
+  unit at a time through translation and the bus, as single loads and
+  stores would. `bsum` adds a run's pairs and folds once at its end,
+  which gives the value folding at every pair does: 0 only for an
+  all-zero sum, otherwise the one in 1..65,535 congruent to it.
+- **JIT.** The network forms are `Class::Load`/`Class::Store` of 4 or
+  2 trytes, compiled inline like `bld`/`bst` with the bytes the other
+  way round; the helpers take their width as 16 plus the trytes. The
+  other six are a new `Class::Memory`: compiled code calls
+  `Hart::jit_memory`, which translates and checks every page they
+  would touch, refuses (changing nothing) where one traps, is not
+  memory, or a block operation has more than one step's work, and
+  otherwise runs the instruction whole through the same core code. A
+  refusal hands the instruction to the interpreter, so compiled code
+  never has to stop part-way, and one step is one instruction as the
+  machine counts them. Like a store, it ends the block after a code
+  write and the run after breaking another hart's reservation.
+
+Speed, release build on the cloud container: copying 100,000 trytes a
+thousand times takes 11,003 steps and 0.01 s with `tmove`, against
+600,005,003 steps and 1.05 s compiled for a `lt`/`st` loop.
+
+Tests: conformance `cpu/blocks.toml` (directions and the registers each
+leaves, overlap both ways, page edges, counts of zero and below, a long
+`tmove` retiring once, `tfill`'s tryte and `r0`, RFC 1071's checksum,
+odd bytes, the start mod 2^32, trytes mod 256, pieces, `wsum`'s
+wrap-around, a misaligned `wsum`); `traps/blocks.toml` (each operation
+faulting part-way past the end of RAM with its progress, `tmove` from
+the top faulting with nothing done, `bsum` leaving `rd` untouched before
+its first pair, single step during and after a long `tmove`, and a timer
+interrupt that stops one, which resumes and finishes);
+`paging/blocks.toml` (a `tmove` that page-faults, is mapped by the
+kernel and resumes); `cpu/memory.toml` (the network forms, across a
+page and past RAM, and `lwm`/`swm`: `r0`, loading the base, misaligned,
+all or nothing at the end of RAM). `jit/tests/same.rs` replaces the
+unsupported test with a hot loop using all eleven, a long `tmove` left
+to the interpreter and one that rewrites code already run, compiled
+against interpreted. Seen red: `tmove`'s direction reversed, no step
+bound, `bsum` not folding, `bsum` writing `rd` before its first pair,
+every step retiring, and in the JIT the core skipping `tmove` or `lwm`
+and `bstnh` storing its bytes low first.

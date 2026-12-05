@@ -1,0 +1,279 @@
+# Block operations (docs/isa.md 7.14): tmove, tfill, bsum and wsum, with
+# the registers they leave. Data sits in RAM page 2 (centre 39366) and
+# page 3 (centre 59049); RAM ends at 729 * 19683 + 9841 = 14358748.
+# Faults, interrupts and single step part-way are in traps/blocks.toml.
+
+[defaults]
+prelude = '''
+        .equ  POWER, -39366
+        .equ  P2, 39366
+        .equ  P3, 59049
+'''
+postlude = '''
+        li    t6, POWER
+        sw    a0, 0(t6)
+'''
+
+[[case]]
+name = "tmove copies upward when the destination is below"
+program = '''
+        li    a1, P2
+        li    a2, P3
+        li    a3, 5
+        li    t0, P3
+        li    t1, 11
+        st    t1, 0(t0)
+        li    t1, -22
+        st    t1, 4(t0)
+        tmove a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 39371, a2 = 59054, a3 = 0 }
+expect.trytes = { "39366" = 11, "39370" = -22 }
+
+[[case]]
+name = "tmove from the top: rd and rs1 stay, only the count falls"
+# rd - rs1 = 2 > 0: an overlapping move up two trytes, as memmove.
+program = '''
+        li    t0, P2
+        li    t1, 1
+        st    t1, 0(t0)
+        li    t1, 2
+        st    t1, 1(t0)
+        li    t1, 3
+        st    t1, 2(t0)
+        li    t1, 4
+        st    t1, 3(t0)
+        addi  a1, t0, 2
+        mv    a2, t0
+        li    a3, 4
+        tmove a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 39368, a2 = 39366, a3 = 0 }
+expect.trytes = { "39366" = 1, "39367" = 2, "39368" = 1, "39369" = 2, "39370" = 3, "39371" = 4 }
+
+[[case]]
+name = "tmove down onto an overlapping source"
+program = '''
+        li    t0, P2
+        li    t1, 1
+        st    t1, 2(t0)
+        li    t1, 2
+        st    t1, 3(t0)
+        li    t1, 3
+        st    t1, 4(t0)
+        mv    a1, t0
+        addi  a2, t0, 2
+        li    a3, 3
+        tmove a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 39369, a2 = 39371, a3 = 0 }
+expect.trytes = { "39366" = 1, "39367" = 2, "39368" = 3, "39369" = 2, "39370" = 3 }
+
+[[case]]
+name = "a count of zero or below does nothing"
+program = '''
+        li    t0, P2
+        li    t1, 9
+        st    t1, 0(t0)
+        li    a1, P3
+        li    a2, P2
+        li    a3, 0
+        tmove a1, a2, a3
+        li    a4, -5
+        tfill a1, a2, a4
+        bsum  a1, a2, a3
+        wsum  a1, a2, a4
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 59049, a2 = 39366, a3 = 0, a4 = -5 }
+expect.trytes = { "59049" = 0 }
+
+[[case]]
+name = "tmove across page boundaries"
+# Source page 1's top into page 2; destination across page 3's top. The
+# destination is above, so the copy runs from the top.
+program = '''
+        li    t0, 29522          # page 1 ends at 29524
+        li    t1, 5
+        st    t1, 0(t0)
+        li    t1, 6
+        st    t1, 2(t0)
+        li    t1, 7
+        st    t1, 3(t0)
+        mv    a2, t0
+        li    a1, 78730          # page 3 ends at 78731
+        li    a3, 4
+        tmove a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 78730, a2 = 29522, a3 = 0 }
+expect.trytes = { "78730" = 5, "78731" = 0, "78732" = 6, "78733" = 7 }
+
+[[case]]
+name = "a long tmove retires once"
+# 50,000 trytes take three steps of at most a page each; instret counts
+# the tmove once, so two instructions retire between the reads.
+program = '''
+        li    t0, P2
+        li    t1, 77
+        st    t1, 0(t0)
+        li    t1, 88
+        li    t2, 49999
+        add   t2, t0, t2
+        st    t1, 0(t2)
+        mv    a2, t0
+        li    a1, 1000000
+        li    a3, 50000
+        csrr  s0, instret
+        tmove a1, a2, a3
+        csrr  s1, instret
+        sub   a0, s1, s0
+'''
+expect.exit_code = 2
+expect.registers = { a1 = 1000000, a2 = 39366, a3 = 0 }
+expect.trytes = { "1000000" = 77, "1049999" = 88, "1050000" = 0 }
+
+[[case]]
+name = "tfill stores trits 8..0 of rs1 and advances rd"
+program = '''
+        li    a1, P2
+        li    a2, 19683 * 2 + 40   # trits 8..0 hold 40
+        li    a3, 3
+        tfill a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 39369, a2 = 39406, a3 = 0 }
+expect.trytes = { "39365" = 0, "39366" = 40, "39368" = 40, "39369" = 0 }
+
+[[case]]
+name = "tfill with r0 clears a buffer"
+program = '''
+        li    t0, P2
+        li    t1, -3
+        st    t1, 0(t0)
+        st    t1, 1(t0)
+        st    t1, 2(t0)
+        mv    a1, t0
+        li    a3, 2
+        tfill a1, r0, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.trytes = { "39366" = 0, "39367" = 0, "39368" = -3 }
+
+[[case]]
+name = "bsum is the Internet checksum (RFC 1071's example)"
+# 00 01 f2 03 f4 f5 f6 f7 sum to 0x2ddf0, folded 0xddf2.
+program = '''
+        li    a1, 0
+        li    a2, data
+        li    a3, 8
+        bsum  a1, a2, a3
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+        .org  P2
+data:   .tryte 0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 0xddf2, a2 = 39373, a3 = 0 }  # data at 39365
+
+[[case]]
+name = "bsum starts from rd mod 2**32 and takes a last odd byte as t*256"
+program = '''
+        li    a1, 4294967296 + 0x1234
+        li    a2, data
+        li    a3, 5
+        bsum  a1, a2, a3
+        li    s1, -1             # 2**32 - 1 plus 0xffff folds to 0xffff
+        li    s2, data2
+        li    s3, 2
+        bsum  s1, s2, s3
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+        .org  P2
+data:   .tryte 1, 2, 3, 4, 5
+data2:  .tryte 255, 255
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 6970, a3 = 0, s1 = 65535 }
+
+[[case]]
+name = "bsum counts each tryte modulo 256"
+program = '''
+        li    a2, P2
+        li    t1, -1             # 255
+        st    t1, 0(a2)
+        li    t1, 300            # 44
+        st    t1, 1(a2)
+        li    a1, 0
+        li    a3, 2
+        bsum  a1, a2, a3
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 65324 }
+
+[[case]]
+name = "bsum in even pieces sums as a whole"
+program = '''
+        li    a1, 0
+        li    a2, data
+        li    a3, 4
+        bsum  a1, a2, a3
+        li    a3, 4
+        bsum  a1, a2, a3
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+        .org  P2
+data:   .tryte 0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 0xddf2, a3 = 0 }
+
+[[case]]
+name = "wsum folds each word as rd = 2 * rd + w"
+# 7 -> 114 -> 223 -> wraps past the largest word -> 903.
+program = '''
+        li    a1, 7
+        li    a2, data
+        li    a3, 4
+        wsum  a1, a2, a3
+        li    a0, 0
+        li    t6, POWER
+        sw    a0, 0(t6)
+        .org  P2
+data:   .word 100, -5, 3812798742493, 12
+'''
+expect.exit_code = 0
+expect.registers = { a1 = 903, a2 = 39378, a3 = 0 }
+
+[[case]]
+name = "a misaligned wsum faults with nothing done"
+program = '''
+        la    t0, handler
+        csrw  mtvec, t0
+        li    a1, 7
+        li    a2, P2 + 1
+        li    a3, 2
+        wsum  a1, a2, a3
+        li    a0, 99
+        li    t6, POWER
+        sw    a0, 0(t6)
+handler:
+        csrr  a0, mtcause
+        csrr  a4, mtval
+'''
+expect.exit_code = 2
+expect.registers = { a1 = 7, a2 = 39367, a3 = 2, a4 = 39367 }

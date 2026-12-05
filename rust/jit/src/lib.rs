@@ -59,6 +59,10 @@ const REFUSED: i64 = i64::MIN;
 const BINARY: i64 = detrytus_core::isa::BINARY_TRYTES as i64;
 const BINARY_SIGNED: i64 = -BINARY;
 
+/// Added to the trytes of a network-order access (4 or 2) for the
+/// width the load and store helpers are given.
+const NETWORK: i64 = 16;
+
 /// Slots in each page table (a power of 3 would not help: slots are
 /// picked by the page number's low bits).
 const PAGE_SLOTS: usize = 256;
@@ -212,6 +216,7 @@ struct Helpers {
     compute: FuncId,
     tlut: FuncId,
     system: FuncId,
+    memory: FuncId,
 }
 
 fn new_module() -> (JITModule, Helpers) {
@@ -233,6 +238,7 @@ fn new_module() -> (JITModule, Helpers) {
     jb.symbol("detrytus_compute", helper_compute as *const u8);
     jb.symbol("detrytus_tlut", helper_tlut as *const u8);
     jb.symbol("detrytus_system", helper_system as *const u8);
+    jb.symbol("detrytus_memory", helper_memory as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
     let sig = |params: &[Type], ret: bool| {
@@ -256,6 +262,7 @@ fn new_module() -> (JITModule, Helpers) {
             .unwrap(),
         tlut: module.declare_function("detrytus_tlut", Linkage::Import, &tlut_sig).unwrap(),
         system: module.declare_function("detrytus_system", Linkage::Import, &system_sig).unwrap(),
+        memory: module.declare_function("detrytus_memory", Linkage::Import, &compute_sig).unwrap(),
     };
     (module, helpers)
 }
@@ -288,6 +295,7 @@ extern "C" fn helper_load(ctx: *mut Ctx, addr: i64, width: i64) -> i64 {
     let loaded = match width {
         BINARY => hart.jit_binary_load(bus, addr, false),
         BINARY_SIGNED => hart.jit_binary_load(bus, addr, true),
+        w if w > NETWORK => hart.jit_network_load(bus, addr, (w - NETWORK) as usize),
         w => hart.jit_load(bus, addr, w as u32),
     };
     match loaded {
@@ -308,10 +316,10 @@ extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> 
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
     let (before, broken) = (bus.code_writes(), bus.reservations_broken());
-    let stored = if width == BINARY {
-        hart.jit_binary_store(bus, addr, value)
-    } else {
-        hart.jit_store(bus, addr, width as u32, value)
+    let stored = match width {
+        BINARY => hart.jit_binary_store(bus, addr, value),
+        w if w > NETWORK => hart.jit_network_store(bus, addr, (w - NETWORK) as usize, value),
+        w => hart.jit_store(bus, addr, w as u32, value),
     };
     match stored {
         None => 1,
@@ -350,6 +358,28 @@ extern "C" fn helper_system(ctx: *mut Ctx, index: i64, pc: i64, n: i64) -> i64 {
             to
         }
         None => REFUSED,
+    }
+}
+
+/// Run memory instruction `index` of the block (`Class::Memory`), at
+/// pc, whole: as `helper_store` answers, 0 done, 1 refused (nothing
+/// changed), 2 done but the block, or the run, must end after it.
+extern "C" fn helper_memory(ctx: *mut Ctx, index: i64, pc: i64) -> i64 {
+    // SAFETY: as for helper_load; insns has the block's instructions.
+    let ctx = unsafe { &mut *ctx };
+    let (hart, bus, insn) =
+        unsafe { (&mut *ctx.hart, &mut *ctx.bus, &*ctx.insns.add(index as usize)) };
+    let (before, broken) = (bus.code_writes(), bus.reservations_broken());
+    if !hart.jit_memory(bus, &insn.d, pc) {
+        return 1;
+    }
+    if bus.reservations_broken() != broken {
+        ctx.stop = 1;
+        2
+    } else if bus.code_writes() != before {
+        2
+    } else {
+        0
     }
 }
 
@@ -504,6 +534,7 @@ impl Jit {
             let compute = self.module.declare_func_in_func(self.helpers.compute, b.func);
             let tlut = self.module.declare_func_in_func(self.helpers.tlut, b.func);
             let system = self.module.declare_func_in_func(self.helpers.system, b.func);
+            let memory = self.module.declare_func_in_func(self.helpers.memory, b.func);
             let trusted = MemFlagsData::trusted();
             let n = b.declare_var(types::I64);
             // Every way out: (count, pc).
@@ -724,6 +755,74 @@ impl Jit {
                         g.exit_if(ends, 1, next);
                         g.b.ins().jump(join, &[]);
                         g.b.switch_to_block(join);
+                    }
+                    Kind::Bldn | Kind::Bldnh => {
+                        let n = if d.op.kind == Kind::Bldn { 4 } else { 2 };
+                        let a = g.reg(regs, d.rs1);
+                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
+                        let addr = g.reduce(addr);
+                        let (host, fast, slow) = g.find_page(addr, n, false);
+                        let join = g.b.create_block();
+                        g.b.append_block_param(join, types::I64);
+                        g.b.switch_to_block(fast);
+                        // Most significant first (alu::network_join).
+                        let mut v = g.b.ins().sload16(types::I64, trusted, host, 0);
+                        for k in 1..n as i32 {
+                            let t = g.b.ins().sload16(types::I64, trusted, host, 2 * k);
+                            let up = g.b.ins().imul_imm_s(v, 256);
+                            v = g.b.ins().iadd(up, t);
+                        }
+                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
+                        g.b.switch_to_block(slow);
+                        let w = g.b.ins().iconst(types::I64, NETWORK + n);
+                        let call = g.b.ins().call(load, &[cx, addr, w]);
+                        let v = g.b.inst_results(call)[0];
+                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, v, REFUSED);
+                        g.exit_if(refused, 0, pc);
+                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
+                        g.b.switch_to_block(join);
+                        let v = g.b.block_params(join)[0];
+                        g.set(regs, d.rd, v);
+                    }
+                    Kind::Bstn | Kind::Bstnh => {
+                        let n = if d.op.kind == Kind::Bstn { 4 } else { 2 };
+                        let (a, value) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
+                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
+                        let addr = g.reduce(addr);
+                        let (host, fast, slow) = g.find_page(addr, n, true);
+                        let join = g.b.create_block();
+                        g.b.switch_to_block(fast);
+                        // The low 8n bits of the two's complement value,
+                        // most significant byte first (alu::network_split).
+                        for k in 0..n {
+                            let shifted = g.b.ins().ushr_imm_s(value, 8 * (n - 1 - k));
+                            let byte = g.b.ins().band_imm_s(shifted, 255);
+                            g.b.ins().istore16(trusted, byte, host, 2 * k as i32);
+                        }
+                        g.b.ins().jump(join, &[]);
+                        g.b.switch_to_block(slow);
+                        let w = g.b.ins().iconst(types::I64, NETWORK + n);
+                        let call = g.b.ins().call(store, &[cx, addr, w, value]);
+                        let status = g.b.inst_results(call)[0];
+                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
+                        g.exit_if(refused, 0, pc);
+                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                        g.exit_if(ends, 1, next);
+                        g.b.ins().jump(join, &[]);
+                        g.b.switch_to_block(join);
+                    }
+                    _ if accel::class(d) == Class::Memory => {
+                        // Run whole by the core, or left to the
+                        // interpreter where it would trap, reach a
+                        // device or take more than a step.
+                        let index = g.b.ins().iconst(types::I64, i as i64);
+                        let at = g.b.ins().iconst(types::I64, pc);
+                        let call = g.b.ins().call(memory, &[cx, index, at]);
+                        let status = g.b.inst_results(call)[0];
+                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
+                        g.exit_if(refused, 0, pc);
+                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                        g.exit_if(ends, 1, next);
                     }
                     Kind::Lt | Kind::Lw => {
                         let width = if d.op.kind == Kind::Lt { 1 } else { 3 };
@@ -995,13 +1094,14 @@ impl Gen<'_> {
         let slot = self.b.ins().iadd(table, index);
         let known = self.b.ins().load(types::I64, self.trusted, slot, 0);
         let hit = self.b.ins().icmp(IntCC::Equal, known, vpage);
-        let hit = if width == BINARY {
-            // A binary access starts at addr: its last tryte must be in
-            // the page too, or the slow path makes it, all or nothing.
+        let hit = if width != 1 && width != 3 {
+            // A binary access (4 trytes, or 2 for bldnh and bstnh)
+            // starts at addr: its last tryte must be in the page too, or
+            // the slow path makes it, all or nothing.
             let inside = self.b.ins().icmp_imm_s(
                 IntCC::SignedLessThanOrEqual,
                 offset,
-                PAGE / 2 - (BINARY - 1),
+                PAGE / 2 - (width - 1),
             );
             self.b.ins().band(hit, inside)
         } else if width == 3 {
