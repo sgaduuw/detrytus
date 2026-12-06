@@ -81,6 +81,10 @@ pub struct Lower<'m> {
     pub inline_wide: bool,
     /// The value of each register made by `li`, for folding.
     konst: HashMap<&'static str, i128>,
+    /// The word each pair of limbs (low, high) was split from in this
+    /// block, so that a builtin given a builtin's result takes the word
+    /// as it is instead of joining it again (`join_word`).
+    split_from: HashMap<(&'static str, &'static str), &'static str>,
     /// Whether a 64-bit multiply goes to the helper: when the program
     /// has more than one, so that the helper costs less than copies.
     pub mul_helper: bool,
@@ -328,6 +332,7 @@ impl<'m> Lower<'m> {
             mul_helper: false,
             signed_ptrs: false,
             konst: HashMap::new(),
+            split_from: HashMap::new(),
             stub_labels: HashMap::new(),
             local_labels: 0,
             block: String::new(),
@@ -522,6 +527,10 @@ impl<'m> Lower<'m> {
     }
 
     fn label(&mut self, l: &str) {
+        // Code after a label is reached from more than one place, so
+        // the words split before it are forgotten rather than reasoned
+        // about path by path (`join_word`).
+        self.split_from.clear();
         self.body.push(format!("{l}:"));
     }
 
@@ -1363,7 +1372,19 @@ impl<'m> Lower<'m> {
 
     /// A word's value, held as an `i64` (two limbs, low first), as one
     /// word: the value must be one a word can hold, ±(3²⁷ − 1)/2.
+    ///
+    /// Limbs that `split_word` made from a word earlier in this block
+    /// are that word again, so it is used as it is. That holds because
+    /// a register is written only while the instruction making it is
+    /// lowered, before it is bound to a value (the in-place `band`s of
+    /// `wrap` and `split_word` itself come first); the only registers
+    /// written again later are a phi's and a select's, and no split
+    /// makes those. A split's word and limbs are therefore unchanged
+    /// until the block ends, where `label` forgets them all.
     fn join_word(&mut self, lo: &'static str, hi: &'static str) -> &'static str {
+        if let Some(&w) = self.split_from.get(&(lo, hi)) {
+            return w;
+        }
         if hi == "zero" {
             return lo;
         }
@@ -1386,6 +1407,7 @@ impl<'m> Lower<'m> {
         let k = self.li(-32);
         let hi = self.op3("bsh", w, k);
         self.emit(format!("band  {hi}, {hi}, {m}"));
+        self.split_from.insert((lo, hi), w);
         vec![lo, hi]
     }
 

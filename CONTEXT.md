@@ -2740,3 +2740,57 @@ against interpreted. Seen red: `tmove`'s direction reversed, no step
 bound, `bsum` not folding, `bsum` writing `rd` before its first pair,
 every step retiring, and in the JIT the core skipping `tmove` or `lwm`
 and `bstnh` storing its bytes low first.
+
+### 2026-12-06 · Word builtins for trylobite's numeric types
+
+trylobite's coming `Word` type (in its `trynum` crate) computes on whole
+ternary words, so `detrytus ll` gains the builtins it needs, each one
+instruction in place: `wadd`, `wsub`, `wmul`, `wmulh`, `wdiv`, `wrem`,
+`wcmp`, `wmin`, `wmax`, `tmin`, `tmax` and `wsh` (docs/rust.md, Words and
+the machine). A result wraps as the machine's does, and `wdiv` and `wrem`
+by zero give what the instruction gives instead of trapping, because
+they are the instruction and nothing more. `wcmp` returns its −1, 0 or
++1 as a canonical `i32` limb (−1 as 2^32 − 1), which costs a `band`
+after the `cmp`; every other `i32` holds that form, so it stays.
+
+What gets no builtin, and why:
+
+- **No `B32` or `B64` builtins.** Their operations are LLVM's own
+  `and`, `or`, `xor`, shifts and wrapping `add` and `mul` on `i32` and
+  `i64`, which the translator already lowers to the binary operations
+  (isa.md 7.6). If `trynum` finds a slow path, a builtin is added then.
+- **No `DWord` builtins.** `trynum` builds `DWord` from two words,
+  using `wadd`, `wmul`, `wmulh` and `wcmp`; `wmulh` exists so the
+  54-trit product is exact. A wide builtin can follow if that proves
+  slow.
+- **No `Tryte` or `Trit` builtins.** `trynum` computes them in words
+  and wraps to their range.
+
+**A word stays one word between builtins.** Each builtin joins its
+`i64` arguments into a word and splits its result back into limbs, so a
+chain like `wadd(wadd(a, b), c)` paid a split (`band`, `bsh`, `band`)
+and a join (`bxor`, `sub`, `mul`, `add`) between the two `add`s. The
+translator now remembers, within a block, which word each split's pair
+of limbs came from, and `join_word` given exactly that pair returns the
+word; the split's own instructions then go unused and are removed. This
+is sound because a register is written only while the instruction
+making it is lowered, before it is bound to a value; only a phi's and a
+select's registers are written again later, and no split makes those.
+That would hold across blocks too, but the record is cleared at every
+label: code after one is reached from more than one place, and the one
+block rule is the one that is plainly right. A word carried round a
+loop through a phi is therefore still split and joined once a turn.
+
+Steps, `detrytus run --no-jit`, IR loops: 1,000 `wadd`s, four chained
+a turn for 250 turns, took 10,768 steps before and 6,514 after (−39.5%,
+43 to 26 a turn); 1,000 turns of one `wadd` on the loop's accumulator
+take 23,012 both before and after, as the phi forces the split.
+
+Tests (rust/tc/tests/ll.rs): the `words` program checks every builtin's
+value at the edges; `wcmp_returns_a_canonical_i32_limb`; the chained
+case emits one split only (seen red: six split instructions before the
+change); a chain that wraps twice at the edges, a word through a phi, a
+select and from another block, and an `i64` from plain `add` passed to
+a builtin, all give the right value. Clearing the record at labels is
+not load-bearing for these (a mutant without it still passes), for the
+reason above.

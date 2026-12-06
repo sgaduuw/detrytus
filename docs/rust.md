@@ -324,7 +324,10 @@ A word is an `i64` on the Rust side: its value, which a word holds up to
 Rust's own arithmetic and comparisons work on it. The translator joins
 the two limbs into one word on the way in (`mul`, `add`) and splits a
 word into limbs on the way out (`band`, `bsh`); a value outside
-a word's range does not survive the trip.
+a word's range does not survive the trip. A builtin's result passed
+straight to another builtin in the same block skips it: the second
+takes the word as it is, so a chain of word builtins costs an
+instruction each and one split at its end.
 
 | Builtin | Does |
 |---------|------|
