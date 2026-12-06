@@ -1505,6 +1505,51 @@ impl<'m> Lower<'m> {
                 self.emit(format!("fence.vm {a}, {s}"));
                 vec![]
             }
+            // wadd, wsub, wmul, wmulh, wdiv, wrem, wmin, wmax, tmin, tmax
+            // (w, w) -> i64: the instruction of that name, on whole
+            // words; a result wraps as the machine's does, and a divide
+            // by zero gives 0 (isa.md), as the instruction does.
+            "detrytus.wadd" | "detrytus.wsub" | "detrytus.wmul" | "detrytus.wmulh"
+            | "detrytus.wdiv" | "detrytus.wrem" | "detrytus.wmin" | "detrytus.wmax"
+            | "detrytus.tmin" | "detrytus.tmax" => {
+                want(2)?;
+                let op = match name {
+                    "detrytus.wadd" => "add",
+                    "detrytus.wsub" => "sub",
+                    "detrytus.wmul" => "mul",
+                    "detrytus.wmulh" => "mulh",
+                    "detrytus.wdiv" => "div",
+                    "detrytus.wrem" => "rem",
+                    "detrytus.wmin" => "min",
+                    "detrytus.wmax" => "max",
+                    "detrytus.tmin" => "tmin",
+                    _ => "tmax",
+                };
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                let d = self.op3(op, a, b);
+                self.split_word(d)
+            }
+            // wcmp(a, b) -> i32: -1, 0 or 1 as an i32's one limb, so the
+            // `band` that makes -1 the limb 2^32 - 1, as lw32 does.
+            "detrytus.wcmp" => {
+                want(2)?;
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                let d = self.op3("cmp", a, b);
+                let m = self.li(mask(32));
+                vec![self.op3("band", d, m)]
+            }
+            // wsh(w, n) -> i64: n a plain i32 (not a word), taken signed
+            // so a negative count shifts right.
+            "detrytus.wsh" => {
+                want(2)?;
+                let a = word(self, 0)?;
+                let n = self.scalar(&args[1].1, &args[1].0)?;
+                let n = self.signed(n, 32);
+                let d = self.op3("sh", a, n);
+                self.split_word(d)
+            }
             "detrytus.wfi" => {
                 want(0)?;
                 self.emit("wfi");

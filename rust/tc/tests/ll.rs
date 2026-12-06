@@ -69,6 +69,11 @@ fn integers_of_128_bits() {
 }
 
 #[test]
+fn word_builtins_are_one_instruction_each() {
+    assert_eq!(run("words"), (0, String::new()));
+}
+
+#[test]
 fn floating_point() {
     let (code, text) = run("floats");
     assert_eq!(text, "1.5 -0.25 0.1 3.142 6.02e23\n");

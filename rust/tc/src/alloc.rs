@@ -37,9 +37,9 @@ const TEMPS: [&str; 7] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6"];
 const SAVED: [&str; 8] = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"];
 
 /// Three-register instructions: rd, rs1, rs2.
-const ALU3: [&str; 23] = [
-    "tlut", "add", "sub", "mul", "div", "rem", "sh", "tmin", "tmax", "min", "max", "cmp", "divr",
-    "remr", "tmul", "tsum", "tcons", "tany", "band", "bor", "bxor", "bsh", "and",
+const ALU3: [&str; 24] = [
+    "tlut", "add", "sub", "mul", "mulh", "div", "rem", "sh", "tmin", "tmax", "min", "max", "cmp",
+    "divr", "remr", "tmul", "tsum", "tcons", "tany", "band", "bor", "bxor", "bsh", "and",
 ];
 /// Instructions of the form rd, rs1[, immediates].
 const ALU2: [&str; 11] =
