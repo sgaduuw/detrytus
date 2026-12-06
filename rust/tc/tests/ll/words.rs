@@ -72,6 +72,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         check(b"wdiv truncates", wdiv(-7, 2), -3);
         check(b"wrem dividend sign", wrem(-7, 2), -1);
         check(b"wdiv by zero", wdiv(5, 0), 0);
+        check(b"wrem by zero", wrem(5, 0), 5);
 
         check(b"wcmp lt", wcmp(-1, 1) as i64, -1);
         check(b"wcmp eq", wcmp(4, 4) as i64, 0);

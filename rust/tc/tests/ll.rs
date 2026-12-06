@@ -74,6 +74,21 @@ fn word_builtins_are_one_instruction_each() {
 }
 
 #[test]
+fn wcmp_returns_a_canonical_i32_limb() {
+    // -1 as an i32 limb is 0xFFFFFFFF; zext shows the limb itself, so a
+    // lowering that skips the band (as lw32 does) fails here.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %c = call i32 @detrytus.wcmp(i64 -1, i64 1)\n\
+               \x20 %w = zext i32 %c to i64\n\
+               \x20 %e = icmp eq i64 %w, 4294967295\n\
+               \x20 %r = zext i1 %e to i32\n\
+               \x20 ret i32 %r\n}\n\
+               declare i32 @detrytus.wcmp(i64, i64)\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+#[test]
 fn floating_point() {
     let (code, text) = run("floats");
     assert_eq!(text, "1.5 -0.25 0.1 3.142 6.02e23\n");

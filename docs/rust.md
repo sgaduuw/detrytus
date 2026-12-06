@@ -341,9 +341,9 @@ a word's range does not survive the trip.
 | `wfi()` | wait for an interrupt |
 
 The arithmetic builtins give what the instruction gives: a result
-wraps at 27 trits as the ISA does (nothing is checked here), and a
-division by zero gives 0 and does not trap. Negation needs no builtin:
-`wsub(0, x)` negates trit by trit in balanced ternary.
+wraps at 27 trits as the ISA does (nothing is checked here), and
+`wdiv` by zero gives 0 and `wrem` by zero gives the dividend; neither traps.
+Negation needs no builtin: `wsub(0, x)` negates trit by trit in balanced ternary.
 
 Each is a call to Rust, so it is never left out or moved past other
 memory accesses: `lw` and `sw` serve device registers as well as
