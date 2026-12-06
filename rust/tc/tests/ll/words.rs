@@ -1,7 +1,7 @@
 //! The word builtins (docs/rust.md, Words and the machine): each is one
 //! native instruction, so the results below are the machine's own
-//! (wrapping at 27 trits, division by zero giving 0). Exits with the
-//! number of checks that failed, naming each.
+//! (wrapping at 27 trits; wdiv by zero gives 0, wrem the dividend).
+//! Exits with the number of checks that failed, naming each.
 #![no_std]
 
 unsafe extern "C" {

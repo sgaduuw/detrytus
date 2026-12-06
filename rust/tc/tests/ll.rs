@@ -201,6 +201,51 @@ fn an_i64_from_plain_arithmetic_is_joined_for_a_builtin() {
 }
 
 #[test]
+fn wsh_refuses_a_count_that_is_not_an_i32() {
+    // docs/rust.md: wsh(w, n), n an i32. An i8 count of -3 arrives as
+    // the limb 253, which a 32-bit sign leaves at +253: a silent wrong
+    // shift unless the declaration is refused, as a non-i64 word is.
+    let src = "declare i64 @detrytus.wsh(i64, i8)\n\
+               define i64 @f(i64 %w, i8 %n) noinline {\n\
+               start:\n\
+               \x20 %r = call i64 @detrytus.wsh(i64 %w, i8 %n)\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = call i64 @f(i64 27, i8 -3)\n\
+               \x20 %t = trunc i64 %a to i32\n\
+               \x20 ret i32 %t\n}\n";
+    match detrytus_tc::ll::translate_text(src, &[]) {
+        Ok(_) => panic!("an i8 count was accepted"),
+        Err(e) => assert!(e.to_string().contains("detrytus.wsh"), "{e}"),
+    }
+}
+
+#[test]
+fn wsh_takes_a_count_known_only_at_run_time() {
+    // 2187 = 3^7 shifted right 3 is 81; WORD_MAX (27 pluses) right 26
+    // is 1; 1 shifted left 30 falls off the word.
+    let src = "declare i64 @detrytus.wsh(i64, i32)\n\
+               define i64 @f(i64 %w, i32 %n) noinline {\n\
+               start:\n\
+               \x20 %r = call i64 @detrytus.wsh(i64 %w, i32 %n)\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = call i64 @f(i64 2187, i32 -3)\n\
+               \x20 %b = call i64 @f(i64 3812798742493, i32 -26)\n\
+               \x20 %c = call i64 @f(i64 1, i32 30)\n\
+               \x20 %oa = icmp eq i64 %a, 81\n\
+               \x20 %ob = icmp eq i64 %b, 1\n\
+               \x20 %oc = icmp eq i64 %c, 0\n\
+               \x20 %t = and i1 %oa, %ob\n\
+               \x20 %u = and i1 %t, %oc\n\
+               \x20 %e = zext i1 %u to i32\n\
+               \x20 ret i32 %e\n}\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+#[test]
 fn floating_point() {
     let (code, text) = run("floats");
     assert_eq!(text, "1.5 -0.25 0.1 3.142 6.02e23\n");

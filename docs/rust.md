@@ -327,7 +327,8 @@ word into limbs on the way out (`band`, `bsh`); a value outside
 a word's range does not survive the trip. A builtin's result passed
 straight to another builtin in the same block skips it: the second
 takes the word as it is, so a chain of word builtins costs an
-instruction each and one split at its end.
+instruction each (and `wcmp` a `band`), plus joining its other
+arguments, and one split at its end.
 
 | Builtin | Does |
 |---------|------|

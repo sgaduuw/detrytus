@@ -527,9 +527,9 @@ impl<'m> Lower<'m> {
     }
 
     fn label(&mut self, l: &str) {
-        // Code after a label is reached from more than one place, so
-        // the words split before it are forgotten rather than reasoned
-        // about path by path (`join_word`).
+        // The words split so far are forgotten at a label, keeping the
+        // record to one block because that rule is plainly sound; it
+        // would also hold across blocks (`join_word`).
         self.split_from.clear();
         self.body.push(format!("{l}:"));
     }
@@ -1529,8 +1529,9 @@ impl<'m> Lower<'m> {
             }
             // wadd, wsub, wmul, wmulh, wdiv, wrem, wmin, wmax, tmin, tmax
             // (w, w) -> i64: the instruction of that name, on whole
-            // words; a result wraps as the machine's does, and a divide
-            // by zero gives 0 (isa.md), as the instruction does.
+            // words; a result wraps as the machine's does, and wdiv by
+            // zero gives 0 and wrem the dividend (isa.md), as the
+            // instructions do.
             "detrytus.wadd" | "detrytus.wsub" | "detrytus.wmul" | "detrytus.wmulh"
             | "detrytus.wdiv" | "detrytus.wrem" | "detrytus.wmin" | "detrytus.wmax"
             | "detrytus.tmin" | "detrytus.tmax" => {
@@ -1563,9 +1564,13 @@ impl<'m> Lower<'m> {
                 vec![self.op3("band", d, m)]
             }
             // wsh(w, n) -> i64: n a plain i32 (not a word), taken signed
-            // so a negative count shifts right.
+            // so a negative count shifts right. A narrower count would
+            // arrive unsigned and shift the wrong way, so it is refused.
             "detrytus.wsh" => {
                 want(2)?;
+                if args[1].0 != Ty::Int(32) {
+                    return Err(format!("{name}: argument 2 must be an i32 (a count)"));
+                }
                 let a = word(self, 0)?;
                 let n = self.scalar(&args[1].1, &args[1].0)?;
                 let n = self.signed(n, 32);

@@ -2777,8 +2777,7 @@ is sound because a register is written only while the instruction
 making it is lowered, before it is bound to a value; only a phi's and a
 select's registers are written again later, and no split makes those.
 That would hold across blocks too, but the record is cleared at every
-label: code after one is reached from more than one place, and the one
-block rule is the one that is plainly right. A word carried round a
+label, keeping it to one block because that rule is plainly sound. A word carried round a
 loop through a phi is therefore still split and joined once a turn.
 
 Steps, `detrytus run --no-jit`, IR loops: 1,000 `wadd`s, four chained
@@ -2787,7 +2786,9 @@ a turn for 250 turns, took 10,768 steps before and 6,514 after (−39.5%,
 take 23,012 both before and after, as the phi forces the split.
 
 Tests (rust/tc/tests/ll.rs): the `words` program checks every builtin's
-value at the edges; `wcmp_returns_a_canonical_i32_limb`; the chained
+value at the edges; `wcmp_returns_a_canonical_i32_limb`; `wsh` refuses
+a count that is not an `i32` (an `i8` once shifted the wrong way) and
+shifts by a count known only at run time; the chained
 case emits one split only (seen red: six split instructions before the
 change); a chain that wraps twice at the edges, a word through a phi, a
 select and from another block, and an `i64` from plain `add` passed to
