@@ -81,6 +81,10 @@ pub struct Lower<'m> {
     pub inline_wide: bool,
     /// The value of each register made by `li`, for folding.
     konst: HashMap<&'static str, i128>,
+    /// The word each pair of limbs (low, high) was split from in this
+    /// block, so that a builtin given a builtin's result takes the word
+    /// as it is instead of joining it again (`join_word`).
+    split_from: HashMap<(&'static str, &'static str), &'static str>,
     /// Whether a 64-bit multiply goes to the helper: when the program
     /// has more than one, so that the helper costs less than copies.
     pub mul_helper: bool,
@@ -328,6 +332,7 @@ impl<'m> Lower<'m> {
             mul_helper: false,
             signed_ptrs: false,
             konst: HashMap::new(),
+            split_from: HashMap::new(),
             stub_labels: HashMap::new(),
             local_labels: 0,
             block: String::new(),
@@ -522,6 +527,10 @@ impl<'m> Lower<'m> {
     }
 
     fn label(&mut self, l: &str) {
+        // The words split so far are forgotten at a label, keeping the
+        // record to one block because that rule is plainly sound; it
+        // would also hold across blocks (`join_word`).
+        self.split_from.clear();
         self.body.push(format!("{l}:"));
     }
 
@@ -1363,7 +1372,19 @@ impl<'m> Lower<'m> {
 
     /// A word's value, held as an `i64` (two limbs, low first), as one
     /// word: the value must be one a word can hold, ±(3²⁷ − 1)/2.
+    ///
+    /// Limbs that `split_word` made from a word earlier in this block
+    /// are that word again, so it is used as it is. That holds because
+    /// a register is written only while the instruction making it is
+    /// lowered, before it is bound to a value (the in-place `band`s of
+    /// `wrap` and `split_word` itself come first); the only registers
+    /// written again later are a phi's and a select's, and no split
+    /// makes those. A split's word and limbs are therefore unchanged
+    /// until the block ends, where `label` forgets them all.
     fn join_word(&mut self, lo: &'static str, hi: &'static str) -> &'static str {
+        if let Some(&w) = self.split_from.get(&(lo, hi)) {
+            return w;
+        }
         if hi == "zero" {
             return lo;
         }
@@ -1386,6 +1407,7 @@ impl<'m> Lower<'m> {
         let k = self.li(-32);
         let hi = self.op3("bsh", w, k);
         self.emit(format!("band  {hi}, {hi}, {m}"));
+        self.split_from.insert((lo, hi), w);
         vec![lo, hi]
     }
 
@@ -1504,6 +1526,56 @@ impl<'m> Lower<'m> {
                 let s = word(self, 1)?;
                 self.emit(format!("fence.vm {a}, {s}"));
                 vec![]
+            }
+            // wadd, wsub, wmul, wmulh, wdiv, wrem, wmin, wmax, tmin, tmax
+            // (w, w) -> i64: the instruction of that name, on whole
+            // words; a result wraps as the machine's does, and wdiv by
+            // zero gives 0 and wrem the dividend (isa.md), as the
+            // instructions do.
+            "detrytus.wadd" | "detrytus.wsub" | "detrytus.wmul" | "detrytus.wmulh"
+            | "detrytus.wdiv" | "detrytus.wrem" | "detrytus.wmin" | "detrytus.wmax"
+            | "detrytus.tmin" | "detrytus.tmax" => {
+                want(2)?;
+                let op = match name {
+                    "detrytus.wadd" => "add",
+                    "detrytus.wsub" => "sub",
+                    "detrytus.wmul" => "mul",
+                    "detrytus.wmulh" => "mulh",
+                    "detrytus.wdiv" => "div",
+                    "detrytus.wrem" => "rem",
+                    "detrytus.wmin" => "min",
+                    "detrytus.wmax" => "max",
+                    "detrytus.tmin" => "tmin",
+                    _ => "tmax",
+                };
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                let d = self.op3(op, a, b);
+                self.split_word(d)
+            }
+            // wcmp(a, b) -> i32: -1, 0 or 1 as an i32's one limb, so the
+            // `band` that makes -1 the limb 2^32 - 1, as lw32 does.
+            "detrytus.wcmp" => {
+                want(2)?;
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                let d = self.op3("cmp", a, b);
+                let m = self.li(mask(32));
+                vec![self.op3("band", d, m)]
+            }
+            // wsh(w, n) -> i64: n a plain i32 (not a word), taken signed
+            // so a negative count shifts right. A narrower count would
+            // arrive unsigned and shift the wrong way, so it is refused.
+            "detrytus.wsh" => {
+                want(2)?;
+                if args[1].0 != Ty::Int(32) {
+                    return Err(format!("{name}: argument 2 must be an i32 (a count)"));
+                }
+                let a = word(self, 0)?;
+                let n = self.scalar(&args[1].1, &args[1].0)?;
+                let n = self.signed(n, 32);
+                let d = self.op3("sh", a, n);
+                self.split_word(d)
             }
             "detrytus.wfi" => {
                 want(0)?;

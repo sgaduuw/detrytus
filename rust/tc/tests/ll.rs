@@ -69,6 +69,183 @@ fn integers_of_128_bits() {
 }
 
 #[test]
+fn word_builtins_are_one_instruction_each() {
+    assert_eq!(run("words"), (0, String::new()));
+}
+
+#[test]
+fn wcmp_returns_a_canonical_i32_limb() {
+    // -1 as an i32 limb is 0xFFFFFFFF; zext shows the limb itself, so a
+    // lowering that skips the band (as lw32 does) fails here.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %c = call i32 @detrytus.wcmp(i64 -1, i64 1)\n\
+               \x20 %w = zext i32 %c to i64\n\
+               \x20 %e = icmp eq i64 %w, 4294967295\n\
+               \x20 %r = zext i1 %e to i32\n\
+               \x20 ret i32 %r\n}\n\
+               declare i32 @detrytus.wcmp(i64, i64)\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+/// The assembly of function `name` in `asm`: its label to the next
+/// label that is not one of its own.
+fn function_asm<'a>(asm: &'a str, name: &str) -> Vec<&'a str> {
+    let own = format!("{name}$");
+    asm.lines()
+        .skip_while(|l| *l != format!("{name}:"))
+        .skip(1)
+        .take_while(|l| l.starts_with(' ') || l.is_empty() || l.starts_with(&own))
+        .collect()
+}
+
+/// IR for `@chain(a, b, c) = wadd(wadd(a, b), c)`, called by `main`.
+const CHAIN: &str = "declare i64 @detrytus.wadd(i64, i64)\n\
+                     define i64 @chain(i64 %a, i64 %b, i64 %c) noinline {\n\
+                     start:\n\
+                     \x20 %x = call i64 @detrytus.wadd(i64 %a, i64 %b)\n\
+                     \x20 %y = call i64 @detrytus.wadd(i64 %x, i64 %c)\n\
+                     \x20 ret i64 %y\n}\n";
+
+#[test]
+fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
+    // Splitting a word into limbs takes two bands and a bsh; joining
+    // them takes none. With the inner wadd's result passed on as the
+    // word it is, only the outer result is split.
+    let src = format!(
+        "{CHAIN}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %r = call i64 @chain(i64 1, i64 2, i64 3)\n\
+         \x20 %t = trunc i64 %r to i32\n\
+         \x20 ret i32 %t\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let body = function_asm(&out.assembly, "chain");
+    let splits = body
+        .iter()
+        .filter(|l| l.trim_start().starts_with("band") || l.trim_start().starts_with("bsh"))
+        .count();
+    assert_eq!(splits, 3, "{}", body.join("\n"));
+    assert_eq!(run_text(&src).0, 6);
+}
+
+#[test]
+fn chained_word_builtins_wrap_at_the_edges() {
+    // wadd(WORD_MAX, 1) wraps to -WORD_MAX; adding -1 goes one below
+    // the bottom and wraps again, to WORD_MAX (3812798742493).
+    let src = format!(
+        "{CHAIN}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %r = call i64 @chain(i64 3812798742493, i64 1, i64 -1)\n\
+         \x20 %ok = icmp eq i64 %r, 3812798742493\n\
+         \x20 %e = zext i1 %ok to i32\n\
+         \x20 ret i32 %e\n}}\n"
+    );
+    assert_eq!(run_text(&src).0, 1);
+}
+
+#[test]
+fn a_word_through_a_phi_or_another_block_is_joined_again() {
+    // The split's limbs reach a builtin only through a phi (the loop's
+    // accumulator) or from another block; each must be joined from the
+    // registers it is in then. acc starts at 5 and gains 10 - 3 = 7
+    // a turn for 4 turns: 33. The word made in `start` and used in
+    // `done` is 5 + 10 = 15, plus 33 is 48. Then a select between two
+    // words: 48 + (-3) = 45.
+    let src = "declare i64 @detrytus.wadd(i64, i64)\n\
+               declare i64 @detrytus.wsub(i64, i64)\n\
+               define i64 @f(i64 %a, i64 %b, i64 %c, i32 %n) noinline {\n\
+               start:\n\
+               \x20 %early = call i64 @detrytus.wadd(i64 %a, i64 %b)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ %a, %start ], [ %y, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %x = call i64 @detrytus.wadd(i64 %acc, i64 %b)\n\
+               \x20 %y = call i64 @detrytus.wsub(i64 %x, i64 %c)\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, %n\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %s = call i64 @detrytus.wadd(i64 %early, i64 %y)\n\
+               \x20 %neg = icmp slt i64 %s, 0\n\
+               \x20 %pick = select i1 %neg, i64 %s, i64 %c\n\
+               \x20 %m = call i64 @detrytus.wsub(i64 %s, i64 %pick)\n\
+               \x20 ret i64 %m\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %r = call i64 @f(i64 5, i64 10, i64 3, i32 4)\n\
+               \x20 %t = trunc i64 %r to i32\n\
+               \x20 ret i32 %t\n}\n";
+    assert_eq!(run_text(src).0, 45);
+}
+
+#[test]
+fn an_i64_from_plain_arithmetic_is_joined_for_a_builtin() {
+    // %z is made by IR arithmetic on the i64 the first wadd returned,
+    // so its limbs are new registers and must be joined: (2^40 + 7)
+    // fits a word; plus 5, plus -2^40, is 12.
+    let src = "declare i64 @detrytus.wadd(i64, i64)\n\
+               define i64 @f(i64 %a, i64 %b, i64 %c) noinline {\n\
+               start:\n\
+               \x20 %x = call i64 @detrytus.wadd(i64 %a, i64 %b)\n\
+               \x20 %z = add i64 %x, 5\n\
+               \x20 %y = call i64 @detrytus.wadd(i64 %z, i64 %c)\n\
+               \x20 ret i64 %y\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %r = call i64 @f(i64 1099511627776, i64 7, i64 -1099511627776)\n\
+               \x20 %t = trunc i64 %r to i32\n\
+               \x20 ret i32 %t\n}\n";
+    assert_eq!(run_text(src).0, 12);
+}
+
+#[test]
+fn wsh_refuses_a_count_that_is_not_an_i32() {
+    // docs/rust.md: wsh(w, n), n an i32. An i8 count of -3 arrives as
+    // the limb 253, which a 32-bit sign leaves at +253: a silent wrong
+    // shift unless the declaration is refused, as a non-i64 word is.
+    let src = "declare i64 @detrytus.wsh(i64, i8)\n\
+               define i64 @f(i64 %w, i8 %n) noinline {\n\
+               start:\n\
+               \x20 %r = call i64 @detrytus.wsh(i64 %w, i8 %n)\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = call i64 @f(i64 27, i8 -3)\n\
+               \x20 %t = trunc i64 %a to i32\n\
+               \x20 ret i32 %t\n}\n";
+    match detrytus_tc::ll::translate_text(src, &[]) {
+        Ok(_) => panic!("an i8 count was accepted"),
+        Err(e) => assert!(e.to_string().contains("detrytus.wsh"), "{e}"),
+    }
+}
+
+#[test]
+fn wsh_takes_a_count_known_only_at_run_time() {
+    // 2187 = 3^7 shifted right 3 is 81; WORD_MAX (27 pluses) right 26
+    // is 1; 1 shifted left 30 falls off the word.
+    let src = "declare i64 @detrytus.wsh(i64, i32)\n\
+               define i64 @f(i64 %w, i32 %n) noinline {\n\
+               start:\n\
+               \x20 %r = call i64 @detrytus.wsh(i64 %w, i32 %n)\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = call i64 @f(i64 2187, i32 -3)\n\
+               \x20 %b = call i64 @f(i64 3812798742493, i32 -26)\n\
+               \x20 %c = call i64 @f(i64 1, i32 30)\n\
+               \x20 %oa = icmp eq i64 %a, 81\n\
+               \x20 %ob = icmp eq i64 %b, 1\n\
+               \x20 %oc = icmp eq i64 %c, 0\n\
+               \x20 %t = and i1 %oa, %ob\n\
+               \x20 %u = and i1 %t, %oc\n\
+               \x20 %e = zext i1 %u to i32\n\
+               \x20 ret i32 %e\n}\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+#[test]
 fn floating_point() {
     let (code, text) = run("floats");
     assert_eq!(text, "1.5 -0.25 0.1 3.142 6.02e23\n");

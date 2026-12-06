@@ -324,7 +324,11 @@ A word is an `i64` on the Rust side: its value, which a word holds up to
 Rust's own arithmetic and comparisons work on it. The translator joins
 the two limbs into one word on the way in (`mul`, `add`) and splits a
 word into limbs on the way out (`band`, `bsh`); a value outside
-a word's range does not survive the trip.
+a word's range does not survive the trip. A builtin's result passed
+straight to another builtin in the same block skips it: the second
+takes the word as it is, so a chain of word builtins costs an
+instruction each (and `wcmp` a `band`), plus joining its other
+arguments, and one split at its end.
 
 | Builtin | Does |
 |---------|------|
@@ -332,8 +336,18 @@ a word's range does not survive the trip.
 | `lw32(p) -> i32` | the aligned word at `p` as an `i32`, for a word known to fit one (a state, a small count): one `band` instead of the four that split a word into limbs |
 | `csrr(csr) -> i64`, `csrw(csr, w)` | a CSR, by number (isa.md 8.2); `csr` must be a constant |
 | `tex(w, pos, len) -> i64`, `tins(w, v, pos, len) -> i64` | a trit field of `w`, and `w` with it replaced by `v` (isa.md 7.3); `pos` and `len` constants, `0 ≤ pos`, `1 ≤ len`, `pos + len ≤ 27` |
+| `wadd`, `wsub`, `wmul`, `wmulh`, `wdiv`, `wrem(a, b) -> i64` | `add`, `sub`, `mul` (low word), `mulh` (high word of the 54-trit product, so `hi × 3²⁷ + lo` is exact), `div` (truncates), `rem` (sign of `a`) |
+| `wmin`, `wmax(a, b) -> i64` | `min`, `max` |
+| `tmin`, `tmax(a, b) -> i64` | the trit-wise Kleene AND and OR (isa.md, the trit-function instruction); `tmin(+++, ---)` is `---` |
+| `wcmp(a, b) -> i32` | `cmp`: −1, 0 or +1, as one limb |
+| `wsh(w, n) -> i64` | `sh`: `w` shifted left by `n` trits, `n` an `i32`; negative shifts right |
 | `fence.vm(addr, asid)` | flush translations; a null `addr` or a 0 `asid` means all (isa.md 9.7) |
 | `wfi()` | wait for an interrupt |
+
+The arithmetic builtins give what the instruction gives: a result
+wraps at 27 trits as the ISA does (nothing is checked here), and
+`wdiv` by zero gives 0 and `wrem` by zero gives the dividend; neither traps.
+Negation needs no builtin: `wsub(0, x)` negates trit by trit in balanced ternary.
 
 Each is a call to Rust, so it is never left out or moved past other
 memory accesses: `lw` and `sw` serve device registers as well as
