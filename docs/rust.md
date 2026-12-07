@@ -151,8 +151,11 @@ limbs:
   core's formatting needs (it divides by 10 000 and by 100);
 - the rest, too big to repeat at every use, are helper functions
   written in LLVM IR (`rust/tc/src/ll/lower/wide.ll`) and lowered like
-  the program, only those it uses: division by anything else a bit at
-  a time, signed division, shifts by an amount known at run time, and
+  the program, only those it uses: division by anything else (a bit at
+  a time, except that 64-bit unsigned division of values within a word
+  takes the machine's own `div`; the 64-bit remainder and signed
+  division call it, so they gain too), signed division, shifts by an amount
+  known at run time, and
   multiplication of two unknown values (for 64 bits, only when a
   program does it more than once). The 128-bit shifts are made of the
   64-bit ones. A helper returns its four limbs in `a0`..`a3`, which
