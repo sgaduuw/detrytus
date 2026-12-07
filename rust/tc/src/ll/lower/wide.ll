@@ -9,11 +9,22 @@ start:
   ret i64 %r
 }
 
-; Long division a bit at a time. The remainder's top bit, shifted out,
-; means it is past any divisor.
+; Division on the machine's own div when both values are in a word,
+; 1 to 3812798742493 (3^27 - 1 over 2) for the divisor, which also keeps
+; a zero divisor on the loop below. Beyond a word, long division a bit
+; at a time. The remainder's top bit, shifted out, means it is past any
+; divisor.
 define i64 @"ll$udiv64"(i64 %n, i64 %d) {
 start:
-  br label %loop
+  %dm = sub i64 %d, 1
+  %dok = icmp ult i64 %dm, 3812798742493
+  %nok = icmp ule i64 %n, 3812798742493
+  %fast = and i1 %dok, %nok
+  br i1 %fast, label %native, label %loop
+
+native:
+  %w = call i64 @"detrytus.wdiv"(i64 %n, i64 %d)
+  ret i64 %w
 
 loop:
   %i = phi i32 [ 64, %start ], [ %i1, %loop ]
@@ -342,5 +353,6 @@ near:
   ret i128 %r2
 }
 
+declare i64 @"detrytus.wdiv"(i64, i64)
 declare i64 @llvm.abs.i64(i64, i1)
 declare i128 @llvm.abs.i128(i128, i1)

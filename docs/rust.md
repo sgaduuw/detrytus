@@ -167,6 +167,10 @@ limbs:
   comparisons of an `i64` (or of an `i63`, once it knows the sign bit)
   into one.
 
+64-bit unsigned division of values within a word uses the machine's own
+`div`, and the 64-bit remainder and signed division reach it through
+that routine.
+
 Widths in between (33 to 63 bits, 65 to 127, up to 256) get the
 operations done on the limbs, not the helpers. Core formats a `u128`
 by multiplying it as a 256-bit integer by a constant and shifting,
