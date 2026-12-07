@@ -20,20 +20,17 @@ start:
   %dok = icmp ult i64 %dm, 3812798742493
   %nok = icmp ule i64 %n, 3812798742493
   %fast = and i1 %dok, %nok
-  br i1 %fast, label %native, label %slow
+  br i1 %fast, label %native, label %loop
 
 native:
   %w = call i64 @"detrytus.wdiv"(i64 %n, i64 %d)
   ret i64 %w
 
-slow:
-  br label %loop
-
 loop:
-  %i = phi i32 [ 64, %slow ], [ %i1, %loop ]
-  %q = phi i64 [ 0, %slow ], [ %q1, %loop ]
-  %r = phi i64 [ 0, %slow ], [ %r2, %loop ]
-  %m = phi i64 [ %n, %slow ], [ %m1, %loop ]
+  %i = phi i32 [ 64, %start ], [ %i1, %loop ]
+  %q = phi i64 [ 0, %start ], [ %q1, %loop ]
+  %r = phi i64 [ 0, %start ], [ %r2, %loop ]
+  %m = phi i64 [ %n, %start ], [ %m1, %loop ]
   %out = lshr i64 %r, 63
   %top = lshr i64 %m, 63
   %rs = shl i64 %r, 1
