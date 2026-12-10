@@ -1633,55 +1633,100 @@ fn host_icmp(pred: &str, a: i64, b: i64) -> bool {
     }
 }
 
-#[test]
-fn every_compare_of_words_at_the_edges_gives_the_hosts_answer() {
-    // Review Focus 4 of #112: each predicate on two words (made by wadd,
-    // so held as words) and on a word and a constant, at ±WORD_MAX, ±1
-    // and 0, kept as a value and fused into a branch. The exit code is
-    // the number of answers that differ from the host's.
-    let vals = [-WORD_MAX, -1, 0, 1, WORD_MAX];
-    let mut ir = String::from("declare i64 @detrytus.wadd(i64, i64)\n");
-    let words = "\x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
-                 \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n";
+/// The program checking `icmp pred` on two values made by `make` from
+/// `i64`/`i32` parameters %a and %b (`ty`), against each other and with
+/// each constant of `ks` on either side, as a value and fused into a
+/// branch: every pair of `vals` (and of `vals` with `ks`). Its exit code
+/// is the number of answers that differ from the host's. A constant is
+/// written as `spell` gives it and means the `i64` given beside it.
+fn compare_program(pred: &str, ty: &str, make: &str, vals: &[i64], ks: &[(String, i64)]) -> String {
     let value = "\x20 %r = zext i1 %c to i32\n\x20 ret i32 %r\n}\n";
     let branch = "\x20 br i1 %c, label %t, label %f\nt:\n\x20 ret i32 1\nf:\n\x20 ret i32 0\n}\n";
-    for p in PREDS {
+    let mut ir = String::from("declare i64 @detrytus.wadd(i64, i64)\n");
+    // (name, left, right) of each compare, and its host answer for a, b.
+    let mut forms: Vec<(String, String, String)> = vec![("ww".into(), "%wa".into(), "%wb".into())];
+    for (j, (spell, _)) in ks.iter().enumerate() {
+        forms.push((format!("wk{j}"), "%wa".into(), spell.clone()));
+        forms.push((format!("kw{j}"), spell.clone(), "%wa".into()));
+    }
+    for (name, l, r) in &forms {
         for (form, tail) in [("v", value), ("b", branch)] {
             ir.push_str(&format!(
-                "define i32 @{form}_{p}(i64 %a, i64 %b) noinline {{\nstart:\n{words}\
-                 \x20 %c = icmp {p} i64 %wa, %wb\n{tail}"
+                "define i32 @{form}{name}({ty} %a, {ty} %b) noinline {{\nstart:\n{make}\
+                 \x20 %c = icmp {pred} i64 {l}, {r}\n{tail}"
             ));
-            for (j, k) in vals.iter().enumerate() {
-                ir.push_str(&format!(
-                    "define i32 @{form}k{j}_{p}(i64 %a, i64 %b) noinline {{\nstart:\n{words}\
-                     \x20 %c = icmp {p} i64 %wa, {k}\n{tail}"
-                ));
-            }
         }
     }
     let mut main = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n");
     let mut sum = String::from("0");
     let mut n = 0;
-    for p in PREDS {
-        for a in vals {
-            for (j, b) in vals.iter().enumerate() {
-                let want = host_icmp(p, a, *b) as i32;
-                for f in ["v", "b", &format!("vk{j}"), &format!("bk{j}")] {
-                    main.push_str(&format!(
-                        "\x20 %r{n} = call i32 @{f}_{p}(i64 {a}, i64 {b})\n\
-                         \x20 %d{n} = icmp ne i32 %r{n}, {want}\n\
-                         \x20 %e{n} = zext i1 %d{n} to i32\n\
-                         \x20 %s{n} = add i32 {sum}, %e{n}\n"
-                    ));
-                    sum = format!("%s{n}");
-                    n += 1;
-                }
+    let mut call = |f: String, a: i64, b: i64, want: bool| {
+        main.push_str(&format!(
+            "\x20 %r{n} = call i32 @{f}({ty} {a}, {ty} {b})\n\
+             \x20 %d{n} = icmp ne i32 %r{n}, {}\n\
+             \x20 %e{n} = zext i1 %d{n} to i32\n\
+             \x20 %s{n} = add i32 {sum}, %e{n}\n",
+            want as i32
+        ));
+        sum = format!("%s{n}");
+        n += 1;
+    };
+    for form in ["v", "b"] {
+        for &a in vals {
+            for &b in vals {
+                call(format!("{form}ww"), a, b, host_icmp(pred, a, b));
+            }
+            for (j, (_, k)) in ks.iter().enumerate() {
+                call(format!("{form}wk{j}"), a, 0, host_icmp(pred, a, *k));
+                call(format!("{form}kw{j}"), a, 0, host_icmp(pred, *k, a));
             }
         }
     }
     main.push_str(&format!("\x20 ret i32 {sum}\n}}\n"));
     ir.push_str(&main);
-    assert_eq!(run_text(&ir), (0, String::new()));
+    ir
+}
+
+/// The edge constants: ±WORD_MAX, ±1, 0, and -1 spelt unsigned.
+fn edge_constants() -> Vec<(String, i64)> {
+    let mut ks: Vec<(String, i64)> =
+        [-WORD_MAX, -1, 0, 1, WORD_MAX].iter().map(|k| (k.to_string(), *k)).collect();
+    ks.push((u64::MAX.to_string(), -1));
+    ks
+}
+
+/// Review Focus 4 of #112: `icmp pred` on two words (made by wadd, so
+/// held as words), and on a word and a constant on either side, at
+/// ±WORD_MAX, ±1 and 0 (and -1 written as 2^64 - 1), as a value and
+/// fused into a branch. A test per predicate, so they run side by side.
+fn words_compare_at_the_edges(pred: &str) {
+    let make = "\x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+                \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n";
+    let vals = [-WORD_MAX, -1, 0, 1, WORD_MAX];
+    let ir = compare_program(pred, "i64", make, &vals, &edge_constants());
+    assert_eq!(run_text(&ir), (0, String::new()), "{pred}");
+}
+
+macro_rules! edge_compare_tests {
+    ($($name:ident: $pred:literal,)*) => {$(
+        #[test]
+        fn $name() {
+            words_compare_at_the_edges($pred);
+        }
+    )*};
+}
+
+edge_compare_tests! {
+    words_compare_eq_at_the_edges: "eq",
+    words_compare_ne_at_the_edges: "ne",
+    words_compare_slt_at_the_edges: "slt",
+    words_compare_sgt_at_the_edges: "sgt",
+    words_compare_sle_at_the_edges: "sle",
+    words_compare_sge_at_the_edges: "sge",
+    words_compare_ult_at_the_edges: "ult",
+    words_compare_ugt_at_the_edges: "ugt",
+    words_compare_ule_at_the_edges: "ule",
+    words_compare_uge_at_the_edges: "uge",
 }
 
 #[test]
@@ -1749,54 +1794,13 @@ fn an_unsigned_compare_of_zexts_is_one_word_compare() {
 fn every_compare_of_unsigned_words_gives_the_hosts_answer() {
     // zexts are never negative, so unsigned predicates on two of them, or
     // on one and a constant from 0 up, are word compares; against a
-    // negative constant (above them all, unsigned) they compare limbs.
-    // Each predicate, zext against zext and against each edge constant,
-    // as a value and fused. The exit code counts wrong answers.
-    let xs: [i64; 3] = [0, 1, 4294967295];
-    let ks = [-WORD_MAX, -1, 0, 1, WORD_MAX];
-    let value = "\x20 %r = zext i1 %c to i32\n\x20 ret i32 %r\n}\n";
-    let branch = "\x20 br i1 %c, label %t, label %f\nt:\n\x20 ret i32 1\nf:\n\x20 ret i32 0\n}\n";
-    let mut ir = String::new();
+    // negative constant (above them all, unsigned, 2^64 - 1 among them)
+    // they compare limbs. Each predicate, zext against zext and against
+    // each edge constant on either side, as a value and fused.
+    let make = "\x20 %wa = zext i32 %a to i64\n\x20 %wb = zext i32 %b to i64\n";
+    let vals = [0, 1, 4294967295];
     for p in PREDS {
-        for (form, tail) in [("v", value), ("b", branch)] {
-            let rights = std::iter::once(("z".to_string(), "%wb".to_string()))
-                .chain(ks.iter().enumerate().map(|(j, k)| (format!("k{j}"), k.to_string())));
-            for (name, right) in rights {
-                ir.push_str(&format!(
-                    "define i32 @{form}{name}_{p}(i32 %a, i32 %b) noinline {{\nstart:\n\
-                     \x20 %wa = zext i32 %a to i64\n\x20 %wb = zext i32 %b to i64\n\
-                     \x20 %c = icmp {p} i64 %wa, {right}\n{tail}"
-                ));
-            }
-        }
+        let ir = compare_program(p, "i32", make, &vals, &edge_constants());
+        assert_eq!(run_text(&ir), (0, String::new()), "{p}");
     }
-    let mut main = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n");
-    let mut sum = String::from("0");
-    let mut n = 0;
-    let mut call = |f: String, a: i64, b: i64, want: bool| {
-        main.push_str(&format!(
-            "\x20 %r{n} = call i32 @{f}(i32 {a}, i32 {b})\n\
-             \x20 %d{n} = icmp ne i32 %r{n}, {}\n\
-             \x20 %e{n} = zext i1 %d{n} to i32\n\
-             \x20 %s{n} = add i32 {sum}, %e{n}\n",
-            want as i32
-        ));
-        sum = format!("%s{n}");
-        n += 1;
-    };
-    for p in PREDS {
-        for form in ["v", "b"] {
-            for a in xs {
-                for b in xs {
-                    call(format!("{form}z_{p}"), a, b, host_icmp(p, a, b));
-                }
-                for (j, k) in ks.iter().enumerate() {
-                    call(format!("{form}k{j}_{p}"), a, 0, host_icmp(p, a, *k));
-                }
-            }
-        }
-    }
-    main.push_str(&format!("\x20 ret i32 {sum}\n}}\n"));
-    ir.push_str(&main);
-    assert_eq!(run_text(&ir), (0, String::new()));
 }

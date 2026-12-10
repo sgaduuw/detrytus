@@ -3001,9 +3001,9 @@ a phi with a wide input give the host's `i64`). For compares:
 `a_compare_of_two_words_fused_into_a_branch_is_one_instruction` and
 `an_unsigned_compare_of_zexts_is_one_word_compare` (one
 compare-and-branch, no limbs; red before), and
-`every_compare_of_words_at_the_edges_gives_the_hosts_answer` and
+`words_compare_eq_at_the_edges` and its nine siblings, and
 `every_compare_of_unsigned_words_gives_the_hosts_answer` (every
 predicate at ±WORD_MAX, ±1 and 0, word against word and against a
-constant, as a value and fused; red under mutants that put unsigned
+constant on either side, −1 also spelt 2^64 − 1, as a value and fused; red under mutants that put unsigned
 predicates on any word, or with a negative constant, on the word
 path). word.rs unit tests pin the analyses and `word_compare`.
