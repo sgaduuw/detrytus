@@ -1,0 +1,266 @@
+//! Which `i64` values of a function provably fit a word (#112), so the
+//! lowering can hold them as one register instead of two limbs.
+//!
+//! A value is marked only when it is within ±(3^27 - 1)/2 on every path.
+//! The sources are exhaustive: a word builtin's result, a `sext` or
+//! `zext` from 32 bits or fewer, and an in-range constant. A `phi`,
+//! `select` or `freeze` is marked when all its inputs are. Arithmetic,
+//! loads, call results and parameters are never sources: they can hold
+//! any 64 bits, and an unmarked value only costs the old limb code.
+
+use super::*;
+
+/// The largest value a word holds, (3^27 - 1) / 2.
+const WORD_MAX: i128 = 3_812_798_742_493;
+
+/// The builtins whose `i64` result is a word. `lw32` and `wcmp` return
+/// an `i32`, and `sw` nothing, so they are not here.
+fn word_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "detrytus.lw"
+            | "detrytus.csrr"
+            | "detrytus.tex"
+            | "detrytus.tins"
+            | "detrytus.wadd"
+            | "detrytus.wsub"
+            | "detrytus.wmul"
+            | "detrytus.wmulh"
+            | "detrytus.wdiv"
+            | "detrytus.wrem"
+            | "detrytus.wmin"
+            | "detrytus.wmax"
+            | "detrytus.tmin"
+            | "detrytus.tmax"
+            | "detrytus.wsh"
+    )
+}
+
+/// Whether the `i64` constant `v` is within the word range. A constant
+/// is read as the 64-bit pattern it names, so `-5` and `2^64 - 5` agree.
+fn const_in_word(v: i128) -> bool {
+    let s = v.rem_euclid(1 << 64);
+    let s = if s >= 1 << 63 { s - (1 << 64) } else { s };
+    (-WORD_MAX..=WORD_MAX).contains(&s)
+}
+
+/// The names of the `i64` values of `func` that fit a word.
+///
+/// An optimistic fixed point: every `i64` phi, select and freeze starts
+/// marked and is unmarked while some input is not. Starting high is
+/// what lets a loop phi fed by a builtin stay marked; a cycle through
+/// an unmarked value (a counter's `add`) still collapses, because the
+/// `add` is never marked and drags its phi out.
+// Task 2 calls this once per function from the lowering.
+#[allow(dead_code)]
+pub(super) fn in_word(func: &Function) -> HashSet<String> {
+    let i64t = Ty::Int(64);
+    let mut set = HashSet::new();
+    // The phis, selects and freezes, with their inputs, to re-check.
+    let mut joins: Vec<(&str, Vec<&Val>)> = Vec::new();
+    for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
+        let Some(res) = ins.res.as_deref() else { continue };
+        match &ins.op {
+            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. }
+                if *ret == i64t && word_builtin(n) =>
+            {
+                set.insert(res.to_string());
+            }
+            Op::Cast { op, from: Ty::Int(w), v: _, to, .. }
+                if *to == i64t && *w <= 32 && (op == "sext" || op == "zext") =>
+            {
+                set.insert(res.to_string());
+            }
+            Op::Phi { ty, incoming } if *ty == i64t => {
+                set.insert(res.to_string());
+                joins.push((res, incoming.iter().map(|(v, _)| v).collect()));
+            }
+            Op::Select { ty, a, b, .. } if *ty == i64t => {
+                set.insert(res.to_string());
+                joins.push((res, vec![a, b]));
+            }
+            Op::Freeze { ty, v } if *ty == i64t => {
+                set.insert(res.to_string());
+                joins.push((res, vec![v]));
+            }
+            _ => {}
+        }
+    }
+    // Constants are not instructions: a join's input is a name or a
+    // constant, judged here. Each pass only removes, so it terminates.
+    let fits = |set: &HashSet<String>, v: &Val| match v {
+        Val::Local(n) => set.contains(n),
+        Val::Const(Const::Int(k)) => const_in_word(*k),
+        Val::Const(_) => false,
+    };
+    loop {
+        let bad: Vec<&str> = joins
+            .iter()
+            .filter(|(res, ins)| set.contains(*res) && !ins.iter().all(|v| fits(&set, v)))
+            .map(|(res, _)| *res)
+            .collect();
+        if bad.is_empty() {
+            break;
+        }
+        for r in bad {
+            set.remove(r);
+        }
+    }
+    set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The marked names of `@f`, from a function body written as IR.
+    fn marked(body: &str) -> HashSet<String> {
+        let src = format!("define i64 @f(i64 %p, ptr %q) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        in_word(&m.funcs["f"])
+    }
+
+    fn yes(body: &str, names: &[&str]) {
+        let got = marked(body);
+        for n in names {
+            assert!(got.contains(*n), "{n} should fit a word: {got:?}\n{body}");
+        }
+    }
+
+    fn no(body: &str, names: &[&str]) {
+        let got = marked(body);
+        for n in names {
+            assert!(!got.contains(*n), "{n} must not be marked: {got:?}\n{body}");
+        }
+    }
+
+    const LW: &str = "  %a = call i64 @detrytus.lw(ptr %q)\n";
+
+    #[test]
+    fn every_listed_builtin_is_a_source() {
+        for b in [
+            "lw", "csrr", "tex", "tins", "wadd", "wsub", "wmul", "wmulh", "wdiv", "wrem", "wmin",
+            "wmax", "tmin", "tmax", "wsh",
+        ] {
+            let body = format!("  %a = call i64 @detrytus.{b}(i64 1, i64 2)\n  ret i64 %a\n");
+            yes(&body, &["a"]);
+        }
+    }
+
+    #[test]
+    fn a_builtin_that_is_not_a_word_is_not_a_source() {
+        // lw32 and wcmp return an i32; a made-up i64 builtin is unknown.
+        no("  %a = call i64 @detrytus.nope(i64 1)\n  ret i64 %a\n", &["a"]);
+        no("  %a = call i64 @helper(i64 1)\n  ret i64 %a\n", &["a"]);
+        no(
+            "  %a = call i32 @detrytus.lw(ptr %q)\n  %b = zext i32 %a to i64\n  ret i64 %b\n",
+            &["a"],
+        );
+    }
+
+    #[test]
+    fn extensions_and_small_constants_fit() {
+        let body = "  %a = sext i32 %x to i64\n  %b = zext i16 %y to i64\n  \
+                    %c = zext i32 %z to i64\n  ret i64 %a\n";
+        yes(body, &["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_wide_extension_does_not_fit() {
+        // An i33 can hold 2^33, still a word, but only 32 bits or fewer
+        // is on the list.
+        no("  %a = zext i33 %x to i64\n  %b = sext i48 %y to i64\n  ret i64 %a\n", &["a", "b"]);
+    }
+
+    #[test]
+    fn constants_fit_up_to_the_word_edge() {
+        let body = format!(
+            "{LW}  %m = select i1 %c, i64 {WORD_MAX}, i64 5\n  \
+             %n = select i1 %c, i64 -{WORD_MAX}, i64 -5\n  \
+             %o = select i1 %c, i64 {}, i64 5\n  \
+             %p2 = select i1 %c, i64 -{}, i64 5\n  ret i64 %a\n",
+            WORD_MAX + 1,
+            WORD_MAX + 1
+        );
+        yes(&body, &["m", "n"]);
+        no(&body, &["o", "p2"]);
+    }
+
+    #[test]
+    fn phi_select_and_freeze_of_marked_values_are_marked() {
+        let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  \
+                    %b = call i64 @detrytus.csrr(i64 3)\n  br i1 %c, label %l, label %r\n\
+                    l:\n  br label %j\nr:\n  br label %j\n\
+                    j:\n  %p1 = phi i64 [ %a, %l ], [ %b, %r ]\n  \
+                    %s = select i1 %c, i64 %a, i64 7\n  %f = freeze i64 %a\n  ret i64 %p1\n";
+        yes(body, &["p1", "s", "f"]);
+    }
+
+    #[test]
+    fn arithmetic_loads_calls_and_parameters_are_not_marked() {
+        let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  %add = add i64 %a, %a\n  \
+                    %mul = mul i64 %a, %a\n  %shl = shl i64 %a, 3\n  \
+                    %ld = load i64, ptr %q, align 8\n  %cl = call i64 @other(i64 %a)\n  \
+                    %t = trunc i64 %a to i32\n  %pi = ptrtoint ptr %q to i64\n  \
+                    %bc = bitcast i64 %a to i64\n  ret i64 %p\n";
+        no(body, &["add", "mul", "shl", "ld", "cl", "p", "pi", "bc"]);
+        yes(body, &["a"]);
+    }
+
+    #[test]
+    fn a_phi_select_or_freeze_with_one_unmarked_input_is_not_marked() {
+        let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  %w = add i64 %a, 1\n  \
+                    br i1 %c, label %l, label %r\nl:\n  br label %j\nr:\n  br label %j\n\
+                    j:\n  %p1 = phi i64 [ %a, %l ], [ %w, %r ]\n  \
+                    %p2 = phi i64 [ %a, %l ], [ %p, %r ]\n  \
+                    %s = select i1 %c, i64 %a, i64 %w\n  %f = freeze i64 %w\n  \
+                    %k = select i1 %c, i64 %a, i64 4000000000000\n  ret i64 %p1\n";
+        no(body, &["p1", "p2", "s", "f", "k"]);
+    }
+
+    #[test]
+    fn a_loop_phi_fed_by_a_builtin_is_marked() {
+        let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  br label %h\n\
+                    h:\n  %i = phi i64 [ %a, %start ], [ %n, %h ]\n  \
+                    %n = call i64 @detrytus.wadd(i64 %i, i64 1)\n  \
+                    %d = icmp eq i64 %n, 0\n  br i1 %d, label %x, label %h\nx:\n  ret i64 %i\n";
+        yes(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_loop_counter_stepped_by_add_is_not_marked() {
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %h ]\n  \
+                    %n = add i64 %i, 1\n  %d = icmp eq i64 %n, 9\n  \
+                    br i1 %d, label %x, label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn two_phis_feeding_each_other_with_one_wide_input_are_both_unmarked() {
+        // The cycle has an unmarked entry edge: nothing in it may stand.
+        let body = "  %w = add i64 %p, 1\n  br label %h\n\
+                    h:\n  %i = phi i64 [ %w, %start ], [ %j, %h ]\n  \
+                    %j = phi i64 [ 0, %start ], [ %i, %h ]\n  \
+                    %d = icmp eq i64 %j, 9\n  br i1 %d, label %x, label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "j"]);
+    }
+
+    #[test]
+    fn a_cycle_of_phis_and_constants_alone_is_marked() {
+        // Every value that can ever reach the cycle is an in-range
+        // constant, so the optimistic start is sound.
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 1, %start ], [ %j, %h ]\n  \
+                    %j = phi i64 [ 2, %start ], [ %i, %h ]\n  \
+                    %d = icmp eq i64 %j, 9\n  br i1 %d, label %x, label %h\nx:\n  ret i64 %i\n";
+        yes(body, &["i", "j"]);
+    }
+
+    #[test]
+    fn values_of_other_types_are_never_in_the_set() {
+        let body = "  %a = call i32 @detrytus.lw32(ptr %q)\n  %w = call i32 @detrytus.wcmp(i64 1, i64 2)\n  \
+                    %s = select i1 %c, i32 %a, i32 1\n  %f = freeze i32 %a\n  ret i64 %p\n";
+        let got = marked(body);
+        assert!(got.is_empty(), "{got:?}");
+    }
+}

@@ -14,6 +14,7 @@ use crate::Error;
 use crate::alloc;
 
 mod wide;
+mod word;
 pub use wide::WIDE_IR;
 
 /// The floating-point functions the coprocessor does not do
