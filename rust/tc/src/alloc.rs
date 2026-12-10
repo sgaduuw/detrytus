@@ -585,57 +585,113 @@ fn graph(lines: &[Line], returns: usize) -> Graph {
     (adj, moves)
 }
 
+/// What `r` was merged into, in the end; on the way, each register
+/// passed is pointed straight at it, so the next look is short.
+fn find(into: &mut HashMap<String, String>, r: &str) -> String {
+    let mut root = r;
+    while let Some(n) = into.get(root) {
+        root = n;
+    }
+    let root = root.to_string();
+    let mut at = r.to_string();
+    while let Some(n) = into.get_mut(&at) {
+        if *n == root {
+            break;
+        }
+        at = std::mem::replace(n, root.clone());
+    }
+    root
+}
+
+/// What coalescing makes of a copy between the registers `a` and `b`
+/// stand for now.
+enum Verdict {
+    /// Never: nothing a later merge does changes that.
+    Never,
+    /// Not now (Briggs): a later merge may change that.
+    Refused,
+    /// Merge `gone` into `keep`.
+    Take(String, String),
+}
+
+fn merge_verdict(
+    adj: &BTreeMap<String, BTreeSet<String>>,
+    palette: &[&str],
+    a: String,
+    b: String,
+) -> Verdict {
+    let k = palette.len();
+    if a == b {
+        return Verdict::Never;
+    }
+    let (keep, gone) = match (a.starts_with('%'), b.starts_with('%')) {
+        (true, true) => (a, b),
+        (true, false) => (b, a),
+        (false, true) => (a, b),
+        (false, false) => return Verdict::Never,
+    };
+    if !palette.contains(&keep.as_str()) && !keep.starts_with('%') {
+        return Verdict::Never;
+    }
+    if adj[&gone].contains(&keep) || adj.get(&keep).is_some_and(|n| n.contains(&gone)) {
+        return Verdict::Never;
+    }
+    if keep.starts_with('%') {
+        let both: BTreeSet<&String> = adj[&keep].iter().chain(adj[&gone].iter()).collect();
+        let busy = both
+            .iter()
+            .filter(|n| !n.starts_with('%') || adj.get(n.as_str()).is_none_or(|m| m.len() >= k))
+            .count();
+        if busy >= k {
+            return Verdict::Refused;
+        }
+    }
+    Verdict::Take(keep, gone)
+}
+
 /// Merge the two sides of a copy when they never hold different values
 /// at once, so the copy disappears. Two virtual registers merge only
 /// when the merged one still has fewer busy neighbours than there are
 /// registers (Briggs), so merging never forces a spill; a virtual
 /// register merges into a fixed one whenever they do not interfere.
 fn coalesce(lines: &mut [Line], returns: usize) {
-    let k = colours().len();
+    let palette = colours();
     let (mut adj, moves) = graph(lines, returns);
     // What each merged register became, and the graph kept up to date
     // with the merges (the merged register's neighbours are both
     // sides'), so the graph is built once.
     let mut into: HashMap<String, String> = HashMap::new();
-    let find = |into: &HashMap<String, String>, r: &String| {
-        let mut r = r.clone();
-        while let Some(n) = into.get(&r) {
-            r = n.clone();
-        }
-        r
-    };
+    // Each round takes the first move, in order, that can be taken.
+    // A move whose sides are one register, are both fixed, keep a
+    // fixed register no value may have, or interfere can never be
+    // taken later either: registers only merge, and a merged one's
+    // neighbours are both sides'. It leaves the list for good, so a
+    // round looks again only at the moves Briggs refused, which a
+    // merge may have made safe, and the ones not yet looked at.
+    // `next[i]` is the move after `i` still in the list.
+    let mut next: Vec<usize> = (1..=moves.len()).collect();
+    let mut head = 0;
     loop {
-        let pick = moves.iter().find_map(|(a, b)| {
-            let (a, b) = (find(&into, a), find(&into, b));
-            if a == b {
-                return None;
-            }
-            let (keep, gone) = match (a.starts_with('%'), b.starts_with('%')) {
-                (true, true) => (a, b),
-                (true, false) => (b, a),
-                (false, true) => (a, b),
-                (false, false) => return None,
-            };
-            if !colours().contains(&keep.as_str()) && !keep.starts_with('%') {
-                return None;
-            }
-            if adj[&gone].contains(&keep) || adj.get(&keep).is_some_and(|n| n.contains(&gone)) {
-                return None;
-            }
-            if keep.starts_with('%') {
-                let both: BTreeSet<&String> = adj[&keep].iter().chain(adj[&gone].iter()).collect();
-                let busy = both
-                    .iter()
-                    .filter(|n| {
-                        !n.starts_with('%') || adj.get(n.as_str()).is_none_or(|m| m.len() >= k)
-                    })
-                    .count();
-                if busy >= k {
-                    return None;
+        let mut pick = None;
+        let (mut before, mut i) = (None, head);
+        while i < moves.len() {
+            let a = find(&mut into, &moves[i].0);
+            let b = find(&mut into, &moves[i].1);
+            let verdict = merge_verdict(&adj, &palette, a, b);
+            if matches!(verdict, Verdict::Refused) {
+                before = Some(i);
+            } else {
+                match before {
+                    Some(p) => next[p] = next[i],
+                    None => head = next[i],
                 }
             }
-            Some((keep, gone))
-        });
+            if let Verdict::Take(keep, gone) = verdict {
+                pick = Some((keep, gone));
+                break;
+            }
+            i = next[i];
+        }
         let Some((keep, gone)) = pick else { break };
         let ns = adj.remove(&gone).unwrap_or_default();
         for n in &ns {
@@ -652,7 +708,14 @@ fn coalesce(lines: &mut [Line], returns: usize) {
     if into.is_empty() {
         return;
     }
-    let to: HashMap<String, String> = into.keys().map(|g| (g.clone(), find(&into, g))).collect();
+    let gone: Vec<String> = into.keys().cloned().collect();
+    let to: HashMap<String, String> = gone
+        .into_iter()
+        .map(|g| {
+            let root = find(&mut into, &g);
+            (g, root)
+        })
+        .collect();
     for line in lines.iter_mut() {
         if let Line::Op { args, .. } = line {
             for a in args.iter_mut() {
