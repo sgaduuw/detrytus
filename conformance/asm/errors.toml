@@ -119,7 +119,7 @@ expect.asm_error_line = 1
 [[case]]
 name = "overlapping sections are caught"
 program = "nop\nnop\n.section data, 3\n.word 1"
-expect.asm_error = "address 2 assembled twice"
+expect.asm_error = "address 2 assembled twice: section data runs into section text"
 expect.asm_error_line = 4
 
 [[case]]
@@ -137,7 +137,7 @@ expect.asm_error_line = 1
 [[case]]
 name = "overlap is checked where trytes load"
 program = "nop\n.section k, 0, 600\nnop"
-expect.asm_error = "address -1 assembled twice"
+expect.asm_error = "address -1 assembled twice: section k runs into section text"
 expect.asm_error_line = 3
 
 [[case]]
