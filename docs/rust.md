@@ -176,6 +176,50 @@ operations done on the limbs, not the helpers. Core formats a `u128`
 by multiplying it as a 256-bit integer by a constant and shifting,
 which is how it divides by 10¹⁹, so 256 bits are needed too.
 
+### 64-bit integers that fit a word
+
+An `i64` the translator can prove is within a word's range,
+±(3²⁷ − 1)/2, on every path is held as that word in one register
+instead of two limbs (`rust/tc/src/ll/lower/word.rs`). Its limbs are
+made only if some use needs them (64-bit arithmetic, memory, a call
+or a return, or a comparison not done on words), and then once, where the value is
+defined (a phi at the start of its block), which every use comes
+after: a split is a `band` for the low limb and a `bsh` and a `band`
+for the high one. A word made before a loop is not split again each
+turn. A word that only moves (from one builtin to another, through a
+phi, a `select` or a `freeze`, or from `lw` to `sw`) is never split,
+and a phi or `select` of such words moves one register, not two.
+
+The sources are few, and anything else keeps its limbs:
+
+- the `i64` result of a word builtin (`lw`, `csrr`, `tex`, `tins`, and
+  `wadd` through `wsh`: Words and the machine), which is the word the
+  instruction wrote;
+- a `sext` or `zext` to `i64` of an integer of 32 bits or fewer: the
+  `zext`'s word is the value itself, which is also its own low limb
+  with a high limb of zero, so it is never split, and nor is a phi,
+  `select` or `freeze` of such values and constants 0 to 2³² − 1;
+- an `i64` constant within the range;
+- a `phi`, `select` or `freeze` all of whose inputs are one of these;
+  a loop's phi fed by a builtin each turn qualifies.
+
+`i64` arithmetic (`add`, `sub`, `mul`, `shl` and the rest) is not a
+source, even on two values that fit: the result can leave the range (a
+product of two words, or the largest word plus one), and no operation
+here checks. Neither is an `i64` loaded from memory, a parameter or a
+call's result, which can hold any 64 bits; the calling convention and
+memory layout are unchanged, so such a value arrives as limbs and a
+word passed or stored is split there.
+
+A comparison of two words, or of a word and a constant in the range,
+compares the words: one `cmp` and a `tlut` for a value, or one
+compare-and-branch when a branch uses it. A word's order is the signed
+order of its `i64`, so `eq`, `ne` and the signed predicates always take
+this path. The unsigned ones do only when both sides are known not to
+be negative (a `zext`, a phi, `select` or `freeze` of those, or a
+constant from 0 up), since `i64`'s unsigned order puts every negative
+value above every other; otherwise they compare limbs as before.
+
 ### Pointers
 
 A pointer is an unsigned 32-bit number, as LLVM sees it, which a
@@ -371,11 +415,14 @@ A word is an `i64` on the Rust side: its value, which a word holds up to
 Rust's own arithmetic and comparisons work on it. The translator joins
 the two limbs into one word on the way in (`mul`, `add`) and splits a
 word into limbs on the way out (`band`, `bsh`); a value outside
-a word's range does not survive the trip. A builtin's result passed
-straight to another builtin in the same block skips it: the second
-takes the word as it is, so a chain of word builtins costs an
-instruction each (and `wcmp` a `band`), plus joining its other
-arguments, and one split at its end.
+a word's range does not survive the trip. A builtin's result stays the
+word it is until something needs its limbs (64-bit integers that fit a
+word), so a builtin given another's result, in the same block or
+through a phi, takes the word as it is: a chain of word builtins costs
+an instruction each (and `wcmp` a `band`), plus joining any arguments
+that are limbs, and a split only if the result meets `i64`
+arithmetic, memory, a call, a return, or a comparison not done on
+words.
 
 | Builtin | Does |
 |---------|------|

@@ -205,6 +205,346 @@ fn an_i64_from_plain_arithmetic_is_joined_for_a_builtin() {
     assert_eq!(run_text(src).0, 12);
 }
 
+/// `src` translated with tests/ll/bare.s, for a test that reads the
+/// assembly and then runs it.
+fn translate_bare(src: &str) -> detrytus_tc::Output {
+    let bare = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll/bare.s");
+    detrytus_tc::ll::translate_text(src, &[bare.display().to_string()])
+        .unwrap_or_else(|e| panic!("does not translate: {e}"))
+}
+
+/// How many lines of `body` are one of the instructions `ops`.
+fn count_ops(body: &[&str], ops: &[&str]) -> usize {
+    body.iter().filter(|l| ops.iter().any(|op| l.split_whitespace().next() == Some(*op))).count()
+}
+
+/// The largest value a word holds, (3^27 - 1) / 2.
+const WORD_MAX: i64 = 3_812_798_742_493;
+
+#[test]
+fn a_word_loaded_and_stored_again_is_never_split() {
+    // The word lw makes reaches sw in another block as the register it
+    // is in: no band or bsh splits it into limbs, and nothing joins.
+    // main stores WORD_MAX in the first word and @f copies it to the
+    // second.
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               define void @f(ptr %p, ptr %q) noinline {\n\
+               start:\n\
+               \x20 %w = call i64 @detrytus.lw(ptr %p)\n\
+               \x20 br label %next\n\
+               next:\n\
+               \x20 call void @detrytus.sw(ptr %q, i64 %w)\n\
+               \x20 ret void\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 3812798742493)\n\
+               \x20 call void @f(ptr @testwords, ptr %w2)\n\
+               \x20 %b = call i64 @detrytus.lw(ptr %w2)\n\
+               \x20 %ok = icmp eq i64 %b, 3812798742493\n\
+               \x20 %e = zext i1 %ok to i32\n\
+               \x20 ret i32 %e\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul"]), 0, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_word_through_a_phi_reaches_a_builtin_as_one_register() {
+    // Each arm loads a word; the phi joining them carries one register,
+    // and wadd takes it as it is: no split (band, bsh) on the way in and
+    // no join (bxor, mul) on the way out. -5 and 7 in the two words:
+    // the left arm gives -10, the right 14.
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               declare i64 @detrytus.wadd(i64, i64)\n\
+               define void @f(ptr %p, ptr %q, i1 %c) noinline {\n\
+               start:\n\
+               \x20 br i1 %c, label %l, label %r\n\
+               l:\n\
+               \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+               \x20 br label %j\n\
+               r:\n\
+               \x20 %b = call i64 @detrytus.lw(ptr %q)\n\
+               \x20 br label %j\n\
+               j:\n\
+               \x20 %m = phi i64 [ %a, %l ], [ %b, %r ]\n\
+               \x20 %s = call i64 @detrytus.wadd(i64 %m, i64 %m)\n\
+               \x20 call void @detrytus.sw(ptr %p, i64 %s)\n\
+               \x20 ret void\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 -5)\n\
+               \x20 call void @detrytus.sw(ptr %w2, i64 7)\n\
+               \x20 call void @f(ptr @testwords, ptr %w2, i1 1)\n\
+               \x20 %x = call i64 @detrytus.lw(ptr @testwords)\n\
+               \x20 call void @f(ptr @testwords, ptr %w2, i1 0)\n\
+               \x20 %y = call i64 @detrytus.lw(ptr @testwords)\n\
+               \x20 %ok1 = icmp eq i64 %x, -10\n\
+               \x20 %ok2 = icmp eq i64 %y, 14\n\
+               \x20 %ok = and i1 %ok1, %ok2\n\
+               \x20 %e = zext i1 %ok to i32\n\
+               \x20 ret i32 %e\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul"]), 0, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_word_used_twice_for_its_limbs_in_one_block_is_split_once() {
+    // A split is one bsh (and two bands); 64-bit adds use none. Two adds
+    // of the same word in one block share one split. The word is
+    // WORD_MAX: 2 * WORD_MAX + WORD_MAX, read back through its limbs.
+    let src = format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i64 @f(ptr %p) noinline {{\n\
+         start:\n\
+         \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+         \x20 %x = add i64 %a, %a\n\
+         \x20 %y = add i64 %x, %a\n\
+         \x20 ret i64 %y\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {WORD_MAX})\n\
+         \x20 %r = call i64 @f(ptr @testwords)\n\
+         \x20 %ok = icmp eq i64 %r, {}\n\
+         \x20 %e = zext i1 %ok to i32\n\
+         \x20 ret i32 %e\n}}\n",
+        3 * WORD_MAX
+    );
+    let out = translate_bare(&src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["bsh"]), 1, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_word_split_in_two_blocks_gives_its_value_in_each() {
+    // The word is made in `start` and its limbs used in each arm,
+    // neither of which runs after the other, so they must come from
+    // where both can see them. -WORD_MAX + 1 on the left, -WORD_MAX * 2
+    // on the right.
+    let src = format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i64 @f(ptr %p, i1 %c) noinline {{\n\
+         start:\n\
+         \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+         \x20 br i1 %c, label %l, label %r\n\
+         l:\n\
+         \x20 %x = add i64 %a, 1\n\
+         \x20 ret i64 %x\n\
+         r:\n\
+         \x20 %y = add i64 %a, %a\n\
+         \x20 ret i64 %y\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 -{WORD_MAX})\n\
+         \x20 %r = call i64 @f(ptr @testwords, i1 1)\n\
+         \x20 %s = call i64 @f(ptr @testwords, i1 0)\n\
+         \x20 %ok1 = icmp eq i64 %r, {}\n\
+         \x20 %ok2 = icmp eq i64 %s, {}\n\
+         \x20 %ok = and i1 %ok1, %ok2\n\
+         \x20 %e = zext i1 %ok to i32\n\
+         \x20 ret i32 %e\n}}\n",
+        -WORD_MAX + 1,
+        -2 * WORD_MAX
+    );
+    assert_eq!(run_text(&src).0, 1);
+}
+
+#[test]
+fn an_extension_held_as_a_word_is_the_i64_it_extends_to() {
+    // Each sext or zext to i64 is held as one word; wadd with 0 takes
+    // that word as it is and the compare reads its limbs. Both must be
+    // the host's i64. Each failed check sets a bit of the exit code.
+    let cases: [(&str, &str, i64); 6] = [
+        ("sext", "i32 -1", -1),
+        ("sext", "i32 -2147483648", -2147483648),
+        ("sext", "i8 -128", -128),
+        ("sext", "i1 1", -1),
+        ("zext", "i32 -1", 4294967295),
+        ("zext", "i8 -1", 255),
+    ];
+    let mut body = String::new();
+    let mut sum = String::from("0");
+    for (k, (op, v, want)) in cases.iter().enumerate() {
+        let (ty, val) = v.split_once(' ').unwrap();
+        // Through a parameter, so nothing folds.
+        body.push_str(&format!(
+            "\x20 %x{k} = call {ty} @id{ty}({ty} {val})\n\
+             \x20 %e{k} = {op} {ty} %x{k} to i64\n\
+             \x20 %w{k} = call i64 @detrytus.wadd(i64 %e{k}, i64 0)\n\
+             \x20 %a{k} = icmp eq i64 %e{k}, {want}\n\
+             \x20 %b{k} = icmp eq i64 %w{k}, {want}\n\
+             \x20 %c{k} = and i1 %a{k}, %b{k}\n\
+             \x20 %f{k} = select i1 %c{k}, i32 0, i32 {}\n\
+             \x20 %s{k} = or i32 {sum}, %f{k}\n",
+            1 << k
+        ));
+        sum = format!("%s{k}");
+    }
+    let mut ids = String::new();
+    for ty in ["i1", "i8", "i32"] {
+        ids.push_str(&format!(
+            "define {ty} @id{ty}({ty} %v) noinline {{\nstart:\n\x20 ret {ty} %v\n}}\n"
+        ));
+    }
+    let src = format!(
+        "declare i64 @detrytus.wadd(i64, i64)\n{ids}\
+         define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n{body}\x20 ret i32 {sum}\n}}\n"
+    );
+    assert_eq!(run_text(&src), (0, String::new()));
+}
+
+#[test]
+fn a_select_or_freeze_of_a_zext_is_unsigned_only_when_both_arms_are() {
+    // A zext's word is its own low limb with a zero high limb, and so is
+    // a freeze of it or a select of two such; a select with a negative
+    // arm is not, and must be split. Each failed check sets a bit.
+    let src = "define i32 @id32(i32 %v) noinline {\nstart:\n\x20 ret i32 %v\n}\n\
+               define i1 @id1(i1 %v) noinline {\nstart:\n\x20 ret i1 %v\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i32 @id32(i32 -1)\n\
+               \x20 %y = call i32 @id32(i32 9)\n\
+               \x20 %no = call i1 @id1(i1 0)\n\
+               \x20 %e = zext i32 %x to i64\n\
+               \x20 %g = zext i32 %y to i64\n\
+               \x20 %f = freeze i64 %e\n\
+               \x20 %s1 = select i1 %no, i64 %e, i64 -7\n\
+               \x20 %s2 = select i1 %no, i64 %e, i64 %g\n\
+               \x20 %o1 = icmp eq i64 %f, 4294967295\n\
+               \x20 %o2 = icmp eq i64 %s1, -7\n\
+               \x20 %o3 = icmp eq i64 %s2, 9\n\
+               \x20 %b1 = select i1 %o1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %o2, i32 0, i32 2\n\
+               \x20 %b3 = select i1 %o3, i32 0, i32 4\n\
+               \x20 %r1 = or i32 %b1, %b2\n\
+               \x20 %r2 = or i32 %r1, %b3\n\
+               \x20 ret i32 %r2\n}\n";
+    assert_eq!(run_text(src), (0, String::new()));
+}
+
+#[test]
+fn words_round_a_loop_through_phis_select_and_freeze() {
+    // Fibonacci on words: two phis held as words swap each turn (both
+    // read before either is written), one starts from a constant, and a
+    // select and a freeze of words feed the next turn. The limbs of %a
+    // are taken in the loop by a 64-bit add. In the 10th turn %a is 34
+    // and %b 55, so %fz is 89; %t2 sums a + 1 over the turns, 88 + 10.
+    // The result is 55 + 89 + 98 = 242 (the select's other arm, the
+    // negation, is never taken).
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               declare i64 @detrytus.wadd(i64, i64)\n\
+               declare i64 @detrytus.wsub(i64, i64)\n\
+               define i64 @f(ptr %p, i32 %n) noinline {\n\
+               start:\n\
+               \x20 %one = call i64 @detrytus.lw(ptr %p)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %a = phi i64 [ 0, %start ], [ %b, %loop ]\n\
+               \x20 %b = phi i64 [ %one, %start ], [ %fz, %loop ]\n\
+               \x20 %t = phi i64 [ 0, %start ], [ %t2, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %a1 = add i64 %a, 1\n\
+               \x20 %t2 = add i64 %t, %a1\n\
+               \x20 %s = call i64 @detrytus.wadd(i64 %a, i64 %b)\n\
+               \x20 %neg = call i64 @detrytus.wsub(i64 0, i64 %s)\n\
+               \x20 %pos = icmp sge i64 %s, 0\n\
+               \x20 %pk = select i1 %pos, i64 %s, i64 %neg\n\
+               \x20 %fz = freeze i64 %pk\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, %n\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ab = call i64 @detrytus.wadd(i64 %b, i64 %fz)\n\
+               \x20 %r = add i64 %ab, %t2\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 1)\n\
+               \x20 %r = call i64 @f(ptr @testwords, i32 10)\n\
+               \x20 %t = trunc i64 %r to i32\n\
+               \x20 ret i32 %t\n}\n";
+    assert_eq!(run_text(src).0, 242);
+}
+
+#[test]
+fn values_that_can_leave_a_word_keep_their_limbs() {
+    // Review Focus 1 of #112: none of these is held as a word (word.rs
+    // judges them), and each gives the host's i64. Each failed check
+    // sets a bit of the exit code.
+    let wide = (1i64 << 62) + 5;
+    let src = format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         declare i64 @detrytus.wadd(i64, i64)\n\
+         define i64 @big() noinline {{\n\
+         start:\n\
+         \x20 ret i64 {wide}\n}}\n\
+         define i64 @pick(i64 %w, i1 %c) noinline {{\n\
+         start:\n\
+         \x20 %v = call i64 @big()\n\
+         \x20 br i1 %c, label %l, label %j\n\
+         l:\n\
+         \x20 br label %j\n\
+         j:\n\
+         \x20 %m = phi i64 [ %w, %l ], [ %v, %start ]\n\
+         \x20 ret i64 %m\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %slot = alloca i64, align 8\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {WORD_MAX})\n\
+         \x20 %a = call i64 @detrytus.lw(ptr @testwords)\n\
+         \x20 %mul = mul i64 %a, %a\n\
+         \x20 %shl = shl i64 %a, 20\n\
+         \x20 %add = add i64 %a, 1\n\
+         \x20 store i64 {wide}, ptr %slot, align 8\n\
+         \x20 %ld = load i64, ptr %slot, align 8\n\
+         \x20 %cl = call i64 @big()\n\
+         \x20 %ph = call i64 @pick(i64 %a, i1 0)\n\
+         \x20 %pw = call i64 @pick(i64 %a, i1 1)\n\
+         \x20 %o1 = icmp eq i64 %mul, {}\n\
+         \x20 %o2 = icmp eq i64 %shl, {}\n\
+         \x20 %o3 = icmp eq i64 %add, {}\n\
+         \x20 %o4 = icmp eq i64 %ld, {wide}\n\
+         \x20 %o5 = icmp eq i64 %cl, {wide}\n\
+         \x20 %o6 = icmp eq i64 %ph, {wide}\n\
+         \x20 %o7 = icmp eq i64 %pw, {WORD_MAX}\n\
+         \x20 %b1 = select i1 %o1, i32 0, i32 1\n\
+         \x20 %b2 = select i1 %o2, i32 0, i32 2\n\
+         \x20 %b3 = select i1 %o3, i32 0, i32 4\n\
+         \x20 %b4 = select i1 %o4, i32 0, i32 8\n\
+         \x20 %b5 = select i1 %o5, i32 0, i32 16\n\
+         \x20 %b6 = select i1 %o6, i32 0, i32 32\n\
+         \x20 %b7 = select i1 %o7, i32 0, i32 64\n\
+         \x20 %s1 = or i32 %b1, %b2\n\
+         \x20 %s2 = or i32 %s1, %b3\n\
+         \x20 %s3 = or i32 %s2, %b4\n\
+         \x20 %s4 = or i32 %s3, %b5\n\
+         \x20 %s5 = or i32 %s4, %b6\n\
+         \x20 %s6 = or i32 %s5, %b7\n\
+         \x20 ret i32 %s6\n}}\n",
+        WORD_MAX.wrapping_mul(WORD_MAX),
+        WORD_MAX << 20,
+        WORD_MAX + 1
+    );
+    assert_eq!(run_text(&src), (0, String::new()));
+}
+
 #[test]
 fn wsh_refuses_a_count_that_is_not_an_i32() {
     // docs/rust.md: wsh(w, n), n an i32. An i8 count of -3 arrives as
@@ -1089,4 +1429,378 @@ fn a_later_declaration_keeps_the_definition() {
         assert_eq!(execute("input", out), (0, String::new()));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sext_of_a_constant_negative_address_is_that_address() {
+    // With --signed-pointers, @g - 100000 is below 0. Its i32 bits,
+    // sign-extended, are the address again, whether the i32 comes from
+    // an instruction (%x) or a constant expression (%a). Bit 1: the
+    // limbs differ (icmp); bit 2: the words differ (a builtin).
+    let src = "@g = global [4 x i8] zeroinitializer, align 4\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %p = getelementptr i8, ptr @g, i32 -100000\n\
+               \x20 %x = ptrtoint ptr %p to i32\n\
+               \x20 %a = sext i32 ptrtoint (ptr getelementptr (i8, ptr @g, i32 -100000) to i32) to i64\n\
+               \x20 %b = sext i32 %x to i64\n\
+               \x20 %ok1 = icmp eq i64 %a, %b\n\
+               \x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+               \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n\
+               \x20 %ok2 = icmp eq i64 %wa, %wb\n\
+               \x20 %b1 = select i1 %ok1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %ok2, i32 0, i32 2\n\
+               \x20 %r = or i32 %b1, %b2\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.wadd(i64, i64)\n";
+    let options = detrytus_tc::ll::Options { signed_pointers: true, ..Default::default() };
+    assert_eq!(run_text_with(src, &options), (0, String::new()));
+}
+
+#[test]
+fn a_sext_of_a_selected_constant_negative_address_is_that_address() {
+    // The same address reaching the sext through a select of i32, so a
+    // fix that only refuses constant operands of the cast is not enough.
+    let src = "@g = global [4 x i8] zeroinitializer, align 4\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %p = getelementptr i8, ptr @g, i32 -100000\n\
+               \x20 %x = ptrtoint ptr %p to i32\n\
+               \x20 %c = icmp ne i32 %argc, 12345\n\
+               \x20 %s = select i1 %c, i32 ptrtoint (ptr getelementptr (i8, ptr @g, i32 -100000) to i32), i32 0\n\
+               \x20 %a = sext i32 %s to i64\n\
+               \x20 %b = sext i32 %x to i64\n\
+               \x20 %ok1 = icmp eq i64 %a, %b\n\
+               \x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+               \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n\
+               \x20 %ok2 = icmp eq i64 %wa, %wb\n\
+               \x20 %b1 = select i1 %ok1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %ok2, i32 0, i32 2\n\
+               \x20 %r = or i32 %b1, %b2\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.wadd(i64, i64)\n";
+    let options = detrytus_tc::ll::Options { signed_pointers: true, ..Default::default() };
+    assert_eq!(run_text_with(src, &options), (0, String::new()));
+}
+
+/// The exit code and steps of IR run on the bare machine.
+fn run_steps(src: &str) -> (i64, u64) {
+    let out = translate_bare(src);
+    let image = detrytus_asm::assemble(&out.assembly, Some("input.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    match machine.run(5_000_000) {
+        Outcome::Exit { code, steps } => (code, steps),
+        other => panic!("{other:?}\n{}", out.assembly),
+    }
+}
+
+/// IR whose 1,000-turn loop adds to an i64 a word made before the loop:
+/// a sext of an i32.
+const HOISTED_SEXT: &str = "\
+               define i32 @id32(i32 %v) noinline {\n\
+               start:\n\
+               \x20 ret i32 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i32 @id32(i32 -3)\n\
+               \x20 %e = sext i32 %x to i64\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %n = add i64 %acc, %e\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, -3000\n\
+               \x20 %r = zext i1 %ok to i32\n\
+               \x20 ret i32 %r\n\
+               }\n\
+               ";
+
+/// The same, the word a builtin's result.
+const HOISTED_BUILTIN: &str = "\
+               declare i64 @detrytus.wadd(i64, i64)\n\
+               define i64 @id64(i64 %v) noinline {\n\
+               start:\n\
+               \x20 ret i64 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i64 @id64(i64 -3)\n\
+               \x20 %e = call i64 @detrytus.wadd(i64 %x, i64 0)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %n = add i64 %acc, %e\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, -3000\n\
+               \x20 %r = zext i1 %ok to i32\n\
+               \x20 ret i32 %r\n\
+               }\n\
+               ";
+
+/// A 1,000-turn loop adding a phi of two zexts, one from each arm of a
+/// diamond, to an i64.
+const ZEXT_PHI: &str = "\
+               define i32 @id32(i32 %v) noinline {\n\
+               start:\n\
+               \x20 ret i32 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i32 @id32(i32 3)\n\
+               \x20 %y = call i32 @id32(i32 5)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %join ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %join ]\n\
+               \x20 %odd = and i32 %i, 1\n\
+               \x20 %c = icmp eq i32 %odd, 0\n\
+               \x20 br i1 %c, label %l, label %r\n\
+               l:\n\
+               \x20 %a = zext i32 %x to i64\n\
+               \x20 br label %join\n\
+               r:\n\
+               \x20 %b = zext i32 %y to i64\n\
+               \x20 br label %join\n\
+               join:\n\
+               \x20 %m = phi i64 [ %a, %l ], [ %b, %r ]\n\
+               \x20 %n = add i64 %acc, %m\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, 4000\n\
+               \x20 %r2 = zext i1 %ok to i32\n\
+               \x20 ret i32 %r2\n\
+               }\n\
+               ";
+
+#[test]
+fn a_word_made_before_a_loop_is_split_once_not_each_turn() {
+    // The steps before #112 (8f47599) were 16,041 and 16,046; a split in
+    // each block that uses the word cost four more a turn (20,036 and 20,042) (Granny's
+    // review of 33ab1c6). Splitting at the definition pays it once.
+    let (code, steps) = run_steps(HOISTED_SEXT);
+    assert_eq!(code, 1);
+    assert!(steps <= 16_041, "{steps}");
+    assert_eq!(steps, 16_040);
+    let (code, steps) = run_steps(HOISTED_BUILTIN);
+    assert_eq!(code, 1);
+    assert!(steps <= 16_046, "{steps}");
+    assert_eq!(steps, 16_046);
+}
+
+#[test]
+fn a_phi_of_zexts_is_never_split() {
+    // A phi whose inputs are all zexts holds 0 to 2^32 - 1, so its limbs
+    // are the word and zero: before #112 it moved two limbs on each edge
+    // (23,531 steps), and it must not pay a split now.
+    let (code, steps) = run_steps(ZEXT_PHI);
+    assert_eq!(code, 1);
+    assert!(steps <= 23_531, "{steps}");
+    assert_eq!(steps, 21_531);
+}
+
+/// The ten integer compares, and what the host says each gives.
+const PREDS: [&str; 10] = ["eq", "ne", "slt", "sgt", "sle", "sge", "ult", "ugt", "ule", "uge"];
+
+fn host_icmp(pred: &str, a: i64, b: i64) -> bool {
+    let (ua, ub) = (a as u64, b as u64);
+    match pred {
+        "eq" => a == b,
+        "ne" => a != b,
+        "slt" => a < b,
+        "sgt" => a > b,
+        "sle" => a <= b,
+        "sge" => a >= b,
+        "ult" => ua < ub,
+        "ugt" => ua > ub,
+        "ule" => ua <= ub,
+        "uge" => ua >= ub,
+        p => panic!("{p}"),
+    }
+}
+
+/// The program checking `icmp pred` on two values made by `make` from
+/// `i64`/`i32` parameters %a and %b (`ty`), against each other and with
+/// each constant of `ks` on either side, as a value and fused into a
+/// branch: every pair of `vals` (and of `vals` with `ks`). Its exit code
+/// is the number of answers that differ from the host's. A constant is
+/// written as `spell` gives it and means the `i64` given beside it.
+fn compare_program(pred: &str, ty: &str, make: &str, vals: &[i64], ks: &[(String, i64)]) -> String {
+    let value = "\x20 %r = zext i1 %c to i32\n\x20 ret i32 %r\n}\n";
+    let branch = "\x20 br i1 %c, label %t, label %f\nt:\n\x20 ret i32 1\nf:\n\x20 ret i32 0\n}\n";
+    let mut ir = String::from("declare i64 @detrytus.wadd(i64, i64)\n");
+    // (name, left, right) of each compare, and its host answer for a, b.
+    let mut forms: Vec<(String, String, String)> = vec![("ww".into(), "%wa".into(), "%wb".into())];
+    for (j, (spell, _)) in ks.iter().enumerate() {
+        forms.push((format!("wk{j}"), "%wa".into(), spell.clone()));
+        forms.push((format!("kw{j}"), spell.clone(), "%wa".into()));
+    }
+    for (name, l, r) in &forms {
+        for (form, tail) in [("v", value), ("b", branch)] {
+            ir.push_str(&format!(
+                "define i32 @{form}{name}({ty} %a, {ty} %b) noinline {{\nstart:\n{make}\
+                 \x20 %c = icmp {pred} i64 {l}, {r}\n{tail}"
+            ));
+        }
+    }
+    let mut main = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n");
+    let mut sum = String::from("0");
+    let mut n = 0;
+    let mut call = |f: String, a: i64, b: i64, want: bool| {
+        main.push_str(&format!(
+            "\x20 %r{n} = call i32 @{f}({ty} {a}, {ty} {b})\n\
+             \x20 %d{n} = icmp ne i32 %r{n}, {}\n\
+             \x20 %e{n} = zext i1 %d{n} to i32\n\
+             \x20 %s{n} = add i32 {sum}, %e{n}\n",
+            want as i32
+        ));
+        sum = format!("%s{n}");
+        n += 1;
+    };
+    for form in ["v", "b"] {
+        for &a in vals {
+            for &b in vals {
+                call(format!("{form}ww"), a, b, host_icmp(pred, a, b));
+            }
+            for (j, (_, k)) in ks.iter().enumerate() {
+                call(format!("{form}wk{j}"), a, 0, host_icmp(pred, a, *k));
+                call(format!("{form}kw{j}"), a, 0, host_icmp(pred, *k, a));
+            }
+        }
+    }
+    main.push_str(&format!("\x20 ret i32 {sum}\n}}\n"));
+    ir.push_str(&main);
+    ir
+}
+
+/// The edge constants: ±WORD_MAX, ±1, 0, and -1 spelt unsigned.
+fn edge_constants() -> Vec<(String, i64)> {
+    let mut ks: Vec<(String, i64)> =
+        [-WORD_MAX, -1, 0, 1, WORD_MAX].iter().map(|k| (k.to_string(), *k)).collect();
+    ks.push((u64::MAX.to_string(), -1));
+    ks
+}
+
+/// Review Focus 4 of #112: `icmp pred` on two words (made by wadd, so
+/// held as words), and on a word and a constant on either side, at
+/// ±WORD_MAX, ±1 and 0 (and -1 written as 2^64 - 1), as a value and
+/// fused into a branch. A test per predicate, so they run side by side.
+fn words_compare_at_the_edges(pred: &str) {
+    let make = "\x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+                \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n";
+    let vals = [-WORD_MAX, -1, 0, 1, WORD_MAX];
+    let ir = compare_program(pred, "i64", make, &vals, &edge_constants());
+    assert_eq!(run_text(&ir), (0, String::new()), "{pred}");
+}
+
+macro_rules! edge_compare_tests {
+    ($($name:ident: $pred:literal,)*) => {$(
+        #[test]
+        fn $name() {
+            words_compare_at_the_edges($pred);
+        }
+    )*};
+}
+
+edge_compare_tests! {
+    words_compare_eq_at_the_edges: "eq",
+    words_compare_ne_at_the_edges: "ne",
+    words_compare_slt_at_the_edges: "slt",
+    words_compare_sgt_at_the_edges: "sgt",
+    words_compare_sle_at_the_edges: "sle",
+    words_compare_sge_at_the_edges: "sge",
+    words_compare_ult_at_the_edges: "ult",
+    words_compare_ugt_at_the_edges: "ugt",
+    words_compare_ule_at_the_edges: "ule",
+    words_compare_uge_at_the_edges: "uge",
+}
+
+#[test]
+fn a_compare_of_two_words_fused_into_a_branch_is_one_instruction() {
+    // Two words from lw compared and branched on: one compare-and-branch
+    // and no limbs, split or joined (band, bsh, bxor, mul), and no cmp.
+    // -5 < 7 takes the branch.
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               define i32 @f(ptr %p, ptr %q) noinline {\n\
+               start:\n\
+               \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+               \x20 %b = call i64 @detrytus.lw(ptr %q)\n\
+               \x20 %c = icmp slt i64 %a, %b\n\
+               \x20 br i1 %c, label %yes, label %no\n\
+               yes:\n\
+               \x20 ret i32 1\n\
+               no:\n\
+               \x20 ret i32 2\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 -5)\n\
+               \x20 call void @detrytus.sw(ptr %w2, i64 7)\n\
+               \x20 %r = call i32 @f(ptr @testwords, ptr %w2)\n\
+               \x20 ret i32 %r\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul", "cmp"]), 0, "{}", body.join("\n"));
+    assert_eq!(count_ops(&body, &["blt", "bgt", "ble", "bge"]), 1, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn an_unsigned_compare_of_zexts_is_one_word_compare() {
+    // Values from zext are never negative, so their unsigned order is the
+    // word's: ult of 2^32 - 1 and 1 is false, of 0 and 1 true, both with
+    // no limbs. Exit 2 when both hold.
+    let src = "define i32 @f(i32 %x, i32 %y) noinline {\n\
+               start:\n\
+               \x20 %a = zext i32 %x to i64\n\
+               \x20 %b = zext i32 %y to i64\n\
+               \x20 %c = icmp ult i64 %a, %b\n\
+               \x20 br i1 %c, label %yes, label %no\n\
+               yes:\n\
+               \x20 ret i32 1\n\
+               no:\n\
+               \x20 ret i32 0\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %r1 = call i32 @f(i32 -1, i32 1)\n\
+               \x20 %r2 = call i32 @f(i32 0, i32 1)\n\
+               \x20 %n1 = xor i32 %r1, 1\n\
+               \x20 %s = add i32 %n1, %r2\n\
+               \x20 ret i32 %s\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul", "cmp"]), 0, "{}", body.join("\n"));
+    assert_eq!(count_ops(&body, &["blt", "bgt", "ble", "bge"]), 1, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 2);
+}
+
+#[test]
+fn every_compare_of_unsigned_words_gives_the_hosts_answer() {
+    // zexts are never negative, so unsigned predicates on two of them, or
+    // on one and a constant from 0 up, are word compares; against a
+    // negative constant (above them all, unsigned, 2^64 - 1 among them)
+    // they compare limbs. Each predicate, zext against zext and against
+    // each edge constant on either side, as a value and fused.
+    let make = "\x20 %wa = zext i32 %a to i64\n\x20 %wb = zext i32 %b to i64\n";
+    let vals = [0, 1, 4294967295];
+    for p in PREDS {
+        let ir = compare_program(p, "i32", make, &vals, &edge_constants());
+        assert_eq!(run_text(&ir), (0, String::new()), "{p}");
+    }
 }

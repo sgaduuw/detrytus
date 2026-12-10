@@ -2879,3 +2879,178 @@ makes a Relaxed `AtomicBool` load (its IR regenerated with Rust
 and seq_cst; neither for release or `singlethread` fences), which fails
 under mutants that drop the fence, drop the lock, put the fence after
 the lock, ignore the syncscope or treat release as acquire.
+
+### 2026-12-10 · An `i64` that fits a word stays one word (#112)
+
+`detrytus ll` holds every `i64` as two 32-bit limbs, so a word from a
+builtin was split into limbs and joined back at the next builtin, at
+every block edge and phi. #112 measured limb code at 16.1% of
+trylobite's boot steps, about half of it on values already known to fit
+a word. Now an `i64` that provably fits a word, ±(3²⁷ − 1)/2 on every
+path, is held as that word in one register (`V::Word`), and its limbs
+are made only where something needs them (docs/rust.md, 64-bit integers
+that fit a word).
+
+**Which values.** `word::in_word` decides, once per function, on the IR
+as lowered (after the parser's atomic and float expansions). The
+sources are exhaustive: a word builtin's `i64` result, a `sext` or
+`zext` from 32 bits or fewer, an in-range constant, and a phi, select or
+freeze whose inputs all are, found by an optimistic fixed point so a
+loop phi fed by a builtin stays a word. `undef`, `poison` and
+`zeroinitializer` are not sources: the list is kept exhaustive, and a
+phi with such an input keeps its limbs. Rejected as sources: `i64`
+arithmetic, even of two
+words, since `mul`, `shl` or `WORD_MAX + 1` leave the range and nothing
+checks; loads, parameters and call results, since the ABI and memory
+layout carry two limbs and any 64 bits. If in doubt, a value keeps its
+limbs: that costs only the old code.
+
+**One funnel.** Every consumer of an `i64`'s limbs (arithmetic,
+compares, stores, call arguments, returns, aggregates, casts) already
+went through `leaves_of`, so a `V::Word` gets its limbs there and
+nowhere else. A builtin's word argument goes through `word_of`, which
+takes a `V::Word`'s register as it is, makes an in-range constant with
+one `li`, and joins anything else. Phis, selects and freezes of words
+copy one register.
+
+**Split once, where the value is defined.** `word::needs_limbs` finds
+the words some use needs as limbs: every use except a `detrytus.`
+builtin's argument, an input of a phi, select or freeze that is itself
+a word, and an operand of a compare done on words (below; when unsure,
+a use counts). Those are split right after
+their definition, a phi at the start of its block, and the limbs are
+kept for the whole function. A definition dominates its uses, so this
+was no worse than the old eager split in the cases measured (a word
+select whose arms and result each have limb uses of their own could
+cost about three steps more, each being split where defined), and a
+word that only moves is never split. The first version split in each
+block that needed limbs,
+cached for the block; Granny's review measured a word made before a
+1,000-turn loop and added to inside it going from 12,027 steps to
+16,022 (four a turn), and the ruling was to split at the definition.
+The limbs stay right wherever the value is in scope: the only
+registers written after they are bound are a select's (before its
+binding) and a phi's (in the edge stubs into its block, which read all
+their sources before writing and then enter the block, where the phi is
+split again). `split_from`, for `join_word`, is still cleared at every
+label. Its cost: a word made in a loop whose limbs are used only after
+the loop is now split each turn instead of once after it (one `band` a
+turn when only the low limb is used), still below the old eager split
+in that case.
+
+**What each value is.** A builtin's word is the register the
+instruction wrote, the one the old code passed to `split_word`. A
+`zext`'s word is its source register and a `sext`'s is that register
+made signed. That is the `i64` the old limbs stood for because every
+narrow integer is held unsigned, 0 to 2^N − 1. Granny's review found
+one that was not: with `--signed-pointers`, a constant address used as
+an integer (`ptrtoint` of a global, a constant expression) was its
+signed address, so a `sext` of a negative one came out 2^32 too low.
+`const_reg` now gives such a constant its 32 bits, as `ptrtoint` of a
+register already did. That also fixes an older bug: a `zext` of such a
+constant to `i64` gave the negative address instead of its 32 bits, A +
+2^32, which is what LLVM means.
+
+**Unsigned words.** A `zext`'s word is also its own low limb with a
+zero high limb, which is how the old code held it. `word::unsigned`
+finds those values, by the same optimistic fixed point as `in_word`
+from `zext`s of 32 bits or fewer and constants 0 to 2^32 − 1, through
+phis, selects and freezes; they are never split. Without it a `zext`,
+or a phi of `zext`s, used by `i64` arithmetic paid a split it never
+paid before (Granny measured a diamond of `zext`s in a 1,000-turn loop
+at 18,516 steps before and 21,516 after the first version).
+
+**Compares of words (#112 step 2).** An `icmp` of two words, or of a
+word and a constant in the range, is one `cmp` (and the `tlut` that
+makes its −1/0/+1 an `i1`), or one compare-and-branch when it is fused
+into its branch, instead of comparing limbs. `word::word_compare`
+decides, so the lowering and `needs_limbs` cannot disagree: a value used
+only by such compares and by builtins is never split. A word's order is
+the signed order of the `i64` it holds, so `eq`, `ne` and the signed
+predicates map onto it directly. The unsigned predicates do only when
+both sides are known not negative (`word::unsigned`, or a constant from
+0 up), where the two orders agree; otherwise they compare limbs.
+Rejected: deriving `i64`'s unsigned order on any two words (a negative
+value is above every other, so it needs a sign test on each side, or a
+bias the word cannot hold). Unsigned compares in Rust are mostly of
+`usize` and `u64` values that come from `zext`s, which already take the
+word path, and a compare on limbs is only the old code.
+
+**Not changed.** `i64` arithmetic, calls, returns and memory are as
+before, a word split where they meet it. A `switch` on an `i64` word
+still compares limbs.
+
+Tests (rust/tc/tests/ll.rs): `a_word_loaded_and_stored_again_is_never_split`
+(`lw` in one block, `sw` in the next) and
+`a_word_through_a_phi_reaches_a_builtin_as_one_register` count `band`,
+`bsh`, `bxor` and `mul` in the function and were red before (5 and 10);
+`a_word_used_twice_for_its_limbs_in_one_block_is_split_once` and
+`a_word_made_before_a_loop_is_split_once_not_each_turn` (step counts no
+higher than before #112; red at the per-block version and under a
+mutant that finds no use needing limbs), `a_phi_of_zexts_is_never_split`
+(red at the per-block version and with no unsigned words),
+`a_word_split_in_two_blocks_gives_its_value_in_each` (a diamond),
+Granny's `a_sext_of_a_constant_negative_address_is_that_address` and
+`a_sext_of_a_selected_constant_negative_address_is_that_address` (red
+before the `const_reg` fix),
+`an_extension_held_as_a_word_is_the_i64_it_extends_to` (red under
+mutants swapping the `sext` and `zext` forms),
+`a_select_or_freeze_of_a_zext_is_unsigned_only_when_both_arms_are`,
+`words_round_a_loop_through_phis_select_and_freeze` (two word phis
+swapping each turn), and `values_that_can_leave_a_word_keep_their_limbs`
+(Review Focus 1: `mul`, `shl`, `WORD_MAX + 1`, a load, a call result and
+a phi with a wide input give the host's `i64`). For compares:
+`a_compare_of_two_words_fused_into_a_branch_is_one_instruction` and
+`an_unsigned_compare_of_zexts_is_one_word_compare` (one
+compare-and-branch, no limbs; red before), and
+`words_compare_eq_at_the_edges` and its nine siblings, and
+`every_compare_of_unsigned_words_gives_the_hosts_answer` (every
+predicate at ±WORD_MAX, ±1 and 0, word against word and against a
+constant on either side, −1 also spelt 2^64 − 1, as a value and fused;
+red under mutants that put unsigned
+predicates on any word, or with a negative constant, on the word
+path). word.rs unit tests pin the analyses and `word_compare`.
+
+**Figures on trylobite.** trylobite 35f2012 built with detrytus main
+7868542 and with this branch (91fd239), each binary installed into its
+own root and first on `PATH`, `make clean` between builds. Boot to the
+prompt (`run --no-jit --stats`, a fresh copy of disk.img each run, two
+runs each, identical): 1,039,684 to 1,025,400 steps (−1.37%).
+`make benchmark`: 191,528,899 to 183,438,505 (−4.22%). Kernel code
+(tools/room.py): 56,894 to 51,500 trytes; fsd's section 97,708 to
+96,379; ipd's 32,089 to 31,984. The issue's first comment gave three
+figures from a cost model: about 14% of the boot saved by doing all limb
+code in one word; 8.0% of the boot is limb code on values known to fit
+(the steps it takes, not a saving); and about 2.5% saved by in-word
+compares, casts and joins only. Steps 1 and 2 are that last part, so
+the measured −1.37% is to be read against the 2.5% estimate.
+
+Limb code by #112's tagging scripts (comment 2; at 91fd239 one anchor,
+the phi move loop in `emit_stubs`, was updated to the new text; every
+split goes through `split_word` and every join through `join_word`, so
+the existing `split` and `join` tags cover splitting at the definition):
+in the kernel during boot 237,177 to 207,147 steps (−30,030). Splits
+44,368 to 33,331, joins 24,647 to 18,664, compare-branches on operands
+known to fit 19,055 to 9,787, `sext` of narrow values 7,487 to 2,210.
+
+fsd's own steps during boot rose, 317,099 to 326,123 (+2.85%). That is
+the workload, not the code: with the kernel faster the boot takes two
+fewer timer interrupts, and fsd serves more requests before the prompt
+(`Store::set_word` called 232 to 290 times, `Windows::find` 330 to
+339); the functions that cost more per call are byte-identical in both
+builds, and at the before call counts fsd runs 1.27% cheaper. One real
+regression: `fsd_main`, which runs once, takes 423 more steps
+(11,359 to 11,782); the register allocator keeps one more value (an
+aligned stack address) in a frame slot and reloads it at each use, 41
+more `lw`.
+
+What is left in the kernel's 207,147: splits after `detrytus.lw`
+because a use needs limbs (29,203), `i64` compare-branches on values not
+known to fit (28,013) and `add`s of them (25,694), mostly loop counters
+such as `for fd in 0..NDESC` (`rk_desc_inherit` alone 10,269 of the
+two); arguments passed to calls as limbs (28,618, of which a constant
+`i64` argument to `Proc::retry_if` in a hot loop is 16,583); joins
+before `detrytus.sw` of values made by `i64` arithmetic (18,268);
+`add`s of two words whose result is not a word (7,979). These are
+#112's steps 3 (loop counters) and 4 (adds, then division; division is
+281 steps of the boot), and a third lever, words across calls.
