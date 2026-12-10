@@ -140,7 +140,9 @@ are checked where trytes load. The listing shows both addresses as
 `RUN@LOAD` for such a section. A label written
 before a `.section` line names the end of the section being left.
 Sections do not move to make room for each other: give them addresses
-that keep them apart, or the assembler reports the overlap.
+that keep them apart, or the assembler reports the overlap and names
+the section that already holds the address (`address 32 assembled
+twice: section program runs into section stack`).
 
 ## Includes
 
