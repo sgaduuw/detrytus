@@ -3007,3 +3007,45 @@ predicate at ±WORD_MAX, ±1 and 0, word against word and against a
 constant on either side, −1 also spelt 2^64 − 1, as a value and fused; red under mutants that put unsigned
 predicates on any word, or with a negative constant, on the word
 path). word.rs unit tests pin the analyses and `word_compare`.
+
+**Figures on trylobite.** trylobite 35f2012 built with detrytus main
+7868542 and with this branch (91fd239), each binary installed into its
+own root and first on `PATH`, `make clean` between builds. Boot to the
+prompt (`run --no-jit --stats`, a fresh copy of disk.img each run, two
+runs each, identical): 1,039,684 to 1,025,400 steps (−1.37%).
+`make benchmark`: 191,528,899 to 183,438,505 (−4.22%). Kernel code
+(tools/room.py): 56,894 to 51,500 trytes; fsd's section 97,708 to
+96,379; ipd's 32,089 to 31,984. The issue's first comment estimated
+about 14% of the boot for doing all limb code in one word; steps 1 and 2
+are the splits, joins and compares of values already known to be words,
+which it put at 2.5%.
+
+Limb code by #112's tagging scripts (comment 2; at 91fd239 one anchor,
+the phi move loop in `emit_stubs`, was updated to the new text; every
+split goes through `split_word` and every join through `join_word`, so
+the existing `split` and `join` tags cover splitting at the definition):
+in the kernel during boot 237,177 to 207,147 steps (−30,030). Splits
+44,368 to 33,331, joins 24,647 to 18,664, compare-branches on operands
+known to fit 19,055 to 9,787, `sext` of narrow values 7,487 to 2,210.
+
+fsd's own steps during boot rose, 317,099 to 326,123 (+2.85%). That is
+the workload, not the code: with the kernel faster the boot takes two
+fewer timer interrupts, and fsd serves more requests before the prompt
+(`Store::set_word` called 232 to 290 times, `Windows::find` 330 to
+339); the functions that cost more per call are byte-identical in both
+builds, and at the before call counts fsd runs 1.27% cheaper. One real
+regression: `fsd_main`, which runs once, takes 423 more steps
+(11,359 to 11,782); the register allocator keeps one more value (an
+aligned stack address) in a frame slot and reloads it at each use, 41
+more `lw`.
+
+What is left in the kernel's 207,147: splits after `detrytus.lw`
+because a use needs limbs (29,203), `i64` compare-branches on values not
+known to fit (28,013) and `add`s of them (25,694), mostly loop counters
+such as `for fd in 0..NDESC` (`rk_desc_inherit` alone 10,269 of the
+two); arguments passed to calls as limbs (28,618, of which a constant
+`i64` argument to `Proc::retry_if` in a hot loop is 16,583); joins before
+`detrytus.sw` of values made by `i64` arithmetic (18,268); `add`s of two
+words whose result is not a word (7,979). These are #112's steps 3
+(loop counters) and 4 (adds, then division; division is 281 steps of
+the boot), and a third lever, words across calls.
