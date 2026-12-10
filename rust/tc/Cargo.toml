@@ -13,3 +13,7 @@ detrytus-asm = { version = "0.1.0", path = "../asm" }
 
 [dev-dependencies]
 detrytus-core = { version = "0.1.0", path = "../core" }
+
+# The timing guard in tests/ll.rs reads the thread's CPU time.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

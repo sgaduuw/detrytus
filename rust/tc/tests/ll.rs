@@ -1841,6 +1841,7 @@ fn every_compare_of_unsigned_words_gives_the_hosts_answer() {
 /// the value so far, and its join takes either that value or a new
 /// constant, so each join's register is copied from the last one's.
 /// Before #122, coalescing that chain cost the cube of its length.
+#[cfg(unix)]
 fn diamond_chain(n: usize) -> String {
     let mut s = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n  br label %d0\n");
     let mut cur = "5".to_string();
@@ -1858,17 +1859,25 @@ fn diamond_chain(n: usize) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
-    // Wall-clock time depends on the machine and on what else the tests
-    // run beside this one, so no fixed limit would hold. The ratio of
-    // two sizes does not: linear growth doubles the time, quadratic
-    // quadruples it, cubic (as coalescing was, #122) multiplies it by
-    // eight. The sizes take turns, so a change in the machine's load
-    // falls on both, and the least of five runs each damps the rest.
+    // How long translating takes depends on the machine, so no fixed
+    // limit would hold. The ratio of two sizes does: linear growth
+    // doubles the time, quadratic quadruples it, cubic (as coalescing
+    // was, #122) multiplies it by eight. The time is this thread's CPU
+    // time, so waiting for a core while other work runs does not count.
+    // The sizes take turns and each keeps the least of five runs, which
+    // damps what remains (caches, frequency changes).
+    let cpu = || {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: t is a valid timespec for clock_gettime to fill.
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
     let time = |src: &str| {
-        let start = std::time::Instant::now();
+        let start = cpu();
         detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
-        start.elapsed()
+        cpu() - start
     };
     // A few tens of milliseconds for n in a debug build.
     let n = 100;
