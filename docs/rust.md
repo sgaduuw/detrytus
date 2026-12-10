@@ -181,8 +181,8 @@ which is how it divides by 10¹⁹, so 256 bits are needed too.
 An `i64` the translator can prove is within a word's range,
 ±(3²⁷ − 1)/2, on every path is held as that word in one register
 instead of two limbs (`rust/tc/src/ll/lower/word.rs`). Its limbs are
-made only if some use needs them (64-bit arithmetic, a comparison,
-memory, a call or a return), and then once, where the value is
+made only if some use needs them (64-bit arithmetic, memory, a call
+or a return, or a comparison not done on words), and then once, where the value is
 defined (a phi at the start of its block), which every use comes
 after: a split is a `band` for the low limb and a `bsh` and a `band`
 for the high one. A word made before a loop is not split again each
@@ -210,6 +210,15 @@ here checks. Neither is an `i64` loaded from memory, a parameter or a
 call's result, which can hold any 64 bits; the calling convention and
 memory layout are unchanged, so such a value arrives as limbs and a
 word passed or stored is split there.
+
+A comparison of two words, or of a word and a constant in the range,
+compares the words: one `cmp` and a `tlut` for a value, or one
+compare-and-branch when a branch uses it. A word's order is the signed
+order of its `i64`, so `eq`, `ne` and the signed predicates always take
+this path. The unsigned ones do only when both sides are known not to
+be negative (a `zext`, a phi, `select` or `freeze` of those, or a
+constant from 0 up), since `i64`'s unsigned order puts every negative
+value above every other; otherwise they compare limbs as before.
 
 ### Pointers
 
@@ -411,8 +420,9 @@ word it is until something needs its limbs (64-bit integers that fit a
 word), so a builtin given another's result, in the same block or
 through a phi, takes the word as it is: a chain of word builtins costs
 an instruction each (and `wcmp` a `band`), plus joining any arguments
-that are limbs, and a split only where the result meets `i64`
-arithmetic, a comparison, memory, a call or a return.
+that are limbs, and a split only if the result meets `i64`
+arithmetic, memory, a call, a return, or a comparison not done on
+words.
 
 | Builtin | Does |
 |---------|------|

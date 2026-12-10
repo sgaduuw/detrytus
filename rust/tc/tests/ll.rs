@@ -1612,3 +1612,191 @@ fn a_phi_of_zexts_is_never_split() {
     assert!(steps <= 23_531, "{steps}");
     assert_eq!(steps, 21_531);
 }
+
+/// The ten integer compares, and what the host says each gives.
+const PREDS: [&str; 10] = ["eq", "ne", "slt", "sgt", "sle", "sge", "ult", "ugt", "ule", "uge"];
+
+fn host_icmp(pred: &str, a: i64, b: i64) -> bool {
+    let (ua, ub) = (a as u64, b as u64);
+    match pred {
+        "eq" => a == b,
+        "ne" => a != b,
+        "slt" => a < b,
+        "sgt" => a > b,
+        "sle" => a <= b,
+        "sge" => a >= b,
+        "ult" => ua < ub,
+        "ugt" => ua > ub,
+        "ule" => ua <= ub,
+        "uge" => ua >= ub,
+        p => panic!("{p}"),
+    }
+}
+
+#[test]
+fn every_compare_of_words_at_the_edges_gives_the_hosts_answer() {
+    // Review Focus 4 of #112: each predicate on two words (made by wadd,
+    // so held as words) and on a word and a constant, at ±WORD_MAX, ±1
+    // and 0, kept as a value and fused into a branch. The exit code is
+    // the number of answers that differ from the host's.
+    let vals = [-WORD_MAX, -1, 0, 1, WORD_MAX];
+    let mut ir = String::from("declare i64 @detrytus.wadd(i64, i64)\n");
+    let words = "\x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+                 \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n";
+    let value = "\x20 %r = zext i1 %c to i32\n\x20 ret i32 %r\n}\n";
+    let branch = "\x20 br i1 %c, label %t, label %f\nt:\n\x20 ret i32 1\nf:\n\x20 ret i32 0\n}\n";
+    for p in PREDS {
+        for (form, tail) in [("v", value), ("b", branch)] {
+            ir.push_str(&format!(
+                "define i32 @{form}_{p}(i64 %a, i64 %b) noinline {{\nstart:\n{words}\
+                 \x20 %c = icmp {p} i64 %wa, %wb\n{tail}"
+            ));
+            for (j, k) in vals.iter().enumerate() {
+                ir.push_str(&format!(
+                    "define i32 @{form}k{j}_{p}(i64 %a, i64 %b) noinline {{\nstart:\n{words}\
+                     \x20 %c = icmp {p} i64 %wa, {k}\n{tail}"
+                ));
+            }
+        }
+    }
+    let mut main = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n");
+    let mut sum = String::from("0");
+    let mut n = 0;
+    for p in PREDS {
+        for a in vals {
+            for (j, b) in vals.iter().enumerate() {
+                let want = host_icmp(p, a, *b) as i32;
+                for f in ["v", "b", &format!("vk{j}"), &format!("bk{j}")] {
+                    main.push_str(&format!(
+                        "\x20 %r{n} = call i32 @{f}_{p}(i64 {a}, i64 {b})\n\
+                         \x20 %d{n} = icmp ne i32 %r{n}, {want}\n\
+                         \x20 %e{n} = zext i1 %d{n} to i32\n\
+                         \x20 %s{n} = add i32 {sum}, %e{n}\n"
+                    ));
+                    sum = format!("%s{n}");
+                    n += 1;
+                }
+            }
+        }
+    }
+    main.push_str(&format!("\x20 ret i32 {sum}\n}}\n"));
+    ir.push_str(&main);
+    assert_eq!(run_text(&ir), (0, String::new()));
+}
+
+#[test]
+fn a_compare_of_two_words_fused_into_a_branch_is_one_instruction() {
+    // Two words from lw compared and branched on: one compare-and-branch
+    // and no limbs, split or joined (band, bsh, bxor, mul), and no cmp.
+    // -5 < 7 takes the branch.
+    let src = "@testwords = external global [6 x i8]\n\
+               declare i64 @detrytus.lw(ptr)\n\
+               declare void @detrytus.sw(ptr, i64)\n\
+               define i32 @f(ptr %p, ptr %q) noinline {\n\
+               start:\n\
+               \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+               \x20 %b = call i64 @detrytus.lw(ptr %q)\n\
+               \x20 %c = icmp slt i64 %a, %b\n\
+               \x20 br i1 %c, label %yes, label %no\n\
+               yes:\n\
+               \x20 ret i32 1\n\
+               no:\n\
+               \x20 ret i32 2\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+               \x20 call void @detrytus.sw(ptr @testwords, i64 -5)\n\
+               \x20 call void @detrytus.sw(ptr %w2, i64 7)\n\
+               \x20 %r = call i32 @f(ptr @testwords, ptr %w2)\n\
+               \x20 ret i32 %r\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul", "cmp"]), 0, "{}", body.join("\n"));
+    assert_eq!(count_ops(&body, &["blt", "bgt", "ble", "bge"]), 1, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn an_unsigned_compare_of_zexts_is_one_word_compare() {
+    // Values from zext are never negative, so their unsigned order is the
+    // word's: ult of 2^32 - 1 and 1 is false, of 0 and 1 true, both with
+    // no limbs. Exit 2 when both hold.
+    let src = "define i32 @f(i32 %x, i32 %y) noinline {\n\
+               start:\n\
+               \x20 %a = zext i32 %x to i64\n\
+               \x20 %b = zext i32 %y to i64\n\
+               \x20 %c = icmp ult i64 %a, %b\n\
+               \x20 br i1 %c, label %yes, label %no\n\
+               yes:\n\
+               \x20 ret i32 1\n\
+               no:\n\
+               \x20 ret i32 0\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %r1 = call i32 @f(i32 -1, i32 1)\n\
+               \x20 %r2 = call i32 @f(i32 0, i32 1)\n\
+               \x20 %n1 = xor i32 %r1, 1\n\
+               \x20 %s = add i32 %n1, %r2\n\
+               \x20 ret i32 %s\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul", "cmp"]), 0, "{}", body.join("\n"));
+    assert_eq!(count_ops(&body, &["blt", "bgt", "ble", "bge"]), 1, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 2);
+}
+
+#[test]
+fn every_compare_of_unsigned_words_gives_the_hosts_answer() {
+    // zexts are never negative, so unsigned predicates on two of them, or
+    // on one and a constant from 0 up, are word compares; against a
+    // negative constant (above them all, unsigned) they compare limbs.
+    // Each predicate, zext against zext and against each edge constant,
+    // as a value and fused. The exit code counts wrong answers.
+    let xs: [i64; 3] = [0, 1, 4294967295];
+    let ks = [-WORD_MAX, -1, 0, 1, WORD_MAX];
+    let value = "\x20 %r = zext i1 %c to i32\n\x20 ret i32 %r\n}\n";
+    let branch = "\x20 br i1 %c, label %t, label %f\nt:\n\x20 ret i32 1\nf:\n\x20 ret i32 0\n}\n";
+    let mut ir = String::new();
+    for p in PREDS {
+        for (form, tail) in [("v", value), ("b", branch)] {
+            let rights = std::iter::once(("z".to_string(), "%wb".to_string()))
+                .chain(ks.iter().enumerate().map(|(j, k)| (format!("k{j}"), k.to_string())));
+            for (name, right) in rights {
+                ir.push_str(&format!(
+                    "define i32 @{form}{name}_{p}(i32 %a, i32 %b) noinline {{\nstart:\n\
+                     \x20 %wa = zext i32 %a to i64\n\x20 %wb = zext i32 %b to i64\n\
+                     \x20 %c = icmp {p} i64 %wa, {right}\n{tail}"
+                ));
+            }
+        }
+    }
+    let mut main = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n");
+    let mut sum = String::from("0");
+    let mut n = 0;
+    let mut call = |f: String, a: i64, b: i64, want: bool| {
+        main.push_str(&format!(
+            "\x20 %r{n} = call i32 @{f}(i32 {a}, i32 {b})\n\
+             \x20 %d{n} = icmp ne i32 %r{n}, {}\n\
+             \x20 %e{n} = zext i1 %d{n} to i32\n\
+             \x20 %s{n} = add i32 {sum}, %e{n}\n",
+            want as i32
+        ));
+        sum = format!("%s{n}");
+        n += 1;
+    };
+    for p in PREDS {
+        for form in ["v", "b"] {
+            for a in xs {
+                for b in xs {
+                    call(format!("{form}z_{p}"), a, b, host_icmp(p, a, b));
+                }
+                for (j, k) in ks.iter().enumerate() {
+                    call(format!("{form}k{j}_{p}"), a, 0, host_icmp(p, a, *k));
+                }
+            }
+        }
+    }
+    main.push_str(&format!("\x20 ret i32 {sum}\n}}\n"));
+    ir.push_str(&main);
+    assert_eq!(run_text(&ir), (0, String::new()));
+}

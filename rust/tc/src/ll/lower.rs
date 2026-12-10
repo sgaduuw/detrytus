@@ -1178,6 +1178,15 @@ impl<'m> Lower<'m> {
         a: &Val,
         b: &Val,
     ) -> R<(&'static str, &'static str)> {
+        if word::word_compare(pred, t, a, b, &self.words, &self.unsigned) {
+            // Two words, compared as they are (`word_compare`).
+            let ra = self.word_of(a, t)?;
+            let rb = self.word_of(b, t)?;
+            if let (Some(ra), Some(rb)) = (ra, rb) {
+                return Ok((ra, rb));
+            }
+            return Err("a compare of words on a value that is not an i64".into());
+        }
         if let Some(bits) = self.wide(t)? {
             return self.wide_cmp_operands(pred, bits, t, a, b);
         }
@@ -2300,7 +2309,7 @@ impl<'m> Lower<'m> {
         // The IR as lowered, after the parser's expansions.
         self.words = word::in_word(f);
         self.unsigned = word::unsigned(f);
-        self.split = word::needs_limbs(f, &self.words);
+        self.split = word::needs_limbs(f, &self.words, &self.unsigned);
         self.limbs.clear();
         if f.varargs {
             return Err(fail(f.line, "functions with varargs are not supported".into()));

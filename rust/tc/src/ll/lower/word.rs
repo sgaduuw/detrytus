@@ -143,14 +143,50 @@ fn closure(
     set
 }
 
+/// Whether an `icmp pred ty a, b` is done as one compare of two words:
+/// both operands are words (in `words`, or constants in the range).
+///
+/// A word's own order (`cmp`, `blt` and the rest) is the signed order
+/// of the `i64` it holds, which is what `eq`, `ne` and the signed
+/// predicates ask. The unsigned order of an `i64` puts every negative
+/// value above every other, so the unsigned predicates take this path
+/// only when both operands are known not negative (in `unsigned`, or a
+/// constant from 0 to the top of the range), where the two orders
+/// agree; otherwise they compare limbs. Deriving the unsigned order on
+/// words would cost a sign test on each side, which `usize` and `u64`
+/// values, mostly `zext`s, do not need.
+pub(super) fn word_compare(
+    pred: &str,
+    ty: &Ty,
+    a: &Val,
+    b: &Val,
+    words: &HashSet<String>,
+    unsigned: &HashSet<String>,
+) -> bool {
+    let signed_order = matches!(pred, "eq" | "ne" | "slt" | "sgt" | "sle" | "sge");
+    let fits = |v: &Val| match v {
+        Val::Local(n) if signed_order => words.contains(n),
+        Val::Local(n) => unsigned.contains(n),
+        Val::Const(Const::Int(k)) if signed_order => const_in_word(*k),
+        Val::Const(Const::Int(k)) => (0..=WORD_MAX).contains(&as_i64(*k)),
+        Val::Const(_) => false,
+    };
+    *ty == Ty::Int(64) && fits(a) && fits(b)
+}
+
 /// The values of `words` that some use needs as limbs, so they are
 /// split once, where they are defined (a phi at the start of its
 /// block), which dominates every use. A use that takes the word as it
 /// is does not count: an argument of a `detrytus.` builtin (each takes
-/// its `i64` arguments as words), and an input of a phi, select or
-/// freeze that is itself in `words`. Every other use counts, so a use
-/// not thought of here costs a split, never a wrong value.
-pub(super) fn needs_limbs(func: &Function, words: &HashSet<String>) -> HashSet<String> {
+/// its `i64` arguments as words), an input of a phi, select or freeze
+/// that is itself in `words`, and an operand of a compare done on words
+/// (`word_compare`). Every other use counts, so a use not thought of
+/// here costs a split, never a wrong value.
+pub(super) fn needs_limbs(
+    func: &Function,
+    words: &HashSet<String>,
+    unsigned: &HashSet<String>,
+) -> HashSet<String> {
     let mut out = HashSet::new();
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
         let as_word = match &ins.op {
@@ -158,6 +194,7 @@ pub(super) fn needs_limbs(func: &Function, words: &HashSet<String>) -> HashSet<S
             Op::Phi { .. } | Op::Select { .. } | Op::Freeze { .. } => {
                 ins.res.as_ref().is_some_and(|r| words.contains(r))
             }
+            Op::Icmp { pred, ty, a, b } => word_compare(pred, ty, a, b, words, unsigned),
             _ => false,
         };
         if as_word {
@@ -347,24 +384,54 @@ mod tests {
     fn only_uses_that_take_limbs_ask_for_a_split() {
         // %a goes only to a builtin, a word phi and a word select: no
         // split. %b feeds an add, %c a store, %d a call, %e a select
-        // that is not a word (its other input is wide), %f a compare.
+        // that is not a word (its other input is wide), %f an unsigned
+        // compare of a value that may be negative. %h only meets
+        // compares done on words, signed and with a constant.
         let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  %b = call i64 @detrytus.lw(ptr %q)\n  \
                     %c = call i64 @detrytus.lw(ptr %q)\n  %d = call i64 @detrytus.lw(ptr %q)\n  \
                     %e = call i64 @detrytus.lw(ptr %q)\n  %f = call i64 @detrytus.lw(ptr %q)\n  \
                     %w = call i64 @detrytus.wadd(i64 %a, i64 1)\n  %s = select i1 %k, i64 %a, i64 2\n  \
                     %x = add i64 %b, 1\n  store i64 %c, ptr %q, align 8\n  \
-                    %y = call i64 @other(i64 %d)\n  %g = icmp eq i64 %f, 3\n  \
+                    %y = call i64 @other(i64 %d)\n  %g = icmp ult i64 %f, 3\n  \
+                    %h = call i64 @detrytus.lw(ptr %q)\n  %g2 = icmp slt i64 %h, %a\n  \
+                    %g3 = icmp eq i64 %h, -4\n  \
                     br label %j\nj:\n  %p1 = phi i64 [ %a, %start ]\n  \
                     %s2 = select i1 %k, i64 %e, i64 %p\n  ret i64 %p1\n";
         let src = format!("define i64 @f(i64 %p, ptr %q, i1 %k) {{\nstart:\n{body}}}\n");
         let mut m = Module::default();
         crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
         let f = &m.funcs["f"];
-        let got = needs_limbs(f, &in_word(f));
-        assert!(!got.contains("a"), "{got:?}");
+        let got = needs_limbs(f, &in_word(f), &unsigned(f));
+        assert!(!got.contains("a") && !got.contains("h"), "{got:?}");
         for n in ["b", "c", "d", "e", "f"] {
             assert!(got.contains(n), "{n}: {got:?}");
         }
+    }
+
+    #[test]
+    fn a_compare_is_on_words_only_when_both_sides_are() {
+        let words: HashSet<String> = ["w", "v", "u"].map(String::from).into();
+        let unsigned: HashSet<String> = ["u"].map(String::from).into();
+        let i64t = Ty::Int(64);
+        let l = |n: &str| Val::Local(n.into());
+        let k = |v: i128| Val::Const(Const::Int(v));
+        let on = |p: &str, a: &Val, b: &Val| word_compare(p, &i64t, a, b, &words, &unsigned);
+        for p in ["eq", "ne", "slt", "sgt", "sle", "sge"] {
+            assert!(on(p, &l("w"), &l("v")), "{p}");
+            assert!(on(p, &l("w"), &k(-WORD_MAX)), "{p}");
+            assert!(!on(p, &l("w"), &k(WORD_MAX + 1)), "{p}");
+            assert!(!on(p, &l("w"), &l("x")), "{p}");
+            assert!(!on(p, &l("w"), &Val::Const(Const::Undef)), "{p}");
+        }
+        for p in ["ult", "ugt", "ule", "uge"] {
+            // Only values known not negative keep the order.
+            assert!(on(p, &l("u"), &l("u")), "{p}");
+            assert!(on(p, &l("u"), &k(WORD_MAX)), "{p}");
+            assert!(!on(p, &l("u"), &k(-1)), "{p}");
+            assert!(!on(p, &l("u"), &l("w")), "{p}");
+            assert!(!on(p, &l("w"), &k(0)), "{p}");
+        }
+        assert!(!word_compare("slt", &Ty::Int(32), &l("w"), &l("v"), &words, &unsigned));
     }
 
     #[test]

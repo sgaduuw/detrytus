@@ -2914,12 +2914,15 @@ copy one register.
 
 **Split once, where the value is defined.** `word::needs_limbs` finds
 the words some use needs as limbs: every use except a `detrytus.`
-builtin's argument and an input of a phi, select or freeze that is
-itself a word (when unsure, a use counts). Those are split right after
+builtin's argument, an input of a phi, select or freeze that is itself
+a word, and an operand of a compare done on words (below; when unsure,
+a use counts). Those are split right after
 their definition, a phi at the start of its block, and the limbs are
 kept for the whole function. A definition dominates its uses, so this
-is never worse than the old eager split, and a word that only moves is
-never split. The first version split in each block that needed limbs,
+was no worse than the old eager split in the cases measured (a word
+select whose arms and result each have limb uses of their own could
+cost about three steps more, each being split where defined), and a
+word that only moves is never split. The first version split in each block that needed limbs,
 cached for the block; Granny's review measured a word made before a
 1,000-turn loop and added to inside it going from 12,027 steps to
 16,022 (four a turn), and the ruling was to split at the definition.
@@ -2930,7 +2933,8 @@ their sources before writing and then enter the block, where the phi is
 split again). `split_from`, for `join_word`, is still cleared at every
 label. Its cost: a word made in a loop whose limbs are used only after
 the loop is now split each turn instead of once after it (one `band` a
-turn when only the low limb is used), still below the old eager split.
+turn when only the low limb is used), still below the old eager split
+in that case.
 
 **What each value is.** A builtin's word is the register the
 instruction wrote, the one the old code passed to `split_word`. A
@@ -2954,9 +2958,25 @@ or a phi of `zext`s, used by `i64` arithmetic paid a split it never
 paid before (Granny measured a diamond of `zext`s in a 1,000-turn loop
 at 18,516 steps before and 21,516 after the first version).
 
-**Not changed.** `icmp` on two words still takes limbs (#112 step 2
-follows). `i64` arithmetic, calls, returns and memory are as before, a
-word split where they meet it.
+**Compares of words (#112 step 2).** An `icmp` of two words, or of a
+word and a constant in the range, is one `cmp` (and the `tlut` that
+makes its −1/0/+1 an `i1`), or one compare-and-branch when it is fused
+into its branch, instead of comparing limbs. `word::word_compare`
+decides, so the lowering and `needs_limbs` cannot disagree: a value used
+only by such compares and by builtins is never split. A word's order is
+the signed order of the `i64` it holds, so `eq`, `ne` and the signed
+predicates map onto it directly. The unsigned predicates do only when
+both sides are known not negative (`word::unsigned`, or a constant from
+0 up), where the two orders agree; otherwise they compare limbs.
+Rejected: deriving `i64`'s unsigned order on any two words (a negative
+value is above every other, so it needs a sign test on each side, or a
+bias the word cannot hold). Unsigned compares in Rust are mostly of
+`usize` and `u64` values that come from `zext`s, which already take the
+word path, and a compare on limbs is only the old code.
+
+**Not changed.** `i64` arithmetic, calls, returns and memory are as
+before, a word split where they meet it. A `switch` on an `i64` word
+still compares limbs.
 
 Tests (rust/tc/tests/ll.rs): `a_word_loaded_and_stored_again_is_never_split`
 (`lw` in one block, `sw` in the next) and
@@ -2977,5 +2997,13 @@ mutants swapping the `sext` and `zext` forms),
 `words_round_a_loop_through_phis_select_and_freeze` (two word phis
 swapping each turn), and `values_that_can_leave_a_word_keep_their_limbs`
 (Review Focus 1: `mul`, `shl`, `WORD_MAX + 1`, a load, a call result and
-a phi with a wide input give the host's `i64`). word.rs unit tests pin
-the three analyses.
+a phi with a wide input give the host's `i64`). For compares:
+`a_compare_of_two_words_fused_into_a_branch_is_one_instruction` and
+`an_unsigned_compare_of_zexts_is_one_word_compare` (one
+compare-and-branch, no limbs; red before), and
+`every_compare_of_words_at_the_edges_gives_the_hosts_answer` and
+`every_compare_of_unsigned_words_gives_the_hosts_answer` (every
+predicate at ±WORD_MAX, ±1 and 0, word against word and against a
+constant, as a value and fused; red under mutants that put unsigned
+predicates on any word, or with a negative constant, on the word
+path). word.rs unit tests pin the analyses and `word_compare`.
