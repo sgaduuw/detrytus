@@ -673,8 +673,8 @@ impl Classes {
         !self.is_virtual(s) || self.adj[s].len() >= self.k
     }
 
-    /// Bring the neighbours' busy counts up to date after `s`, now
-    /// `after`, was `before`.
+    /// Tell `s`'s neighbours (except `skip`) when `s` stopped or started
+    /// counting as busy; `before` is what it was.
     fn busy_changed(&mut self, s: usize, before: bool, skip: usize) {
         let after = self.busy(s);
         if after == before {
