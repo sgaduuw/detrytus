@@ -1492,10 +1492,13 @@ impl<'m> Lower<'m> {
     /// are that word again, so it is used as it is. That holds because
     /// a register is written only while the instruction making it is
     /// lowered, before it is bound to a value (the in-place `band`s of
-    /// `wrap` and `split_word` itself come first); the only registers
-    /// written again later are a phi's and a select's, and no split
-    /// makes those. A split's word and limbs are therefore unchanged
-    /// until the block ends, where `label` forgets them all.
+    /// `wrap` and `split_word` itself come first). The only registers
+    /// written again later are a phi's and a select's, which
+    /// `split_at_definition` does split: a select's are written before
+    /// it is bound, so before its split, and a phi's only in the edge
+    /// stubs, each of which starts at a `label` that forgets the record.
+    /// A split's word and limbs are therefore unchanged until the block
+    /// ends, where `label` forgets them all.
     fn join_word(&mut self, lo: &'static str, hi: &'static str) -> &'static str {
         if let Some(&w) = self.split_from.get(&(lo, hi)) {
             return w;

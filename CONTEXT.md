@@ -2898,7 +2898,8 @@ sources are exhaustive: a word builtin's `i64` result, a `sext` or
 freeze whose inputs all are, found by an optimistic fixed point so a
 loop phi fed by a builtin stays a word. `undef`, `poison` and
 `zeroinitializer` are not sources: the list is kept exhaustive, and a
-phi with such an input keeps its limbs. Rejected as sources: `i64` arithmetic, even of two
+phi with such an input keeps its limbs. Rejected as sources: `i64`
+arithmetic, even of two
 words, since `mul`, `shl` or `WORD_MAX + 1` leave the range and nothing
 checks; loads, parameters and call results, since the ABI and memory
 layout carry two limbs and any 64 bits. If in doubt, a value keeps its
@@ -2922,7 +2923,8 @@ kept for the whole function. A definition dominates its uses, so this
 was no worse than the old eager split in the cases measured (a word
 select whose arms and result each have limb uses of their own could
 cost about three steps more, each being split where defined), and a
-word that only moves is never split. The first version split in each block that needed limbs,
+word that only moves is never split. The first version split in each
+block that needed limbs,
 cached for the block; Granny's review measured a word made before a
 1,000-turn loop and added to inside it going from 12,027 steps to
 16,022 (four a turn), and the ruling was to split at the definition.
@@ -3004,7 +3006,8 @@ compare-and-branch, no limbs; red before), and
 `words_compare_eq_at_the_edges` and its nine siblings, and
 `every_compare_of_unsigned_words_gives_the_hosts_answer` (every
 predicate at ±WORD_MAX, ±1 and 0, word against word and against a
-constant on either side, −1 also spelt 2^64 − 1, as a value and fused; red under mutants that put unsigned
+constant on either side, −1 also spelt 2^64 − 1, as a value and fused;
+red under mutants that put unsigned
 predicates on any word, or with a negative constant, on the word
 path). word.rs unit tests pin the analyses and `word_compare`.
 
@@ -3015,10 +3018,12 @@ prompt (`run --no-jit --stats`, a fresh copy of disk.img each run, two
 runs each, identical): 1,039,684 to 1,025,400 steps (−1.37%).
 `make benchmark`: 191,528,899 to 183,438,505 (−4.22%). Kernel code
 (tools/room.py): 56,894 to 51,500 trytes; fsd's section 97,708 to
-96,379; ipd's 32,089 to 31,984. The issue's first comment estimated
-about 14% of the boot for doing all limb code in one word; steps 1 and 2
-are the splits, joins and compares of values already known to be words,
-which it put at 2.5%.
+96,379; ipd's 32,089 to 31,984. The issue's first comment gave three
+figures from a cost model: about 14% of the boot saved by doing all limb
+code in one word; 8.0% of the boot is limb code on values known to fit
+(the steps it takes, not a saving); and about 2.5% saved by in-word
+compares, casts and joins only. Steps 1 and 2 are that last part, so
+the measured −1.37% is to be read against the 2.5% estimate.
 
 Limb code by #112's tagging scripts (comment 2; at 91fd239 one anchor,
 the phi move loop in `emit_stubs`, was updated to the new text; every
@@ -3044,8 +3049,8 @@ because a use needs limbs (29,203), `i64` compare-branches on values not
 known to fit (28,013) and `add`s of them (25,694), mostly loop counters
 such as `for fd in 0..NDESC` (`rk_desc_inherit` alone 10,269 of the
 two); arguments passed to calls as limbs (28,618, of which a constant
-`i64` argument to `Proc::retry_if` in a hot loop is 16,583); joins before
-`detrytus.sw` of values made by `i64` arithmetic (18,268); `add`s of two
-words whose result is not a word (7,979). These are #112's steps 3
-(loop counters) and 4 (adds, then division; division is 281 steps of
-the boot), and a third lever, words across calls.
+`i64` argument to `Proc::retry_if` in a hot loop is 16,583); joins
+before `detrytus.sw` of values made by `i64` arithmetic (18,268);
+`add`s of two words whose result is not a word (7,979). These are
+#112's steps 3 (loop counters) and 4 (adds, then division; division is
+281 steps of the boot), and a third lever, words across calls.
