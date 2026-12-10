@@ -2838,6 +2838,10 @@ so a spin loop reloads on every turn; no pass hoists loads.
 
 Steps, `detrytus run --no-jit`, an IR loop of 1,000 Relaxed `i8` loads:
 24,017 before, 12,017 after (24 to 12 a turn, −50.0%).
+trylobite's `make benchmark` (at c46fdaa, detrytus pinned to 9772609):
+191,528,948 with `THREADED` a `static mut`; as a Relaxed `AtomicBool`,
+193,753,202 before this change and 191,528,899 after (−1.15%), so the
+flag costs nothing over the `static mut` any more.
 
 Tests (rust/tc/tests/ll.rs): `a_relaxed_tryte_load_takes_no_lock`
 (monotonic, unordered, with a `syncscope`; red before the change);
