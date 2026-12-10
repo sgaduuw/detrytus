@@ -852,6 +852,11 @@ fn coalesce(lines: &mut [Line], returns: usize) {
     }
 }
 
+/// The entries a register is in, by the index `of`.
+fn at<'a>(of: &'a HashMap<&str, Vec<usize>>, r: &str) -> &'a [usize] {
+    of.get(r).map_or(&[], Vec::as_slice)
+}
+
 /// Colour the interference graph: a register for every virtual one, or
 /// the virtual registers that must be spilled.
 fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Vec<String>> {
@@ -877,6 +882,28 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
             }
         }
         order.push(pick);
+    }
+    // The moves and the lines each register is in, in order, so looking
+    // for a register's partner visits only those.
+    let mut moves_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (a, b)) in moves.iter().enumerate() {
+        for r in [a, b] {
+            let list = moves_of.entry(r).or_default();
+            if list.last() != Some(&i) {
+                list.push(i);
+            }
+        }
+    }
+    let mut lines_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Line::Op { args, .. } = line {
+            for r in args {
+                let list = lines_of.entry(r).or_default();
+                if list.last() != Some(&i) {
+                    list.push(i);
+                }
+            }
+        }
     }
     let mut colour: BTreeMap<String, String> = BTreeMap::new();
     let mut spills = Vec::new();
@@ -908,7 +935,7 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
             continue;
         }
         // Prefer the register of a value this one is copied from or to.
-        let partner = moves.iter().find_map(|(a, b)| {
+        let partner = at(&moves_of, v).iter().map(|&i| &moves[i]).find_map(|(a, b)| {
             let other = if a == v {
                 b
             } else if b == v {
@@ -923,7 +950,7 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
         // this one, or of the result of one reading it: `rd = rd op rs`
         // has a compressed form (isa.md 6.1), `rd = rs1 op rs2` none.
         let partner = partner.or_else(|| {
-            lines.iter().find_map(|line| {
+            at(&lines_of, v).iter().map(|&i| &lines[i]).find_map(|line| {
                 let Line::Op { op, args } = line else { return None };
                 let two =
                     ALU3.contains(&op.as_str()) || ["addi", "shi", "cmpi"].contains(&op.as_str());
