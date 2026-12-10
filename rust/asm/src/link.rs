@@ -186,6 +186,32 @@ pub fn link_inputs(inputs: &[(String, Input)]) -> Result<Linked, String> {
     }
 }
 
+/// "section NAME of OBJECT": the section before `lander` that already
+/// holds load address `at`, found only when a clash is being reported.
+fn holder_of(
+    objects: &[(String, Object)],
+    bases: &HashMap<(usize, &str), (Value, Value)>,
+    is_kept: &dyn Fn(usize, &str) -> bool,
+    lander: (usize, &str),
+    at: Value,
+) -> String {
+    'sections: for (k, (shown, o)) in objects.iter().enumerate() {
+        for s in o.sections.iter().filter(|s| is_kept(k, &s.name)) {
+            if (k, s.name.as_str()) == lander {
+                break 'sections;
+            }
+            let (base, shift) = bases[&(k, s.name.as_str())];
+            let held = i64::try_from(at - base - shift).is_ok_and(|a| s.trytes.contains_key(&a));
+            if held {
+                return format!("section {} of {shown}", section_of(&s.name));
+            }
+        }
+    }
+    // Not reached for a real clash: this walks the order the image loop
+    // used, so the holder is always found.
+    "an earlier section".to_string()
+}
+
 /// Link objects, noting instead of refusing slots that no longer fit.
 pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
     let mut linked = Linked { bases: vec![HashMap::new(); objects.len()], ..Default::default() };
@@ -297,9 +323,10 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
                 let at = base + a as Value + shift;
                 let key = i64::try_from(at).map_err(|_| format!("address {at} is out of range"))?;
                 if image.trytes.insert(key, t).is_some() {
+                    let holder = holder_of(objects, &bases, &is_kept, (k, &s.name), at);
                     return Err(format!(
-                        "{shown}: section {} lands on address {at}, which is already taken",
-                        s.name
+                        "{shown}: section {} lands on address {at}, which {holder} already holds",
+                        section_of(&s.name)
                     ));
                 }
             }
@@ -547,5 +574,18 @@ mod tests {
         assert!(linked.unfit.is_empty());
         // The call stays a whole word: f is at 6 + 20000 + 1.
         assert_eq!(linked.globals["f"].0, 20007);
+    }
+
+    #[test]
+    fn a_section_landing_on_another_names_its_owner() {
+        let (a, _) =
+            assemble_object("        .section stack, 30\n        .words 4\n", Some("a.s")).unwrap();
+        let (b, _) =
+            assemble_object("        .section program, 33\n        nop\n", Some("b.s")).unwrap();
+        let e = link(&[("a.s".to_string(), a), ("b.s".to_string(), b)]).unwrap_err();
+        assert_eq!(
+            e,
+            "b.s: section program lands on address 32, which section stack of a.s already holds"
+        );
     }
 }

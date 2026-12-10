@@ -129,7 +129,9 @@ first (Writing a source for an object); the rest are placed as above,
 each `.part` as one more part of its section, in the order they come
 in their object.
 
-Parts that land on each other are an error, as are a global defined in
+Parts that land on each other are an error that names the section
+already holding the address (`b.s: section program lands on address
+32, which section stack of a.s already holds`), as are a global defined in
 two objects and a value that does not fit the field it goes in.
 
 The image keeps every global symbol, and the local ones whose names no

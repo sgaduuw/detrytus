@@ -322,7 +322,7 @@ objects = [
         .word 1
 ''',
 ]
-expect.link_error = "#2: section data lands on address 2, which is already taken"
+expect.link_error = "#2: section data lands on address 2, which section text of #1 already holds"
 
 [[case]]
 name = "a distance from gp beyond the offset's reach"

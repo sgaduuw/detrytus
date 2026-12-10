@@ -3054,3 +3054,25 @@ before `detrytus.sw` of values made by `i64` arithmetic (18,268);
 `add`s of two words whose result is not a word (7,979). These are
 #112's steps 3 (loop counters) and 4 (adds, then division; division is
 281 steps of the boot), and a third lever, words across calls.
+
+### 2026-12-10 · The test start files reserve their stack as a section (#113)
+
+A test program that outgrew the space between its start file's page 2
+and its stack ran on, and its stack overwrote its data, so the results
+were wrong and moved with the data's order (#109 chased one as a
+128-bit translation bug). `tests/bare.s`, `bare_gp.s` and `ll/bare.s`
+now hold the stack's top `STACK_RESERVE` trytes (6,561 for the first
+two, a page for `ll`) as a section of zero words, ahead of `program`.
+A program whose code and data reach it does not build: the assembler
+refuses an address written twice, and the linker a section landing on
+a taken one, and both now name the section that holds the address. One
+place covers every test, whole-program and linked, with no check in
+any run helper. The reserve is a floor, not a limit on stack depth:
+a deeper stack still overwrites what is below.
+
+Rejected: a check in each of the four run helpers (four copies, and
+they only see the image after it is built), and an assertion directive
+on an end symbol (the assembler has `.assert`, but the linked case has
+no symbol the start file can compare, since text follows program).
+Largest image ends measured at the change: 39,616 for the Trice tests
+(window 72,171), 97,971 for the ll ones (window 157,464).

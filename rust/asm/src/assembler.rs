@@ -118,6 +118,10 @@ struct Assembler {
     shift: Value,
     /// (next free tryte, shift) of each section but the current one.
     sections: HashMap<String, (Value, Value)>,
+    /// Who wrote the image's trytes: runs of consecutive addresses with
+    /// the section that wrote them, to name the owner of an address
+    /// written twice.
+    spans: Vec<(i64, i64, String)>,
     /// A `c.` instruction in slot A whose slot B is still free.
     open_slot: Option<usize>,
     /// Instructions under `.compress` that may go in a slot: those whose
@@ -582,10 +586,24 @@ impl Assembler {
         let key =
             i64::try_from(addr).map_err(|_| s.error(format!("address {addr} is out of range")))?;
         if self.image.trytes.contains_key(&key) {
-            return Err(s.error(format!("address {addr} assembled twice")).into());
+            let owner = self.owner(key).filter(|o| *o != s.section);
+            let by = owner.map(|o| format!(": section {} runs into section {o}", s.section));
+            return Err(s
+                .error(format!("address {addr} assembled twice{}", by.unwrap_or_default()))
+                .into());
         }
         self.image.trytes.insert(key, tryte);
+        match self.spans.last_mut() {
+            Some((_, end, section)) if *end + 1 == key && *section == s.section => *end = key,
+            _ => self.spans.push((key, key, s.section.clone())),
+        }
         Ok(())
+    }
+
+    /// The section that wrote the tryte at key.
+    fn owner(&self, key: i64) -> Option<String> {
+        let at = self.spans.iter().find(|(from, to, _)| (*from..=*to).contains(&key));
+        at.map(|(_, _, section)| section.clone())
     }
 
     /// The first `.assert` among stmts that fails with the symbols known
@@ -1094,5 +1112,18 @@ mod tests {
         assert_eq!(image.labels["x"], 32);
         assert_eq!(image.labels["y"], 36);
         assert!(assemble("        .balign 0\n", None).is_err());
+    }
+
+    #[test]
+    fn a_section_running_into_another_names_it() {
+        let src = "        .section stack, 30\n        .words 4\n        .section program, 33\n        nop\n";
+        let e = assemble(src, None).unwrap_err().to_string();
+        assert!(
+            e.contains("address 32 assembled twice: section program runs into section stack"),
+            "{e}"
+        );
+        // The same section writing an address twice has no other to name.
+        let e = assemble("        .tryte 1\n        .org 0\n        .tryte 2\n", None).unwrap_err();
+        assert!(e.to_string().contains("address -1 assembled twice\n"), "{e}");
     }
 }
