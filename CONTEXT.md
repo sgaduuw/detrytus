@@ -2879,3 +2879,78 @@ makes a Relaxed `AtomicBool` load (its IR regenerated with Rust
 and seq_cst; neither for release or `singlethread` fences), which fails
 under mutants that drop the fence, drop the lock, put the fence after
 the lock, ignore the syncscope or treat release as acquire.
+
+### 2026-12-10 · An `i64` that fits a word stays one word (#112)
+
+`detrytus ll` holds every `i64` as two 32-bit limbs, so a word from a
+builtin was split into limbs and joined back at the next builtin, at
+every block edge and phi. #112 measured limb code at 16.1% of
+trylobite's boot steps, about half of it on values already known to fit
+a word. Now an `i64` that provably fits a word, ±(3²⁷ − 1)/2 on every
+path, is held as that word in one register (`V::Word`), and its limbs
+are made only where something needs them (docs/rust.md, 64-bit integers
+that fit a word).
+
+**Which values.** `word::in_word` decides, once per function, on the IR
+as lowered (after the parser's atomic and float expansions). The
+sources are exhaustive: a word builtin's `i64` result, a `sext` or
+`zext` from 32 bits or fewer, an in-range constant, and a phi, select or
+freeze whose inputs all are, found by an optimistic fixed point so a
+loop phi fed by a builtin stays a word. `undef`, `poison` and
+`zeroinitializer` are not sources: the list is kept exhaustive, and a
+phi with such an input keeps its limbs. Rejected as sources: `i64` arithmetic, even of two
+words, since `mul`, `shl` or `WORD_MAX + 1` leave the range and nothing
+checks; loads, parameters and call results, since the ABI and memory
+layout carry two limbs and any 64 bits. If in doubt, a value keeps its
+limbs: that costs only the old code.
+
+**One funnel.** Every consumer of an `i64`'s limbs (arithmetic,
+compares, stores, call arguments, returns, aggregates, casts) already
+went through `leaves_of`, so a `V::Word` gets its limbs there and
+nowhere else: `split_word`, cached per word register for the rest of
+the block. A builtin's word argument goes through `word_of`, which
+takes a `V::Word`'s register as it is, makes an in-range constant with
+one `li`, and joins anything else. Phis, selects and freezes of words
+copy one register.
+
+**What each value is.** A builtin's word is the register the
+instruction wrote, the one the old code passed to `split_word`. A
+`zext`'s word is its source register (narrow integers are held
+unsigned, 0 to 2^N − 1), and a `sext`'s is that register made signed:
+the same `i64` the old limbs stood for. A `zext`'s word is also its own
+low limb with a zero high limb, which is how the old code held it, so
+such a word (and a freeze of it, or a select of two) is never split;
+without that, a `zext` used by `i64` arithmetic cost a split it never
+paid before.
+
+**Splits stay in their block.** The cache of limbs, like `split_from`,
+is cleared at every label. That keeps a split's registers from being
+used in a block the split does not dominate (blocks are lowered in
+reverse postorder, so the next one lowered may be a sibling), and it
+keeps a split from outliving a write to its word: the only registers
+written after they are bound are a phi's, written in edge stubs that
+each begin with a label and read all their sources before writing, and
+a select's, written before its own `skip` label. Splitting once in a
+dominating block instead was not done: it needs a dominator tree for a
+saving the measurements did not ask for.
+
+**Not changed.** `icmp` on two words still takes limbs (#112 step 2
+follows). `i64` arithmetic, calls, returns and memory are as before, a
+word split where they meet it.
+
+Tests (rust/tc/tests/ll.rs): `a_word_loaded_and_stored_again_is_never_split`
+(`lw` in one block, `sw` in the next) and
+`a_word_through_a_phi_reaches_a_builtin_as_one_register` count `band`,
+`bsh`, `bxor` and `mul` in the function and were red before (5 and 10);
+`a_word_used_twice_for_its_limbs_in_one_block_is_split_once` (red under
+a mutant without the cache), `a_word_split_in_two_blocks_gives_its_value_in_each`
+(a diamond; red under a mutant that keeps limbs across labels),
+`an_extension_held_as_a_word_is_the_i64_it_extends_to` (red under
+mutants swapping the `sext` and `zext` forms),
+`a_select_or_freeze_of_a_zext_is_unsigned_only_when_both_arms_are`
+(red under a mutant calling every select's word unsigned),
+`words_round_a_loop_through_phis_select_and_freeze` (two word phis
+swapping each turn), and `values_that_can_leave_a_word_keep_their_limbs`
+(Review Focus 1: `mul`, `shl`, `WORD_MAX + 1`, a load, a call result and
+a phi with a wide input give the host's `i64`). word.rs unit tests pin
+the analysis.

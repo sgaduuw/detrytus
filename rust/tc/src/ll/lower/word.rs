@@ -38,7 +38,7 @@ fn word_builtin(name: &str) -> bool {
 
 /// Whether the `i64` constant `v` is within the word range. A constant
 /// is read as the 64-bit pattern it names, so `-5` and `2^64 - 5` agree.
-fn const_in_word(v: i128) -> bool {
+pub(super) fn const_in_word(v: i128) -> bool {
     let s = v.rem_euclid(1 << 64);
     let s = if s >= 1 << 63 { s - (1 << 64) } else { s };
     (-WORD_MAX..=WORD_MAX).contains(&s)
@@ -51,8 +51,6 @@ fn const_in_word(v: i128) -> bool {
 /// what lets a loop phi fed by a builtin stay marked; a cycle through
 /// an unmarked value (a counter's `add`) still collapses, because the
 /// `add` is never marked and drags its phi out.
-// Task 2 calls this once per function from the lowering.
-#[allow(dead_code)]
 pub(super) fn in_word(func: &Function) -> HashSet<String> {
     let i64t = Ty::Int(64);
     let mut set = HashSet::new();
@@ -150,13 +148,15 @@ mod tests {
 
     #[test]
     fn a_builtin_that_is_not_a_word_is_not_a_source() {
-        // lw32 and wcmp return an i32; a made-up i64 builtin is unknown.
+        // A made-up i64 builtin is unknown, and so is any other call.
         no("  %a = call i64 @detrytus.nope(i64 1)\n  ret i64 %a\n", &["a"]);
         no("  %a = call i64 @helper(i64 1)\n  ret i64 %a\n", &["a"]);
-        no(
-            "  %a = call i32 @detrytus.lw(ptr %q)\n  %b = zext i32 %a to i64\n  ret i64 %b\n",
-            &["a"],
-        );
+    }
+
+    #[test]
+    fn an_unsigned_spelling_is_judged_by_its_i64_value() {
+        yes("  %s = select i1 %c, i64 18446744073709551611, i64 5\n  ret i64 %s\n", &["s"]);
+        no("  %s = select i1 %c, i64 9223372036854775807, i64 5\n  ret i64 %s\n", &["s"]);
     }
 
     #[test]

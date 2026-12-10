@@ -50,6 +50,10 @@ enum V {
     Regs(Vec<&'static str>),
     /// A pointer known as a base register and an offset.
     Addr(&'static str, i128),
+    /// An `i64` known to fit a word (`word::in_word`), as that word in
+    /// one register; its two limbs are made only where they are needed
+    /// (`leaves_of`).
+    Word(&'static str),
 }
 
 pub struct Lower<'m> {
@@ -86,6 +90,17 @@ pub struct Lower<'m> {
     /// block, so that a builtin given a builtin's result takes the word
     /// as it is instead of joining it again (`join_word`).
     split_from: HashMap<(&'static str, &'static str), &'static str>,
+    /// The `i64` values of the function being lowered that are held as
+    /// one word (`V::Word`).
+    words: HashSet<String>,
+    /// The limbs each `V::Word` register was split into in this block,
+    /// so that a word used for its limbs twice is split once.
+    limbs: HashMap<&'static str, Vec<&'static str>>,
+    /// `V::Word` registers made by a zext, or copied from such words by
+    /// a select or freeze, holding 0 to 2^32 - 1: their limbs are the
+    /// register and zero, as the zext gave before, with nothing to split
+    /// (`unsigned_word`).
+    unsigned_words: HashSet<&'static str>,
     /// Whether a 64-bit multiply goes to the helper: when the program
     /// has more than one, so that the helper costs less than copies.
     pub mul_helper: bool,
@@ -334,6 +349,9 @@ impl<'m> Lower<'m> {
             signed_ptrs: false,
             konst: HashMap::new(),
             split_from: HashMap::new(),
+            words: HashSet::new(),
+            limbs: HashMap::new(),
+            unsigned_words: HashSet::new(),
             stub_labels: HashMap::new(),
             local_labels: 0,
             block: String::new(),
@@ -528,10 +546,17 @@ impl<'m> Lower<'m> {
     }
 
     fn label(&mut self, l: &str) {
-        // The words split so far are forgotten at a label, keeping the
-        // record to one block because that rule is plainly sound; it
-        // would also hold across blocks (`join_word`).
+        // The words split so far, both ways round, are forgotten at a
+        // label. Within a block they stay right (`join_word`): the only
+        // registers written again after they are bound to a value, a
+        // phi's and a select's, are written just before a label, a
+        // phi's in the edge stubs (each starts with a label, and reads
+        // all its sources before it writes a phi) and a select's before
+        // its own `skip`. So no split outlives a write to its word.
+        // Limbs are also defined only in the block that split them,
+        // which need not dominate the next block lowered.
         self.split_from.clear();
+        self.limbs.clear();
         self.body.push(format!("{l}:"));
     }
 
@@ -784,8 +809,79 @@ impl<'m> Lower<'m> {
             Val::Local(n) => match self.env.get(n).cloned() {
                 Some(V::Regs(r)) => Ok(r),
                 Some(V::Addr(base, off)) => Ok(vec![self.materialise(base, off)]),
+                // Whatever takes an i64's limbs (arithmetic, a compare, a
+                // store, a call, a return) gets them here, once a block.
+                Some(V::Word(w)) => {
+                    if self.unsigned_word(w) {
+                        return Ok(vec![w, "zero"]);
+                    }
+                    if let Some(l) = self.limbs.get(w) {
+                        return Ok(l.clone());
+                    }
+                    let l = self.split_word(w);
+                    self.limbs.insert(w, l.clone());
+                    Ok(l)
+                }
                 None => Err(format!("%{n} is used before it is defined")),
             },
+        }
+    }
+
+    /// `v`, an `i64`, as one word, or `None` if it is not two limbs: a
+    /// `V::Word` is its register, an in-range constant is made as it
+    /// is, and anything else is joined from its limbs.
+    fn word_of(&mut self, v: &Val, t: &Ty) -> R<Option<&'static str>> {
+        match v {
+            Val::Local(n) => {
+                if let Some(V::Word(w)) = self.env.get(n) {
+                    return Ok(Some(w));
+                }
+            }
+            Val::Const(Const::Int(k)) if word::const_in_word(*k) => {
+                if self.resolve(t)? == Ty::Int(64) {
+                    return Ok(Some(self.li(Self::as_signed(*k, 64))));
+                }
+            }
+            Val::Const(_) => {}
+        }
+        Ok(match self.leaves_of(v, t)?[..] {
+            [lo, hi] => Some(self.join_word(lo, hi)),
+            _ => None,
+        })
+    }
+
+    /// Whether the word in `r` is known to be 0 to 2^32 - 1, so that it
+    /// is its own low limb and its high limb is zero.
+    fn unsigned_word(&self, r: &'static str) -> bool {
+        r == "zero"
+            || self.unsigned_words.contains(r)
+            || self.konst.get(r).is_some_and(|v| (0..=M32).contains(v))
+    }
+
+    /// Whether the value `res` names is held as one word.
+    fn is_word(&self, res: &Option<String>) -> bool {
+        res.as_ref().is_some_and(|r| self.words.contains(r))
+    }
+
+    /// The registers a phi, select or freeze copies from `v`: its word
+    /// when the result is held as one, else its leaves.
+    fn copied(&mut self, v: &Val, t: &Ty, word: bool) -> R<Vec<&'static str>> {
+        if !word {
+            return self.leaves_of(v, t);
+        }
+        match self.word_of(v, t)? {
+            Some(w) => Ok(vec![w]),
+            None => Err("a value held as a word is not an i64".into()),
+        }
+    }
+
+    /// Bind `res` to the registers `regs`: one word, or leaves.
+    fn bind(&mut self, res: &Option<String>, regs: Vec<&'static str>, word: bool) {
+        match (res, word) {
+            (Some(r), true) => {
+                self.env.insert(r.clone(), V::Word(regs[0]));
+            }
+            _ => self.set(res, regs),
         }
     }
 
@@ -1426,8 +1522,9 @@ impl<'m> Lower<'m> {
     /// The machine's words and privileged instructions, for a kernel
     /// (docs/rust.md, Words and the machine): calls to `detrytus.*`,
     /// which Rust declares with `#[link_name]`, each a few instructions
-    /// in place. A word is an `i64` on the Rust side.
-    fn builtin(&mut self, name: &str, args: &[(Ty, Val)]) -> R<Vec<&'static str>> {
+    /// in place. A word is an `i64` on the Rust side; one returned is
+    /// the `V::Word` of the register the instruction wrote.
+    fn builtin(&mut self, name: &str, args: &[(Ty, Val)]) -> R<V> {
         let want = |n: usize| -> R<()> {
             if args.len() == n {
                 Ok(())
@@ -1437,10 +1534,9 @@ impl<'m> Lower<'m> {
         };
         let word = |s: &mut Self, k: usize| -> R<&'static str> {
             let (t, v) = &args[k];
-            let l = s.leaves_of(v, t)?;
-            match l[..] {
-                [lo, hi] => Ok(s.join_word(lo, hi)),
-                _ => Err(format!("{name}: argument {} must be an i64 (a word)", k + 1)),
+            match s.word_of(v, t)? {
+                Some(w) => Ok(w),
+                None => Err(format!("{name}: argument {} must be an i64 (a word)", k + 1)),
             }
         };
         let field = |s: &Self| -> R<(i128, i128)> {
@@ -1459,7 +1555,7 @@ impl<'m> Lower<'m> {
                 let (base, off) = self.addr(&args[0].1)?;
                 let w = self.vreg();
                 self.emit(format!("lw    {w}, {off}({base})"));
-                self.split_word(w)
+                V::Word(w)
             }
             // lw32(p) -> i32: the aligned word at p as an i32, for a word
             // known to fit one (a state, a count): its low limb only, one
@@ -1470,14 +1566,14 @@ impl<'m> Lower<'m> {
                 let w = self.vreg();
                 self.emit(format!("lw    {w}, {off}({base})"));
                 let m = self.li(mask(32));
-                vec![self.op3("band", w, m)]
+                V::Regs(vec![self.op3("band", w, m)])
             }
             "detrytus.sw" => {
                 want(2)?;
                 let w = word(self, 1)?;
                 let (base, off) = self.addr(&args[0].1)?;
                 self.emit(format!("sw    {w}, {off}({base})"));
-                vec![]
+                V::Regs(vec![])
             }
             // csrr(csr) -> i64, csrw(csr, w): csr a constant, a CSR's number.
             "detrytus.csrr" => {
@@ -1485,7 +1581,7 @@ impl<'m> Lower<'m> {
                 let csr = self.builtin_const(name, args, 0)?;
                 let w = self.vreg();
                 self.emit(format!("csrr  {w}, {csr}"));
-                self.split_word(w)
+                V::Word(w)
             }
             "detrytus.csrw" => {
                 want(2)?;
@@ -1497,7 +1593,7 @@ impl<'m> Lower<'m> {
                     self.emit(format!("mv    {w}, zero"));
                 }
                 self.emit(format!("csrw  {csr}, {w}"));
-                vec![]
+                V::Regs(vec![])
             }
             // tex(w, pos, len) -> i64, tins(w, v, pos, len) -> i64: a
             // trit field, and w with one replaced (isa.md 7.3).
@@ -1507,7 +1603,7 @@ impl<'m> Lower<'m> {
                 let w = word(self, 0)?;
                 let d = self.vreg();
                 self.emit(format!("tex   {d}, {w}, {pos}, {len}"));
-                self.split_word(d)
+                V::Word(d)
             }
             "detrytus.tins" => {
                 want(4)?;
@@ -1517,7 +1613,7 @@ impl<'m> Lower<'m> {
                 let d = self.vreg();
                 self.emit(format!("mv    {d}, {w}"));
                 self.emit(format!("tins  {d}, {v}, {pos}, {len}"));
-                self.split_word(d)
+                V::Word(d)
             }
             // fence_vm(addr, asid): addr a pointer, asid a word; null and
             // 0 mean all (isa.md 9.7).
@@ -1526,7 +1622,7 @@ impl<'m> Lower<'m> {
                 let a = self.scalar(&args[0].1, &Ty::Ptr)?;
                 let s = word(self, 1)?;
                 self.emit(format!("fence.vm {a}, {s}"));
-                vec![]
+                V::Regs(vec![])
             }
             // wadd, wsub, wmul, wmulh, wdiv, wrem, wmin, wmax, tmin, tmax
             // (w, w) -> i64: the instruction of that name, on whole
@@ -1552,7 +1648,7 @@ impl<'m> Lower<'m> {
                 let a = word(self, 0)?;
                 let b = word(self, 1)?;
                 let d = self.op3(op, a, b);
-                self.split_word(d)
+                V::Word(d)
             }
             // wcmp(a, b) -> i32: -1, 0 or 1 as an i32's one limb, so the
             // `band` that makes -1 the limb 2^32 - 1, as lw32 does.
@@ -1562,7 +1658,7 @@ impl<'m> Lower<'m> {
                 let b = word(self, 1)?;
                 let d = self.op3("cmp", a, b);
                 let m = self.li(mask(32));
-                vec![self.op3("band", d, m)]
+                V::Regs(vec![self.op3("band", d, m)])
             }
             // wsh(w, n) -> i64: n a plain i32 (not a word), taken signed
             // so a negative count shifts right. A narrower count would
@@ -1576,12 +1672,12 @@ impl<'m> Lower<'m> {
                 let n = self.scalar(&args[1].1, &args[1].0)?;
                 let n = self.signed(n, 32);
                 let d = self.op3("sh", a, n);
-                self.split_word(d)
+                V::Word(d)
             }
             "detrytus.wfi" => {
                 want(0)?;
                 self.emit("wfi");
-                vec![]
+                V::Regs(vec![])
             }
             _ => return Err(format!("{name} is not a detrytus builtin")),
         })
@@ -1740,9 +1836,6 @@ impl<'m> Lower<'m> {
                 return self.call_to(Err(r), args, ret);
             }
         };
-        if name.starts_with("detrytus.") {
-            return self.builtin(name, args);
-        }
         if name.starts_with("llvm.") {
             return match self.intrinsic(name, ret, args)? {
                 Some(r) => Ok(r),
@@ -1790,8 +1883,12 @@ impl<'m> Lower<'m> {
                 let Some((v, _)) = incoming.iter().find(|(_, from)| *from == self.block) else {
                     return Err(format!("phi %{res} has no value for %{}", self.block));
                 };
-                let src = self.leaves_of(v, t)?;
-                let Some(V::Regs(dst)) = self.env.get(res).cloned() else { unreachable!() };
+                let (dst, word) = match self.env.get(res).cloned() {
+                    Some(V::Regs(dst)) => (dst, false),
+                    Some(V::Word(d)) => (vec![d], true),
+                    _ => unreachable!(),
+                };
+                let src = self.copied(v, t, word)?;
                 for (d, s) in dst.iter().zip(src) {
                     let tmp = self.vreg();
                     self.emit(format!("mv    {tmp}, {s}"));
@@ -1916,13 +2013,32 @@ impl<'m> Lower<'m> {
                         return Ok(());
                     }
                 }
+                if self.is_word(res) {
+                    // A sext or zext of 32 bits or fewer (word.rs). The
+                    // source is held unsigned, so the zext's word is that
+                    // register and the sext's its signed value: the i64
+                    // its limbs would have stood for, either way.
+                    let fb = self.bits(from)?;
+                    let r = self.scalar(v, from)?;
+                    let w = match op.as_str() {
+                        "zext" => {
+                            self.unsigned_words.insert(r);
+                            r
+                        }
+                        "sext" => self.signed(r, fb),
+                        op => return Err(format!("a {op} cast held as a word")),
+                    };
+                    self.bind(res, vec![w], true);
+                    return Ok(());
+                }
                 let d = self.cast(op, flags, from, v, to)?;
                 self.set(res, d);
             }
             Op::Select { c, ty, a, b } => {
                 let rc = self.scalar(c, &Ty::Int(1))?;
-                let la = self.leaves_of(a, ty)?;
-                let lb = self.leaves_of(b, ty)?;
+                let word = self.is_word(res);
+                let la = self.copied(a, ty, word)?;
+                let lb = self.copied(b, ty, word)?;
                 let ds: Vec<&'static str> = (0..la.len()).map(|_| self.vreg()).collect();
                 for (d, s) in ds.iter().zip(&lb) {
                     self.emit(format!("mv    {d}, {s}"));
@@ -1933,7 +2049,10 @@ impl<'m> Lower<'m> {
                     self.emit(format!("mv    {d}, {s}"));
                 }
                 self.label(&skip);
-                self.set(res, ds);
+                if word && self.unsigned_word(la[0]) && self.unsigned_word(lb[0]) {
+                    self.unsigned_words.insert(ds[0]);
+                }
+                self.bind(res, ds, word);
             }
             Op::Phi { .. } => {}
             Op::Load { ty, p } => {
@@ -2036,8 +2155,24 @@ impl<'m> Lower<'m> {
                 }
             }
             Op::Call { ret, callee, args } => {
-                let regs = self.call(ret, callee, args)?;
-                self.set(res, regs);
+                let v = match callee {
+                    Val::Const(Const::Global(n)) if n.starts_with("detrytus.") => {
+                        self.builtin(n, args)?
+                    }
+                    _ => V::Regs(self.call(ret, callee, args)?),
+                };
+                match (v, res) {
+                    // The analysis marks every word builtin's i64 result;
+                    // one it does not (declared another type) gets limbs.
+                    (V::Word(w), _) if !self.is_word(res) => {
+                        let l = self.split_word(w);
+                        self.set(res, l);
+                    }
+                    (v, Some(r)) => {
+                        self.env.insert(r.clone(), v);
+                    }
+                    (_, None) => {}
+                }
             }
             Op::Extract { ty, agg, idx } => {
                 let all = self.leaves_of(agg, ty)?;
@@ -2052,14 +2187,18 @@ impl<'m> Lower<'m> {
                 self.set(res, all);
             }
             Op::Freeze { ty, v } => {
-                let src = self.leaves_of(v, ty)?;
+                let word = self.is_word(res);
+                let src = self.copied(v, ty, word)?;
                 let mut out = Vec::new();
                 for s in src {
                     let d = self.vreg();
                     self.emit(format!("mv    {d}, {s}"));
+                    if word && self.unsigned_word(s) {
+                        self.unsigned_words.insert(d);
+                    }
                     out.push(d);
                 }
-                self.set(res, out);
+                self.bind(res, out, word);
             }
             Op::Fpu { code, args, ret } => {
                 // Operands into A, B and C, the operation into OP, the
@@ -2156,6 +2295,9 @@ impl<'m> Lower<'m> {
         self.stub_labels.clear();
         self.local_labels = 0;
         self.aligned.clear();
+        // The IR as lowered, after the parser's expansions.
+        self.words = word::in_word(f);
+        self.unsigned_words.clear();
         if f.varargs {
             return Err(fail(f.line, "functions with varargs are not supported".into()));
         }
@@ -2182,9 +2324,13 @@ impl<'m> Lower<'m> {
             for i in &b.instrs {
                 if let Op::Phi { ty, incoming } = &i.op {
                     let res = i.res.clone().unwrap_or_default();
-                    let n = self.leaf_types(ty).map_err(|e| fail(i.line, e))?.len();
-                    let regs: Vec<&'static str> = (0..n).map(|_| self.vreg()).collect();
-                    self.env.insert(res.clone(), V::Regs(regs));
+                    let v = if self.words.contains(&res) {
+                        V::Word(self.vreg())
+                    } else {
+                        let n = self.leaf_types(ty).map_err(|e| fail(i.line, e))?.len();
+                        V::Regs((0..n).map(|_| self.vreg()).collect())
+                    };
+                    self.env.insert(res.clone(), v);
                     self.phis.entry(b.label.clone()).or_default().push((
                         res,
                         ty.clone(),
