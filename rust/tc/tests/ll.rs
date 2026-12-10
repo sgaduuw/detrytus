@@ -312,9 +312,13 @@ fn a_relaxed_tryte_load_takes_no_lock() {
 fn other_atomics_keep_the_lock() {
     // Acquire and stronger, and anything wider than a tryte (an i32 is
     // four tryte accesses, which can tear).
-    for (ty, order) in
-        [("i8", "acquire"), ("i8", "seq_cst"), ("i32", "monotonic"), ("i16", "unordered")]
-    {
+    for (ty, order) in [
+        ("i8", "acquire"),
+        ("i8", "seq_cst"),
+        ("i8", "syncscope(\"singlethread\") acquire"),
+        ("i32", "monotonic"),
+        ("i16", "unordered"),
+    ] {
         let (src, out) = flag_load(ty, order);
         assert!(takes_lock(&out), "{ty} {order}:\n{}", out.assembly);
         assert_eq!(run_text(&src), (1, String::new()), "{ty} {order}");
@@ -335,6 +339,98 @@ fn other_atomics_keep_the_lock() {
         );
         let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
         assert!(takes_lock(&out), "{body}:\n{}", out.assembly);
+    }
+}
+
+#[test]
+fn an_acquire_fence_orders_a_lock_free_relaxed_load() {
+    // `while !READY.load(Relaxed) {} fence(Acquire); DATA` must see the
+    // writer's DATA (Rust's fence-to-store synchronisation). A lock-free
+    // `lt` of the flag and a later `lt` of the data are different
+    // addresses, so isa.md 5.5 keeps them in order only through a fence,
+    // `aq` or `rl` between them (rules 2 to 5); a branch orders only stores
+    // (rule 7). So something ordering must lie between the two loads.
+    let src = "@flag = global i8 0, align 1\n\
+               @data = global i8 0, align 1\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 br label %spin\n\
+               spin:\n\
+               \x20 %v = load atomic i8, ptr @flag monotonic, align 1\n\
+               \x20 %clear = icmp eq i8 %v, 0\n\
+               \x20 br i1 %clear, label %spin, label %done\n\
+               done:\n\
+               \x20 fence acquire\n\
+               \x20 %d = load i8, ptr @data, align 1\n\
+               \x20 %r = zext i8 %d to i32\n\
+               \x20 ret i32 %r\n}\n";
+    let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let body = function_asm(&out.assembly, "main");
+    let lt = |l: &&str| l.trim_start().starts_with("lt ");
+    let first = body.iter().position(lt).expect("no load of the flag");
+    let last = body.iter().rposition(lt).expect("no load of the data");
+    assert!(first < last, "one load only:\n{}", out.assembly);
+    // A locked flag load is ordered by the lock's own `aq` (the base
+    // translation), which also passes.
+    let locked = body[..first]
+        .iter()
+        .rev()
+        .find(|l| !l.trim_start().starts_with("la "))
+        .is_some_and(|l| l.contains("ll$lock"));
+    let between = &body[first + 1..last];
+    assert!(
+        locked
+            || between.iter().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("fence") || l.contains("ll$lock") || l.contains(".aq")
+            }),
+        "nothing orders the flag load before the data load:\n{}",
+        out.assembly
+    );
+}
+
+/// `main` with one `fence` of `order` (syncscope included), and the
+/// lines of its assembly.
+fn fence_asm(order: &str) -> Vec<String> {
+    let src = format!(
+        "define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 fence {order}\n\
+         \x20 ret i32 0\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    function_asm(&out.assembly, "main").iter().map(|l| l.trim().to_string()).collect()
+}
+
+#[test]
+fn an_acquire_side_fence_is_a_fence_then_the_lock() {
+    // A lock-free Relaxed load before the fence is ordered before the
+    // lock's `amoswap.aq` only by the bare `fence`, so it must come
+    // first (docs/rust.md, Atomics). `fence` alone: not fence.vm or
+    // fence.i.
+    for order in ["acquire", "acq_rel", "seq_cst"] {
+        let body = fence_asm(order);
+        let at = |f: &dyn Fn(&str) -> bool| body.iter().position(|l| f(l));
+        let fence = at(&|l| l == "fence");
+        let lock = at(&|l| l.contains("ll$lock"));
+        let unlock = at(&|l| l.contains("ll$unlock"));
+        assert!(
+            matches!((fence, lock, unlock), (Some(f), Some(l), Some(u)) if f < l && l < u),
+            "{order}:\n{}",
+            body.join("\n")
+        );
+    }
+    // A release fence orders through the unlocks of the locked stores
+    // after it; within one thread nothing needs ordering.
+    for order in
+        ["release", "syncscope(\"singlethread\") acquire", "syncscope(\"singlethread\") seq_cst"]
+    {
+        let body = fence_asm(order);
+        assert!(
+            !body.iter().any(|l| l == "fence" || l.contains("ll$lock")),
+            "{order}:\n{}",
+            body.join("\n")
+        );
     }
 }
 
