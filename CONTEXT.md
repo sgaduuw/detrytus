@@ -2907,32 +2907,52 @@ limbs: that costs only the old code.
 **One funnel.** Every consumer of an `i64`'s limbs (arithmetic,
 compares, stores, call arguments, returns, aggregates, casts) already
 went through `leaves_of`, so a `V::Word` gets its limbs there and
-nowhere else: `split_word`, cached per word register for the rest of
-the block. A builtin's word argument goes through `word_of`, which
+nowhere else. A builtin's word argument goes through `word_of`, which
 takes a `V::Word`'s register as it is, makes an in-range constant with
 one `li`, and joins anything else. Phis, selects and freezes of words
 copy one register.
 
+**Split once, where the value is defined.** `word::needs_limbs` finds
+the words some use needs as limbs: every use except a `detrytus.`
+builtin's argument and an input of a phi, select or freeze that is
+itself a word (when unsure, a use counts). Those are split right after
+their definition, a phi at the start of its block, and the limbs are
+kept for the whole function. A definition dominates its uses, so this
+is never worse than the old eager split, and a word that only moves is
+never split. The first version split in each block that needed limbs,
+cached for the block; Granny's review measured a word made before a
+1,000-turn loop and added to inside it going from 12,027 steps to
+16,022 (four a turn), and the ruling was to split at the definition.
+The limbs stay right wherever the value is in scope: the only
+registers written after they are bound are a select's (before its
+binding) and a phi's (in the edge stubs into its block, which read all
+their sources before writing and then enter the block, where the phi is
+split again). `split_from`, for `join_word`, is still cleared at every
+label. Its cost: a word made in a loop whose limbs are used only after
+the loop is now split each turn instead of once after it (one `band` a
+turn when only the low limb is used), still below the old eager split.
+
 **What each value is.** A builtin's word is the register the
 instruction wrote, the one the old code passed to `split_word`. A
-`zext`'s word is its source register (narrow integers are held
-unsigned, 0 to 2^N − 1), and a `sext`'s is that register made signed:
-the same `i64` the old limbs stood for. A `zext`'s word is also its own
-low limb with a zero high limb, which is how the old code held it, so
-such a word (and a freeze of it, or a select of two) is never split;
-without that, a `zext` used by `i64` arithmetic cost a split it never
-paid before.
+`zext`'s word is its source register and a `sext`'s is that register
+made signed. That is the `i64` the old limbs stood for because every
+narrow integer is held unsigned, 0 to 2^N − 1. Granny's review found
+one that was not: with `--signed-pointers`, a constant address used as
+an integer (`ptrtoint` of a global, a constant expression) was its
+signed address, so a `sext` of a negative one came out 2^32 too low.
+`const_reg` now gives such a constant its 32 bits, as `ptrtoint` of a
+register already did. That also fixes an older bug: a `zext` of such a
+constant to `i64` gave the negative address instead of its 32 bits, A +
+2^32, which is what LLVM means.
 
-**Splits stay in their block.** The cache of limbs, like `split_from`,
-is cleared at every label. That keeps a split's registers from being
-used in a block the split does not dominate (blocks are lowered in
-reverse postorder, so the next one lowered may be a sibling), and it
-keeps a split from outliving a write to its word: the only registers
-written after they are bound are a phi's, written in edge stubs that
-each begin with a label and read all their sources before writing, and
-a select's, written before its own `skip` label. Splitting once in a
-dominating block instead was not done: it needs a dominator tree for a
-saving the measurements did not ask for.
+**Unsigned words.** A `zext`'s word is also its own low limb with a
+zero high limb, which is how the old code held it. `word::unsigned`
+finds those values, by the same optimistic fixed point as `in_word`
+from `zext`s of 32 bits or fewer and constants 0 to 2^32 − 1, through
+phis, selects and freezes; they are never split. Without it a `zext`,
+or a phi of `zext`s, used by `i64` arithmetic paid a split it never
+paid before (Granny measured a diamond of `zext`s in a 1,000-turn loop
+at 18,516 steps before and 21,516 after the first version).
 
 **Not changed.** `icmp` on two words still takes limbs (#112 step 2
 follows). `i64` arithmetic, calls, returns and memory are as before, a
@@ -2942,15 +2962,20 @@ Tests (rust/tc/tests/ll.rs): `a_word_loaded_and_stored_again_is_never_split`
 (`lw` in one block, `sw` in the next) and
 `a_word_through_a_phi_reaches_a_builtin_as_one_register` count `band`,
 `bsh`, `bxor` and `mul` in the function and were red before (5 and 10);
-`a_word_used_twice_for_its_limbs_in_one_block_is_split_once` (red under
-a mutant without the cache), `a_word_split_in_two_blocks_gives_its_value_in_each`
-(a diamond; red under a mutant that keeps limbs across labels),
+`a_word_used_twice_for_its_limbs_in_one_block_is_split_once` and
+`a_word_made_before_a_loop_is_split_once_not_each_turn` (step counts no
+higher than before #112; red at the per-block version and under a
+mutant that finds no use needing limbs), `a_phi_of_zexts_is_never_split`
+(red at the per-block version and with no unsigned words),
+`a_word_split_in_two_blocks_gives_its_value_in_each` (a diamond),
+Granny's `a_sext_of_a_constant_negative_address_is_that_address` and
+`a_sext_of_a_selected_constant_negative_address_is_that_address` (red
+before the `const_reg` fix),
 `an_extension_held_as_a_word_is_the_i64_it_extends_to` (red under
 mutants swapping the `sext` and `zext` forms),
-`a_select_or_freeze_of_a_zext_is_unsigned_only_when_both_arms_are`
-(red under a mutant calling every select's word unsigned),
+`a_select_or_freeze_of_a_zext_is_unsigned_only_when_both_arms_are`,
 `words_round_a_loop_through_phis_select_and_freeze` (two word phis
 swapping each turn), and `values_that_can_leave_a_word_keep_their_limbs`
 (Review Focus 1: `mul`, `shl`, `WORD_MAX + 1`, a load, a call result and
 a phi with a wide input give the host's `i64`). word.rs unit tests pin
-the analysis.
+the three analyses.

@@ -36,22 +36,65 @@ fn word_builtin(name: &str) -> bool {
     )
 }
 
-/// Whether the `i64` constant `v` is within the word range. A constant
-/// is read as the 64-bit pattern it names, so `-5` and `2^64 - 5` agree.
-pub(super) fn const_in_word(v: i128) -> bool {
+/// `v` as the signed 64-bit value it names: a constant is read as its
+/// bit pattern, so `-5` and `2^64 - 5` agree.
+fn as_i64(v: i128) -> i128 {
     let s = v.rem_euclid(1 << 64);
-    let s = if s >= 1 << 63 { s - (1 << 64) } else { s };
-    (-WORD_MAX..=WORD_MAX).contains(&s)
+    if s >= 1 << 63 { s - (1 << 64) } else { s }
+}
+
+/// Whether the `i64` constant `v` is within the word range.
+pub(super) fn const_in_word(v: i128) -> bool {
+    (-WORD_MAX..=WORD_MAX).contains(&as_i64(v))
 }
 
 /// The names of the `i64` values of `func` that fit a word.
+pub(super) fn in_word(func: &Function) -> HashSet<String> {
+    closure(
+        func,
+        |op| match op {
+            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } => {
+                *ret == Ty::Int(64) && word_builtin(n)
+            }
+            Op::Cast { op, from: Ty::Int(w), to, .. } => {
+                *to == Ty::Int(64) && *w <= 32 && (op == "sext" || op == "zext")
+            }
+            _ => false,
+        },
+        const_in_word,
+    )
+}
+
+/// The names of the `i64` values of `func` that hold 0 to 2^32 - 1: a
+/// subset of `in_word`'s. Such a word is its own low limb and its high
+/// limb is zero, as a `zext` was held before words, so it is never
+/// split.
+pub(super) fn unsigned(func: &Function) -> HashSet<String> {
+    closure(
+        func,
+        |op| match op {
+            Op::Cast { op, from: Ty::Int(w), to, .. } => {
+                *to == Ty::Int(64) && *w <= 32 && op == "zext"
+            }
+            _ => false,
+        },
+        |v| (0..=M32).contains(&as_i64(v)),
+    )
+}
+
+/// The `i64` values made by an instruction `source` accepts, closed
+/// under `phi`, `select` and `freeze` with constants `fits` accepts.
 ///
 /// An optimistic fixed point: every `i64` phi, select and freeze starts
 /// marked and is unmarked while some input is not. Starting high is
 /// what lets a loop phi fed by a builtin stay marked; a cycle through
 /// an unmarked value (a counter's `add`) still collapses, because the
 /// `add` is never marked and drags its phi out.
-pub(super) fn in_word(func: &Function) -> HashSet<String> {
+fn closure(
+    func: &Function,
+    source: impl Fn(&Op) -> bool,
+    fits: impl Fn(i128) -> bool,
+) -> HashSet<String> {
     let i64t = Ty::Int(64);
     let mut set = HashSet::new();
     // The phis, selects and freezes, with their inputs, to re-check.
@@ -59,14 +102,7 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
         let Some(res) = ins.res.as_deref() else { continue };
         match &ins.op {
-            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. }
-                if *ret == i64t && word_builtin(n) =>
-            {
-                set.insert(res.to_string());
-            }
-            Op::Cast { op, from: Ty::Int(w), v: _, to, .. }
-                if *to == i64t && *w <= 32 && (op == "sext" || op == "zext") =>
-            {
+            op if source(op) => {
                 set.insert(res.to_string());
             }
             Op::Phi { ty, incoming } if *ty == i64t => {
@@ -88,7 +124,7 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
     // constant, judged here. Each pass only removes, so it terminates.
     let fits = |set: &HashSet<String>, v: &Val| match v {
         Val::Local(n) => set.contains(n),
-        Val::Const(Const::Int(k)) => const_in_word(*k),
+        Val::Const(Const::Int(k)) => fits(*k),
         Val::Const(_) => false,
     };
     loop {
@@ -105,6 +141,35 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
         }
     }
     set
+}
+
+/// The values of `words` that some use needs as limbs, so they are
+/// split once, where they are defined (a phi at the start of its
+/// block), which dominates every use. A use that takes the word as it
+/// is does not count: an argument of a `detrytus.` builtin (each takes
+/// its `i64` arguments as words), and an input of a phi, select or
+/// freeze that is itself in `words`. Every other use counts, so a use
+/// not thought of here costs a split, never a wrong value.
+pub(super) fn needs_limbs(func: &Function, words: &HashSet<String>) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
+        let as_word = match &ins.op {
+            Op::Call { callee: Val::Const(Const::Global(n)), .. } => n.starts_with("detrytus."),
+            Op::Phi { .. } | Op::Select { .. } | Op::Freeze { .. } => {
+                ins.res.as_ref().is_some_and(|r| words.contains(r))
+            }
+            _ => false,
+        };
+        if as_word {
+            continue;
+        }
+        for u in instr_uses(&ins.op) {
+            if words.contains(u) {
+                out.insert(u.to_string());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -254,6 +319,52 @@ mod tests {
                     %j = phi i64 [ 2, %start ], [ %i, %h ]\n  \
                     %d = icmp eq i64 %j, 9\n  br i1 %d, label %x, label %h\nx:\n  ret i64 %i\n";
         yes(body, &["i", "j"]);
+    }
+
+    #[test]
+    fn unsigned_words_are_zexts_and_small_constants_closed_under_joins() {
+        let body = "  %a = zext i32 %x to i64\n  %b = sext i32 %x to i64\n  \
+                    %c = zext i8 %y to i64\n  br i1 %k, label %l, label %r\n\
+                    l:\n  br label %j\nr:\n  br label %j\n\
+                    j:\n  %p1 = phi i64 [ %a, %l ], [ %c, %r ]\n  \
+                    %p2 = phi i64 [ %a, %l ], [ %b, %r ]\n  \
+                    %s1 = select i1 %k, i64 %a, i64 4294967295\n  \
+                    %s2 = select i1 %k, i64 %a, i64 4294967296\n  \
+                    %s3 = select i1 %k, i64 %a, i64 -1\n  %f = freeze i64 %p1\n  ret i64 %f\n";
+        let src = format!("define i64 @f(i32 %x, i8 %y, i1 %k) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        let got = unsigned(&m.funcs["f"]);
+        for n in ["a", "c", "p1", "s1", "f"] {
+            assert!(got.contains(n), "{n}: {got:?}");
+        }
+        for n in ["b", "p2", "s2", "s3"] {
+            assert!(!got.contains(n), "{n}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn only_uses_that_take_limbs_ask_for_a_split() {
+        // %a goes only to a builtin, a word phi and a word select: no
+        // split. %b feeds an add, %c a store, %d a call, %e a select
+        // that is not a word (its other input is wide), %f a compare.
+        let body = "  %a = call i64 @detrytus.lw(ptr %q)\n  %b = call i64 @detrytus.lw(ptr %q)\n  \
+                    %c = call i64 @detrytus.lw(ptr %q)\n  %d = call i64 @detrytus.lw(ptr %q)\n  \
+                    %e = call i64 @detrytus.lw(ptr %q)\n  %f = call i64 @detrytus.lw(ptr %q)\n  \
+                    %w = call i64 @detrytus.wadd(i64 %a, i64 1)\n  %s = select i1 %k, i64 %a, i64 2\n  \
+                    %x = add i64 %b, 1\n  store i64 %c, ptr %q, align 8\n  \
+                    %y = call i64 @other(i64 %d)\n  %g = icmp eq i64 %f, 3\n  \
+                    br label %j\nj:\n  %p1 = phi i64 [ %a, %start ]\n  \
+                    %s2 = select i1 %k, i64 %e, i64 %p\n  ret i64 %p1\n";
+        let src = format!("define i64 @f(i64 %p, ptr %q, i1 %k) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        let f = &m.funcs["f"];
+        let got = needs_limbs(f, &in_word(f));
+        assert!(!got.contains("a"), "{got:?}");
+        for n in ["b", "c", "d", "e", "f"] {
+            assert!(got.contains(n), "{n}: {got:?}");
+        }
     }
 
     #[test]

@@ -328,9 +328,10 @@ fn a_word_used_twice_for_its_limbs_in_one_block_is_split_once() {
 
 #[test]
 fn a_word_split_in_two_blocks_gives_its_value_in_each() {
-    // The word is made in `start` and split in each arm, neither of
-    // which runs after the other: limbs split in one must not be taken
-    // in the other. -WORD_MAX + 1 on the left, -WORD_MAX * 2 on the right.
+    // The word is made in `start` and its limbs used in each arm,
+    // neither of which runs after the other, so they must come from
+    // where both can see them. -WORD_MAX + 1 on the left, -WORD_MAX * 2
+    // on the right.
     let src = format!(
         "@testwords = external global [6 x i8]\n\
          declare i64 @detrytus.lw(ptr)\n\
@@ -1428,4 +1429,186 @@ fn a_later_declaration_keeps_the_definition() {
         assert_eq!(execute("input", out), (0, String::new()));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sext_of_a_constant_negative_address_is_that_address() {
+    // With --signed-pointers, @g - 100000 is below 0. Its i32 bits,
+    // sign-extended, are the address again, whether the i32 comes from
+    // an instruction (%x) or a constant expression (%a). Bit 1: the
+    // limbs differ (icmp); bit 2: the words differ (a builtin).
+    let src = "@g = global [4 x i8] zeroinitializer, align 4\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %p = getelementptr i8, ptr @g, i32 -100000\n\
+               \x20 %x = ptrtoint ptr %p to i32\n\
+               \x20 %a = sext i32 ptrtoint (ptr getelementptr (i8, ptr @g, i32 -100000) to i32) to i64\n\
+               \x20 %b = sext i32 %x to i64\n\
+               \x20 %ok1 = icmp eq i64 %a, %b\n\
+               \x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+               \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n\
+               \x20 %ok2 = icmp eq i64 %wa, %wb\n\
+               \x20 %b1 = select i1 %ok1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %ok2, i32 0, i32 2\n\
+               \x20 %r = or i32 %b1, %b2\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.wadd(i64, i64)\n";
+    let options = detrytus_tc::ll::Options { signed_pointers: true, ..Default::default() };
+    assert_eq!(run_text_with(src, &options), (0, String::new()));
+}
+
+#[test]
+fn a_sext_of_a_selected_constant_negative_address_is_that_address() {
+    // The same address reaching the sext through a select of i32, so a
+    // fix that only refuses constant operands of the cast is not enough.
+    let src = "@g = global [4 x i8] zeroinitializer, align 4\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %p = getelementptr i8, ptr @g, i32 -100000\n\
+               \x20 %x = ptrtoint ptr %p to i32\n\
+               \x20 %c = icmp ne i32 %argc, 12345\n\
+               \x20 %s = select i1 %c, i32 ptrtoint (ptr getelementptr (i8, ptr @g, i32 -100000) to i32), i32 0\n\
+               \x20 %a = sext i32 %s to i64\n\
+               \x20 %b = sext i32 %x to i64\n\
+               \x20 %ok1 = icmp eq i64 %a, %b\n\
+               \x20 %wa = call i64 @detrytus.wadd(i64 %a, i64 0)\n\
+               \x20 %wb = call i64 @detrytus.wadd(i64 %b, i64 0)\n\
+               \x20 %ok2 = icmp eq i64 %wa, %wb\n\
+               \x20 %b1 = select i1 %ok1, i32 0, i32 1\n\
+               \x20 %b2 = select i1 %ok2, i32 0, i32 2\n\
+               \x20 %r = or i32 %b1, %b2\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.wadd(i64, i64)\n";
+    let options = detrytus_tc::ll::Options { signed_pointers: true, ..Default::default() };
+    assert_eq!(run_text_with(src, &options), (0, String::new()));
+}
+
+/// The exit code and steps of IR run on the bare machine.
+fn run_steps(src: &str) -> (i64, u64) {
+    let out = translate_bare(src);
+    let image = detrytus_asm::assemble(&out.assembly, Some("input.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    match machine.run(5_000_000) {
+        Outcome::Exit { code, steps } => (code, steps),
+        other => panic!("{other:?}\n{}", out.assembly),
+    }
+}
+
+/// IR whose 1,000-turn loop adds to an i64 a word made before the loop:
+/// a sext of an i32.
+const HOISTED_SEXT: &str = "\
+               define i32 @id32(i32 %v) noinline {\n\
+               start:\n\
+               \x20 ret i32 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i32 @id32(i32 -3)\n\
+               \x20 %e = sext i32 %x to i64\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %n = add i64 %acc, %e\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, -3000\n\
+               \x20 %r = zext i1 %ok to i32\n\
+               \x20 ret i32 %r\n\
+               }\n\
+               ";
+
+/// The same, the word a builtin's result.
+const HOISTED_BUILTIN: &str = "\
+               declare i64 @detrytus.wadd(i64, i64)\n\
+               define i64 @id64(i64 %v) noinline {\n\
+               start:\n\
+               \x20 ret i64 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i64 @id64(i64 -3)\n\
+               \x20 %e = call i64 @detrytus.wadd(i64 %x, i64 0)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %loop ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %n = add i64 %acc, %e\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, -3000\n\
+               \x20 %r = zext i1 %ok to i32\n\
+               \x20 ret i32 %r\n\
+               }\n\
+               ";
+
+/// A 1,000-turn loop adding a phi of two zexts, one from each arm of a
+/// diamond, to an i64.
+const ZEXT_PHI: &str = "\
+               define i32 @id32(i32 %v) noinline {\n\
+               start:\n\
+               \x20 ret i32 %v\n\
+               }\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i32 @id32(i32 3)\n\
+               \x20 %y = call i32 @id32(i32 5)\n\
+               \x20 br label %loop\n\
+               loop:\n\
+               \x20 %acc = phi i64 [ 0, %start ], [ %n, %join ]\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %j, %join ]\n\
+               \x20 %odd = and i32 %i, 1\n\
+               \x20 %c = icmp eq i32 %odd, 0\n\
+               \x20 br i1 %c, label %l, label %r\n\
+               l:\n\
+               \x20 %a = zext i32 %x to i64\n\
+               \x20 br label %join\n\
+               r:\n\
+               \x20 %b = zext i32 %y to i64\n\
+               \x20 br label %join\n\
+               join:\n\
+               \x20 %m = phi i64 [ %a, %l ], [ %b, %r ]\n\
+               \x20 %n = add i64 %acc, %m\n\
+               \x20 %j = add i32 %i, 1\n\
+               \x20 %more = icmp slt i32 %j, 1000\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\
+               \x20 %ok = icmp eq i64 %n, 4000\n\
+               \x20 %r2 = zext i1 %ok to i32\n\
+               \x20 ret i32 %r2\n\
+               }\n\
+               ";
+
+#[test]
+fn a_word_made_before_a_loop_is_split_once_not_each_turn() {
+    // The steps before #112 (8f47599) were 16,041 and 16,046; a split in
+    // each block that uses the word cost four more a turn (20,036 and 20,042) (Granny's
+    // review of 33ab1c6). Splitting at the definition pays it once.
+    let (code, steps) = run_steps(HOISTED_SEXT);
+    assert_eq!(code, 1);
+    assert!(steps <= 16_041, "{steps}");
+    assert_eq!(steps, 16_040);
+    let (code, steps) = run_steps(HOISTED_BUILTIN);
+    assert_eq!(code, 1);
+    assert!(steps <= 16_046, "{steps}");
+    assert_eq!(steps, 16_046);
+}
+
+#[test]
+fn a_phi_of_zexts_is_never_split() {
+    // A phi whose inputs are all zexts holds 0 to 2^32 - 1, so its limbs
+    // are the word and zero: before #112 it moved two limbs on each edge
+    // (23,531 steps), and it must not pay a split now.
+    let (code, steps) = run_steps(ZEXT_PHI);
+    assert_eq!(code, 1);
+    assert!(steps <= 23_531, "{steps}");
+    assert_eq!(steps, 21_531);
 }

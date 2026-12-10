@@ -181,11 +181,14 @@ which is how it divides by 10¹⁹, so 256 bits are needed too.
 An `i64` the translator can prove is within a word's range,
 ±(3²⁷ − 1)/2, on every path is held as that word in one register
 instead of two limbs (`rust/tc/src/ll/lower/word.rs`). Its limbs are
-made only where an operation needs them, once per block: a split is a
-`band` for the low limb and a `bsh` and a `band` for the high one. A
-word that only moves (from one builtin to another, through a phi, a
-`select` or a `freeze`, or from `lw` to `sw`) is never split, and a
-phi or `select` of such words moves one register, not two.
+made only if some use needs them (64-bit arithmetic, a comparison,
+memory, a call or a return), and then once, where the value is
+defined (a phi at the start of its block), which every use comes
+after: a split is a `band` for the low limb and a `bsh` and a `band`
+for the high one. A word made before a loop is not split again each
+turn. A word that only moves (from one builtin to another, through a
+phi, a `select` or a `freeze`, or from `lw` to `sw`) is never split,
+and a phi or `select` of such words moves one register, not two.
 
 The sources are few, and anything else keeps its limbs:
 
@@ -194,7 +197,8 @@ The sources are few, and anything else keeps its limbs:
   instruction wrote;
 - a `sext` or `zext` to `i64` of an integer of 32 bits or fewer: the
   `zext`'s word is the value itself, which is also its own low limb
-  with a high limb of zero, so it needs no split either;
+  with a high limb of zero, so it is never split, and nor is a phi,
+  `select` or `freeze` of such values and constants 0 to 2³² − 1;
 - an `i64` constant within the range;
 - a `phi`, `select` or `freeze` all of whose inputs are one of these;
   a loop's phi fed by a builtin each turn qualifies.

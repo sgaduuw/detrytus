@@ -93,14 +93,13 @@ pub struct Lower<'m> {
     /// The `i64` values of the function being lowered that are held as
     /// one word (`V::Word`).
     words: HashSet<String>,
-    /// The limbs each `V::Word` register was split into in this block,
-    /// so that a word used for its limbs twice is split once.
-    limbs: HashMap<&'static str, Vec<&'static str>>,
-    /// `V::Word` registers made by a zext, or copied from such words by
-    /// a select or freeze, holding 0 to 2^32 - 1: their limbs are the
-    /// register and zero, as the zext gave before, with nothing to split
-    /// (`unsigned_word`).
-    unsigned_words: HashSet<&'static str>,
+    /// Of those, the ones holding 0 to 2^32 - 1 (`word::unsigned`):
+    /// their limbs are the word and zero, with nothing to split.
+    unsigned: HashSet<String>,
+    /// Of those, the ones some use needs as limbs (`word::needs_limbs`).
+    split: HashSet<String>,
+    /// The limbs of each value in `split`, made once where it is defined.
+    limbs: HashMap<String, Vec<&'static str>>,
     /// Whether a 64-bit multiply goes to the helper: when the program
     /// has more than one, so that the helper costs less than copies.
     pub mul_helper: bool,
@@ -350,8 +349,9 @@ impl<'m> Lower<'m> {
             konst: HashMap::new(),
             split_from: HashMap::new(),
             words: HashSet::new(),
+            unsigned: HashSet::new(),
+            split: HashSet::new(),
             limbs: HashMap::new(),
-            unsigned_words: HashSet::new(),
             stub_labels: HashMap::new(),
             local_labels: 0,
             block: String::new(),
@@ -546,17 +546,11 @@ impl<'m> Lower<'m> {
     }
 
     fn label(&mut self, l: &str) {
-        // The words split so far, both ways round, are forgotten at a
-        // label. Within a block they stay right (`join_word`): the only
-        // registers written again after they are bound to a value, a
-        // phi's and a select's, are written just before a label, a
-        // phi's in the edge stubs (each starts with a label, and reads
-        // all its sources before it writes a phi) and a select's before
-        // its own `skip`. So no split outlives a write to its word.
-        // Limbs are also defined only in the block that split them,
-        // which need not dominate the next block lowered.
+        // The words split so far are forgotten at a label, keeping the
+        // record to one block because that rule is plainly sound
+        // (`join_word`). The limbs of a `V::Word` are not: they are
+        // made where the word is defined, which dominates every use.
         self.split_from.clear();
-        self.limbs.clear();
         self.body.push(format!("{l}:"));
     }
 
@@ -771,6 +765,12 @@ impl<'m> Lower<'m> {
         if let Some(a) = self.const_addr(c)? {
             let r = self.vreg();
             self.emit(format!("la    {r}, {a}"));
+            // An address as an integer is its 32 bits, held unsigned as
+            // every narrow integer is (docs/rust.md, Pointers); a sext
+            // of it relies on that.
+            if self.signed_ptrs && matches!(self.resolve(t)?, Ty::Int(_)) {
+                return Ok(self.ptr_to_bits(r));
+            }
             return Ok(r);
         }
         Err(format!("constant {c:?} is not supported"))
@@ -810,17 +810,18 @@ impl<'m> Lower<'m> {
                 Some(V::Regs(r)) => Ok(r),
                 Some(V::Addr(base, off)) => Ok(vec![self.materialise(base, off)]),
                 // Whatever takes an i64's limbs (arithmetic, a compare, a
-                // store, a call, a return) gets them here, once a block.
+                // store, a call, a return) gets them here, made once where
+                // the word was defined (`split_at_definition`).
                 Some(V::Word(w)) => {
-                    if self.unsigned_word(w) {
+                    if self.unsigned.contains(n) {
                         return Ok(vec![w, "zero"]);
                     }
-                    if let Some(l) = self.limbs.get(w) {
-                        return Ok(l.clone());
+                    match self.limbs.get(n) {
+                        Some(l) => Ok(l.clone()),
+                        // A use `needs_limbs` did not count: split here,
+                        // for this use alone, which is always right.
+                        None => Ok(self.split_word(w)),
                     }
-                    let l = self.split_word(w);
-                    self.limbs.insert(w, l.clone());
-                    Ok(l)
                 }
                 None => Err(format!("%{n} is used before it is defined")),
             },
@@ -850,14 +851,6 @@ impl<'m> Lower<'m> {
         })
     }
 
-    /// Whether the word in `r` is known to be 0 to 2^32 - 1, so that it
-    /// is its own low limb and its high limb is zero.
-    fn unsigned_word(&self, r: &'static str) -> bool {
-        r == "zero"
-            || self.unsigned_words.contains(r)
-            || self.konst.get(r).is_some_and(|v| (0..=M32).contains(v))
-    }
-
     /// Whether the value `res` names is held as one word.
     fn is_word(&self, res: &Option<String>) -> bool {
         res.as_ref().is_some_and(|r| self.words.contains(r))
@@ -880,8 +873,24 @@ impl<'m> Lower<'m> {
         match (res, word) {
             (Some(r), true) => {
                 self.env.insert(r.clone(), V::Word(regs[0]));
+                self.split_at_definition(r, regs[0]);
             }
             _ => self.set(res, regs),
+        }
+    }
+
+    /// Split the word `w` of `name` now, at its definition, if some use
+    /// needs its limbs: once, where it dominates every use, so a word
+    /// made before a loop is not split again each turn. The limbs stay
+    /// right wherever the value is in scope. Only a phi's and a select's
+    /// registers are written after they are bound: a select's before
+    /// its binding, and a phi's in the edge stubs into its block, which
+    /// read every source before they write and then enter the block,
+    /// where the phi is split again.
+    fn split_at_definition(&mut self, name: &str, w: &'static str) {
+        if self.split.contains(name) && !self.unsigned.contains(name) {
+            let l = self.split_word(w);
+            self.limbs.insert(name.to_string(), l);
         }
     }
 
@@ -2014,17 +2023,15 @@ impl<'m> Lower<'m> {
                     }
                 }
                 if self.is_word(res) {
-                    // A sext or zext of 32 bits or fewer (word.rs). The
-                    // source is held unsigned, so the zext's word is that
-                    // register and the sext's its signed value: the i64
-                    // its limbs would have stood for, either way.
+                    // A sext or zext of 32 bits or fewer (word.rs). Every
+                    // narrow integer is held unsigned, 0 to 2^N - 1, an
+                    // address made an integer included (`const_reg`), so
+                    // the zext's word is that register and the sext's is
+                    // its signed value.
                     let fb = self.bits(from)?;
                     let r = self.scalar(v, from)?;
                     let w = match op.as_str() {
-                        "zext" => {
-                            self.unsigned_words.insert(r);
-                            r
-                        }
+                        "zext" => r,
                         "sext" => self.signed(r, fb),
                         op => return Err(format!("a {op} cast held as a word")),
                     };
@@ -2049,9 +2056,6 @@ impl<'m> Lower<'m> {
                     self.emit(format!("mv    {d}, {s}"));
                 }
                 self.label(&skip);
-                if word && self.unsigned_word(la[0]) && self.unsigned_word(lb[0]) {
-                    self.unsigned_words.insert(ds[0]);
-                }
                 self.bind(res, ds, word);
             }
             Op::Phi { .. } => {}
@@ -2168,6 +2172,7 @@ impl<'m> Lower<'m> {
                         let l = self.split_word(w);
                         self.set(res, l);
                     }
+                    (V::Word(w), _) => self.bind(res, vec![w], true),
                     (v, Some(r)) => {
                         self.env.insert(r.clone(), v);
                     }
@@ -2193,9 +2198,6 @@ impl<'m> Lower<'m> {
                 for s in src {
                     let d = self.vreg();
                     self.emit(format!("mv    {d}, {s}"));
-                    if word && self.unsigned_word(s) {
-                        self.unsigned_words.insert(d);
-                    }
                     out.push(d);
                 }
                 self.bind(res, out, word);
@@ -2297,7 +2299,9 @@ impl<'m> Lower<'m> {
         self.aligned.clear();
         // The IR as lowered, after the parser's expansions.
         self.words = word::in_word(f);
-        self.unsigned_words.clear();
+        self.unsigned = word::unsigned(f);
+        self.split = word::needs_limbs(f, &self.words);
+        self.limbs.clear();
         if f.varargs {
             return Err(fail(f.line, "functions with varargs are not supported".into()));
         }
@@ -2377,6 +2381,12 @@ impl<'m> Lower<'m> {
             self.block = b.label.clone();
             let l = self.labels[&b.label].clone();
             self.label(&l);
+            // A phi held as a word is defined here, on every entry.
+            for (res, _, _) in self.phis.get(&b.label).cloned().unwrap_or_default() {
+                if let Some(V::Word(w)) = self.env.get(&res).cloned() {
+                    self.split_at_definition(&res, w);
+                }
+            }
             for i in &b.instrs {
                 self.instr(i).map_err(|e| fail(i.line, e))?;
             }
