@@ -1863,21 +1863,21 @@ fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
     // run beside this one, so no fixed limit would hold. The ratio of
     // two sizes does not: linear growth doubles the time, quadratic
     // quadruples it, cubic (as coalescing was, #122) multiplies it by
-    // eight. The least of three runs each damps the noise.
-    let time = |n: usize| {
-        let src = diamond_chain(n);
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+    // eight. The sizes take turns, so a change in the machine's load
+    // falls on both, and the least of five runs each damps the rest.
+    let time = |src: &str| {
+        let start = std::time::Instant::now();
+        detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+        start.elapsed()
     };
     // A few tens of milliseconds for n in a debug build.
     let n = 100;
-    let (small, large) = (time(n), time(2 * n));
+    let (one, two) = (diamond_chain(n), diamond_chain(2 * n));
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(time(&one));
+        large = large.min(time(&two));
+    }
     let ratio = large.as_secs_f64() / small.as_secs_f64();
     assert!(ratio < 3.0, "{n} diamonds took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
 }
