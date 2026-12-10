@@ -64,6 +64,17 @@ pub enum Val {
     Const(Const),
 }
 
+/// An atomic operation's ordering; `monotonic` and `unordered` are both
+/// Relaxed, as the translator treats them alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Order {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
 #[derive(Clone, Debug)]
 pub enum Op {
     Bin {
@@ -157,16 +168,23 @@ pub enum Op {
     Lock,
     /// Give the lock back.
     Unlock,
+    /// A bare `fence`: a hart's earlier accesses before its later ones
+    /// (isa.md 5.5), for what the lock does not order ([`expand_atomic`]).
+    Fence,
     /// An atomic operation as read, before [`expand_atomic`] turns it
     /// into plain ones: `load atomic` (`op` "load"), `store atomic`
     /// ("store", `a` the value), `atomicrmw OP` (OP, `a` the operand),
-    /// `cmpxchg` ("cmpxchg", `a` expected, `b` new) and `fence`.
+    /// `cmpxchg` ("cmpxchg", `a` expected, `b` new) and `fence`; with
+    /// its ordering (`cmpxchg`'s on success) and whether its syncscope
+    /// is `singlethread`, ordering it against this thread only.
     Atomic {
         op: String,
         ty: Ty,
         p: Val,
         a: Val,
         b: Val,
+        order: Order,
+        single: bool,
     },
     /// A floating-point operation as read, before [`expand_float`] turns
     /// it into calls and integer operations: `fadd` and the rest with
@@ -925,13 +943,51 @@ fn float_intrinsic(f: &mut FloatOps, name: &str, ret: &Ty, args: &[(Ty, Val)]) -
 /// An atomic operation as plain ones between [`Op::Lock`] and
 /// [`Op::Unlock`]: the lock is one word for the whole program, taken
 /// with `amoswap`, so that every atomic access is one at a time while
-/// the rest of memory is reached as usual (docs/rust.md, Atomics). A
-/// fence becomes nothing, as a hart sees its own accesses in order and
-/// the lock orders those of others. Any other instruction is itself.
+/// the rest of memory is reached as usual (docs/rust.md, Atomics). Any
+/// other instruction is itself.
+///
+/// A Relaxed load of one tryte takes no lock: a single tryte is
+/// single-copy atomic (isa.md 5.5; with harts running in parallel,
+/// #114 must keep it so), and Relaxed asks only for that and
+/// for coherence, which loads from one address keep by themselves. It
+/// sees a locked operation's result, or the value from before it,
+/// because each arm below stores to the tryte at most once, after
+/// computing the whole value, and never an intermediate one: `store`
+/// and `xchg` store the operand; `add`, `sub`, `and`, `or`, `xor`,
+/// `nand`, `max`, `min`, `umax` and `umin` compute in registers from
+/// the old value and store the result; `cmpxchg` stores the new value
+/// or, on failure, the old one back, which is a valid value; `load`
+/// stores nothing. The one `Op::Store` is below, and a one-tryte store
+/// is one `st`. Stores keep the lock, as a plain one could land between
+/// another hart's locked load and store and be lost. Acquire and
+/// stronger keep it too (docs/rust.md, Atomics, says why a fence is not
+/// enough), and so does anything wider, which is several accesses.
+///
+/// Because that load is outside the lock, an acquire, acq_rel or
+/// seq_cst fence between threads is a bare `fence`, then the lock taken
+/// and given back. The `fence` orders a lock-free load before the
+/// lock's `amoswap.aq`, and must come first: if that load saw a store
+/// made under the lock, the lock is taken only after that store's
+/// unlock, whose `amoswap.rl` follows everything its hart did before.
+/// It also orders earlier stores before later loads, which a seq_cst
+/// fence needs when those loads take no lock. A release fence is
+/// nothing: every store after it takes the lock, whose unlock orders
+/// all that came before. A `singlethread` fence is nothing, as a hart
+/// sees its own accesses in order.
 fn expand_atomic(i: Instr) -> Vec<Instr> {
-    let Op::Atomic { op, ty, p, a, b } = i.op else { return vec![i] };
+    let Op::Atomic { op, ty, p, a, b, order, single } = i.op else { return vec![i] };
     if op == "fence" {
-        return vec![];
+        return match order {
+            Order::Acquire | Order::AcqRel | Order::SeqCst if !single => {
+                [Op::Fence, Op::Lock, Op::Unlock]
+                    .map(|op| Instr { res: None, op, line: i.line })
+                    .into()
+            }
+            _ => vec![],
+        };
+    }
+    if op == "load" && order == Order::Relaxed && ty == Ty::Int(8) {
+        return vec![Instr { op: Op::Load { ty, p }, ..i }];
     }
     let line = i.line;
     let res = i.res.unwrap_or_else(|| format!("at${line}"));
@@ -1084,6 +1140,25 @@ impl P {
         } else {
             false
         }
+    }
+
+    /// An atomic operation's `[syncscope("S")] ORDER`. Any scope but
+    /// `singlethread` is between threads.
+    fn ordering(&mut self) -> R<(Order, bool)> {
+        let mut single = false;
+        if self.eat_word("syncscope") {
+            self.punct('(')?;
+            single = matches!(self.next()?, Tok::Str(s) if s == "singlethread");
+            self.punct(')')?;
+        }
+        Ok(match self.next()? {
+            Tok::Word(w) if w == "monotonic" || w == "unordered" => (Order::Relaxed, single),
+            Tok::Word(w) if w == "acquire" => (Order::Acquire, single),
+            Tok::Word(w) if w == "release" => (Order::Release, single),
+            Tok::Word(w) if w == "acq_rel" => (Order::AcqRel, single),
+            Tok::Word(w) if w == "seq_cst" => (Order::SeqCst, single),
+            t => return Err(format!("expected an ordering, found {t:?}")),
+        })
     }
 
     fn eat_word(&mut self, w: &str) -> bool {
@@ -1471,7 +1546,9 @@ impl P {
                     self.punct(',')?;
                     let (_, p) = self.typed()?;
                     let none = Val::Const(Const::Undef);
-                    return Ok(Op::Atomic { op: w, ty, p, a: none.clone(), b: none });
+                    let (order, single) = self.ordering()?;
+                    let (a, b) = (none.clone(), none);
+                    return Ok(Op::Atomic { op: w, ty, p, a, b, order, single });
                 }
                 self.eat_word("volatile");
                 let ty = self.ty()?;
@@ -1485,7 +1562,9 @@ impl P {
                     let (ty, a) = self.typed()?;
                     self.punct(',')?;
                     let (_, p) = self.typed()?;
-                    return Ok(Op::Atomic { op: w, ty, p, a, b: Val::Const(Const::Undef) });
+                    let b = Val::Const(Const::Undef);
+                    let (order, single) = self.ordering()?;
+                    return Ok(Op::Atomic { op: w, ty, p, a, b, order, single });
                 }
                 self.eat_word("volatile");
                 let (ty, v) = self.typed()?;
@@ -1651,7 +1730,9 @@ impl P {
             }
             "fence" => {
                 let none = Val::Const(Const::Undef);
-                Ok(Op::Atomic { op: w, ty: Ty::Void, p: none.clone(), a: none.clone(), b: none })
+                let (ty, p, a) = (Ty::Void, none.clone(), none.clone());
+                let (order, single) = self.ordering()?;
+                Ok(Op::Atomic { op: w, ty, p, a, b: none, order, single })
             }
             "atomicrmw" => {
                 self.eat_word("volatile");
@@ -1662,7 +1743,8 @@ impl P {
                 let (_, p) = self.typed()?;
                 self.punct(',')?;
                 let (ty, a) = self.typed()?;
-                Ok(Op::Atomic { op, ty, p, a, b: Val::Const(Const::Undef) })
+                let (order, single) = self.ordering()?;
+                Ok(Op::Atomic { op, ty, p, a, b: Val::Const(Const::Undef), order, single })
             }
             "cmpxchg" => {
                 self.eat_word("weak");
@@ -1672,7 +1754,10 @@ impl P {
                 let (ty, a) = self.typed()?;
                 self.punct(',')?;
                 let (_, b) = self.typed()?;
-                Ok(Op::Atomic { op: w, ty, p, a, b })
+                // The success ordering. The failure one may be stronger (LLVM 13
+                // on), but neither is read: cmpxchg always takes the lock.
+                let (order, single) = self.ordering()?;
+                Ok(Op::Atomic { op: w, ty, p, a, b, order, single })
             }
             w => Ok(Op::Other(format!("the {w} instruction"))),
         }

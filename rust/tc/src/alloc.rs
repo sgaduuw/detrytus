@@ -184,7 +184,9 @@ fn effects(line: &Line) -> Effects {
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
                 e.keep = true;
-            } else if op == "wfi" {
+            } else if op == "wfi" || op == "fence" {
+                // A bare fence (an acquire-side atomic fence, docs/rust.md,
+                // Atomics) touches no register, but must stay where it is.
                 e.keep = true;
             } else if op == "hload" || op == "hstore" || op == "hcall" {
                 // `hload SYM` / `hstore SYM`: a call to a small helper

@@ -2795,3 +2795,87 @@ select and from another block, and an `i64` from plain `add` passed to
 a builtin, all give the right value. Clearing the record at labels is
 not load-bearing for these (a mutant without it still passes), for the
 reason above.
+
+### 2026-12-10 · A Relaxed one-tryte atomic load takes no lock (#115)
+
+`detrytus ll` brackets every atomic operation with `ll$lock` and
+`ll$unlock` (docs/rust.md, Atomics). A Relaxed (`monotonic` or
+`unordered`) `load atomic i8` is now a plain `lt` instead. trystd gates
+its library lock on a `THREADED` flag read on every allocation, free and
+print; as an `AtomicBool` it cost +1.16% on trylobite's benchmark, the
+lock round trips around each Relaxed load.
+
+**Why it is sound.** Relaxed asks for atomicity and per-location
+coherence. A single tryte is single-copy atomic (isa.md 5.5), and loads
+from one address stay ordered (preserved program order, rule 1). The
+loads that remain locked, and every store and read-modify-write, store
+to the tryte at most once and only their final value: `expand_atomic`
+computes in registers from the old value and makes one `Op::Store`, and
+a one-tryte store is one `st`. A failed `cmpxchg` stores the old value
+back, which is one store of a valid value. So the lock-free reader sees
+the value from before a locked operation or after it. This relies on
+single-tryte atomicity holding with harts running in parallel, which
+isa.md promises and #114 must keep (a tryte store inside a packed host
+word has to be an atomic update of that word).
+
+**What keeps the lock, and why.**
+- Stores, Relaxed ones included, and read-modify-writes: a plain store
+  can fall between another hart's locked load and store and be lost.
+- Anything wider than one tryte: several accesses, which can tear.
+- Acquire and stronger. A Release store is ordered only by
+  `ll$unlock`'s `amoswap.rl`, which the writer's data stores and flag
+  store all precede, but not in order with each other; a lock-free
+  `lt` plus `fence r, rw` could see the flag before the data. Rejected:
+  that fence shortcut.
+
+**Fences, found in review.** Granny's review found that with the load
+outside the lock, a `fence` becoming nothing was no longer sound:
+`while !READY.load(Relaxed) {} fence(Acquire); DATA` could read stale
+data, and seq_cst store buffering was no longer excluded, under isa.md
+5.5 (not on today's emulator, which runs harts one instruction at a time
+with no store buffering, but with #114). Dax ruled the fix, checked by
+hand against 5.5: an acquire, acq_rel or seq_cst fence between threads
+becomes a bare `fence`, then `ll$lock` and `ll$unlock`. The `fence`
+must come first: it orders the lock-free load before the lock's
+`amoswap.aq`, and a load that saw a locked store makes the lock wait
+for that store's unlock. A release fence stays nothing (every store
+after it is locked, and its unlock orders all before it), and so does a
+`syncscope("singlethread")` fence. One acquire fence costs 13 steps
+(an IR loop of 1,000 Relaxed loads each followed by `fence acquire`:
+12,017 steps without the fence, 25,017 with it). No runtime test can
+fail on today's sequentially consistent emulator, so the proof is the
+verification here; message passing with a fence and store-buffering
+litmus runs belong in #114's acceptance tests.
+
+**How.** The parser keeps every atomic operation's ordering (`Order`,
+with `monotonic` and `unordered` both Relaxed) and whether its syncscope
+is `singlethread` (`single`) on `Op::Atomic`; `expand_atomic` decides
+both the lock-free load and the fences, so the decision stays in one
+place. A bare fence is `Op::Fence`, lowered to `fence`.
+The back end's `reuse` pass merges only loads of a global by name,
+never one through a register, and clears what it holds at every label,
+so a spin loop reloads on every turn; no pass hoists loads.
+
+Steps, `detrytus run --no-jit`, an IR loop of 1,000 Relaxed `i8` loads:
+24,017 before, 12,017 after (24 to 12 a turn, −50.0%).
+trylobite's `make benchmark` (at c46fdaa, detrytus pinned to 9772609):
+191,528,948 with `THREADED` a `static mut`; as a Relaxed `AtomicBool`,
+193,753,202 before this change and 191,528,899 after (−1.15%), so the
+flag costs nothing over the `static mut` any more.
+
+Tests (rust/tc/tests/ll.rs): `a_relaxed_tryte_load_takes_no_lock`
+(monotonic, unordered, with a `syncscope`; red before the change);
+`other_atomics_keep_the_lock` (acquire and seq_cst `i8`, relaxed `i32`
+and `i16`, and relaxed `i8` store, `atomicrmw` and `cmpxchg`; red under
+mutants dropping the ordering or the type check);
+`a_relaxed_spin_loop_sees_another_hart_set_the_flag` (hart −1, started
+through `tests/ll/harts.s`, sets the flag after a delay while main spins;
+with the load hoisted out of the loop by hand it runs to the step
+limit); and the `atomics` program on 1 and 3 harts, which now also
+makes a Relaxed `AtomicBool` load (its IR regenerated with Rust
+1.100.1). For fences: `an_acquire_fence_orders_a_lock_free_relaxed_load`
+(Granny's, red at aea6121) and `an_acquire_side_fence_is_a_fence_then_the_lock`
+(a bare `fence` line before the lock and the unlock for acquire, acq_rel
+and seq_cst; neither for release or `singlethread` fences), which fails
+under mutants that drop the fence, drop the lock, put the fence after
+the lock, ignore the syncscope or treat release as acquire.

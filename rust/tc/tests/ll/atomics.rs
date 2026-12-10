@@ -49,6 +49,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     check(b"after nand", B.load(SeqCst) as u64, !(0xCEu8 & 0x0F) as u64);
     check(b"flag", FLAG.swap(true, SeqCst) as u64, 0);
     check(b"flag set", FLAG.load(SeqCst) as u64, 1);
+    check(b"relaxed flag", FLAG.load(Relaxed) as u64, 1);
     fence(SeqCst);
     let mut v = N.load(Relaxed);
     loop {

@@ -2091,6 +2091,7 @@ impl<'m> Lower<'m> {
                 self.emit(format!("hcall {name}"));
                 self.helpers.insert(name);
             }
+            Op::Fence => self.emit("fence"),
             Op::Atomic { op, .. } => return Err(format!("atomic {op} was not expanded")),
             Op::Float { op, .. } => return Err(format!("{op} was not expanded")),
             Op::Other(what) => return Err(format!("{what} is not supported")),

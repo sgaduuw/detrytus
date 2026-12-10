@@ -297,8 +297,51 @@ back: `atomicrmw max` is a load, a comparison, a select and a store,
 call to `ll$lock`, which spins on `amoswap.aq` until the word was 0;
 `ll$unlock` puts 0 back with `amoswap.rl`. Both are `jal t6` helpers
 that change only `t2`..`t6` (`hcall` in alloc.rs), as the load and
-store helpers do. A `fence` becomes nothing, since a hart sees its own
-accesses in order and the lock orders those of others.
+store helpers do.
+
+One kind takes no lock: a Relaxed load (`monotonic` or `unordered`)
+of one tryte, an `i8`, so a `bool`'s or a `u8`'s, is a plain `lt`. A
+single tryte is single-copy atomic (isa.md 5.5; with harts running in
+parallel, #114 has to keep it so: a tryte store into a host word holding
+its neighbours must be an atomic update of that word), and Relaxed asks only
+for that and for coherence, which loads from one address keep by
+themselves. Every locked operation stores to the tryte at most once,
+with its final value (a failed `cmpxchg` stores the old value back),
+so the load sees the value before it or after it, never one between.
+The back end reuses only loads of a global by name, never one through
+a register as this one is, so a spin loop on a flag reloads it on
+every turn. The rest keep the lock:
+
+- Stores, even Relaxed ones, and every read-modify-write: a plain
+  store could land between another hart's locked load and store of the
+  same tryte, and be lost.
+- Anything wider than a tryte, which is several tryte accesses and
+  can tear.
+- Acquire and stronger. Under the lock, a Release store is ordered
+  only by `ll$unlock`'s `amoswap.rl`: the writer's earlier data stores
+  and its flag store all precede the unlock in global memory order, but
+  not each other. A lock-free Acquire load (`lt` and `fence r, rw`)
+  could therefore see the flag before the data. Taking the lock to read
+  is what orders it after the writer's unlock, so a plain load and a
+  fence are not enough.
+
+A fence between threads that is acquire, acq_rel or seq_cst becomes a
+bare `fence`, then the lock taken and given back, in that order. A
+lock-free Relaxed load is outside the lock: the `fence` orders it
+before the lock's `amoswap.aq`, and if that load saw a store made under
+the lock, the lock can only be taken after that store's unlock, whose
+`amoswap.rl` follows everything its hart did before it; what follows
+the fence comes after the `amoswap.aq` (isa.md 5.5, rule 3). So
+`while !READY.load(Relaxed) {} fence(Acquire)` sees what the writer
+stored before setting `READY`. The bare `fence` also orders earlier
+stores before later loads, which a seq_cst fence needs when the loads
+take no lock. A release fence becomes nothing: every store and
+read-modify-write after it takes the lock, whose unlock's `amoswap.rl`
+orders everything before it, lock-free loads included, and a hart that
+synchronizes with that store does so through the lock (a locked load,
+or a lock-free load and an acquire fence). A `syncscope("singlethread")`
+fence becomes nothing, as a hart sees its own accesses in order. The
+cost is a lock round trip per acquire-side fence, 13 steps.
 
 So atomic operations are atomic against each other on any number of
 harts, which is what Rust promises; a plain access racing an atomic
