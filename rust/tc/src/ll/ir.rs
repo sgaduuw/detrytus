@@ -161,12 +161,16 @@ pub enum Op {
     /// into plain ones: `load atomic` (`op` "load"), `store atomic`
     /// ("store", `a` the value), `atomicrmw OP` (OP, `a` the operand),
     /// `cmpxchg` ("cmpxchg", `a` expected, `b` new) and `fence`.
+    /// `relaxed`: a load's ordering is `monotonic` or `unordered`. Only
+    /// a load's ordering is read, as only a load's changes how it is
+    /// translated; for the rest it is false.
     Atomic {
         op: String,
         ty: Ty,
         p: Val,
         a: Val,
         b: Val,
+        relaxed: bool,
     },
     /// A floating-point operation as read, before [`expand_float`] turns
     /// it into calls and integer operations: `fadd` and the rest with
@@ -928,10 +932,29 @@ fn float_intrinsic(f: &mut FloatOps, name: &str, ret: &Ty, args: &[(Ty, Val)]) -
 /// the rest of memory is reached as usual (docs/rust.md, Atomics). A
 /// fence becomes nothing, as a hart sees its own accesses in order and
 /// the lock orders those of others. Any other instruction is itself.
+///
+/// A Relaxed load of one tryte takes no lock: a single tryte is
+/// single-copy atomic (isa.md 5.5), and Relaxed asks only for that and
+/// for coherence, which loads from one address keep by themselves. It
+/// sees a locked operation's result, or the value from before it,
+/// because each arm below stores to the tryte at most once, after
+/// computing the whole value, and never an intermediate one: `store`
+/// and `xchg` store the operand; `add`, `sub`, `and`, `or`, `xor`,
+/// `nand`, `max`, `min`, `umax` and `umin` compute in registers from
+/// the old value and store the result; `cmpxchg` stores the new value
+/// or, on failure, the old one back, which is a valid value; `load`
+/// stores nothing. The one `Op::Store` is below, and a one-tryte store
+/// is one `st`. Stores keep the lock, as a plain one could land between
+/// another hart's locked load and store and be lost. Acquire and
+/// stronger keep it too (docs/rust.md, Atomics, says why a fence is not
+/// enough), and so does anything wider, which is several accesses.
 fn expand_atomic(i: Instr) -> Vec<Instr> {
-    let Op::Atomic { op, ty, p, a, b } = i.op else { return vec![i] };
+    let Op::Atomic { op, ty, p, a, b, relaxed } = i.op else { return vec![i] };
     if op == "fence" {
         return vec![];
+    }
+    if op == "load" && relaxed && ty == Ty::Int(8) {
+        return vec![Instr { op: Op::Load { ty, p }, ..i }];
     }
     let line = i.line;
     let res = i.res.unwrap_or_else(|| format!("at${line}"));
@@ -1471,7 +1494,15 @@ impl P {
                     self.punct(',')?;
                     let (_, p) = self.typed()?;
                     let none = Val::Const(Const::Undef);
-                    return Ok(Op::Atomic { op: w, ty, p, a: none.clone(), b: none });
+                    // `syncscope("singlethread")` only narrows whom the
+                    // ordering is against, so a relaxed load stays one.
+                    if self.eat_word("syncscope") {
+                        self.punct('(')?;
+                        self.next()?;
+                        self.punct(')')?;
+                    }
+                    let relaxed = self.is_word("monotonic") || self.is_word("unordered");
+                    return Ok(Op::Atomic { op: w, ty, p, a: none.clone(), b: none, relaxed });
                 }
                 self.eat_word("volatile");
                 let ty = self.ty()?;
@@ -1485,7 +1516,8 @@ impl P {
                     let (ty, a) = self.typed()?;
                     self.punct(',')?;
                     let (_, p) = self.typed()?;
-                    return Ok(Op::Atomic { op: w, ty, p, a, b: Val::Const(Const::Undef) });
+                    let b = Val::Const(Const::Undef);
+                    return Ok(Op::Atomic { op: w, ty, p, a, b, relaxed: false });
                 }
                 self.eat_word("volatile");
                 let (ty, v) = self.typed()?;
@@ -1651,7 +1683,8 @@ impl P {
             }
             "fence" => {
                 let none = Val::Const(Const::Undef);
-                Ok(Op::Atomic { op: w, ty: Ty::Void, p: none.clone(), a: none.clone(), b: none })
+                let (ty, p, a) = (Ty::Void, none.clone(), none.clone());
+                Ok(Op::Atomic { op: w, ty, p, a, b: none, relaxed: false })
             }
             "atomicrmw" => {
                 self.eat_word("volatile");
@@ -1662,7 +1695,7 @@ impl P {
                 let (_, p) = self.typed()?;
                 self.punct(',')?;
                 let (ty, a) = self.typed()?;
-                Ok(Op::Atomic { op, ty, p, a, b: Val::Const(Const::Undef) })
+                Ok(Op::Atomic { op, ty, p, a, b: Val::Const(Const::Undef), relaxed: false })
             }
             "cmpxchg" => {
                 self.eat_word("weak");
@@ -1672,7 +1705,7 @@ impl P {
                 let (ty, a) = self.typed()?;
                 self.punct(',')?;
                 let (_, b) = self.typed()?;
-                Ok(Op::Atomic { op: w, ty, p, a, b })
+                Ok(Op::Atomic { op: w, ty, p, a, b, relaxed: false })
             }
             w => Ok(Op::Other(format!("the {w} instruction"))),
         }

@@ -300,6 +300,30 @@ that change only `t2`..`t6` (`hcall` in alloc.rs), as the load and
 store helpers do. A `fence` becomes nothing, since a hart sees its own
 accesses in order and the lock orders those of others.
 
+One kind takes no lock: a Relaxed load (`monotonic` or `unordered`)
+of one tryte, an `i8`, so a `bool`'s or a `u8`'s, is a plain `lt`. A
+single tryte is single-copy atomic (isa.md 5.5), and Relaxed asks only
+for that and for coherence, which loads from one address keep by
+themselves. Every locked operation stores to the tryte at most once,
+with its final value (a failed `cmpxchg` stores the old value back),
+so the load sees the value before it or after it, never one between.
+The back end reuses only loads of a global by name, never one through
+a register as this one is, so a spin loop on a flag reloads it on
+every turn. The rest keep the lock:
+
+- Stores, even Relaxed ones, and every read-modify-write: a plain
+  store could land between another hart's locked load and store of the
+  same tryte, and be lost.
+- Anything wider than a tryte, which is several tryte accesses and
+  can tear.
+- Acquire and stronger. Under the lock, a Release store is ordered
+  only by `ll$unlock`'s `amoswap.rl`: the writer's earlier data stores
+  and its flag store all precede the unlock in global memory order, but
+  not each other. A lock-free Acquire load (`lt` and `fence r, rw`)
+  could therefore see the flag before the data. Taking the lock to read
+  is what orders it after the writer's unlock, so a plain load and a
+  fence are not enough.
+
 So atomic operations are atomic against each other on any number of
 harts, which is what Rust promises; a plain access racing an atomic
 one is undefined behaviour in Rust anyway. A thread preempted while it

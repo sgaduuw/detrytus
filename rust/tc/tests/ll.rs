@@ -26,11 +26,16 @@ fn run_text(src: &str) -> (i64, String) {
 }
 
 fn execute(name: &str, out: detrytus_tc::Output) -> (i64, String) {
+    execute_on(name, out, 1)
+}
+
+/// `execute` on a machine with `harts` harts, only the first running.
+fn execute_on(name: &str, out: detrytus_tc::Output, harts: i64) -> (i64, String) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll");
     let shown = dir.join(format!("{name}.s")).display().to_string();
     let image = detrytus_asm::assemble(&out.assembly, Some(&shown))
         .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
-    let mut machine = Machine::with_harts(10, 1, 1);
+    let mut machine = Machine::with_harts(10, 1, harts);
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }
@@ -265,6 +270,114 @@ fn float_arithmetic_runs_on_the_coprocessor() {
 #[test]
 fn atomics() {
     assert_eq!(run("atomics"), (0, String::new()));
+    // The waiting harts must change nothing for the one running.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll");
+    let bare = dir.join("bare.s").display().to_string();
+    let out = detrytus_tc::ll::translate(&[&dir.join("atomics.ll")], &[bare])
+        .unwrap_or_else(|e| panic!("does not translate: {e}"));
+    assert_eq!(execute_on("atomics", out, 3), (0, String::new()));
+}
+
+/// `main` loading `@flag` (1) atomically with `load`'s ordering words,
+/// and its translation.
+fn flag_load(ty: &str, order: &str) -> (String, detrytus_tc::Output) {
+    let src = format!(
+        "@flag = global {ty} 1, align 4\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %v = load atomic {ty}, ptr @flag {order}, align 1\n\
+         \x20 %r = zext {ty} %v to i32\n\
+         \x20 ret i32 %r\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    (src, out)
+}
+
+fn takes_lock(out: &detrytus_tc::Output) -> bool {
+    function_asm(&out.assembly, "main").iter().any(|l| l.contains("ll$lock"))
+}
+
+#[test]
+fn a_relaxed_tryte_load_takes_no_lock() {
+    // A single tryte is single-copy atomic (isa.md 5.5), so a Relaxed
+    // load of one needs no lock around it (docs/rust.md, Atomics).
+    for order in ["monotonic", "unordered", "syncscope(\"singlethread\") monotonic"] {
+        let (src, out) = flag_load("i8", order);
+        assert!(!takes_lock(&out), "{order}:\n{}", out.assembly);
+        assert_eq!(run_text(&src), (1, String::new()), "{order}");
+    }
+}
+
+#[test]
+fn other_atomics_keep_the_lock() {
+    // Acquire and stronger, and anything wider than a tryte (an i32 is
+    // four tryte accesses, which can tear).
+    for (ty, order) in
+        [("i8", "acquire"), ("i8", "seq_cst"), ("i32", "monotonic"), ("i16", "unordered")]
+    {
+        let (src, out) = flag_load(ty, order);
+        assert!(takes_lock(&out), "{ty} {order}:\n{}", out.assembly);
+        assert_eq!(run_text(&src), (1, String::new()), "{ty} {order}");
+    }
+    // A store or a read-modify-write, even Relaxed: a plain store could
+    // land inside another hart's locked read-modify-write and be lost.
+    for body in [
+        "store atomic i8 2, ptr @flag monotonic, align 1",
+        "%x = atomicrmw or ptr @flag, i8 2 monotonic, align 1",
+        "%x = cmpxchg ptr @flag, i8 1, i8 3 monotonic monotonic, align 1",
+    ] {
+        let src = format!(
+            "@flag = global i8 1, align 1\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\n\
+             start:\n\
+             \x20 {body}\n\
+             \x20 ret i32 0\n}}\n"
+        );
+        let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(takes_lock(&out), "{body}:\n{}", out.assembly);
+    }
+}
+
+#[test]
+fn a_relaxed_spin_loop_sees_another_hart_set_the_flag() {
+    // Without the lock calls around it, a Relaxed load is an ordinary
+    // load to the back end; it must still be made on every turn, or
+    // main spins forever on the value it first saw. Hart -1 sets the
+    // flag (tests/ll/harts.s) after a delay, so main turns many times.
+    let src = "@flag = global i8 0, align 1\n\
+               declare void @start_hart(ptr)\n\
+               define void @set_flag() {\n\
+               start:\n\
+               \x20 br label %wait\n\
+               wait:\n\
+               \x20 %i = phi i32 [ 0, %start ], [ %n, %wait ]\n\
+               \x20 %n = add i32 %i, 1\n\
+               \x20 %more = icmp ult i32 %n, 300\n\
+               \x20 br i1 %more, label %wait, label %set\n\
+               set:\n\
+               \x20 store atomic i8 1, ptr @flag release, align 1\n\
+               \x20 ret void\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 call void @start_hart(ptr @set_flag)\n\
+               \x20 br label %spin\n\
+               spin:\n\
+               \x20 %turns = phi i32 [ 0, %start ], [ %t, %spin ]\n\
+               \x20 %t = add i32 %turns, 1\n\
+               \x20 %v = load atomic i8, ptr @flag monotonic, align 1\n\
+               \x20 %clear = icmp eq i8 %v, 0\n\
+               \x20 br i1 %clear, label %spin, label %done\n\
+               done:\n\
+               \x20 %waited = icmp ugt i32 %t, 10\n\
+               \x20 %r = select i1 %waited, i32 0, i32 1\n\
+               \x20 ret i32 %r\n}\n";
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll");
+    let includes = ["bare.s", "harts.s"].map(|f| dir.join(f).display().to_string());
+    let out = detrytus_tc::ll::translate_text(src, &includes)
+        .unwrap_or_else(|e| panic!("does not translate: {e}"));
+    assert!(!takes_lock(&out), "the spin loop's load is locked:\n{}", out.assembly);
+    // 0: the flag was seen clear for more than 10 turns, then set.
+    assert_eq!(execute_on("input", out, 2), (0, String::new()));
 }
 
 #[test]
