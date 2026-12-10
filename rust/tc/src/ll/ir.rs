@@ -1754,7 +1754,8 @@ impl P {
                 let (ty, a) = self.typed()?;
                 self.punct(',')?;
                 let (_, b) = self.typed()?;
-                // The success ordering; the failure one is never stronger.
+                // The success ordering. The failure one may be stronger (LLVM 13
+                // on), but neither is read: cmpxchg always takes the lock.
                 let (order, single) = self.ordering()?;
                 Ok(Op::Atomic { op: w, ty, p, a, b, order, single })
             }
