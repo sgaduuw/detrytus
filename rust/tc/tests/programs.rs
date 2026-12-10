@@ -773,6 +773,11 @@ fn a_linked_program_that_reaches_the_stack_reserve_does_not_build() {
     let library = LIBRARY
         .replace("struct pair last;", "struct pair last; tryte big[33000];")
         .replace("last.a = n;", "last.a = n; big[0] = 1;");
-    let e = link_pair("bare.s", &library).map(drop).unwrap_err();
-    assert!(e.contains("lands on address") && e.contains("which section stack of"), "{e}");
+    for start in ["bare.s", "bare_gp.s"] {
+        let e = link_pair(start, &library).map(drop).unwrap_err();
+        let (lander, rest) = e.split_once(": section text lands on address ").expect(&e);
+        let (at, holder) = rest.split_once(", which section stack of ").expect(&e);
+        assert!(lander.ends_with("lib.s") && at.parse::<i64>().is_ok(), "{e}");
+        assert!(holder.ends_with("main.s already holds"), "{e}");
+    }
 }

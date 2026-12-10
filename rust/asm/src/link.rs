@@ -207,6 +207,8 @@ fn holder_of(
             }
         }
     }
+    // Not reached for a real clash: this walks the order the image loop
+    // used, so the holder is always found.
     "an earlier section".to_string()
 }
 
@@ -324,7 +326,7 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
                     let holder = holder_of(objects, &bases, &is_kept, (k, &s.name), at);
                     return Err(format!(
                         "{shown}: section {} lands on address {at}, which {holder} already holds",
-                        s.name
+                        section_of(&s.name)
                     ));
                 }
             }

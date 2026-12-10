@@ -7,12 +7,13 @@
         .equ  POWER_OFF, -39366
         .equ  CONSOLE_OUT, -19683
 
-        # The stack grows down from page 9. Its last STACK_RESERVE trytes
-        # are a section of their own, so that a program whose code and
-        # data reach them does not build: the assembler and the linker
-        # refuse an address written twice, and name this section. A page
-        # is the room a test's stack can count on; the program has the rest
-        # of pages 2 to 9. A stack deeper than the reserve is not checked,
+        # The stack grows down from page 9. Below it, STACK_RESERVE trytes
+        # (addresses STACK_TOP - STACK_RESERVE - 1 to STACK_TOP - 2, as the
+        # words are centred) are a section of their own, so that a program
+        # whose code and data reach them does not build: the assembler
+        # and the linker refuse an address written twice, and name this
+        # section. A page is the room a test's stack can count on; the
+        # program has the rest of pages 2 to 9. A stack deeper than the reserve is not checked,
         # only a program too big for what is left.
         .equ  STACK_TOP, 9 * 19683
         .equ  STACK_RESERVE, 19683
