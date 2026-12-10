@@ -1,14 +1,30 @@
 # Start code and runtime for Rust programs translated by detrytus ll,
 # on the bare machine, as the tests run them: main(argc, argv) gets one
 # argument, "prog", its result powers the machine off as the exit code,
-# and write() prints to the console.
+# and write() prints to the console. The stack has a reserve (see
+# STACK_RESERVE): a program reaching it fails to build.
 
         .equ  POWER_OFF, -39366
         .equ  CONSOLE_OUT, -19683
 
+        # The stack grows down from page 9. Its last STACK_RESERVE trytes
+        # are a section of their own, so that a program whose code and
+        # data reach them does not build: the assembler and the linker
+        # refuse an address written twice, and name this section. A page
+        # is the room a test's stack can count on; the program has the rest
+        # of pages 2 to 9. A stack deeper than the reserve is not checked,
+        # only a program too big for what is left.
+        .equ  STACK_TOP, 9 * 19683
+        .equ  STACK_RESERVE, 19683
+
+        # Reset and the stack reserve come ahead of program, so that code
+        # linked in from other objects (in text) follows program.
         .section reset, 0
-        li    sp, 9 * 19683
+        li    sp, STACK_TOP
         j     _start
+
+        .section stack, STACK_TOP - STACK_RESERVE
+        .words STACK_RESERVE / 3
 
         .section program, 2 * 19683
 _start: li    a0, 2

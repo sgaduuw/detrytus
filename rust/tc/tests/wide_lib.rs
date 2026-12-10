@@ -204,7 +204,8 @@ fn run(tables: &[Table]) -> (String, i64, String, u64) {
 
 /// Each table runs on its own: the program's data sits above its code,
 /// and bare.s puts the stack at 9 pages, so all of them at once would
-/// reach it.
+/// reach its reserve (STACK_RESERVE there): a combined image does not
+/// build, naming the section it ran into.
 #[test]
 fn division_agrees_with_the_host_and_the_bit_loop() {
     let tables = [

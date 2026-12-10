@@ -656,21 +656,24 @@ const USER: &str = "
 /// Write the library beside a copy of the start code, and the program
 /// importing both; the program's path.
 fn write_pair(start: &str) -> PathBuf {
+    write_pair_with(start, LIBRARY)
+}
+
+fn write_pair_with(start: &str, library: &str) -> PathBuf {
     let main = write_with(USER, start);
     let dir = main.parent().unwrap();
     let bare = format!("{}/tests/{start}", env!("CARGO_MANIFEST_DIR"));
     std::fs::copy(bare, dir.join("bare.s")).unwrap();
-    std::fs::write(dir.join("lib.tc"), LIBRARY.replace("import \"bare.s\";", "")).unwrap();
+    std::fs::write(dir.join("lib.tc"), library.replace("import \"bare.s\";", "")).unwrap();
     let text = std::fs::read_to_string(&main).unwrap();
     std::fs::write(&main, text.replace("extern void putc", "import \"lib.tc\";\nextern void putc"))
         .unwrap();
     main
 }
 
-/// Compile the program and its library each on its own, link them and
-/// run the result: its exit code and console output.
-fn link_run(start: &str) -> (i64, String) {
-    let main = write_pair(start);
+/// Compile the program and its library each on its own and link them.
+fn link_pair(start: &str, library: &str) -> Result<detrytus_asm::link::Linked, String> {
+    let main = write_pair_with(start, library);
     let dir = main.parent().unwrap();
     let mut objects = Vec::new();
     for path in [main.clone(), dir.join("lib.tc")] {
@@ -681,7 +684,12 @@ fn link_run(start: &str) -> (i64, String) {
             .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
         objects.push((shown, object));
     }
-    let linked = detrytus_asm::link::link(&objects).unwrap_or_else(|e| panic!("{e}"));
+    detrytus_asm::link::link(&objects)
+}
+
+/// `link_pair`, run: its exit code and console output.
+fn link_run(start: &str) -> (i64, String) {
+    let linked = link_pair(start, LIBRARY).unwrap_or_else(|e| panic!("{e}"));
     let mut machine = Machine::with_harts(10, 1, 1);
     for (addr, tryte) in linked.image.trytes {
         machine.bus.poke(addr, tryte);
@@ -727,4 +735,44 @@ fn a_file_compiled_on_its_own_exports_everything_it_defines() {
     let out = detrytus_tc::compile_unit(&main, main.parent().unwrap()).unwrap();
     assert!(out.assembly.contains(".global main\n"), "{}", out.assembly);
     assert!(!out.assembly.contains("add:") && !out.assembly.contains("total:"));
+}
+
+/// Assemble `src` as run_with does, but give the assembler's verdict
+/// instead of running it.
+fn assemble_with(src: &str, start: &str) -> Result<(), String> {
+    let path = write_with(src, start);
+    let out = detrytus_tc::compile(&path, path.parent().unwrap()).unwrap();
+    let shown = path.with_extension("s").display().to_string();
+    detrytus_asm::assemble(&out.assembly, Some(&shown)).map(drop).map_err(|e| e.to_string())
+}
+
+/// A program with a static array of `n` trytes that uses its last one.
+fn with_array(n: usize) -> String {
+    format!("tryte big[{n}]; int main() {{ big[{}] = 5; return big[{}]; }}", n - 1, n - 1)
+}
+
+#[test]
+fn a_program_that_fits_the_start_files_stack_reserve_runs() {
+    // Pages 2 to 4 less the 6,561 trytes of reserve leave 32,805 for the
+    // program; the code is a few hundred.
+    assert_eq!(exit(&with_array(32_000)), 5);
+}
+
+#[test]
+fn a_program_that_reaches_the_stack_reserve_does_not_build() {
+    for start in ["bare.s", "bare_gp.s"] {
+        let e = assemble_with(&with_array(33_000), start).unwrap_err();
+        assert!(e.contains("assembled twice: section program runs into section stack"), "{e}");
+    }
+}
+
+#[test]
+fn a_linked_program_that_reaches_the_stack_reserve_does_not_build() {
+    // The library's array, which add uses so that the linker keeps it,
+    // follows the program in text and lands on the reserve.
+    let library = LIBRARY
+        .replace("struct pair last;", "struct pair last; tryte big[33000];")
+        .replace("last.a = n;", "last.a = n; big[0] = 1;");
+    let e = link_pair("bare.s", &library).map(drop).unwrap_err();
+    assert!(e.contains("lands on address") && e.contains("which section stack of"), "{e}");
 }

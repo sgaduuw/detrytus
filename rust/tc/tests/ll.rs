@@ -45,6 +45,38 @@ fn execute_on(name: &str, out: detrytus_tc::Output, harts: i64) -> (i64, String)
     }
 }
 
+/// IR for a program with a static array of `n` bytes that uses its last.
+fn with_array(n: usize) -> String {
+    format!(
+        "@big = global [{n} x i8] zeroinitializer, align 1\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %p = getelementptr inbounds i8, ptr @big, i32 {}\n\
+         \x20 store i8 5, ptr %p, align 1\n\
+         \x20 %v = load i8, ptr %p, align 1\n\
+         \x20 %r = zext i8 %v to i32\n\
+         \x20 ret i32 %r\n}}\n",
+        n - 1
+    )
+}
+
+#[test]
+fn a_program_that_fits_the_start_files_stack_reserve_runs() {
+    // Pages 2 to 9 less the page of reserve leave 118,098 trytes for the
+    // program; the code is a few thousand.
+    assert_eq!(run_text(&with_array(115_000)).0, 5);
+}
+
+#[test]
+fn a_program_that_reaches_the_stack_reserve_does_not_build() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll");
+    let bare = dir.join("bare.s").display().to_string();
+    let out = detrytus_tc::ll::translate_text(&with_array(120_000), &[bare]).unwrap();
+    let e = detrytus_asm::assemble(&out.assembly, Some("big.s")).map(drop).unwrap_err();
+    let e = e.to_string();
+    assert!(e.contains("assembled twice: section program runs into section stack"), "{e}");
+}
+
 #[test]
 fn integer_arithmetic_matches_rustc() {
     assert_eq!(run("arith"), (0, String::new()));
