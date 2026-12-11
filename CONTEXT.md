@@ -3122,9 +3122,9 @@ word analysis is then the larger cost.
 are unsigned, removed the joins (phi, select, freeze) with an input
 already gone in passes over all the joins. A chain whose one wide input
 is at the head lost one join per pass: N passes of N joins. At 8,000
-wide diamonds it was 55 to 60% of the samples (release, 5.8 s); it now
+wide diamonds it was about 60% of the samples (release, 5.8 s); it now
 does not show in the profile, and 1,000 to 16,000 diamonds grow with an
-exponent of 1.05 to 1.11, where they grew with 1.4 to 1.7 and climbing.
+exponent of 1.05 to 1.11, where they grew with 1.3 to 1.7 and climbing.
 
 - **A worklist, the same set.** It starts with the joins bad at the
   start (an input that is not marked, or a constant that does not fit)
@@ -3143,7 +3143,7 @@ exponent of 1.05 to 1.11, where they grew with 1.4 to 1.7 and climbing.
   0.47 s and 1.1 s and passed the 3x limit on the old closure too
   (2.3x). `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`
   (word.rs) times `in_word` and `unsigned` on 2,000 and 4,000 chained
-  freezes of a load: 4.2x on the old closure, 2.0x now.
+  freezes of a load: 4.2x on the old closure, about 1.9 to 2.25 now (median 2.05).
 
 Not linear yet, and not this change: a wide chain still costs about
 three times the constant one (2.4 s against 0.8 s at 8,000; allocator

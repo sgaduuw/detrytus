@@ -1861,6 +1861,9 @@ fn diamond_chain(n: usize) -> String {
 #[test]
 #[cfg(unix)]
 fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
+    // Its twin for the word analysis alone is
+    // `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` (word.rs):
+    // CPU clock, least of N, the 3.0 limit kept in step.
     // How long translating takes depends on the machine, so no fixed
     // limit would hold. The ratio of two sizes does: linear growth
     // doubles the time, quadratic quadruples it, cubic (as coalescing

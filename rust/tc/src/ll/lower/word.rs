@@ -94,7 +94,7 @@ pub(super) fn unsigned(func: &Function) -> HashSet<String> {
 /// A worklist of the joins known bad does the unmarking, so each join
 /// is looked at again only when one of its inputs goes: linear in the
 /// joins and their inputs, where a pass over all of them for each
-/// removal was quadratic on a chain (#127).
+/// round of removals was quadratic on a chain (#127).
 fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
@@ -477,7 +477,10 @@ mod tests {
         // this chain quadratic (#127). Linear growth doubles the time,
         // quadratic quadruples it; so the test takes the ratio, of this
         // thread's CPU time (waiting for a core does not count), each
-        // size the least of five runs taken in turn.
+        // size the least of fifteen runs taken in turn.
+        // The twin for whole functions is
+        // `translating_a_function_twice_the_size_takes_about_twice_as_long`
+        // (tests/ll.rs): CPU clock, least of N, the 3.0 limit kept in step.
         let cpu = || {
             let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
             // SAFETY: t is a valid timespec for clock_gettime to fill.
@@ -496,7 +499,7 @@ mod tests {
         let n = 2000;
         let (one, two) = (freeze_chain(n), freeze_chain(2 * n));
         let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..5 {
+        for _ in 0..15 {
             small = small.min(time(&one));
             large = large.min(time(&two));
         }
