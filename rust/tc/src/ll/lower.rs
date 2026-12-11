@@ -1882,9 +1882,15 @@ impl<'m> Lower<'m> {
                 // the value, whatever the value is (a constant's, made
                 // here, so the callee has no mask to apply). Not
                 // `word_of`: the value need not be a word.
-                State::Low32 => match self.leaves_of(v, t)?[..] {
-                    [lo, _] => regs.push(lo),
-                    _ => return Err("a low-limb argument is not an i64".into()),
+                State::Low32 => match v {
+                    // Only the low 32 bits are made: the high limb is
+                    // never read, and would count as a use of a shared
+                    // constant (`share_constants`).
+                    Val::Const(Const::Int(k)) => regs.push(self.li(Self::canon(*k, 32))),
+                    _ => match self.leaves_of(v, t)?[..] {
+                        [lo, _] => regs.push(lo),
+                        _ => return Err("a low-limb argument is not an i64".into()),
+                    },
                 },
                 State::Limbs => regs.extend(self.leaves_of(v, t)?),
             }

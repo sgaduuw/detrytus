@@ -2965,55 +2965,87 @@ fn a_trunc_to_i8_and_to_i16_of_a_low_limb_parameter_keep_their_own_bits() {
 
 #[test]
 fn a_trunc_with_nuw_reads_the_low_limb_too() {
-    let src = trunc_only(
-        "\x20 %r = trunc nuw i64 %x to i32\n",
-        "\x20 %p = call i32 @f(i64 77)\n\
-         \x20 %ok = icmp eq i32 %p, 77\n\
-         \x20 %z = zext i1 %ok to i32\n",
+    // The callers pass values through `id64` and a wide one, so the
+    // parameter is Low32 (not Unsigned); nuw to i32, i16 and i8.
+    for (t, v) in [("i32", 4294967295i64), ("i32", 77), ("i8", 200), ("i16", 65535)] {
+        let ext =
+            if t == "i32" { String::new() } else { format!("\x20 %e = zext {t} %t to i32\n") };
+        let val = if t == "i32" { "%t" } else { "%e" };
+        let src = format!(
+            "{WORD_IN_MAIN}@v = internal global i64 {v}, align 8\n\
+             define i32 @f(i64 %x) noinline {{\nstart:\n\
+             \x20 %t = trunc nuw i64 %x to {t}\n{ext}\
+             \x20 %r = udiv i32 {val}, 3\n  ret i32 %r\n}}\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n\
+             \x20 %w = call i64 @id64(i64 5497558138887)\n\
+             \x20 %b = load i64, ptr @v, align 8\n\
+             \x20 %r = call i32 @f(i64 %b)\n\
+             \x20 %u = call i32 @f(i64 undef)\n\
+             \x20 %z = mul i32 %u, 0\n\
+             \x20 %q = add i32 %r, %z\n\
+             \x20 %c = icmp eq i32 %q, {want}\n\
+             \x20 %y = zext i1 %c to i32\n\
+             \x20 ret i32 %y\n}}\n",
+            want = v / 3
+        );
+        let out = translate_bare(&src);
+        let main = function_asm(&out.assembly, "main");
+        // One register each, and the parameter is Low32 (the callers
+        // include undef and a value the id64 hides), not an i64 pair.
+        assert_eq!(call_widths(&main, "f"), [(1, 0), (1, 0)], "{t} {v}\n{}", main.join("\n"));
+        assert_eq!(execute("input", out).0, 1, "{t} {v}");
+    }
+}
+
+#[test]
+fn a_low_limb_constant_makes_no_high_limb() {
+    // The unread high limb of a negative constant (2^32 - 1) is not made,
+    // so it is not counted as a use of a shared constant: four such calls
+    // do not hoist the mask over them (`share_constants`).
+    let src = "@g = internal global i32 0, align 4\n\
+               define i32 @f(i64 %x) noinline {\nstart:\n\
+               \x20 %t = trunc i64 %x to i32\n\
+               \x20 store i32 %t, ptr @g, align 4\n  ret i32 %t\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 %a = call i32 @f(i64 -10)\n  %b = call i32 @f(i64 -9)\n\
+               \x20 %c = call i32 @f(i64 -8)\n  %d = call i32 @f(i64 -7)\n\
+               \x20 %s = add i32 %a, %b\n  ret i32 %s\n}\n";
+    let out = translate_bare(src);
+    let main = function_asm(&out.assembly, "main");
+    let last = main.iter().rposition(|l| l.trim().starts_with("call ")).unwrap();
+    let mask = main.iter().position(|l| l.contains("4294967295"));
+    assert!(
+        mask.is_none_or(|m| m > last),
+        "the mask is hoisted over the calls:\n{}",
+        main.join("\n")
     );
-    assert_eq!(execute("input", translate_bare(&src)).0, 1);
 }
 
 #[test]
 fn a_low_limb_parameter_past_the_sixth_register_is_on_the_stack() {
     // Eight parameters, each only truncated: six in registers, two at
-    // 0(sp) and 3(sp), each one word. Weights tell them apart.
+    // 0(sp) and 3(sp), each one word. Each is compared with its own
+    // value (a multiply would mask a wrong register).
+    let want = [-1, 2, 3, 4, 5, 6, -7, -8];
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let params: Vec<String> = names.iter().map(|n| format!("i64 %{n}")).collect();
+    let mut body = String::new();
+    for (k, (n, w)) in names.iter().zip(want).enumerate() {
+        body +=
+            &format!("\x20 %t{k} = trunc i64 %{n} to i32\n\x20 %c{k} = icmp eq i32 %t{k}, {w}\n");
+    }
+    body += "\x20 %a0 = and i1 %c0, %c1\n";
+    for k in 2..8 {
+        body += &format!("\x20 %a{} = and i1 %a{}, %c{k}\n", k - 1, k - 2);
+    }
     let src = format!(
-        "{WORD_IN_MAIN}\
-         define i32 @f(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h) noinline {{\n\
-         start:\n\
-         \x20 %a1 = trunc i64 %a to i32\n\
-         \x20 %b1 = trunc i64 %b to i32\n\
-         \x20 %c1 = trunc i64 %c to i32\n\
-         \x20 %d1 = trunc i64 %d to i32\n\
-         \x20 %e1 = trunc i64 %e to i32\n\
-         \x20 %f1 = trunc i64 %f to i32\n\
-         \x20 %g1 = trunc i64 %g to i32\n\
-         \x20 %h1 = trunc i64 %h to i32\n\
-         \x20 %b2 = mul i32 %b1, 2\n\
-         \x20 %c3 = mul i32 %c1, 3\n\
-         \x20 %d4 = mul i32 %d1, 4\n\
-         \x20 %e5 = mul i32 %e1, 5\n\
-         \x20 %f6 = mul i32 %f1, 6\n\
-         \x20 %g7 = mul i32 %g1, 7\n\
-         \x20 %h8 = mul i32 %h1, 8\n\
-         \x20 %s1 = add i32 %a1, %b2\n\
-         \x20 %s2 = add i32 %s1, %c3\n\
-         \x20 %s3 = add i32 %s2, %d4\n\
-         \x20 %s4 = add i32 %s3, %e5\n\
-         \x20 %s5 = add i32 %s4, %f6\n\
-         \x20 %s6 = add i32 %s5, %g7\n\
-         \x20 %s7 = add i32 %s6, %h8\n\
-         \x20 ret i32 %s7\n}}\n\
-         define i32 @main(i32 %argc, ptr %argv) {{\n\
-         start:\n\
+        "define i32 @f({}) noinline {{\nstart:\n{body}\x20 %r = zext i1 %a6 to i32\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n\
          \x20 %r = call i32 @f(i64 -1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 -7, i64 -8)\n\
-         \x20 %ok = icmp eq i32 %r, -35\n\
-         \x20 %z = zext i1 %ok to i32\n\
-         \x20 ret i32 %z\n}}\n"
+         \x20 ret i32 %r\n}}\n",
+        params.join(", ")
     );
-    // -1 + 4 + 9 + 16 + 25 + 36 - 49 - 64 = -24.
-    let src = src.replace("-35", "-24");
     let out = translate_bare(&src);
     let main = function_asm(&out.assembly, "main");
     assert_eq!(call_widths(&main, "f"), [(6, 2)], "{}", main.join("\n"));
@@ -3024,6 +3056,7 @@ fn a_low_limb_parameter_past_the_sixth_register_is_on_the_stack() {
 fn a_low_limb_parameter_and_limb_parameters_share_one_signature() {
     // %a and %c are only truncated; %w is also shifted, so it is read
     // whole and arrives as two limbs between them: a0, a1 and a2, a3.
+    // Each part is compared with its own value.
     let src = format!(
         "{WORD_IN_MAIN}\
          define i32 @f(i64 %a, i64 %w, i64 %c) noinline {{\n\
@@ -3033,23 +3066,20 @@ fn a_low_limb_parameter_and_limb_parameters_share_one_signature() {
          \x20 %l = trunc i64 %w to i32\n\
          \x20 %s = lshr i64 %w, 32\n\
          \x20 %h = trunc i64 %s to i32\n\
-         \x20 %a2 = mul i32 %a1, 1\n\
-         \x20 %l3 = mul i32 %l, 3\n\
-         \x20 %h5 = mul i32 %h, 5\n\
-         \x20 %c7 = mul i32 %c1, 7\n\
-         \x20 %t1 = add i32 %a2, %l3\n\
-         \x20 %t2 = add i32 %t1, %h5\n\
-         \x20 %t3 = add i32 %t2, %c7\n\
-         \x20 ret i32 %t3\n}}\n\
+         \x20 %ka = icmp eq i32 %a1, -2\n\
+         \x20 %kl = icmp eq i32 %l, 7\n\
+         \x20 %kh = icmp eq i32 %h, 1280\n\
+         \x20 %kc = icmp eq i32 %c1, -3\n\
+         \x20 %t1 = and i1 %ka, %kl\n\
+         \x20 %t2 = and i1 %t1, %kh\n\
+         \x20 %t3 = and i1 %t2, %kc\n\
+         \x20 %r = zext i1 %t3 to i32\n\
+         \x20 ret i32 %r\n}}\n\
          define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
          \x20 %big = call i64 @id64(i64 5497558138887)\n\
          \x20 %r = call i32 @f(i64 -2, i64 %big, i64 -3)\n\
-         \x20 %ok = icmp eq i32 %r, {want}\n\
-         \x20 %z = zext i1 %ok to i32\n\
-         \x20 ret i32 %z\n}}\n",
-        // 1 * -2 + 3 * 7 + 5 * 1280 + 7 * -3
-        want = -2 + 21 + 6400 - 21
+         \x20 ret i32 %r\n}}\n"
     );
     let out = translate_bare(&src);
     let main = function_asm(&out.assembly, "main");

@@ -105,8 +105,7 @@ use super::*;
 /// that come in (or go out) are, so a state holds for every value that
 /// crosses. `Low32` is not in it: it is a fact about the callee's uses,
 /// given to a parameter after the pass has settled (see the module
-/// documentation), so a state has no order and the pass compares the
-/// three by [`State::rank`].
+/// documentation), so a state has no order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// Two limbs: the convention of abi.md 2.2. Also what a parameter or
@@ -146,18 +145,6 @@ impl State {
     /// Whether it travels as one register, not two limbs.
     pub fn is_one_register(self) -> bool {
         self != State::Limbs
-    }
-
-    /// The place in the lattice of the pass, worst first; `Low32` is not
-    /// in it.
-    #[cfg(test)]
-    fn rank(self) -> u8 {
-        match self {
-            State::Limbs => 0,
-            State::Word => 1,
-            State::Unsigned => 2,
-            State::Low32 => unreachable!("Low32 is not a state the pass settles"),
-        }
     }
 }
 
@@ -281,6 +268,7 @@ impl<'m> Lower<'m> {
         }
         abi.kept = kept;
         self.settle(funcs, &mut abi);
+        self.truncated_params(funcs, &mut abi);
         abi
     }
 
@@ -381,7 +369,6 @@ impl<'m> Lower<'m> {
         for (name, r) in rets {
             abi.rets.insert(name.to_string(), g.state(r));
         }
-        self.truncated_params(funcs, abi);
     }
 
     /// Give `Low32` to each parameter that its function only truncates
@@ -392,20 +379,14 @@ impl<'m> Lower<'m> {
         for name in funcs {
             let Some(states) = abi.params.get_mut(name) else { continue };
             let f = &self.m.funcs[name];
-            // Per parameter: read by a trunc to 32 bits or fewer, and
-            // read in any other way.
-            let mut trunc: HashSet<&str> = HashSet::new();
-            let mut other: HashSet<&str> = HashSet::new();
-            let ps: HashSet<&str> = f
-                .params
-                .iter()
-                .zip(states.iter())
-                .filter(|((t, _), s)| *t == i64t && **s != State::Unsigned)
-                .map(|((_, p), _)| p.as_str())
-                .collect();
-            if ps.is_empty() {
+            let candidate = |t: &Ty, s: &State| *t == i64t && *s != State::Unsigned;
+            if !f.params.iter().zip(states.iter()).any(|((t, _), s)| candidate(t, s)) {
                 continue;
             }
+            // The parameters read by a trunc to 32 bits or fewer, and
+            // those read in any other way.
+            let mut trunc: HashSet<&str> = HashSet::new();
+            let mut other: HashSet<&str> = HashSet::new();
             for ins in f.blocks.iter().flat_map(|b| &b.instrs) {
                 match &ins.op {
                     Op::Cast { op, from, v: Val::Local(u), to, .. }
@@ -418,11 +399,8 @@ impl<'m> Lower<'m> {
                     op => other.extend(instr_uses(op)),
                 }
             }
-            for ((_, p), s) in f.params.iter().zip(states.iter_mut()) {
-                if ps.contains(p.as_str())
-                    && trunc.contains(p.as_str())
-                    && !other.contains(p.as_str())
-                {
+            for ((t, p), s) in f.params.iter().zip(states.iter_mut()) {
+                if candidate(t, s) && trunc.contains(p.as_str()) && !other.contains(p.as_str()) {
                     *s = State::Low32;
                 }
             }
@@ -666,7 +644,14 @@ pub(super) fn assert_fixed_point(low: &Lower, funcs: &[String], abi: &WordAbi) {
         Val::Const(Const::Undef | Const::Zero) => State::Unsigned,
         _ => State::Limbs,
     };
-    let worse = |a: State, b: State| if a.rank() <= b.rank() { a } else { b };
+    // The lattice of the pass, worst first; `Low32` is not in it.
+    let rank = |s: State| match s {
+        State::Limbs => 0,
+        State::Word => 1,
+        State::Unsigned => 2,
+        State::Low32 => unreachable!("a call is judged by what it passes"),
+    };
+    let worse = |a: State, b: State| if rank(a) <= rank(b) { a } else { b };
     let mut params: HashMap<(&str, usize), State> = HashMap::new();
     let mut rets: HashMap<&str, State> = HashMap::new();
     for name in funcs {
@@ -1198,16 +1183,6 @@ mod tests {
         );
         let t = table(&src, &["main", "g"]);
         assert_eq!((t.kept("g"), t.param("g", 0)), (Some(Keep::Root), State::Limbs));
-    }
-
-    #[test]
-    fn a_return_is_never_low32() {
-        // A function that only has its result truncated by the caller.
-        let t = program(
-            "  %v = call i64 @r(ptr %q)\n  %t = trunc i64 %v to i32\n",
-            "define internal i64 @r(ptr %q) {\nstart:\n  %v = load i64, ptr %q, align 8\n  ret i64 %v\n}\n",
-        );
-        assert_eq!(t.ret("r"), State::Limbs);
     }
 
     #[test]

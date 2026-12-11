@@ -385,7 +385,7 @@ builds one register instead of two (a small negative constant is one
 wants (about twelve instructions before a `sw` of an `i64`), and a result
 that is compared or stored stays a word, which also frees registers in
 the caller's loops. It can move cost as well: a Word parameter that the
-callee reads whole, or in part, can gain a mask there. One that the callee
+callee truncates and also reads in some other way gains a mask there. One that the callee
 only truncates does not, because of Low32:
 
 **Low32** (#133). If every use of a local function's `i64` parameter is a
@@ -397,7 +397,7 @@ values, so it is given after the states above settle, to a parameter
 that is not already Unsigned (which is one register as it is), and
 nothing flows out of such a parameter: a trunc is its only reader, so the
 settled table stays a fixed point. The caller passes the low limb of the
-argument (for a constant, made at the call: 2³² − 10 for −10, one `li`),
+argument (for a constant, only its low 32 bits are made, at the call: 2³² − 10 for −10),
 never the argument as a word; the callee takes the register as a word and
 unsigned, so the `trunc` is free, with `nuw` or without, and a `trunc`
 to `i8` or `i16` masks that register as usual. A parameter that is also
