@@ -894,6 +894,27 @@ impl<'m> Lower<'m> {
         }
     }
 
+    /// `a + b` for an `i64` add held as a word (word.rs `guarded_adds`):
+    /// the sum of two words, one `add`, or one `addi` for a constant that
+    /// fits. A word is no wider than 41 bits, so nothing wraps.
+    fn word_add(&mut self, a: &Val, b: &Val) -> R<&'static str> {
+        let t = Ty::Int(64);
+        let not_i64 = "a word add of a value that is not an i64";
+        // A constant goes second.
+        let (x, y) = if matches!(a, Val::Const(_)) { (b, a) } else { (a, b) };
+        let rx = self.word_of(x, &t)?.ok_or(not_i64)?;
+        if let Val::Const(Const::Int(k)) = y {
+            let k = Self::as_signed(*k, 64);
+            if k.abs() <= IMM_MAX {
+                let d = self.vreg();
+                self.add_imm(d, rx, k);
+                return Ok(d);
+            }
+        }
+        let ry = self.word_of(y, &t)?.ok_or(not_i64)?;
+        Ok(self.op3("add", rx, ry))
+    }
+
     fn materialise(&mut self, base: &'static str, off: i128) -> &'static str {
         let d = self.vreg();
         self.add_imm(d, base, off);
@@ -2008,6 +2029,11 @@ impl<'m> Lower<'m> {
         let res = &ins.res;
         match &ins.op {
             Op::Bin { op, flags, ty, a, b } => {
+                if op == "add" && *ty == Ty::Int(64) && self.is_word(res) {
+                    let d = self.word_add(a, b)?;
+                    self.bind(res, vec![d], true);
+                    return Ok(());
+                }
                 if let Some(bits) = self.wide(ty)? {
                     let d = self.wide_bin(op, bits, ty, a, b)?;
                     self.set(res, d);

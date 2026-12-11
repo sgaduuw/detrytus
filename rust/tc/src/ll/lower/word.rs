@@ -386,8 +386,8 @@ pub(super) fn word_compare(
 /// block), which dominates every use. A use that takes the word as it
 /// is does not count: an argument of a `detrytus.` builtin (each takes
 /// its `i64` arguments as words), an input of a phi, select or freeze
-/// that is itself in `words`, and an operand of a compare done on words
-/// (`word_compare`). Every other use counts, so a use not thought of
+/// that is itself in `words`, an operand of an `add` that is (#119), and
+/// an operand of a compare done on words (`word_compare`). Every other use counts, so a use not thought of
 /// here costs a split, never a wrong value.
 pub(super) fn needs_limbs(
     func: &Function,
@@ -399,6 +399,10 @@ pub(super) fn needs_limbs(
         let as_word = match &ins.op {
             Op::Call { callee: Val::Const(Const::Global(n)), .. } => n.starts_with("detrytus."),
             Op::Phi { .. } | Op::Select { .. } | Op::Freeze { .. } => {
+                ins.res.as_ref().is_some_and(|r| words.contains(r))
+            }
+            // A guarded add held as a word adds the words of its operands.
+            Op::Bin { op, ty, .. } if op == "add" && *ty == Ty::Int(64) => {
                 ins.res.as_ref().is_some_and(|r| words.contains(r))
             }
             Op::Icmp { pred, ty, a, b } => word_compare(pred, ty, a, b, words, unsigned),
