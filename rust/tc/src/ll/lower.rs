@@ -22,6 +22,8 @@ mod abi_probe;
 mod abi_time;
 mod wide;
 mod word;
+// The lowering of #123 names `State` next; until then only the tests do.
+#[allow(unused_imports)]
 pub use abi::{State, WordAbi};
 pub use wide::WIDE_IR;
 

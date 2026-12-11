@@ -113,7 +113,6 @@ fn hub_over_a_chain(n: usize) -> Module {
 
 #[test]
 #[cfg(unix)]
-#[ignore = "quadratic until the pass is a value-level worklist"]
 fn a_hub_over_a_chain_twice_as_long_takes_about_twice_as_long() {
     twice_as_long_takes_about_twice_as_long("hub", hub_over_a_chain, |abi, n| {
         assert_eq!((abi.ret("c0"), abi.ret(&format!("c{n}"))), (State::Limbs, State::Limbs));

@@ -443,6 +443,7 @@ fn word_abi_agrees_with_a_naive_fixed_point_and_with_execution() {
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         let (funcs, globals, _) = low.reachable(&roots);
         let abi = low.word_abi(&roots, &funcs, &globals);
+        super::abi::assert_fixed_point(&low, &funcs, &abi);
         let o = oracle(&p);
         for f in 1..p.funs.len() {
             let n = name(f);

@@ -60,6 +60,67 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
     in_word_given(func, &guarded_adds(func, WORD_MAX), HashSet::new(), &WordAbi::default())
 }
 
+/// What makes the `i64` result of an instruction a source of marks
+/// (the rule of `in_word_given` and `unsigned_given`, which the module
+/// pass of abi.rs reads off too, so that it is made in one place).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source<'a> {
+    /// Not by itself.
+    No,
+    /// Always.
+    Yes,
+    /// When the return of this function is: a call of a local function.
+    Ret(&'a str),
+}
+
+/// The `Source` of `op` for `in_word`: a word builtin, a `sext` or
+/// `zext` from 32 bits or fewer, or a call whose return is a word.
+pub(super) fn word_source(op: &Op) -> Source<'_> {
+    match op {
+        Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } if *ret == Ty::Int(64) => {
+            if word_builtin(n) {
+                Source::Yes
+            } else {
+                Source::Ret(n)
+            }
+        }
+        Op::Cast { op, from: Ty::Int(w), to, .. }
+            if *to == Ty::Int(64) && *w <= 32 && (op == "sext" || op == "zext") =>
+        {
+            Source::Yes
+        }
+        _ => Source::No,
+    }
+}
+
+/// The `Source` of `op` for `unsigned`: a `zext` from 32 bits or fewer,
+/// or a call whose return is unsigned.
+pub(super) fn unsigned_source(op: &Op) -> Source<'_> {
+    match op {
+        Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } if *ret == Ty::Int(64) => {
+            Source::Ret(n)
+        }
+        Op::Cast { op, from: Ty::Int(w), to, .. }
+            if *to == Ty::Int(64) && *w <= 32 && op == "zext" =>
+        {
+            Source::Yes
+        }
+        _ => Source::No,
+    }
+}
+
+/// The inputs of an `i64` `phi`, `select` or `freeze`, which `closure`
+/// marks when all of them are.
+pub(super) fn join_inputs(op: &Op) -> Option<Vec<&Val>> {
+    let i64t = Ty::Int(64);
+    match op {
+        Op::Phi { ty, incoming } if *ty == i64t => Some(incoming.iter().map(|(v, _)| v).collect()),
+        Op::Select { ty, a, b, .. } if *ty == i64t => Some(vec![a, b]),
+        Op::Freeze { ty, v } if *ty == i64t => Some(vec![v]),
+        _ => None,
+    }
+}
+
 /// `in_word`, given what the module pass assumes (`abi`): `params`, the
 /// names of `func`'s parameters taken to be words, are sources, and so
 /// is a call of a local function whose return is. `guarded` is
@@ -73,14 +134,10 @@ pub(super) fn in_word_given(
 ) -> HashSet<String> {
     closure(
         func,
-        |op| match op {
-            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } => {
-                *ret == Ty::Int(64) && (word_builtin(n) || abi.ret(n) != State::Limbs)
-            }
-            Op::Cast { op, from: Ty::Int(w), to, .. } => {
-                *to == Ty::Int(64) && *w <= 32 && (op == "sext" || op == "zext")
-            }
-            _ => false,
+        |op| match word_source(op) {
+            Source::Yes => true,
+            Source::Ret(n) => abi.ret(n).is_word(),
+            Source::No => false,
         },
         const_in_word,
         guarded,
@@ -107,14 +164,10 @@ pub(super) fn unsigned_given(
 ) -> HashSet<String> {
     closure(
         func,
-        |op| match op {
-            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } => {
-                *ret == Ty::Int(64) && abi.ret(n) == State::Unsigned
-            }
-            Op::Cast { op, from: Ty::Int(w), to, .. } => {
-                *to == Ty::Int(64) && *w <= 32 && op == "zext"
-            }
-            _ => false,
+        |op| match unsigned_source(op) {
+            Source::Yes => true,
+            Source::Ret(n) => abi.ret(n).is_unsigned(),
+            Source::No => false,
         },
         const_in_unsigned,
         guarded,
@@ -350,29 +403,16 @@ fn closure(
     guarded: &HashSet<String>,
     seeds: HashSet<String>,
 ) -> HashSet<String> {
-    let i64t = Ty::Int(64);
     let mut set = seeds;
     // The phis, selects and freezes, with their inputs, to re-check.
     let mut joins: Vec<(&str, Vec<&Val>)> = Vec::new();
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
         let Some(res) = ins.res.as_deref() else { continue };
-        match &ins.op {
-            op if source(op) || guarded.contains(res) => {
-                set.insert(res.to_string());
-            }
-            Op::Phi { ty, incoming } if *ty == i64t => {
-                set.insert(res.to_string());
-                joins.push((res, incoming.iter().map(|(v, _)| v).collect()));
-            }
-            Op::Select { ty, a, b, .. } if *ty == i64t => {
-                set.insert(res.to_string());
-                joins.push((res, vec![a, b]));
-            }
-            Op::Freeze { ty, v } if *ty == i64t => {
-                set.insert(res.to_string());
-                joins.push((res, vec![v]));
-            }
-            _ => {}
+        if source(&ins.op) || guarded.contains(res) {
+            set.insert(res.to_string());
+        } else if let Some(inputs) = join_inputs(&ins.op) {
+            set.insert(res.to_string());
+            joins.push((res, inputs));
         }
     }
     // Constants are not instructions: a join's input is a name or a

@@ -46,25 +46,34 @@
 //!
 //! # The fixed point
 //!
-//! The judgement of a function reads the states of its own parameters
-//! and of the returns it calls, and sets states of the parameters it
-//! passes and of its own return. So every state starts at `Unsigned`,
-//! the best, and falls while some value is worse: the greatest solution,
-//! which a cycle of calls keeps unless something wide enters it. The
-//! states only fall, twice at most, so the pass ends.
+//! What a function knows of its values reads the states of its own
+//! parameters and of the returns it calls, and what it passes and
+//! returns sets states of other parameters and of its own return. So
+//! every state starts at `Unsigned`, the best, and falls while some
+//! value is worse: the greatest solution, which a cycle of calls keeps
+//! unless something wide enters it. The states only fall, twice at
+//! most, so the pass ends.
 //!
-//! A worklist makes it linear in the code: a function is looked at
-//! again only when one of its inputs fell (a parameter of its own, or
-//! the return of a function it calls), and a function that can pass or
-//! return an `i64` to a local function is the only kind looked at at
-//! all. A chain of n calls with a wide value at the head costs n looks,
-//! where a pass over every function for each fall would cost n squared.
-//! The result does not depend on the order of the worklist.
-
-use std::collections::VecDeque;
+//! The pass is one worklist over the values of the whole module (the
+//! `Graph`). Its nodes are the `i64` values of the functions that pass
+//! or return an `i64` to a local function, and the parameters and
+//! returns of the local functions; each holds the two facts of word.rs
+//! (fits a word, is 0 to 2^32 - 1). An edge says that one node holds a
+//! fact only if another does: an input of a `phi`, `select` or
+//! `freeze`, an argument of a call to the parameter it fills, a `ret`
+//! value to its function's return, a callee's return to a call result.
+//! A node that falls looks once at each edge that leaves it, so the
+//! work is the number of values and edges, whatever the shape of the
+//! calls: a chain of n calls costs n, and so does a function that calls
+//! all of n links, where judging each function again for each fall
+//! costs n squared. The result does not depend on the order of the
+//! worklist, and is what `word::in_word_given` and `unsigned_given`
+//! make of each function given the table: `WordAbi::seeds` is how the
+//! lowering gets the table back into them.
 
 use super::word::{
-    WORD_MAX, const_in_unsigned, const_in_word, guarded_adds, in_word_given, unsigned_given,
+    Source, WORD_MAX, const_in_unsigned, const_in_word, guarded_adds, join_inputs, unsigned_source,
+    word_source,
 };
 use super::*;
 
@@ -152,6 +161,8 @@ impl WordAbi {
     /// `Word` makes a `trunc` read the word as its low limb, which is
     /// wrong for -9. Seeding fewer only costs a use that joins limbs
     /// (`word_of`), for the fact still holds.
+    // The lowering of #123 calls it next; until then only the tests do.
+    #[allow(dead_code)]
     pub fn seeds(&self, f: &Function) -> (HashSet<String>, HashSet<String>) {
         let (mut words, mut unsigned) = (HashSet::new(), HashSet::new());
         for ((_, p), s) in f.params.iter().zip(self.params.get(&f.name).into_iter().flatten()) {
@@ -194,19 +205,6 @@ impl WordAbi {
         let mut v: Vec<&str> = self.params.keys().map(String::as_str).collect();
         v.sort();
         v
-    }
-}
-
-/// What a value is worth as an argument or a returned value, given the
-/// `i64` names of its function that are words and unsigned.
-fn level(v: &Val, words: &HashSet<String>, unsigned: &HashSet<String>) -> State {
-    match v {
-        Val::Local(n) if unsigned.contains(n) => State::Unsigned,
-        Val::Local(n) if words.contains(n) => State::Word,
-        Val::Const(Const::Int(k)) if const_in_unsigned(*k) => State::Unsigned,
-        Val::Const(Const::Int(k)) if const_in_word(*k) => State::Word,
-        Val::Const(Const::Undef | Const::Zero) => State::Unsigned,
-        _ => State::Limbs,
     }
 }
 
@@ -296,100 +294,314 @@ impl<'m> Lower<'m> {
     /// Lower the states in `abi`, all `Unsigned` (or `Limbs` for what is
     /// not an `i64`) on entry, to the greatest solution.
     fn settle(&self, funcs: &[String], abi: &mut WordAbi) {
+        let mut g = Graph::default();
+        // The parameters and returns, which the calls tie together.
+        let mut params: HashMap<&str, Vec<Option<usize>>> = HashMap::new();
+        let mut rets: HashMap<&str, usize> = HashMap::new();
         let i64t = Ty::Int(64);
-        // The local functions with an `i64` to pass or return.
-        let live: HashSet<&str> = funcs
-            .iter()
-            .map(String::as_str)
-            .filter(|f| {
-                abi.ret(f) != State::Limbs
-                    || abi.params.get(*f).is_some_and(|p| p.iter().any(|s| *s != State::Limbs))
-            })
-            .collect();
-        // The functions worth judging: those calling a live one, and
-        // live ones that return an `i64`. Each with its guarded adds,
-        // which no assumption changes.
-        let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut judged: Vec<&str> = Vec::new();
-        for f in funcs {
-            let mut calls = false;
-            for ins in self.m.funcs[f].blocks.iter().flat_map(|b| &b.instrs) {
-                if let Op::Call { callee: Val::Const(Const::Global(g)), .. } = &ins.op
-                    && let Some(g) = live.get(g.as_str())
-                {
-                    let c = callers.entry(g).or_default();
-                    if c.last() != Some(&f.as_str()) {
-                        c.push(f);
-                    }
-                    calls = true;
-                }
+        for name in funcs {
+            if !abi.params.contains_key(name) {
+                continue;
             }
-            if calls || abi.ret(f) != State::Limbs {
-                judged.push(f);
+            let f = &self.m.funcs[name];
+            let ps = f.params.iter().map(|(t, _)| (*t == i64t).then(|| g.node()));
+            params.insert(name, ps.collect());
+            if f.ret == i64t {
+                rets.insert(name, g.node());
             }
         }
-        let judged_set: HashSet<&str> = judged.iter().copied().collect();
-        let guards: HashMap<&str, (HashSet<String>, HashSet<String>)> = judged
-            .iter()
-            .map(|f| {
-                (
-                    *f,
-                    (
-                        guarded_adds(&self.m.funcs[*f], WORD_MAX),
-                        guarded_adds(&self.m.funcs[*f], M32),
-                    ),
-                )
-            })
-            .collect();
-        let mut queue: VecDeque<&str> = judged.iter().copied().collect();
-        let mut queued: HashSet<&str> = queue.iter().copied().collect();
-        while let Some(name) = queue.pop_front() {
-            queued.remove(name);
+        let takes_i64 = |g: &str| params.get(g).is_some_and(|p| p.iter().any(Option::is_some));
+        for name in funcs {
             let f = &self.m.funcs[name];
-            let (words, unsigned) = abi.seeds(f);
-            let (gw, gu) = &guards[name];
-            let words = in_word_given(f, gw, words, abi);
-            let unsigned = unsigned_given(f, gu, unsigned, abi);
-            // What this function passes and returns, as it stands.
-            let mut passed: Vec<(&str, usize, State)> = Vec::new();
-            let mut ret = State::Unsigned;
-            for ins in f.blocks.iter().flat_map(|b| &b.instrs) {
-                match &ins.op {
-                    Op::Call { callee: Val::Const(Const::Global(g)), args, .. }
-                        if live.contains(g.as_str()) =>
-                    {
-                        for (k, (t, v)) in args.iter().enumerate() {
-                            if *t == i64t {
-                                passed.push((g, k, level(v, &words, &unsigned)));
-                            }
+            let passes = f.blocks.iter().flat_map(|b| &b.instrs).any(|ins| {
+                matches!(&ins.op, Op::Call { callee: Val::Const(Const::Global(g)), .. }
+                    if takes_i64(g))
+            });
+            if passes || rets.contains_key(name.as_str()) {
+                g.function(f, params.get(name.as_str()), &params, &rets);
+            }
+        }
+        g.settle();
+        for (name, ps) in params {
+            let slots = abi.params.get_mut(name).expect("a local function is in the table");
+            for (slot, p) in slots.iter_mut().zip(ps) {
+                *slot = p.map_or(State::Limbs, |p| g.state(p));
+            }
+        }
+        for (name, r) in rets {
+            abi.rets.insert(name.to_string(), g.state(r));
+        }
+    }
+}
+
+/// How the facts of one value reach another.
+#[derive(Clone, Copy, Debug)]
+enum Edge {
+    /// Both: a join's input, or a call result and the return it reads.
+    Both,
+    /// The word fact only, or the unsigned fact only, for a call result
+    /// that only one of them reads off the return.
+    Word,
+    Unsigned,
+    /// An argument to its parameter, or a returned value to its
+    /// function's return: what `level` says of the value, as a state.
+    Level,
+}
+
+/// The facts of the values the pass reads, across the whole module: the
+/// `i64` values of the functions that pass or return one, and each local
+/// function's parameters and returns.
+///
+/// Each node has the two facts `word::in_word_given` and
+/// `word::unsigned_given` mark a value with: it fits a word, and it is
+/// 0 to 2^32 - 1. Both start true, the best, and fall; an edge says
+/// which facts of one node hold only if those of another do. A
+/// parameter or return is a node too, and its [`State`] is read off the
+/// two facts, so a call is an edge from each argument to a parameter,
+/// and from a callee's return to its result.
+///
+/// The greatest solution of these edges is what `in_word_given` and
+/// `unsigned_given` make of each function given the table: the table is
+/// its fixed point.
+#[derive(Default)]
+struct Graph {
+    word: Vec<bool>,
+    unsigned: Vec<bool>,
+    /// The edges that leave each node.
+    out: Vec<Vec<(usize, Edge)>>,
+}
+
+impl Graph {
+    fn node(&mut self) -> usize {
+        self.word.push(true);
+        self.unsigned.push(true);
+        self.out.push(Vec::new());
+        self.word.len() - 1
+    }
+
+    /// `to` holds the facts only if `from` does.
+    fn edge(&mut self, from: usize, to: usize, e: Edge) {
+        self.out[from].push((to, e));
+    }
+
+    /// `to` does not hold the word fact (`Edge::Word`) or the unsigned
+    /// fact (`Edge::Unsigned`).
+    fn never(&mut self, to: usize, fact: Edge) {
+        match fact {
+            Edge::Word => self.word[to] = false,
+            _ => self.unsigned[to] = false,
+        }
+    }
+
+    /// `to` holds neither fact.
+    fn never_marked(&mut self, to: usize) {
+        self.never(to, Edge::Word);
+        self.never(to, Edge::Unsigned);
+    }
+
+    /// The facts of `v` flowing into `to`: the node of a name, or what
+    /// a constant is worth. A name with no node is never marked.
+    fn input(&mut self, names: &HashMap<&str, usize>, v: &Val, to: usize, e: Edge) {
+        match v {
+            Val::Local(n) => match names.get(n.as_str()) {
+                Some(from) => self.edge(*from, to, e),
+                None => self.never_marked(to),
+            },
+            Val::Const(Const::Int(k)) => {
+                if !const_in_word(*k) {
+                    self.never(to, Edge::Word);
+                }
+                if !const_in_unsigned(*k) {
+                    self.never(to, Edge::Unsigned);
+                }
+            }
+            // Anything will do for an argument or a return, nothing for
+            // a join: `undef` there is not known to be in range.
+            Val::Const(Const::Undef | Const::Zero) if matches!(e, Edge::Level) => {}
+            Val::Const(_) => self.never_marked(to),
+        }
+    }
+
+    /// The node `n` of a result that is made by `op`, for the fact `bit`
+    /// (`Edge::Word` or `Edge::Unsigned`), when it is not a join: it
+    /// holds if guarded or a source, or as the return of the callee does.
+    fn fact(
+        &mut self,
+        n: usize,
+        bit: Edge,
+        (src, guarded): (Source, bool),
+        rets: &HashMap<&str, usize>,
+    ) {
+        match src {
+            _ if guarded => {}
+            Source::Yes => {}
+            Source::Ret(g) => match rets.get(g) {
+                Some(r) => self.edge(*r, n, bit),
+                None => self.never(n, bit),
+            },
+            Source::No => self.never(n, bit),
+        }
+    }
+
+    /// The nodes of the values of `f`, and the edges into them and into
+    /// the parameters and return that `f` feeds.
+    fn function(
+        &mut self,
+        f: &Function,
+        own: Option<&Vec<Option<usize>>>,
+        params: &HashMap<&str, Vec<Option<usize>>>,
+        rets: &HashMap<&str, usize>,
+    ) {
+        let (gw, gu) = (guarded_adds(f, WORD_MAX), guarded_adds(f, M32));
+        let instrs = || f.blocks.iter().flat_map(|b| &b.instrs);
+        // The values with a node: parameters, and every result a source
+        // or a join can mark. Any other is never marked.
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for ((_, p), n) in f.params.iter().zip(own.into_iter().flatten()) {
+            if let Some(n) = n {
+                names.insert(p, *n);
+            }
+        }
+        for ins in instrs() {
+            let Some(res) = ins.res.as_deref() else { continue };
+            if word_source(&ins.op) != Source::No
+                || unsigned_source(&ins.op) != Source::No
+                || gw.contains(res)
+                || gu.contains(res)
+                || join_inputs(&ins.op).is_some()
+            {
+                names.insert(res, self.node());
+            }
+        }
+        for ins in instrs() {
+            if let Some(res) = ins.res.as_deref()
+                && let Some(&n) = names.get(res)
+            {
+                // As `closure` has it: a source or a guarded add is
+                // marked whatever its inputs are, a join if all are.
+                if let Some(inputs) = join_inputs(&ins.op) {
+                    for v in inputs {
+                        self.input(&names, v, n, Edge::Both);
+                    }
+                } else {
+                    let w = (word_source(&ins.op), gw.contains(res));
+                    let u = (unsigned_source(&ins.op), gu.contains(res));
+                    self.fact(n, Edge::Word, w, rets);
+                    self.fact(n, Edge::Unsigned, u, rets);
+                }
+            }
+            match &ins.op {
+                Op::Call { callee: Val::Const(Const::Global(g)), args, .. } => {
+                    let ps = params.get(g.as_str()).into_iter().flatten();
+                    for ((t, v), p) in args.iter().zip(ps) {
+                        if let (Ty::Int(64), Some(p)) = (t, p) {
+                            self.input(&names, v, *p, Edge::Level);
                         }
                     }
-                    Op::Ret(Some((t, v))) if *t == i64t => {
-                        ret = ret.min(level(v, &words, &unsigned));
+                }
+                Op::Ret(Some((Ty::Int(64), v))) => {
+                    if let Some(r) = rets.get(f.name.as_str()) {
+                        self.input(&names, v, *r, Edge::Level);
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-            let mut again: Vec<&str> = Vec::new();
-            for (g, k, s) in passed {
-                let slot = &mut abi.params.get_mut(g).expect("a live function is local")[k];
-                if s < *slot {
-                    *slot = s;
-                    again.push(g);
-                }
-            }
-            if let Some(r) = abi.rets.get_mut(name)
-                && ret < *r
-            {
-                *r = ret;
-                again.extend(callers.get(name).into_iter().flatten());
-            }
-            for g in again {
-                if judged_set.contains(g) && queued.insert(g) {
-                    queue.push_back(g);
+        }
+    }
+
+    /// Let every fall reach what depends on it, to the greatest
+    /// solution. A node falls at most twice, and its edges are looked
+    /// at once for each fall, so the work is the size of the graph.
+    fn settle(&mut self) {
+        let mut queue: Vec<usize> = (0..self.word.len()).collect();
+        while let Some(x) = queue.pop() {
+            let (w, u) = (self.word[x], self.unsigned[x]);
+            for &(y, e) in &self.out[x] {
+                let (cw, cu) = match e {
+                    Edge::Both => (w, u),
+                    Edge::Word => (w, true),
+                    Edge::Unsigned => (true, u),
+                    Edge::Level => (w || u, u),
+                };
+                if (self.word[y] && !cw) || (self.unsigned[y] && !cu) {
+                    self.word[y] &= cw;
+                    self.unsigned[y] &= cu;
+                    queue.push(y);
                 }
             }
         }
+    }
+
+    /// The state a parameter or return has: unsigned if it holds that,
+    /// else a word if it holds that.
+    fn state(&self, n: usize) -> State {
+        if self.unsigned[n] {
+            State::Unsigned
+        } else if self.word[n] {
+            State::Word
+        } else {
+            State::Limbs
+        }
+    }
+}
+
+/// Check that `abi` is a fixed point, the way the lowering sees the
+/// functions `funcs`: with the seeds `abi` gives each, `in_word_given`
+/// and `unsigned_given` (the per-function judgement the pass replaces
+/// with one graph) mark values that, over every call and every `ret`,
+/// give each parameter and return exactly the state `abi` has. It does
+/// not say the fixed point is the greatest; the fuzz does.
+#[cfg(test)]
+pub(super) fn assert_fixed_point(low: &Lower, funcs: &[String], abi: &WordAbi) {
+    use super::word::{in_word_given, unsigned_given};
+    let i64t = Ty::Int(64);
+    let level = |v: &Val, w: &HashSet<String>, u: &HashSet<String>| match v {
+        Val::Local(n) if u.contains(n) => State::Unsigned,
+        Val::Local(n) if w.contains(n) => State::Word,
+        Val::Const(Const::Int(k)) if const_in_unsigned(*k) => State::Unsigned,
+        Val::Const(Const::Int(k)) if const_in_word(*k) => State::Word,
+        Val::Const(Const::Undef | Const::Zero) => State::Unsigned,
+        _ => State::Limbs,
+    };
+    let mut params: HashMap<(&str, usize), State> = HashMap::new();
+    let mut rets: HashMap<&str, State> = HashMap::new();
+    for name in funcs {
+        let f = &low.m.funcs[name];
+        let (sw, su) = abi.seeds(f);
+        let w = in_word_given(f, &guarded_adds(f, WORD_MAX), sw, abi);
+        let u = unsigned_given(f, &guarded_adds(f, M32), su, abi);
+        for ins in f.blocks.iter().flat_map(|b| &b.instrs) {
+            match &ins.op {
+                Op::Call { callee: Val::Const(Const::Global(g)), args, .. } if abi.is_local(g) => {
+                    for (k, (_, v)) in args.iter().enumerate().filter(|(_, (t, _))| *t == i64t) {
+                        let at = params.entry((g.as_str(), k)).or_insert(State::Unsigned);
+                        *at = (*at).min(level(v, &w, &u));
+                    }
+                }
+                Op::Ret(Some((t, v))) if *t == i64t && abi.is_local(name) => {
+                    let at = rets.entry(name.as_str()).or_insert(State::Unsigned);
+                    *at = (*at).min(level(v, &w, &u));
+                }
+                _ => {}
+            }
+        }
+    }
+    for name in funcs.iter().filter(|n| abi.is_local(n)) {
+        let f = &low.m.funcs[name];
+        for (k, (t, _)) in f.params.iter().enumerate() {
+            let want = if *t == i64t {
+                params.get(&(name.as_str(), k)).copied().unwrap_or(State::Unsigned)
+            } else {
+                State::Limbs
+            };
+            assert_eq!(abi.param(name, k), want, "parameter {k} of {name}");
+        }
+        let want = if f.ret == i64t {
+            rets.get(name.as_str()).copied().unwrap_or(State::Unsigned)
+        } else {
+            State::Limbs
+        };
+        assert_eq!(abi.ret(name), want, "return of {name}");
     }
 }
 
@@ -404,7 +616,9 @@ mod tests {
         crate::ll::ir::parse(src, "t.ll", 0, &mut m).unwrap();
         let low = Lower::new(&m);
         let (funcs, globals, _) = low.reachable(roots);
-        low.word_abi(roots, &funcs, &globals)
+        let abi = low.word_abi(roots, &funcs, &globals);
+        assert_fixed_point(&low, &funcs, &abi);
+        abi
     }
 
     /// `main`'s body `calls` and the other functions `rest`, with a
@@ -599,6 +813,27 @@ mod tests {
              define internal void @h(i64 %p) {\nstart:\n  ret void\n}\n",
         );
         assert_eq!((t.param("g", 0), t.param("h", 0)), (State::Unsigned, State::Limbs));
+    }
+
+    #[test]
+    fn a_guarded_add_is_a_word_or_unsigned_by_its_bound() {
+        // An `add` of 1 where an unsigned compare against N bounds the
+        // operand (#119): 0 to N is unsigned when N fits 32 bits, a
+        // word when it only fits the word range.
+        let g = |n: u64| {
+            format!(
+                "define internal void @g(i64 %p) {{\nstart:\n  %c = icmp ult i64 %p, {n}\n  \
+                 br i1 %c, label %in, label %out\nin:\n  %n = add i64 %p, 1\n  \
+                 call void @h(i64 %n)\n  ret void\nout:\n  ret void\n}}\n\
+                 define internal void @h(i64 %p) {{\nstart:\n  ret void\n}}\n"
+            )
+        };
+        let t = program(CALL_G, &g(100));
+        assert_eq!(t.param("h", 0), State::Unsigned);
+        let t = program(CALL_G, &g(1 << 32));
+        assert_eq!(t.param("h", 0), State::Word);
+        let t = program(CALL_G, &g(1 << 42));
+        assert_eq!(t.param("h", 0), State::Limbs);
     }
 
     #[test]
