@@ -2574,7 +2574,8 @@ fn a_word_plus_one_stored_is_one_add_and_no_join() {
 #[test]
 fn a_sum_stored_past_either_edge_of_a_word_wraps_as_the_join_did() {
     // WORD_MAX + 1 is -WORD_MAX, and -WORD_MAX - 1 is WORD_MAX: what the
-    // join of the exact i64 stored on the base (pinned from a run of it).
+    // join of the exact i64 stored on the base. The base was checked to
+    // store the same values in review; these are the 27-trit wraps.
     assert_eq!(wrap27(WORD_MAX as i128 + 1), -WORD_MAX);
     assert_eq!(wrap27(-(WORD_MAX as i128) - 1), WORD_MAX);
     for (input, op, k, want) in [

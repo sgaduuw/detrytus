@@ -500,6 +500,9 @@ pub(super) fn word_compare(
 /// word, reduced to the 27 trits a word holds: the lowering reads one
 /// through `word_of`, which joins limbs to their value modulo 3^27. The
 /// i32 count of `wsh`, a pointer and a constant are not `i64` arguments.
+/// Keep this in step with `Lower::builtin` in lower.rs: a name belongs
+/// here only while that reads every one of its `i64` arguments through
+/// `word_of`.
 fn wraps_i64_args(name: &str) -> bool {
     matches!(
         name,

@@ -835,6 +835,12 @@ impl<'m> Lower<'m> {
                 // Whatever takes an i64's limbs (arithmetic, a compare, a
                 // store, a call, a return) gets them here, made once where
                 // the word was defined (`split_at_definition`).
+                // A value that only reaches a word (word.rs `wrap_only`)
+                // holds its i64 modulo 3^27, so no split can give the i64
+                // back: reading it here means the analysis missed a use.
+                Some(V::Word(_)) if self.wrap.contains(n) => Err(format!(
+                    "internal error: %{n} only reaches a word (wrap_only) but is read as an i64"
+                )),
                 Some(V::Word(w)) => {
                     if self.unsigned.contains(n) {
                         return Ok(vec![w, "zero"]);
@@ -919,7 +925,7 @@ impl<'m> Lower<'m> {
 
     /// `a + b`, `a - b` or `a * b` of two `i64`s as one word instruction
     /// on the words of the operands. For an add held as a word (word.rs
-    /// `guarded_adds`) nothing wraps, as a word is no wider than 41 bits;
+    /// `guarded_adds`) nothing wraps, as a word's magnitude is below 2^42;
     /// for an op that only reaches a word (`wrap_only`, #120) the result
     /// is the exact one modulo 3^27, which is all its users read. A
     /// constant that fits is an immediate for an add or sub.
@@ -1116,7 +1122,7 @@ impl<'m> Lower<'m> {
                 self.wrap(d, bits);
                 d
             }
-            // A word holds about 41 bits, so the bits that a shift would
+            // A word holds about 42 bits, so the bits that a shift would
             // push past `bits` go first: (x mod 2^(bits - k)) << k.
             "shl" if nuw => self.op3("bsh", ra, rb),
             "shl" => match b {
@@ -1592,7 +1598,10 @@ impl<'m> Lower<'m> {
     /// (docs/rust.md, Words and the machine): calls to `detrytus.*`,
     /// which Rust declares with `#[link_name]`, each a few instructions
     /// in place. A word is an `i64` on the Rust side; one returned is
-    /// the `V::Word` of the register the instruction wrote.
+    /// the `V::Word` of the register the instruction wrote. Every `i64`
+    /// argument is read through `word_of`: word.rs `wraps_i64_args` relies
+    /// on that, so a builtin added here that reads an `i64` otherwise
+    /// must not be listed there.
     fn builtin(&mut self, name: &str, args: &[(Ty, Val)]) -> R<V> {
         let want = |n: usize| -> R<()> {
             if args.len() == n {
