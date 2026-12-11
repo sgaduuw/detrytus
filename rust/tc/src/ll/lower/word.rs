@@ -2,11 +2,13 @@
 //! lowering can hold them as one register instead of two limbs.
 //!
 //! A value is marked only when it is within ±(3^27 - 1)/2 on every path.
-//! The sources are exhaustive: a word builtin's result, a `sext` or
-//! `zext` from 32 bits or fewer, and an in-range constant. A `phi`,
-//! `select` or `freeze` is marked when all its inputs are. Arithmetic,
-//! loads, call results and parameters are never sources: they can hold
-//! any 64 bits, and an unmarked value only costs the old limb code.
+//! The sources are a word builtin's result, a `sext` or `zext` from 32
+//! bits or fewer, an in-range constant, and a guarded `add` (#119): an
+//! add of a constant that a dominating unsigned compare against a
+//! constant bounds. A `phi`, `select` or `freeze` is marked when all its
+//! inputs are. Other arithmetic, loads, call results and parameters are
+//! never sources: they can hold any 64 bits, and an unmarked value only
+//! costs the old limb code.
 
 use super::*;
 
@@ -136,19 +138,11 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
             only_pred[s] = k;
         }
     }
-    let idom = dominators(func.blocks.len(), &succs);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        match idom[b] {
-            Some(d) if d != b => b = d,
-            _ => return false,
-        }
-    };
-    // The guards: for each name, the edge targets that bound it and the
-    // largest value it holds there.
-    let mut guards: HashMap<&str, Vec<(usize, i128)>> = HashMap::new();
+    // The guard each block's entry carries: its one predecessor ends in
+    // a branch on a compare of a name with a constant, and this block is
+    // the in-range side. At most one per block, for one name, with the
+    // top of the range the name holds there.
+    let mut guard_at: Vec<Option<(&str, i128)>> = vec![None; func.blocks.len()];
     let index: HashMap<&str, usize> =
         func.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
     for (k, b) in func.blocks.iter().enumerate() {
@@ -179,13 +173,53 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
         };
         let Some(&s) = index.get(edge.as_str()) else { continue };
         if top >= 0 && s != k && s != 0 && preds[s] == 1 && only_pred[s] == k {
-            guards.entry(x).or_default().push((s, top));
+            guard_at[s] = Some((x, top));
         }
     }
+    // One preorder walk of the dominator tree. A block's guard holds in
+    // it and in every block it dominates, which is its subtree, so the
+    // guards in force at a block are the ones entered on the way down:
+    // keep the tightest top per name, and restore it on the way out.
+    // Linear in blocks, instructions and guards (#119).
+    let order = reverse_postorder(func);
+    let idom = dominators(func.blocks.len(), &succs, &order);
+    let mut children = vec![Vec::new(); func.blocks.len()];
+    for &k in order.iter().skip(1) {
+        if let Some(d) = idom[k] {
+            children[d].push(k);
+        }
+    }
+    let mut adds_in: Vec<Vec<(&str, &str, i128)>> = vec![Vec::new(); func.blocks.len()];
     for (res, x, c, k) in adds {
-        let bounded = guards.get(x).into_iter().flatten();
-        if c >= 0 && bounded.into_iter().any(|&(s, top)| top + c <= max && dominates(s, k)) {
-            out.insert(res.to_string());
+        adds_in[k].push((res, x, c));
+    }
+    let mut in_force: HashMap<&str, i128> = HashMap::new();
+    // (block, next child to visit, what its guard replaced).
+    let mut walk: Vec<(usize, usize, Option<(&str, Option<i128>)>)> = Vec::new();
+    let mut entering = Some(0);
+    loop {
+        if let Some(k) = entering.take() {
+            let saved = guard_at[k].map(|(x, top)| {
+                let old = in_force.get(x).copied();
+                in_force.insert(x, old.map_or(top, |o| o.min(top)));
+                (x, old)
+            });
+            for &(res, x, c) in &adds_in[k] {
+                if c >= 0 && in_force.get(x).is_some_and(|&top| top + c <= max) {
+                    out.insert(res.to_string());
+                }
+            }
+            walk.push((k, 0, saved));
+        }
+        let Some(top) = walk.last_mut() else { break };
+        if let Some(&child) = children[top.0].get(top.1) {
+            top.1 += 1;
+            entering = Some(child);
+        } else if let Some((_, _, Some((x, old)))) = walk.pop() {
+            match old {
+                Some(o) => in_force.insert(x, o),
+                None => in_force.remove(x),
+            };
         }
     }
     out
@@ -203,38 +237,20 @@ fn mirror(pred: &str) -> &str {
 }
 
 /// The immediate dominator of each block, from the entry (block 0),
-/// by the iterative method of Cooper, Harvey and Kennedy over reverse
-/// postorder. The entry is its own; a block the entry does not reach
-/// has none.
-fn dominators(n: usize, succs: &[Vec<usize>]) -> Vec<Option<usize>> {
+/// by the iterative method of Cooper, Harvey and Kennedy over `rpo`, the
+/// blocks the entry reaches in reverse postorder. The entry is its own;
+/// a block the entry does not reach has none.
+fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize>> {
     let mut idom = vec![None; n];
     if n == 0 {
         return idom;
     }
-    // Reverse postorder from the entry, and each block's place in it.
-    let mut seen = vec![false; n];
-    let mut post = Vec::new();
-    let mut stack = vec![(0usize, 0usize)];
-    seen[0] = true;
-    while let Some((k, i)) = stack.last_mut() {
-        if let Some(&s) = succs[*k].get(*i) {
-            *i += 1;
-            if !seen[s] {
-                seen[s] = true;
-                stack.push((s, 0));
-            }
-        } else {
-            post.push(*k);
-            stack.pop();
-        }
-    }
-    let rpo: Vec<usize> = post.into_iter().rev().collect();
     let mut order = vec![usize::MAX; n];
     for (i, &k) in rpo.iter().enumerate() {
         order[k] = i;
     }
     let mut preds = vec![Vec::new(); n];
-    for &k in &rpo {
+    for &k in rpo {
         for &s in &succs[k] {
             preds[s].push(k);
         }
@@ -387,8 +403,9 @@ pub(super) fn word_compare(
 /// is does not count: an argument of a `detrytus.` builtin (each takes
 /// its `i64` arguments as words), an input of a phi, select or freeze
 /// that is itself in `words`, an operand of an `add` that is (#119), and
-/// an operand of a compare done on words (`word_compare`). Every other use counts, so a use not thought of
-/// here costs a split, never a wrong value.
+/// an operand of a compare done on words (`word_compare`). Every other
+/// use counts, so a use not thought of here costs a split, never a wrong
+/// value.
 pub(super) fn needs_limbs(
     func: &Function,
     words: &HashSet<String>,
@@ -855,5 +872,226 @@ mod tests {
         }
         let ratio = large.as_secs_f64() / small.as_secs_f64();
         assert!(ratio < 3.0, "{n} joins took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    }
+
+    /// `@f` as `n` diamonds in a row, each adding to `%p` and then testing
+    /// it against a constant: the guards never dominate an add.
+    fn guard_chain(n: usize) -> Function {
+        let mut body = String::from("  br label %d0\n");
+        for k in 0..n {
+            body += &format!(
+                "d{k}:\n  %a{k} = add i64 %p, 1\n  %c{k} = icmp ult i64 %p, 100\n  \
+                 br i1 %c{k}, label %s{k}, label %e{k}\ns{k}:\n  br label %d{n1}\n\
+                 e{k}:\n  br label %d{n1}\n",
+                n1 = k + 1
+            );
+        }
+        body += &format!("d{n}:\n  ret i64 %p\n");
+        let src = format!("define i64 @f(i64 %p, ptr %q) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        m.funcs.remove("f").unwrap()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_chain_of_guards_twice_as_long_takes_about_twice_as_long() {
+        // The method of `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`:
+        // the analysis alone, CPU time of this thread, least of several runs.
+        // The walk down the dominator tree made this linear; a guard that
+        // was looked for from each add made it cubic (#119).
+        let cpu = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: t is a valid timespec for clock_gettime to fill.
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        };
+        let time = |f: &Function| {
+            let start = cpu();
+            let (words, unsigned) = (in_word(f), unsigned(f));
+            let took = cpu() - start;
+            // No guard dominates an add.
+            assert!(!words.contains("a0") && !unsigned.contains("a0"));
+            took
+        };
+        let n = 200;
+        let (one, two) = (guard_chain(n), guard_chain(2 * n));
+        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..5 {
+            small = small.min(time(&one));
+            large = large.min(time(&two));
+        }
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        assert!(ratio < 3.0, "{n} guards took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    }
+
+    #[test]
+    fn the_mirrored_ule_and_uge_count() {
+        let mirror = |p, t, f| counter(p, "64", "1", t, f).replace("i64 %i, 64", "i64 64, %i");
+        // `ule 64, %i` is `%i uge 64`: in range on the false edge only.
+        both(&mirror("ule", "x", "body"), &["i", "n"]);
+        no(&mirror("ule", "body", "x"), &["i", "n"]);
+        // `uge 64, %i` is `%i ule 64`: in range on the true edge only.
+        both(&mirror("uge", "body", "x"), &["i", "n"]);
+        no(&mirror("uge", "x", "body"), &["i", "n"]);
+    }
+
+    /// A small deterministic generator, so a failure replays.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The blocks reachable from the entry without `skip_node` or the
+    /// `skip_edges`.
+    fn reach(
+        n: usize,
+        succs: &[Vec<usize>],
+        skip_node: Option<usize>,
+        skip_edges: &[(usize, usize)],
+    ) -> Vec<bool> {
+        let mut seen = vec![false; n];
+        if skip_node == Some(0) {
+            return seen;
+        }
+        let mut todo = vec![0];
+        seen[0] = true;
+        while let Some(k) = todo.pop() {
+            for &s in &succs[k] {
+                if Some(s) == skip_node || skip_edges.contains(&(k, s)) || seen[s] {
+                    continue;
+                }
+                seen[s] = true;
+                todo.push(s);
+            }
+        }
+        seen
+    }
+
+    /// Random functions of a parameter %x with unsigned guards on it and
+    /// adds of it: every add marked must be unreachable once every edge
+    /// that bounds %x to a range whose top plus K fits is cut.
+    #[test]
+    fn guarded_adds_only_mark_adds_every_path_bounds() {
+        let mut r = Rng(0xdead_beef);
+        let preds = ["ult", "ule", "ugt", "uge", "slt", "eq"];
+        let mut marked_total = 0;
+        for _ in 0..2000 {
+            let n = 2 + r.below(8) as usize;
+            let mut text = String::from("define i64 @f(i64 %x, i1 %k) {\n");
+            // block -> (successors, Option<(edge index bounded, top)>)
+            let mut succs = vec![Vec::new(); n];
+            let mut bound: Vec<Option<(usize, i128)>> = vec![None; n];
+            let mut adds: Vec<(String, usize, i128)> = Vec::new();
+            for b in 0..n {
+                text += &format!("b{b}:\n");
+                for j in 0..r.below(3) {
+                    let k = [0i128, 1, 7, 63, 64, WORD_MAX - 63, WORD_MAX, -1][r.below(8) as usize];
+                    let name = format!("a{b}_{j}");
+                    if r.below(2) == 0 {
+                        text += &format!("  %{name} = add i64 %x, {k}\n");
+                    } else {
+                        text += &format!("  %{name} = add i64 {k}, %x\n");
+                    }
+                    adds.push((name, b, k));
+                }
+                let tgt = |r: &mut Rng| 1 + r.below(n as u64 - 1) as usize;
+                match r.below(5) {
+                    0 | 1 => {
+                        let p = preds[r.below(preds.len() as u64) as usize];
+                        let nv = [0i128, 1, 64, WORD_MAX, WORD_MAX + 1, -1][r.below(6) as usize];
+                        let (t, f) = (tgt(&mut r), tgt(&mut r));
+                        let mirrored = r.below(2) == 0;
+                        if mirrored {
+                            text += &format!("  %c{b} = icmp {p} i64 {nv}, %x\n");
+                        } else {
+                            text += &format!("  %c{b} = icmp {p} i64 %x, {nv}\n");
+                        }
+                        text += &format!("  br i1 %c{b}, label %b{t}, label %b{f}\n");
+                        succs[b] = vec![t, f];
+                        let own_mirror = |q: &str| {
+                            match q {
+                                "ult" => "ugt",
+                                "ugt" => "ult",
+                                "ule" => "uge",
+                                "uge" => "ule",
+                                o => o,
+                            }
+                            .to_string()
+                        };
+                        let pe_s = if mirrored { own_mirror(p) } else { p.to_string() };
+                        let pe = pe_s.as_str();
+                        let nn = as_i64(nv);
+                        let sem = match pe {
+                            "ult" => Some((0, nn - 1)),
+                            "uge" => Some((1, nn - 1)),
+                            "ule" => Some((0, nn)),
+                            "ugt" => Some((1, nn)),
+                            _ => None,
+                        };
+                        // The truth: the edge bounds %x to [0, top] only if
+                        // it is taken on that outcome alone and N is not
+                        // negative (unsigned).
+                        if let Some((e, top)) = sem {
+                            if t != f && nn >= 0 && top >= 0 {
+                                bound[b] = Some((e, top));
+                            }
+                        }
+                    }
+                    2 => {
+                        let (t, f) = (tgt(&mut r), tgt(&mut r));
+                        text += &format!("  br i1 %k, label %b{t}, label %b{f}\n");
+                        succs[b] = vec![t, f];
+                    }
+                    3 => {
+                        let t = tgt(&mut r);
+                        text += &format!("  br label %b{t}\n");
+                        succs[b] = vec![t];
+                    }
+                    _ => {
+                        if r.below(2) == 0 {
+                            let (d, c) = (tgt(&mut r), tgt(&mut r));
+                            text +=
+                                &format!("  switch i64 %x, label %b{d} [ i64 3, label %b{c} ]\n");
+                            succs[b] = vec![d, c];
+                        } else {
+                            text += "  ret i64 %x\n";
+                        }
+                    }
+                }
+            }
+            text += "}\n";
+            let mut m = Module::default();
+            crate::ll::ir::parse(&text, "t.ll", 0, &mut m).unwrap();
+            let f = &m.funcs["f"];
+            for max in [WORD_MAX, M32] {
+                let got = guarded_adds(f, max);
+                for (name, blk, k) in &adds {
+                    if !got.contains(name) {
+                        continue;
+                    }
+                    marked_total += 1;
+                    let kk = as_i64(*k);
+                    let mut cut = Vec::new();
+                    let mut ok = kk >= 0;
+                    for b in 0..n {
+                        if let Some((e, top)) = bound[b] {
+                            if top + kk <= max {
+                                cut.push((b, succs[b][e]));
+                            }
+                        }
+                    }
+                    ok &= !reach(n, &succs, None, &cut)[*blk];
+                    assert!(ok, "{name} marked under {max}\n{text}");
+                }
+            }
+        }
+        assert!(marked_total > 100, "fuzz too weak: {marked_total}");
     }
 }

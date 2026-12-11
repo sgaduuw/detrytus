@@ -1957,28 +1957,23 @@ fn a_loop_that_exits_on_true() {
 
 #[test]
 fn a_counter_with_a_wide_bound_keeps_its_limbs() {
-    // The bound is a call's result, so nothing bounds the counter: limb
-    // code stays, and the answer is the same.
+    // The bound is a call's result, so nothing bounds the counter and it
+    // stays on limbs. This checks the answer only: the compare against a
+    // limb bound emits limb code either way, so the shape cannot tell.
+    // That the counter is not marked is
+    // `a_bound_that_is_not_a_constant_does_not_count` (word.rs).
     let setup = "\x20 %nb = call i64 @id64(i64 64)\n";
     let src = counted_loop("ult i64 %i, %nb", false, 2016, setup)
         + "define i64 @id64(i64 %v) noinline {\nstart:\n\x20 ret i64 %v\n}\n";
-    let out = translate_bare(&src);
-    let body = function_asm(&out.assembly, "f");
-    assert!(
-        count_ops(&body, &["band", "bsh", "bxor", "mul", "cmp", "sltu"]) > 0,
-        "{}",
-        body.join("\n")
-    );
-    assert_eq!(execute("input", out).0, 0);
+    assert_eq!(execute("input", translate_bare(&src)).0, 0);
 }
 
 #[test]
 fn a_counter_used_as_an_address_and_a_call_argument() {
     // The counter is truncated to an index into an array, stored through
     // it, and passed to a noinline function, each of which takes it
-    // through the funnel. 0..16: the array holds i*i+1, @sq squares in
-    // the call, and the sum of the array plus the squares is
-    // 1240 + 16 = 1256 + ... computed below.
+    // through the funnel. 0..16: the array holds i*i, @sq squares in the
+    // call, and the result is the last slot plus the sum of the squares.
     let src = "@arr = global [16 x i32] zeroinitializer, align 4\n\
                define i64 @sq(i64 %v) noinline {\n\
                start:\n\
