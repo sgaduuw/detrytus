@@ -13,7 +13,7 @@
 use super::*;
 
 /// The largest value a word holds, (3^27 - 1) / 2.
-const WORD_MAX: i128 = 3_812_798_742_493;
+pub(super) const WORD_MAX: i128 = 3_812_798_742_493;
 
 /// The builtins whose `i64` result is a word. `lw32` and `wcmp` return
 /// an `i32`, and `sw` nothing, so they are not here.
@@ -45,6 +45,11 @@ fn as_i64(v: i128) -> i128 {
     if s >= 1 << 63 { s - (1 << 64) } else { s }
 }
 
+/// Whether the `i64` constant `v` is within 0 to 2^32 - 1.
+pub(super) fn const_in_unsigned(v: i128) -> bool {
+    (0..=M32).contains(&as_i64(v))
+}
+
 /// Whether the `i64` constant `v` is within the word range.
 pub(super) fn const_in_word(v: i128) -> bool {
     (-WORD_MAX..=WORD_MAX).contains(&as_i64(v))
@@ -52,11 +57,25 @@ pub(super) fn const_in_word(v: i128) -> bool {
 
 /// The names of the `i64` values of `func` that fit a word.
 pub(super) fn in_word(func: &Function) -> HashSet<String> {
+    in_word_given(func, &guarded_adds(func, WORD_MAX), HashSet::new(), &WordAbi::default())
+}
+
+/// `in_word`, given what the module pass assumes (`abi`): `params`, the
+/// names of `func`'s parameters taken to be words, are sources, and so
+/// is a call of a local function whose return is. `guarded` is
+/// `guarded_adds(func, WORD_MAX)`, which no assumption changes, so the
+/// pass makes it once.
+pub(super) fn in_word_given(
+    func: &Function,
+    guarded: &HashSet<String>,
+    params: HashSet<String>,
+    abi: &WordAbi,
+) -> HashSet<String> {
     closure(
         func,
         |op| match op {
             Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } => {
-                *ret == Ty::Int(64) && word_builtin(n)
+                *ret == Ty::Int(64) && (word_builtin(n) || abi.ret(n) != State::Limbs)
             }
             Op::Cast { op, from: Ty::Int(w), to, .. } => {
                 *to == Ty::Int(64) && *w <= 32 && (op == "sext" || op == "zext")
@@ -64,7 +83,8 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
             _ => false,
         },
         const_in_word,
-        guarded_adds(func, WORD_MAX),
+        guarded,
+        params,
     )
 }
 
@@ -73,16 +93,32 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
 /// limb is zero, as a `zext` was held before words, so it is never
 /// split.
 pub(super) fn unsigned(func: &Function) -> HashSet<String> {
+    unsigned_given(func, &guarded_adds(func, M32), HashSet::new(), &WordAbi::default())
+}
+
+/// `unsigned`, given the module pass's assumptions as `in_word_given`
+/// takes them: `params` are the ones taken to hold 0 to 2^32 - 1, and
+/// `guarded` is `guarded_adds(func, M32)`.
+pub(super) fn unsigned_given(
+    func: &Function,
+    guarded: &HashSet<String>,
+    params: HashSet<String>,
+    abi: &WordAbi,
+) -> HashSet<String> {
     closure(
         func,
         |op| match op {
+            Op::Call { ret, callee: Val::Const(Const::Global(n)), .. } => {
+                *ret == Ty::Int(64) && abi.ret(n) == State::Unsigned
+            }
             Op::Cast { op, from: Ty::Int(w), to, .. } => {
                 *to == Ty::Int(64) && *w <= 32 && op == "zext"
             }
             _ => false,
         },
-        |v| (0..=M32).contains(&as_i64(v)),
-        guarded_adds(func, M32),
+        const_in_unsigned,
+        guarded,
+        params,
     )
 }
 
@@ -294,8 +330,8 @@ fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize
 }
 
 /// The `i64` values made by an instruction `source` accepts, or named in
-/// `guarded`, closed under `phi`, `select` and `freeze` with constants
-/// `fits` accepts.
+/// `guarded` or `seeds` (parameters the module pass assumes), closed
+/// under `phi`, `select` and `freeze` with constants `fits` accepts.
 ///
 /// An optimistic fixed point: every `i64` phi, select and freeze starts
 /// marked and is unmarked while some input is not. Starting high is
@@ -311,10 +347,11 @@ fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
     fits: impl Fn(i128) -> bool,
-    guarded: HashSet<String>,
+    guarded: &HashSet<String>,
+    seeds: HashSet<String>,
 ) -> HashSet<String> {
     let i64t = Ty::Int(64);
-    let mut set = HashSet::new();
+    let mut set = seeds;
     // The phis, selects and freezes, with their inputs, to re-check.
     let mut joins: Vec<(&str, Vec<&Val>)> = Vec::new();
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {

@@ -220,6 +220,7 @@ fn translate_module(
     let mut low = lower::Lower::new(m);
     low.signed_ptrs = options.signed_pointers;
     let (funcs, globals, external) = low.reachable(&roots);
+    low.abi = low.word_abi(&roots, &funcs, &globals);
     let muls = funcs
         .iter()
         .flat_map(|f| &m.funcs[f].blocks)

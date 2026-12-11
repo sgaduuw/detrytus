@@ -13,8 +13,10 @@ use super::ir::*;
 use crate::Error;
 use crate::alloc;
 
+mod abi;
 mod wide;
 mod word;
+pub use abi::{State, WordAbi};
 pub use wide::WIDE_IR;
 
 /// The floating-point functions the coprocessor does not do
@@ -105,6 +107,13 @@ pub struct Lower<'m> {
     pub mul_helper: bool,
     /// Pointers are signed (docs/rust.md, Pointers): `--signed-pointers`.
     pub signed_ptrs: bool,
+    /// How an `i64` parameter or return of each local function travels,
+    /// decided once for the module (`abi`). Empty, so every function
+    /// keeps the limbs, until `translate_module` sets it.
+    // Nothing lowers from it yet: #123 puts the table here first and
+    // changes the calls and prologues to read it next.
+    #[allow(dead_code)]
+    pub abi: WordAbi,
 }
 
 /// Helpers that load or store a 2-byte value, a byte a tryte, low byte
@@ -346,6 +355,7 @@ impl<'m> Lower<'m> {
             inline_wide: false,
             mul_helper: false,
             signed_ptrs: false,
+            abi: WordAbi::default(),
             konst: HashMap::new(),
             split_from: HashMap::new(),
             words: HashSet::new(),
