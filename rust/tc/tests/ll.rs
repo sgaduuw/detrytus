@@ -3158,3 +3158,47 @@ fn the_low_limb_of_a_value_is_what_the_host_says() {
     );
     assert_eq!(execute("input", translate_bare(&src)).0, 1);
 }
+
+/// A function's code is the same wherever its registers' numbers start
+/// in the module (#131): here functions before `@g` that take registers
+/// until its numbers run past 100, where plain numbers' order as strings
+/// turns over.
+#[test]
+fn a_function_is_the_same_wherever_it_is_in_the_module() {
+    // Twelve pairs of limbs live at once, more than there are registers.
+    let mut g = String::from("define i64 @g(ptr %p) {\nstart:\n");
+    for k in 0..12 {
+        g += &format!("  %q{k} = getelementptr i64, ptr %p, i32 {k}\n");
+        g += &format!("  %v{k} = load i64, ptr %q{k}\n");
+    }
+    g += "  %s0 = xor i64 %v0, 0\n";
+    for k in 1..12 {
+        g += &format!("  %s{k} = add i64 %s{}, %v{}\n", k - 1, 12 - k);
+    }
+    for k in 0..12 {
+        g += &format!("  store i64 %v{k}, ptr %q{}\n", 11 - k);
+    }
+    g += "  ret i64 %s11\n}\n";
+    let code = |before: usize| {
+        let mut src = String::from("define void @f(ptr %p) {\nstart:\n");
+        for k in 0..before {
+            src += &format!("  %a{k} = load i32, ptr %p\n  store i32 %a{k}, ptr %p\n");
+        }
+        src += "  ret void\n}\n";
+        src += &g;
+        src += "@gp = global ptr @g\n\
+                define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+                \x20 call void @f(ptr @gp)\n  %h = load ptr, ptr @gp\n\
+                \x20 %r = call i64 %h(ptr @gp)\n  %t = trunc i64 %r to i32\n  ret i32 %t\n}\n";
+        let asm = translate_bare(&src).assembly;
+        let lines = asm.lines().skip_while(|l| *l != "g:").skip(1);
+        let body: Vec<&str> = lines.take_while(|l| !l.is_empty()).collect();
+        assert!(body.len() > 100, "@g is in the output: {} lines", body.len());
+        assert!(asm.find("\nf:").unwrap() < asm.find("\ng:").unwrap(), "@f comes first");
+        body.join("\n")
+    };
+    let first = code(0);
+    for before in [1, 5, 11, 45, 200, 400] {
+        assert!(code(before) == first, "{before} loads before it");
+    }
+}

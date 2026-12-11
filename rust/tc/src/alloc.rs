@@ -51,13 +51,22 @@ thread_local! {
     static NAMES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The name of virtual register `n`, `%n`.
+/// The name of virtual register `n`, the `n`th a module makes: `%`,
+/// then eight digits counting down from 99,999,999.
+///
+/// The allocator takes registers in the order of their names, as
+/// strings. One width makes that the order of the numbers, so a
+/// function's code does not depend on how many registers the functions
+/// before it made (as `%9980` after `%10000` would), and counting down
+/// makes it the reverse of the order they were made in. [`colour`]
+/// gives out colours in reverse again, so a value made early has the
+/// first choice: the fewest steps of the orders tried (CONTEXT.md, #131).
 pub fn vreg(n: usize) -> &'static str {
     NAMES.with(|names| {
         let mut names = names.borrow_mut();
         while names.len() <= n {
             let k = names.len();
-            names.push(Box::leak(format!("%{k}").into_boxed_str()));
+            names.push(Box::leak(format!("%{:08}", 99_999_999 - k).into_boxed_str()));
         }
         names[n]
     })
@@ -1456,17 +1465,39 @@ mod tests {
     /// a thousand times over, and gave up.
     #[test]
     fn a_spills_temporary_is_never_spilled_again() {
+        assert!(fmt_inner(0).is_ok());
+    }
+
+    /// `fmt_inner`, its registers' numbers `by` higher.
+    fn fmt_inner(by: usize) -> Result<Vec<String>, String> {
         let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ll/spill_loop.txt"));
         let (head, body) = text.split_once('\n').unwrap();
         let head: Vec<&str> = head.split(' ').collect();
-        let f = Func {
+        let higher = |token: &str| {
+            let n: usize = token.strip_prefix('%')?.parse().ok()?;
+            Some(vreg(n + by).to_string())
+        };
+        finish(Func {
             name: "fmt_inner",
             results: head[0].parse().unwrap(),
             slots: head[1].parse().unwrap(),
             stack_params: head[2] == "true",
-            body: body.lines().map(String::from).collect(),
-        };
-        assert!(finish(f).is_ok());
+            body: body.lines().map(|l| retoken(l, &mut |t| higher(t))).collect(),
+        })
+    }
+
+    /// Where a function's registers start in the module makes no
+    /// difference to its code (#131). `fmt_inner` fills the registers
+    /// and spills, so nearly any change of order shows; its numbers
+    /// are 914 to 2,264, and those added take them past a power of ten
+    /// part of the way, where plain numbers' order as strings turns
+    /// over.
+    #[test]
+    fn a_function_does_not_depend_on_where_its_registers_start() {
+        let first = fmt_inner(0).unwrap();
+        for by in [60, 8_500, 97_737] {
+            assert!(fmt_inner(by).unwrap() == first, "{by} higher");
+        }
     }
 
     /// Coalescing keeps each class's count of busy neighbours as merges
