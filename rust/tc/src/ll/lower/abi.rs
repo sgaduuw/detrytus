@@ -22,6 +22,8 @@
 //!    initialiser). A call through that address is indirect, and it
 //!    passes limbs.
 //! 5. Some call of it names a signature other than its definition's.
+//! 6. The lowering itself calls it by name (`memcpy`, `memmove`,
+//!    `memset`, `abort`), always with limbs.
 //!
 //! Only lowered code counts: the functions `reachable` found and the
 //! initialisers of the globals it found. A function that is none of

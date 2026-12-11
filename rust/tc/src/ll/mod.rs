@@ -224,7 +224,8 @@ fn translate_module(
     let mut low = lower::Lower::new(m);
     low.signed_ptrs = options.signed_pointers;
     let (funcs, globals, external) = low.reachable(&roots);
-    // Parameters only: a return is limbs until the lowering returns words.
+    // The word state of every local function's i64 parameters and
+    // returns, decided once for the module (lower/abi.rs).
     low.abi = low.word_abi(&roots, &funcs, &globals);
     let muls = funcs
         .iter()

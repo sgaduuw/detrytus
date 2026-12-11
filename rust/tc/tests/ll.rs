@@ -2302,10 +2302,17 @@ fn a_recursive_local_function_takes_its_word_in_one_register() {
 
 // --- a word return from a local function (#123) ----------------------------
 
-/// Whether `body` writes a1 from a value, as a function does that returns
-/// two limbs (a1 is also read from, as a parameter, so only a write counts).
+/// Whether `body` writes a1, as a function does that returns two limbs:
+/// any instruction with a1 as its destination, not only a `mv`, for the
+/// allocator often computes the high limb in a1 itself (Granny, Task 3a).
+/// Only for a function whose parameters, and the arguments of whose
+/// calls, leave a1 free, so nothing else writes it.
 fn returns_two_limbs(body: &[&str]) -> bool {
-    body.iter().any(|l| l.trim().starts_with("mv    a1,"))
+    body.iter().any(|l| {
+        let mut w = l.split_whitespace();
+        let op = w.next().unwrap_or("");
+        !matches!(op, "sw" | "sh" | "sb" | "bst") && w.next() == Some("a1,")
+    })
 }
 
 #[test]
@@ -2412,10 +2419,14 @@ fn a_word_return_passed_through_a_chain_of_returns_is_one_register_throughout() 
          \x20 ret i32 %z\n}}\n"
     );
     let out = translate_bare(&src);
-    for f in ["a", "b", "c"] {
+    // @c and @b return the word; @a adds 1 with no guard, which may leave
+    // the word range, so it returns limbs (Granny, Task 3a).
+    for f in ["b", "c"] {
         let body = function_asm(&out.assembly, f);
         assert!(!returns_two_limbs(&body), "{f}\n{}", body.join("\n"));
     }
+    let a = function_asm(&out.assembly, "a");
+    assert!(returns_two_limbs(&a), "{}", a.join("\n"));
     assert_eq!(execute("input", out).0, 1);
 }
 
