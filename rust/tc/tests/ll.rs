@@ -148,7 +148,8 @@ const CHAIN: &str = "declare i64 @detrytus.wadd(i64, i64)\n\
 fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
     // Splitting a word into limbs takes two bands and a bsh; joining
     // them takes none. With the inner wadd's result passed on as the
-    // word it is, only the outer result is split.
+    // word it is, and @chain's result returned as the word it is (#123:
+    // its one caller reads a word), nothing is split.
     let src = format!(
         "{CHAIN}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
@@ -162,7 +163,7 @@ fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
         .iter()
         .filter(|l| l.trim_start().starts_with("band") || l.trim_start().starts_with("bsh"))
         .count();
-    assert_eq!(splits, 3, "{}", body.join("\n"));
+    assert_eq!(splits, 0, "{}", body.join("\n"));
     assert_eq!(run_text(&src).0, 6);
 }
 
@@ -1630,10 +1631,10 @@ fn a_word_made_before_a_loop_is_split_once_not_each_turn() {
     assert_eq!(steps, 16_040);
     let (code, steps) = run_steps(HOISTED_BUILTIN);
     assert_eq!(code, 1);
-    // Five more since #123: @id64 takes -3 as one register and splits it
-    // to return it as limbs, until a word return is one register too.
-    assert!(steps <= 16_051, "{steps}");
-    assert_eq!(steps, 16_051);
+    // @id64 takes and returns -3 as one register since #123, so it is
+    // ten under what it was before.
+    assert!(steps <= 16_036, "{steps}");
+    assert_eq!(steps, 16_036);
 }
 
 #[test]
@@ -2297,4 +2298,207 @@ fn a_recursive_local_function_takes_its_word_in_one_register() {
     let body = function_asm(&out.assembly, "up");
     assert_eq!(call_widths(&body, "up"), [(1, 0)], "{}", body.join("\n"));
     assert_eq!(execute("input", out).0, 100);
+}
+
+// --- a word return from a local function (#123) ----------------------------
+
+/// Whether `body` writes a1 from a value, as a function does that returns
+/// two limbs (a1 is also read from, as a parameter, so only a write counts).
+fn returns_two_limbs(body: &[&str]) -> bool {
+    body.iter().any(|l| l.trim().starts_with("mv    a1,"))
+}
+
+#[test]
+fn a_word_return_is_one_register_used_as_a_word_stored_and_passed_on() {
+    // @mk returns a sext, a word. @main adds to it (a word add), stores
+    // it as an i64 (limbs, split once) and passes it to @use, which
+    // reads both limbs. 5 + 1000 = 1005, in both limbs' images.
+    let src = format!(
+        "@slot = global i64 0, align 4\n\
+         {WORD_IN_MAIN}\
+         define i64 @mk(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = sext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @use(i64 %v) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %v, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %v to i32\n\
+         \x20 %r = add i32 %h, %l\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 5)\n\
+         \x20 %w = call i64 @mk(i32 %x)\n\
+         \x20 %s = add i64 %w, 1000\n\
+         \x20 store i64 %s, ptr @slot, align 4\n\
+         \x20 %t = load i64, ptr @slot, align 4\n\
+         \x20 %a = call i32 @use(i64 %t)\n\
+         \x20 %b = call i32 @use(i64 %w)\n\
+         \x20 %c = add i32 %a, %b\n\
+         \x20 %ok = icmp eq i32 %c, 1010\n\
+         \x20 %z = zext i1 %ok to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let mk = function_asm(&out.assembly, "mk");
+    assert!(!returns_two_limbs(&mk), "{}", mk.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_return_wide_on_one_path_stays_limbs_on_all() {
+    // @pick returns 5 on one path and a loaded 1280 * 2^32 + 7 on the
+    // other: limbs for both, and each caller reads two.
+    let src = format!(
+        "@wide = global i64 5497558138887, align 4\n\
+         {WORD_IN_MAIN}\
+         define i64 @pick(i32 %c) noinline {{\n\
+         start:\n\
+         \x20 %z = icmp eq i32 %c, 0\n\
+         \x20 br i1 %z, label %small, label %big\n\
+         small:\n\
+         \x20 ret i64 5\n\
+         big:\n\
+         \x20 %w = load i64, ptr @wide, align 4\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @sum(i64 %v) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %v, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %v to i32\n\
+         \x20 %r = add i32 %h, %l\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c = call i32 @id32(i32 1)\n\
+         \x20 %a = call i64 @pick(i32 0)\n\
+         \x20 %b = call i64 @pick(i32 %c)\n\
+         \x20 %x = call i32 @sum(i64 %a)\n\
+         \x20 %y = call i32 @sum(i64 %b)\n\
+         \x20 %s = add i32 %x, %y\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let pick = function_asm(&out.assembly, "pick");
+    assert!(returns_two_limbs(&pick), "{}", pick.join("\n"));
+    assert_eq!(execute("input", out).0, 5 + 1287);
+}
+
+#[test]
+fn a_word_return_passed_through_a_chain_of_returns_is_one_register_throughout() {
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i64 @c(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = sext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i64 @b(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @c(i32 %x)\n\
+         \x20 ret i64 %w\n}}\n\
+         define i64 @a(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @b(i32 %x)\n\
+         \x20 %v = add i64 %w, 1\n\
+         \x20 ret i64 %v\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 -7)\n\
+         \x20 %w = call i64 @a(i32 %x)\n\
+         \x20 %ok = icmp eq i64 %w, -6\n\
+         \x20 %z = zext i1 %ok to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    let out = translate_bare(&src);
+    for f in ["a", "b", "c"] {
+        let body = function_asm(&out.assembly, f);
+        assert!(!returns_two_limbs(&body), "{f}\n{}", body.join("\n"));
+    }
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_word_return_that_is_not_unsigned_truncs_to_its_low_limb_in_the_caller() {
+    // @neg returns -9 (a word: low limb -9, high -1) and @big returns a
+    // zext of -1 (Unsigned: low limb -1, high 0). The caller truncs both
+    // and reads their high halves. Each failed check sets a bit.
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i64 @neg(i32 %c) noinline {{\n\
+         start:\n\
+         \x20 %z = icmp eq i32 %c, 0\n\
+         \x20 %v = select i1 %z, i64 -9, i64 -9\n\
+         \x20 ret i64 %v\n}}\n\
+         define i64 @big(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = zext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c = call i32 @id32(i32 1)\n\
+         \x20 %n = call i64 @neg(i32 %c)\n\
+         \x20 %nl = trunc i64 %n to i32\n\
+         \x20 %nhi = lshr i64 %n, 32\n\
+         \x20 %nh = trunc i64 %nhi to i32\n\
+         \x20 %u = call i64 @big(i32 -1)\n\
+         \x20 %ul = trunc i64 %u to i32\n\
+         \x20 %uhi = lshr i64 %u, 32\n\
+         \x20 %uh = trunc i64 %uhi to i32\n\
+         \x20 %c1 = icmp eq i32 %nl, -9\n\
+         \x20 %c2 = icmp eq i32 %nh, -1\n\
+         \x20 %c3 = icmp eq i32 %ul, -1\n\
+         \x20 %c4 = icmp eq i32 %uh, 0\n\
+         \x20 %b1 = select i1 %c1, i32 0, i32 1\n\
+         \x20 %b2 = select i1 %c2, i32 0, i32 2\n\
+         \x20 %b3 = select i1 %c3, i32 0, i32 4\n\
+         \x20 %b4 = select i1 %c4, i32 0, i32 8\n\
+         \x20 %s1 = or i32 %b1, %b2\n\
+         \x20 %s2 = or i32 %b3, %b4\n\
+         \x20 %s = or i32 %s1, %s2\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = translate_bare(&src);
+    for f in ["neg", "big"] {
+        let body = function_asm(&out.assembly, f);
+        assert!(!returns_two_limbs(&body), "{f}\n{}", body.join("\n"));
+    }
+    assert_eq!(execute("input", out).0, 0);
+}
+
+#[test]
+fn a_function_the_lowering_calls_itself_keeps_the_limbs() {
+    // @memset is called directly with words and also by the lowering of
+    // llvm.memset, which passes its i64 length as limbs (call_named).
+    // Both calls must pass the same number of registers.
+    let src = "@buf = global [32 x i8] zeroinitializer, align 4\n\
+               declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\
+               define ptr @memset(ptr %d, i32 %c, i64 %n) noinline {\nstart:\n\
+               \x20 %z = icmp eq i64 %n, 0\n\
+               \x20 br i1 %z, label %done, label %loop\n\
+               loop:\n\
+               \x20 %i = phi i64 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %i32 = trunc i64 %i to i32\n\
+               \x20 %p = getelementptr i8, ptr %d, i32 %i32\n\
+               \x20 %b = trunc i32 %c to i8\n\
+               \x20 store i8 %b, ptr %p, align 1\n\
+               \x20 %j = add i64 %i, 1\n\
+               \x20 %more = icmp ult i64 %j, %n\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\x20 ret ptr %d\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 %a = call ptr @memset(ptr @buf, i32 1, i64 8)\n\
+               \x20 call void @llvm.memset.p0.i64(ptr @buf, i8 2, i64 4, i1 false)\n\
+               \x20 %l = load i8, ptr getelementptr (i8, ptr @buf, i32 5), align 1\n\
+               \x20 %f = load i8, ptr @buf, align 1\n\
+               \x20 %s = add i8 %l, %f\n\
+               \x20 %r = zext i8 %s to i32\n\
+               \x20 ret i32 %r\n}\n";
+    // bare.s defines memset itself, so only the translation is checked.
+    let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let main = function_asm(&out.assembly, "main");
+    let w = call_widths(&main, "memset");
+    assert_eq!(w.len(), 2, "{}", main.join("\n"));
+    assert_eq!(w[0], w[1], "{}", main.join("\n"));
 }

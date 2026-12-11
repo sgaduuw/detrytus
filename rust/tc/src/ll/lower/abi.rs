@@ -118,6 +118,9 @@ pub enum Keep {
     Varargs,
     AddressTaken,
     Signature,
+    /// The lowering calls it by name itself (`memcpy`, `memmove`,
+    /// `memset` for the intrinsics, `abort` for a trap), passing limbs.
+    Lowering,
 }
 
 /// What the module pass decided: for each local function, the
@@ -172,14 +175,6 @@ impl WordAbi {
         (words, unsigned)
     }
 
-    /// This table with every return on limbs. Safe, for it only drops
-    /// facts (see `seeds`): a lowering that still returns limbs can use
-    /// it until it returns words, so that a call result is not taken to
-    /// be a word it is not bound as.
-    pub fn without_returns(&self) -> WordAbi {
-        WordAbi { rets: HashMap::new(), ..self.clone() }
-    }
-
     /// Whether `f` is local: defined, reached, and every use a call
     /// that matches. Its `i64`s may travel as words.
     #[cfg(test)]
@@ -201,6 +196,9 @@ impl WordAbi {
         v
     }
 }
+
+/// The functions the lowering calls by name on its own, with limbs.
+const LOWERING_CALLS: [&str; 4] = ["memcpy", "memmove", "memset", "abort"];
 
 /// Whether `call ret @g(args)` is how `g` is defined.
 fn matches_definition(g: &Function, ret: &Ty, args: &[(Ty, Val)]) -> bool {
@@ -277,6 +275,8 @@ impl<'m> Lower<'m> {
                 Keep::AddressTaken
             } else if mismatched.contains(n) {
                 Keep::Signature
+            } else if LOWERING_CALLS.contains(&symbol(n).as_str()) {
+                Keep::Lowering
             } else {
                 continue;
             };
@@ -955,14 +955,12 @@ mod tests {
     }
 
     #[test]
-    fn a_table_without_returns_keeps_the_parameters_and_drops_the_returns() {
-        let t = program(
-            "  %r = call i64 @r(i64 -9)\n",
-            "define internal i64 @r(i64 %p) {\nstart:\n  ret i64 %p\n}\n",
-        );
-        assert_eq!((t.param("r", 0), t.ret("r")), (State::Word, State::Word));
-        let t = t.without_returns();
-        assert_eq!((t.param("r", 0), t.ret("r")), (State::Word, State::Limbs));
-        assert!(t.is_local("r"));
+    fn a_function_the_lowering_calls_by_name_keeps_limbs() {
+        for name in ["memcpy", "memmove", "memset", "abort"] {
+            let f = format!("define internal void @{name}(i64 %p) {{\nstart:\n  ret void\n}}\n");
+            let t = program(&format!("  call void @{name}(i64 5)\n"), &f);
+            assert_eq!(t.kept(name), Some(Keep::Lowering), "{name}");
+            assert!(!t.is_local(name), "{name}");
+        }
     }
 }

@@ -106,6 +106,8 @@ pub struct Lower<'m> {
     /// Of those, the ones holding 0 to 2^32 - 1 (`word::unsigned`):
     /// their limbs are the word and zero, with nothing to split.
     unsigned: HashSet<String>,
+    /// The function being lowered returns one word (`abi`).
+    ret_word: bool,
     /// Of those, the ones some use needs as limbs (`word::needs_limbs`).
     split: HashSet<String>,
     /// The limbs of each value in `split`, made once where it is defined.
@@ -117,9 +119,7 @@ pub struct Lower<'m> {
     pub signed_ptrs: bool,
     /// How an `i64` parameter or return of each local function travels,
     /// decided once for the module (`abi`). Empty, so every function
-    /// keeps the limbs, until `translate_module` sets it. Its returns
-    /// are limbs for now (`WordAbi::without_returns`): only parameters
-    /// travel as words.
+    /// keeps the limbs, until `translate_module` sets it.
     pub abi: WordAbi,
 }
 
@@ -367,6 +367,7 @@ impl<'m> Lower<'m> {
             split_from: HashMap::new(),
             words: HashSet::new(),
             unsigned: HashSet::new(),
+            ret_word: false,
             split: HashSet::new(),
             limbs: HashMap::new(),
             stub_labels: HashMap::new(),
@@ -1881,7 +1882,12 @@ impl<'m> Lower<'m> {
         if extra > 0 {
             self.emit(format!("addi  sp, sp, {}", 3 * extra));
         }
-        let n = self.leaf_types(ret)?.len();
+        // A word comes back in a0 alone (`abi`).
+        let n = if local.is_some_and(|f| self.abi.ret(f).is_word()) {
+            1
+        } else {
+            self.leaf_types(ret)?.len()
+        };
         if n > 4 {
             return Err("a result of more than four words is not supported yet".into());
         }
@@ -1894,27 +1900,28 @@ impl<'m> Lower<'m> {
         Ok(out)
     }
 
-    fn call(&mut self, ret: &Ty, callee: &Val, args: &[(Ty, Val)]) -> R<Vec<&'static str>> {
+    fn call(&mut self, ret: &Ty, callee: &Val, args: &[(Ty, Val)]) -> R<V> {
         let name = match callee {
             Val::Const(Const::Global(n)) => n,
             _ => {
                 let r = self.scalar(callee, &Ty::Ptr)?;
-                return self.call_to(Err(r), None, args, ret);
+                return Ok(V::Regs(self.call_to(Err(r), None, args, ret)?));
             }
         };
         if name.starts_with("llvm.") {
             return match self.intrinsic(name, ret, args)? {
-                Some(r) => Ok(r),
+                Some(r) => Ok(V::Regs(r)),
                 None => Err(format!("the intrinsic {name} is not supported yet")),
             };
         }
         // rustc's allocator shim defines this marker for a program that
         // uses alloc, at link time; a call to it does nothing.
         if name.ends_with("___rust_no_alloc_shim_is_unstable_v2") {
-            return Ok(vec![]);
+            return Ok(V::Regs(vec![]));
         }
         let sym = self.sym(name);
-        self.call_to(Ok(&sym), Some(name), args, ret)
+        let regs = self.call_to(Ok(&sym), Some(name), args, ret)?;
+        Ok(if self.abi.ret(name).is_word() { V::Word(regs[0]) } else { V::Regs(regs) })
     }
 
     // --- control flow ----------------------------------------------------
@@ -2033,7 +2040,14 @@ impl<'m> Lower<'m> {
             }
             Op::Ret(v) => {
                 if let Some((t, v)) = v {
-                    let regs = self.leaves_of(v, t)?;
+                    let regs = if self.ret_word {
+                        match self.word_of(v, t)? {
+                            Some(w) => vec![w],
+                            None => return Err("a word result is not an i64".into()),
+                        }
+                    } else {
+                        self.leaves_of(v, t)?
+                    };
                     if regs.len() > 4 {
                         return Err("a result of more than four words is not supported yet".into());
                     }
@@ -2221,13 +2235,16 @@ impl<'m> Lower<'m> {
                 }
             }
             Op::Call { ret, callee, args } => {
+                let is_builtin =
+                    matches!(callee, Val::Const(Const::Global(n)) if n.starts_with("detrytus."));
                 let v = match callee {
                     Val::Const(Const::Global(n)) if n.starts_with("detrytus.") => {
                         self.builtin(n, args)?
                     }
-                    _ => V::Regs(self.call(ret, callee, args)?),
+                    _ => self.call(ret, callee, args)?,
                 };
                 match (v, res) {
+                    (V::Word(_), None) if !is_builtin => {}
                     // The analysis marks every word builtin's i64 result;
                     // one it does not (declared another type) gets limbs.
                     (V::Word(w), _) if !self.is_word(res) => {
@@ -2366,6 +2383,7 @@ impl<'m> Lower<'m> {
             word::in_word_given(f, &word::guarded_adds(f, word::WORD_MAX), words, &self.abi);
         self.unsigned = word::unsigned_given(f, &word::guarded_adds(f, M32), unsigned, &self.abi);
         self.split = word::needs_limbs(f, &self.words, &self.unsigned);
+        self.ret_word = self.abi.ret(&f.name).is_word();
         self.limbs.clear();
         if f.varargs {
             return Err(fail(f.line, "functions with varargs are not supported".into()));
@@ -2411,8 +2429,8 @@ impl<'m> Lower<'m> {
         // Parameters arrive in a0.. (abi.md 2.2); a word is one register
         // (`abi`), and the call counts the slots the same way.
         let mut k = 0;
-        for (t, name) in &f.params {
-            let word = self.words.contains(name);
+        for (i, (t, name)) in f.params.iter().enumerate() {
+            let word = self.abi.param(&f.name, i).is_word();
             let n = if word { 1 } else { self.leaf_types(t).map_err(|e| fail(f.line, e))?.len() };
             let mut regs = Vec::new();
             for _ in 0..n {
@@ -2435,7 +2453,11 @@ impl<'m> Lower<'m> {
             }
         }
         self.align_allocas(f).map_err(|e| fail(f.line, e))?;
-        let results = self.leaf_types(&f.ret).map_err(|e| fail(f.line, e))?.len();
+        let results = if self.ret_word {
+            1
+        } else {
+            self.leaf_types(&f.ret).map_err(|e| fail(f.line, e))?.len()
+        };
         if results > 4 {
             return Err(fail(
                 f.line,

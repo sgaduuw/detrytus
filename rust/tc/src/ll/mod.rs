@@ -225,7 +225,7 @@ fn translate_module(
     low.signed_ptrs = options.signed_pointers;
     let (funcs, globals, external) = low.reachable(&roots);
     // Parameters only: a return is limbs until the lowering returns words.
-    low.abi = low.word_abi(&roots, &funcs, &globals).without_returns();
+    low.abi = low.word_abi(&roots, &funcs, &globals);
     let muls = funcs
         .iter()
         .flat_map(|f| &m.funcs[f].blocks)
