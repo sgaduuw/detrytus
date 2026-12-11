@@ -229,9 +229,10 @@ Other `i64` arithmetic (`add` without such a guard, `sub`, `mul`, `shl`
 and the rest) is not a source, even on two values that fit: the result
 can leave the range (a product of two words, or the largest word plus
 one), and no operation here checks. Neither is an `i64` loaded from
-memory, a parameter or a call's result, which can hold any 64 bits; the
-calling convention and memory layout are unchanged, so such a value
-arrives as limbs and a word passed or stored is split there.
+memory, a parameter or a call's result, which can hold any 64 bits (but
+see the next section for a local function's); the memory layout is
+unchanged, so a word stored is split there, and so is a word passed to or
+returned from a function that is not local, whose values arrive as limbs.
 
 A comparison of two words, or of a word and a constant in the range,
 compares the words: one `cmp` and a `tlut` for a value, or one
@@ -241,6 +242,75 @@ this path. The unsigned ones do only when both sides are known not to
 be negative (a `zext`, a phi, `select` or `freeze` of those, or a
 constant from 0 up), since `i64`'s unsigned order puts every negative
 value above every other; otherwise they compare limbs as before.
+
+### Words across calls to local functions
+
+The translation is of a whole program, so some functions are known to
+be reached only by direct calls from translated code. For those the
+calling convention is free to change, and an `i64` parameter or result
+that is always a word travels in one register instead of two, with the
+callee treating it as a word source (`rust/tc/src/ll/lower/abi.rs`).
+The rule is the program's, not the linkage's: an `internal` function and
+an `external` one of a crate that nothing else calls are the same.
+
+A function is **local** when it is defined and reachable and none of
+these holds. Every other function keeps limbs for every `i64`:
+
+- it is a root (the assembly calls it, or it is the entry): roots are
+  the convention boundary, and assembly may call only roots;
+- it is an alias's target, since the assembly may use the alias;
+- it takes varargs;
+- its address is used: any mention that is not the callee of a call
+  (stored, cast, compared, passed or returned, in a global's
+  initialiser), because a call through the address passes limbs;
+- some call of it names a signature other than its definition's.
+
+`memcpy`, `memmove`, `memset` and `abort`, which the lowering calls by
+name with limbs, keep limbs the same way.
+
+Each `i64` parameter and each `i64` result of a local function is in one
+of three states, decided once for the whole module, so a caller and its
+callee cannot disagree:
+
+- **Unsigned**: every value that comes in is 0 to 2³² − 1. One register,
+  a word source and an `unsigned` one in the callee, and a `trunc` to
+  `i32` of it is free.
+- **Word**: every value fits a word. One register and a word source,
+  but not unsigned: a parameter that is passed −9 is a word, and the
+  callee's `trunc` to `i32` has to mask the low 32 bits (a `li` and a
+  `band`), where limbs gave the low limb for nothing.
+- **Limbs**: some value is not known to fit, such as a load or a
+  parameter of a root. The old convention, two registers.
+
+A parameter is as good as the worst argument of any call of its
+function. An argument is good when the caller already knows it as a
+word (its own word analysis, which includes its own word parameters and
+the results of local functions it calls), is a constant in range, or is
+`undef` or `poison`, which count as the best. One call that passes a
+load keeps that parameter on limbs for every caller. A result is as good
+as the worst value of any `ret`: a function that returns a word on one
+path and a load on another returns limbs on all. The states start at
+Unsigned and fall until stable, so a cycle of calls (a recursive walk)
+stays a word unless something wide enters it. Each parameter and result
+has its own state, so a function can take one word and one pair of limbs.
+
+The convention for a word is the old one with the second register
+dropped. Arguments still fill `a0` to `a5` in order and then the stack,
+a word taking one slot where an `i64` took two. A word result comes back
+in `a0` alone. In the callee a word parameter is a word from its first
+instruction, split once, where it is defined, only if a use needs its
+limbs; in the caller a call's word result is a word source. Indirect
+calls, the wide-integer helpers and everything on the list above keep
+limbs, and a word that crosses to one of them is split at the call, as
+before.
+
+The saving is the marshalling at calls into local functions: the caller
+builds one register instead of two (a small negative constant is one
+`li`, not two), the callee no longer joins two limbs into the word it
+wants (about twelve instructions before a `sw` of an `i64`), and a result
+that is compared or stored stays a word, which also frees registers in
+the caller's loops. It can move cost as well: a Word parameter that the
+callee only truncates gains a mask there.
 
 ### Pointers
 
@@ -279,7 +349,9 @@ Calls follow abi.md: each scalar argument takes one of `a0`..`a5`, a
 slice or a 64-bit integer two, and words after the sixth go on the
 stack, the seventh at `0(sp)` (abi.md 2.2): core's formatting calls
 `pad_integral` with eight. A result of one or two scalars comes back in
-`a0` and `a1`. A call through a function pointer (a trait object's vtable, a
+`a0` and `a1`. (An `i64` that is a word, passed to or returned from a
+function only called directly, takes one register: Words across calls to
+local functions.) A call through a function pointer (a trait object's vtable, a
 `fn` value) is `jalr ra`. An `alloca` gets room in the frame, below
 `s0`. Static data is emitted byte by byte; a pointer in it is four
 trytes worked out from the label by the assembler. An `alias` is

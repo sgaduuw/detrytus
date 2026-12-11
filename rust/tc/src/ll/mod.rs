@@ -38,6 +38,10 @@ pub struct Options {
     pub signed_pointers: bool,
     /// The functions to keep, and what they reach; `main` when empty. A
     /// kernel has no `main` but entry points its assembly calls.
+    ///
+    /// The roots are also the calling-convention boundary: assembly may
+    /// call only a root. Every other function may take an `i64` as one
+    /// register (#123), which assembly does not know to pass.
     pub roots: Vec<String>,
     /// The sections for code and for data, by name: code that keeps
     /// its data apart (a kernel's pages) names two the including
@@ -220,6 +224,9 @@ fn translate_module(
     let mut low = lower::Lower::new(m);
     low.signed_ptrs = options.signed_pointers;
     let (funcs, globals, external) = low.reachable(&roots);
+    // The word state of every local function's i64 parameters and
+    // returns, decided once for the module (lower/abi.rs).
+    low.abi = low.word_abi(&roots, &funcs, &globals);
     let muls = funcs
         .iter()
         .flat_map(|f| &m.funcs[f].blocks)

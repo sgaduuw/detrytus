@@ -148,7 +148,8 @@ const CHAIN: &str = "declare i64 @detrytus.wadd(i64, i64)\n\
 fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
     // Splitting a word into limbs takes two bands and a bsh; joining
     // them takes none. With the inner wadd's result passed on as the
-    // word it is, only the outer result is split.
+    // word it is, and @chain's result returned as the word it is (#123:
+    // its one caller reads a word), nothing is split.
     let src = format!(
         "{CHAIN}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
@@ -162,7 +163,7 @@ fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
         .iter()
         .filter(|l| l.trim_start().starts_with("band") || l.trim_start().starts_with("bsh"))
         .count();
-    assert_eq!(splits, 3, "{}", body.join("\n"));
+    assert_eq!(splits, 0, "{}", body.join("\n"));
     assert_eq!(run_text(&src).0, 6);
 }
 
@@ -1630,8 +1631,10 @@ fn a_word_made_before_a_loop_is_split_once_not_each_turn() {
     assert_eq!(steps, 16_040);
     let (code, steps) = run_steps(HOISTED_BUILTIN);
     assert_eq!(code, 1);
-    assert!(steps <= 16_046, "{steps}");
-    assert_eq!(steps, 16_046);
+    // @id64 takes and returns -3 as one register since #123, so it is
+    // ten under what it was before.
+    assert!(steps <= 16_036, "{steps}");
+    assert_eq!(steps, 16_036);
 }
 
 #[test]
@@ -2040,4 +2043,473 @@ fn a_guarded_add_of_a_value_held_in_limbs_and_past_32_bits() {
                \x20 ret i32 %s\n}\n";
     // The first call is right (0); the second is out of range (4).
     assert_eq!(run_text(src).0, 4);
+}
+
+// --- a word argument to a local function (#123) ----------------------------
+
+/// For each `call sym` in `body`, the argument registers written since
+/// the call before it (or the start), as the highest one plus one, and
+/// the words made room for on the stack. The allocator drops the count of
+/// `call sym, n`, so this is what shows how many a call passes.
+fn call_widths(body: &[&str], sym: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut regs, mut stack) = (0, 0);
+    for (i, l) in body.iter().enumerate() {
+        let (l, first) = (l.trim(), i == 0);
+        if l.starts_with("call ") {
+            if l.split_whitespace().nth(1) == Some(sym) {
+                out.push((regs, stack));
+            }
+            (regs, stack) = (0, 0);
+        } else if let Some(n) = l.strip_prefix("addi  sp, sp, -") {
+            // Room for the stack words of the call (not the first line,
+            // which is the function's own frame).
+            if !first {
+                stack = n.parse::<usize>().unwrap() / 3;
+            }
+        } else if let Some(d) = l.split_whitespace().nth(1)
+            && let Some(k) = d.trim_end_matches(',').strip_prefix('a')
+            && let Ok(k) = k.parse::<usize>()
+        {
+            regs = regs.max(k + 1);
+        }
+    }
+    out
+}
+
+/// IR for a `main` that makes the word `%w` (a sext of an i32 that went
+/// through a call, so it is not a constant).
+const WORD_IN_MAIN: &str = "define i32 @id32(i32 %v) noinline {\nstart:\n\x20 ret i32 %v\n}\n\
+                            define i64 @id64(i64 %v) noinline {\nstart:\n\x20 ret i64 %v\n}\n";
+
+#[test]
+fn a_constant_and_a_word_argument_to_a_local_function_are_one_register_each() {
+    // @f(a, b) = a * 1000 + b - 7 for a word a and a constant b, checked
+    // against 5 * 1000 + 3 - 7 = 4996 in its low limb.
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i32 @f(i64 %a, i64 %b) noinline {{\n\
+         start:\n\
+         \x20 %m = mul i64 %a, 1000\n\
+         \x20 %s = add i64 %m, %b\n\
+         \x20 %d = sub i64 %s, 7\n\
+         \x20 %r = trunc i64 %d to i32\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 5)\n\
+         \x20 %w = sext i32 %x to i64\n\
+         \x20 %r = call i32 @f(i64 %w, i64 3)\n\
+         \x20 %ok = icmp eq i32 %r, 4996\n\
+         \x20 %z = zext i1 %ok to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let main = function_asm(&out.assembly, "main");
+    assert_eq!(call_widths(&main, "f"), [(2, 0)], "{}", main.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_negative_word_argument_that_is_not_unsigned_truncs_to_its_low_limb() {
+    // The shape of retry_if: -9 is a word, not 0 to 2^32 - 1. The callee
+    // takes its low 32 bits (-9) and its high 32 bits (-1). Each failed
+    // check sets a bit. A second call with 9 keeps the parameter a word.
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i32 @f(i64 %x) noinline {{\n\
+         start:\n\
+         \x20 %l = trunc i64 %x to i32\n\
+         \x20 %hi = lshr i64 %x, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %neg = icmp slt i32 %l, 0\n\
+         \x20 br i1 %neg, label %n, label %p\n\
+         n:\n\
+         \x20 %lok = icmp eq i32 %l, -9\n\
+         \x20 %hok = icmp eq i32 %h, -1\n\
+         \x20 %a = select i1 %lok, i32 0, i32 1\n\
+         \x20 %b = select i1 %hok, i32 0, i32 2\n\
+         \x20 %r = or i32 %a, %b\n\
+         \x20 ret i32 %r\n\
+         p:\n\
+         \x20 %lp = icmp eq i32 %l, 9\n\
+         \x20 %hp = icmp eq i32 %h, 0\n\
+         \x20 %c = select i1 %lp, i32 0, i32 4\n\
+         \x20 %d = select i1 %hp, i32 0, i32 8\n\
+         \x20 %q = or i32 %c, %d\n\
+         \x20 ret i32 %q\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i32 @f(i64 -9)\n\
+         \x20 %b = call i32 @f(i64 9)\n\
+         \x20 %s = add i32 %a, %b\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let main = function_asm(&out.assembly, "main");
+    assert_eq!(call_widths(&main, "f"), [(1, 0), (1, 0)], "{}", main.join("\n"));
+    assert_eq!(execute("input", out).0, 0);
+}
+
+#[test]
+fn one_wide_call_site_keeps_the_limbs_for_every_caller() {
+    // @f is given 5 and then a value past 2^40 from a call: its
+    // parameter is limbs at both sites, and 5 * 2^40 + 7 comes back
+    // whole (high limb 256 * 5 = 1280 shifted: checked as the sum of the
+    // limbs' images).
+    let src = format!(
+        "@wide = global i64 5497558138887, align 4\n\
+         {WORD_IN_MAIN}\
+         define i32 @f(i64 %x) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %x, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %x to i32\n\
+         \x20 %r = add i32 %h, %l\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i32 @f(i64 5)\n\
+         \x20 %w = load i64, ptr @wide, align 4\n\
+         \x20 %b = call i32 @f(i64 %w)\n\
+         \x20 %s = add i32 %a, %b\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    // 5497558138887 = 1280 * 2^32 + 7: f gives 5, then 1280 + 7.
+    let out = translate_bare(&src);
+    let main = function_asm(&out.assembly, "main");
+    assert_eq!(call_widths(&main, "f"), [(2, 0), (2, 0)], "{}", main.join("\n"));
+    assert_eq!(execute("input", out).0, 5 + 1287);
+}
+
+#[test]
+fn an_address_taken_or_exported_function_keeps_the_old_convention() {
+    // @taken is also stored, @kept is a root: both are called with a
+    // constant, which stays two limbs.
+    let src = "@slot = global ptr null, align 4\n\
+               define i32 @taken(i64 %x) noinline {\nstart:\n\
+               \x20 %r = trunc i64 %x to i32\n\x20 ret i32 %r\n}\n\
+               define i32 @kept(i64 %x) noinline {\nstart:\n\
+               \x20 %r = trunc i64 %x to i32\n\x20 ret i32 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 store ptr @taken, ptr @slot, align 4\n\
+               \x20 %a = call i32 @taken(i64 -9)\n\
+               \x20 %b = call i32 @kept(i64 4)\n\
+               \x20 %s = add i32 %a, %b\n\
+               \x20 %ok = icmp eq i32 %s, -5\n\
+               \x20 %z = zext i1 %ok to i32\n\
+               \x20 ret i32 %z\n}\n";
+    let options = detrytus_tc::ll::Options {
+        roots: vec!["main".into(), "kept".into()],
+        ..Default::default()
+    };
+    let bare = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ll/bare.s");
+    let out = detrytus_tc::ll::translate_text_with(src, &[bare.display().to_string()], &options)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let main = function_asm(&out.assembly, "main");
+    assert_eq!(call_widths(&main, "taken"), [(2, 0)], "{}", main.join("\n"));
+    assert_eq!(call_widths(&main, "kept"), [(2, 0)], "{}", main.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn eight_word_arguments_spill_two_to_the_stack_and_a_wide_one_straddles() {
+    // Eight i64 words fill a0..a5 and two stack slots, one each. Then a
+    // wide (limbs) parameter after five words has its low limb in a5 and
+    // its high limb on the stack. Each weight differs, so a swap shows.
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i64 @eight(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h) noinline {{\n\
+         start:\n\
+         \x20 %b2 = mul i64 %b, 2\n\
+         \x20 %c3 = mul i64 %c, 3\n\
+         \x20 %d4 = mul i64 %d, 4\n\
+         \x20 %e5 = mul i64 %e, 5\n\
+         \x20 %f6 = mul i64 %f, 6\n\
+         \x20 %g7 = mul i64 %g, 7\n\
+         \x20 %h8 = mul i64 %h, 8\n\
+         \x20 %s1 = add i64 %a, %b2\n\
+         \x20 %s2 = add i64 %s1, %c3\n\
+         \x20 %s3 = add i64 %s2, %d4\n\
+         \x20 %s4 = add i64 %s3, %e5\n\
+         \x20 %s5 = add i64 %s4, %f6\n\
+         \x20 %s6 = add i64 %s5, %g7\n\
+         \x20 %s7 = add i64 %s6, %h8\n\
+         \x20 ret i64 %s7\n}}\n\
+         define i32 @straddle(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %w, i64 %z) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %w, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %w to i32\n\
+         \x20 %t = trunc i64 %z to i32\n\
+         \x20 %e32 = trunc i64 %e to i32\n\
+         \x20 %a1 = add i32 %h, %l\n\
+         \x20 %a2 = add i32 %a1, %t\n\
+         \x20 %a3 = add i32 %a2, %e32\n\
+         \x20 ret i32 %a3\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 1)\n\
+         \x20 %w1 = sext i32 %x to i64\n\
+         \x20 %r = call i64 @eight(i64 %w1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8)\n\
+         \x20 %rok = icmp eq i64 %r, 204\n\
+         \x20 %big = call i64 @id64(i64 5497558138887)\n\
+         \x20 %q = call i32 @straddle(i64 %w1, i64 2, i64 3, i64 4, i64 5, i64 %big, i64 -9)\n\
+         \x20 %qok = icmp eq i32 %q, 1283\n\
+         \x20 %q2 = call i32 @straddle(i64 %w1, i64 2, i64 3, i64 4, i64 5, i64 %big, i64 1)\n\
+         \x20 %q2ok = icmp eq i32 %q2, 1293\n\
+         \x20 %a = and i1 %rok, %qok\n\
+         \x20 %b = and i1 %a, %q2ok\n\
+         \x20 %z = zext i1 %b to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    // eight: 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 = 204. straddle: the
+    // wide value is 1280 * 2^32 + 7, so h + l = 1287; with e = 5 and
+    // z = -9 that is 1287 - 9 + 5 = 1283.
+    let out = translate_bare(&src);
+    let main = function_asm(&out.assembly, "main");
+    assert_eq!(call_widths(&main, "eight"), [(6, 2)], "{}", main.join("\n"));
+    assert_eq!(call_widths(&main, "straddle"), [(6, 2), (6, 2)], "{}", main.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_recursive_local_function_takes_its_word_in_one_register() {
+    // @up(i) counts from i to 100 and returns the number of steps. Its
+    // own argument is the guarded add i + 1 (0 to 100 under the guard),
+    // and its caller passes 0: every entry into the cycle is a word, so
+    // the cycle stays on one register. up(0) = 100.
+    let src = "define i32 @up(i64 %i) noinline {\n\
+               start:\n\
+               \x20 %c = icmp ult i64 %i, 100\n\
+               \x20 br i1 %c, label %more, label %done\n\
+               more:\n\
+               \x20 %j = add i64 %i, 1\n\
+               \x20 %r = call i32 @up(i64 %j)\n\
+               \x20 %s = add i32 %r, 1\n\
+               \x20 ret i32 %s\n\
+               done:\n\
+               \x20 ret i32 0\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %r = call i32 @up(i64 0)\n\
+               \x20 ret i32 %r\n}\n";
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "up");
+    assert_eq!(call_widths(&body, "up"), [(1, 0)], "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 100);
+}
+
+// --- a word return from a local function (#123) ----------------------------
+
+/// Whether `body` writes a1, as a function does that returns two limbs:
+/// any instruction with a1 as its destination, not only a `mv`, for the
+/// allocator often computes the high limb in a1 itself (Granny, Task 3a).
+/// Only for a function whose parameters, and the arguments of whose
+/// calls, leave a1 free, so nothing else writes it.
+fn returns_two_limbs(body: &[&str]) -> bool {
+    body.iter().any(|l| {
+        let mut w = l.split_whitespace();
+        let op = w.next().unwrap_or("");
+        !matches!(op, "sw" | "sh" | "sb" | "bst") && w.next() == Some("a1,")
+    })
+}
+
+#[test]
+fn a_word_return_is_one_register_used_as_a_word_stored_and_passed_on() {
+    // @mk returns a sext, a word. @main adds to it (a word add), stores
+    // it as an i64 (limbs, split once) and passes it to @use, which
+    // reads both limbs. 5 + 1000 = 1005, in both limbs' images.
+    let src = format!(
+        "@slot = global i64 0, align 4\n\
+         {WORD_IN_MAIN}\
+         define i64 @mk(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = sext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @use(i64 %v) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %v, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %v to i32\n\
+         \x20 %r = add i32 %h, %l\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 5)\n\
+         \x20 %w = call i64 @mk(i32 %x)\n\
+         \x20 %s = add i64 %w, 1000\n\
+         \x20 store i64 %s, ptr @slot, align 4\n\
+         \x20 %t = load i64, ptr @slot, align 4\n\
+         \x20 %a = call i32 @use(i64 %t)\n\
+         \x20 %b = call i32 @use(i64 %w)\n\
+         \x20 %c = add i32 %a, %b\n\
+         \x20 %ok = icmp eq i32 %c, 1010\n\
+         \x20 %z = zext i1 %ok to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let mk = function_asm(&out.assembly, "mk");
+    assert!(!returns_two_limbs(&mk), "{}", mk.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_return_wide_on_one_path_stays_limbs_on_all() {
+    // @pick returns 5 on one path and a loaded 1280 * 2^32 + 7 on the
+    // other: limbs for both, and each caller reads two.
+    let src = format!(
+        "@wide = global i64 5497558138887, align 4\n\
+         {WORD_IN_MAIN}\
+         define i64 @pick(i32 %c) noinline {{\n\
+         start:\n\
+         \x20 %z = icmp eq i32 %c, 0\n\
+         \x20 br i1 %z, label %small, label %big\n\
+         small:\n\
+         \x20 ret i64 5\n\
+         big:\n\
+         \x20 %w = load i64, ptr @wide, align 4\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @sum(i64 %v) noinline {{\n\
+         start:\n\
+         \x20 %hi = lshr i64 %v, 32\n\
+         \x20 %h = trunc i64 %hi to i32\n\
+         \x20 %l = trunc i64 %v to i32\n\
+         \x20 %r = add i32 %h, %l\n\
+         \x20 ret i32 %r\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c = call i32 @id32(i32 1)\n\
+         \x20 %a = call i64 @pick(i32 0)\n\
+         \x20 %b = call i64 @pick(i32 %c)\n\
+         \x20 %x = call i32 @sum(i64 %a)\n\
+         \x20 %y = call i32 @sum(i64 %b)\n\
+         \x20 %s = add i32 %x, %y\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = translate_bare(&src);
+    let pick = function_asm(&out.assembly, "pick");
+    assert!(returns_two_limbs(&pick), "{}", pick.join("\n"));
+    assert_eq!(execute("input", out).0, 5 + 1287);
+}
+
+#[test]
+fn a_word_return_passed_through_a_chain_of_returns_is_one_register_throughout() {
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i64 @c(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = sext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i64 @b(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @c(i32 %x)\n\
+         \x20 ret i64 %w\n}}\n\
+         define i64 @a(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @b(i32 %x)\n\
+         \x20 %v = add i64 %w, 1\n\
+         \x20 ret i64 %v\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %x = call i32 @id32(i32 -7)\n\
+         \x20 %w = call i64 @a(i32 %x)\n\
+         \x20 %ok = icmp eq i64 %w, -6\n\
+         \x20 %z = zext i1 %ok to i32\n\
+         \x20 ret i32 %z\n}}\n"
+    );
+    let out = translate_bare(&src);
+    // @c and @b return the word; @a adds 1 with no guard, which may leave
+    // the word range, so it returns limbs (Granny, Task 3a).
+    for f in ["b", "c"] {
+        let body = function_asm(&out.assembly, f);
+        assert!(!returns_two_limbs(&body), "{f}\n{}", body.join("\n"));
+    }
+    let a = function_asm(&out.assembly, "a");
+    assert!(returns_two_limbs(&a), "{}", a.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_word_return_that_is_not_unsigned_truncs_to_its_low_limb_in_the_caller() {
+    // @neg returns -9 (a word: low limb -9, high -1) and @big returns a
+    // zext of -1 (Unsigned: low limb -1, high 0). The caller truncs both
+    // and reads their high halves. Each failed check sets a bit.
+    let src = format!(
+        "{WORD_IN_MAIN}\
+         define i64 @neg(i32 %c) noinline {{\n\
+         start:\n\
+         \x20 %z = icmp eq i32 %c, 0\n\
+         \x20 %v = select i1 %z, i64 -9, i64 -9\n\
+         \x20 ret i64 %v\n}}\n\
+         define i64 @big(i32 %x) noinline {{\n\
+         start:\n\
+         \x20 %w = zext i32 %x to i64\n\
+         \x20 ret i64 %w\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c = call i32 @id32(i32 1)\n\
+         \x20 %n = call i64 @neg(i32 %c)\n\
+         \x20 %nl = trunc i64 %n to i32\n\
+         \x20 %nhi = lshr i64 %n, 32\n\
+         \x20 %nh = trunc i64 %nhi to i32\n\
+         \x20 %u = call i64 @big(i32 -1)\n\
+         \x20 %ul = trunc i64 %u to i32\n\
+         \x20 %uhi = lshr i64 %u, 32\n\
+         \x20 %uh = trunc i64 %uhi to i32\n\
+         \x20 %c1 = icmp eq i32 %nl, -9\n\
+         \x20 %c2 = icmp eq i32 %nh, -1\n\
+         \x20 %c3 = icmp eq i32 %ul, -1\n\
+         \x20 %c4 = icmp eq i32 %uh, 0\n\
+         \x20 %b1 = select i1 %c1, i32 0, i32 1\n\
+         \x20 %b2 = select i1 %c2, i32 0, i32 2\n\
+         \x20 %b3 = select i1 %c3, i32 0, i32 4\n\
+         \x20 %b4 = select i1 %c4, i32 0, i32 8\n\
+         \x20 %s1 = or i32 %b1, %b2\n\
+         \x20 %s2 = or i32 %b3, %b4\n\
+         \x20 %s = or i32 %s1, %s2\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = translate_bare(&src);
+    for f in ["neg", "big"] {
+        let body = function_asm(&out.assembly, f);
+        assert!(!returns_two_limbs(&body), "{f}\n{}", body.join("\n"));
+    }
+    assert_eq!(execute("input", out).0, 0);
+}
+
+#[test]
+fn a_function_the_lowering_calls_itself_keeps_the_limbs() {
+    // @memset is called directly with words and also by the lowering of
+    // llvm.memset, which passes its i64 length as limbs (call_named).
+    // Both calls must pass the same number of registers.
+    let src = "@buf = global [32 x i8] zeroinitializer, align 4\n\
+               declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\
+               define ptr @memset(ptr %d, i32 %c, i64 %n) noinline {\nstart:\n\
+               \x20 %z = icmp eq i64 %n, 0\n\
+               \x20 br i1 %z, label %done, label %loop\n\
+               loop:\n\
+               \x20 %i = phi i64 [ 0, %start ], [ %j, %loop ]\n\
+               \x20 %i32 = trunc i64 %i to i32\n\
+               \x20 %p = getelementptr i8, ptr %d, i32 %i32\n\
+               \x20 %b = trunc i32 %c to i8\n\
+               \x20 store i8 %b, ptr %p, align 1\n\
+               \x20 %j = add i64 %i, 1\n\
+               \x20 %more = icmp ult i64 %j, %n\n\
+               \x20 br i1 %more, label %loop, label %done\n\
+               done:\n\x20 ret ptr %d\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 %a = call ptr @memset(ptr @buf, i32 1, i64 8)\n\
+               \x20 call void @llvm.memset.p0.i64(ptr @buf, i8 2, i64 4, i1 false)\n\
+               \x20 %l = load i8, ptr getelementptr (i8, ptr @buf, i32 5), align 1\n\
+               \x20 %f = load i8, ptr @buf, align 1\n\
+               \x20 %s = add i8 %l, %f\n\
+               \x20 %r = zext i8 %s to i32\n\
+               \x20 ret i32 %r\n}\n";
+    // bare.s defines memset itself, so only the translation is checked.
+    let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let main = function_asm(&out.assembly, "main");
+    let w = call_widths(&main, "memset");
+    assert_eq!(w.len(), 2, "{}", main.join("\n"));
+    assert_eq!(w[0], w[1], "{}", main.join("\n"));
 }
