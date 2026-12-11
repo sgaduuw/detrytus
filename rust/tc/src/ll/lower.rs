@@ -832,15 +832,15 @@ impl<'m> Lower<'m> {
             Val::Local(n) => match self.env.get(n).cloned() {
                 Some(V::Regs(r)) => Ok(r),
                 Some(V::Addr(base, off)) => Ok(vec![self.materialise(base, off)]),
-                // Whatever takes an i64's limbs (arithmetic, a compare, a
-                // store, a call, a return) gets them here, made once where
-                // the word was defined (`split_at_definition`).
                 // A value that only reaches a word (word.rs `wrap_only`)
                 // holds its i64 modulo 3^27, so no split can give the i64
                 // back: reading it here means the analysis missed a use.
                 Some(V::Word(_)) if self.wrap.contains(n) => Err(format!(
                     "internal error: %{n} only reaches a word (wrap_only) but is read as an i64"
                 )),
+                // Whatever takes an i64's limbs (arithmetic, a compare, a
+                // store, a call, a return) gets them here, made once where
+                // the word was defined (`split_at_definition`).
                 Some(V::Word(w)) => {
                     if self.unsigned.contains(n) {
                         return Ok(vec![w, "zero"]);

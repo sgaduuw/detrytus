@@ -45,6 +45,8 @@ enum Def {
     Sext,
     Lw,
     Add1(Opnd),
+    /// `sdiv` (true) or `srem` (false) of two operands (#120).
+    Div(bool, Opnd, Opnd),
     Select(Opnd, Opnd),
     Freeze(usize),
     /// callee index, through its alias, c literal (None = %c), args
@@ -100,7 +102,8 @@ fn make(r: &mut Rng) -> Prog {
             }
         };
         for k in 0..m {
-            let d = match r.below(12) {
+            let d = match r.below(14) {
+                12 | 13 => Def::Div(r.chance(50), opnd(r, k, fi == 0), opnd(r, k, fi == 0)),
                 0 => Def::Load,
                 1 => Def::Zext,
                 2 => Def::Sext,
@@ -166,6 +169,10 @@ fn text(p: &Prog) -> String {
                 }
                 Def::Lw => format!("%v{k} = call i64 @detrytus.lw(ptr %q)"),
                 Def::Add1(a) => format!("%v{k} = add i64 {}, 1", o(a)),
+                Def::Div(q, a, b) => {
+                    let op = if *q { "sdiv" } else { "srem" };
+                    format!("%v{k} = {op} i64 {}, {}", o(a), o(b))
+                }
                 Def::Select(a, b) => format!("%v{k} = select i1 %c, i64 {}, i64 {}", o(a), o(b)),
                 Def::Freeze(j) => format!("%v{k} = freeze i64 %v{j}"),
                 Def::Call(g, via, c, a, b) => {
@@ -303,6 +310,8 @@ fn oracle(p: &Prog) -> Oracle {
                     Def::Zext | Def::BadCall(_) => L::Uns,
                     Def::Sext | Def::Lw => L::Word,
                     Def::Select(a, b) => join(&lv, a).min(join(&lv, b)),
+                    // A word when both operands are, never unsigned.
+                    Def::Div(_, a, b) => join(&lv, a).min(join(&lv, b)).min(L::Word),
                     Def::Freeze(j) => lv[*j],
                     Def::Call(g, _, _, a, b) => {
                         if local[*g] {
@@ -386,6 +395,16 @@ impl Run<'_> {
                 Def::Sext => self.r.next() as u32 as i32 as i64,
                 Def::Lw => (self.r.next() % (2 * WMAX as u64 + 1)) as i64 - WMAX as i64,
                 Def::Add1(a) => get(&v, a).wrapping_add(1),
+                // A zero divisor: the machine's 0 or dividend (UB in LLVM).
+                Def::Div(q, a, b) => {
+                    let (x, y) = (get(&v, a), get(&v, b));
+                    match (q, y) {
+                        (true, 0) => 0,
+                        (false, 0) => x,
+                        (true, _) => x.wrapping_div(y),
+                        (false, _) => x.wrapping_rem(y),
+                    }
+                }
                 Def::Select(a, b) => {
                     if c {
                         get(&v, a)
