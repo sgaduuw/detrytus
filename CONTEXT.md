@@ -3181,7 +3181,7 @@ in memory.
   `procinfo::name`, `sys_getcred`, `desc::hand`, `jobs::descends`, and
   others). Three changed in register names
   alone, with the same instructions: `rk_fault`, `ipc::callers_in` and
-  `rk_sys_reply`. Their cause is not found (below).
+  `rk_sys_reply`. The cause is below: it is not #119's.
 - **Boot to the prompt**, `detrytus run --no-jit --stats`, a fresh copy
   of the disk, two runs of each build, each with its own detrytus:
   1,025,400 steps and 1,006,908, the same in both runs, 18,492 fewer
@@ -3196,11 +3196,33 @@ in memory.
   function not called with `jal` is not exact). `rk_desc_inherit`
   runs a loop of 81 turns, whose test went from seven instructions
   (two `cmp`s, three `add`s, the branch and the constant) to two.
-- **Open: three register-only changes.** `callers_in` translated alone
-  is identical on both binaries, and putting up to 10,000 vregs of
-  other code before it does not change it on the old one, so the
-  first guess (the lowering's vreg counter, which is never reset per
-  function, shifting the names the allocator breaks ties by) does not
-  hold in that form. In the whole module it changes, and with only
-  `rk_sys_reply` or `rk_fault` as roots it does not. Same steps, so
-  nothing is lost; not chased.
+- **Three register-only changes: cause found, left alone.**
+  `Lower::vregs` starts at 0 once per translation and never resets, so
+  vreg names are unique across the module, and the allocator orders
+  vregs by their names as strings (`alloc.rs`: the interference graph is
+  a `BTreeMap<String, ...>`, simplify takes the first entry of it, and
+  slots are numbered in that order). String order is not numeric order
+  (`"%10000" < "%9980"`), so a function whose vreg range crosses a
+  power of ten gets its vregs ordered differently, and simplify picks
+  other colours. The branch emits fewer limb instructions in its 15
+  guarded functions, so every later function starts at a lower vreg
+  number: `callers_in` starts at 9,979 on the base and 9,824 here, and
+  its 70 or so vregs cross 10,000 on the base only. Forcing its start
+  to 9,979 on the new binary gives the old assembly exactly, and any
+  other start gives the new. With each function's start rounded up to a
+  multiple of 10^6 in both builds, the three come out identical. The
+  instructions and steps are the same, so the output rule for #119 is:
+  unchanged up to vreg numbering outside guarded functions. This
+  predates #119 and any change that moves vreg counts early in a module
+  can do it again. It is not fixed here: resetting `vregs` per function
+  would break `Lower::konst`, which is keyed by vreg name and relies on
+  names being unique across the module. The fix is to order vregs
+  numerically in the allocator, a byte-changing change of its own.
+- **The guard check is linear (#119 review).** `guarded_adds` first
+  looked for a dominating guard from each add, up the idom chain, for
+  every guard on that name: cubic on a chain of guards that do not
+  dominate (2.6 s at 1,000 diamonds). It now walks the dominator tree
+  once, keeps the tightest bound per name in force, and each add is one
+  lookup. The marked set is the same, and the output is byte for byte
+  that of the first version on the corpus and on the whole kernel
+  (`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`).
