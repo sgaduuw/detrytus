@@ -138,8 +138,6 @@ pub struct WordAbi {
 impl WordAbi {
     /// The state of parameter `k` of `f`; `Limbs` unless `f` is local
     /// and the parameter an `i64` that every call gives a word.
-    // The lowering of #123 reads it next; until then only the tests do.
-    #[allow(dead_code)]
     pub fn param(&self, f: &str, k: usize) -> State {
         self.params.get(f).and_then(|p| p.get(k)).copied().unwrap_or(State::Limbs)
     }
@@ -161,8 +159,6 @@ impl WordAbi {
     /// `Word` makes a `trunc` read the word as its low limb, which is
     /// wrong for -9. Seeding fewer only costs a use that joins limbs
     /// (`word_of`), for the fact still holds.
-    // The lowering of #123 calls it next; until then only the tests do.
-    #[allow(dead_code)]
     pub fn seeds(&self, f: &Function) -> (HashSet<String>, HashSet<String>) {
         let (mut words, mut unsigned) = (HashSet::new(), HashSet::new());
         for ((_, p), s) in f.params.iter().zip(self.params.get(&f.name).into_iter().flatten()) {
@@ -180,8 +176,6 @@ impl WordAbi {
     /// facts (see `seeds`): a lowering that still returns limbs can use
     /// it until it returns words, so that a call result is not taken to
     /// be a word it is not bound as.
-    // For the lowering of #123, which has parameters before returns.
-    #[allow(dead_code)]
     pub fn without_returns(&self) -> WordAbi {
         WordAbi { rets: HashMap::new(), ..self.clone() }
     }

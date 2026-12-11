@@ -56,6 +56,7 @@ pub(super) fn const_in_word(v: i128) -> bool {
 }
 
 /// The names of the `i64` values of `func` that fit a word.
+#[cfg(test)]
 pub(super) fn in_word(func: &Function) -> HashSet<String> {
     in_word_given(func, &guarded_adds(func, WORD_MAX), HashSet::new(), &WordAbi::default())
 }
@@ -149,6 +150,7 @@ pub(super) fn in_word_given(
 /// subset of `in_word`'s. Such a word is its own low limb and its high
 /// limb is zero, as a `zext` was held before words, so it is never
 /// split.
+#[cfg(test)]
 pub(super) fn unsigned(func: &Function) -> HashSet<String> {
     unsigned_given(func, &guarded_adds(func, M32), HashSet::new(), &WordAbi::default())
 }

@@ -22,9 +22,9 @@ mod abi_probe;
 mod abi_time;
 mod wide;
 mod word;
-// The lowering of #123 names `State` next; until then only the tests do.
-#[allow(unused_imports)]
-pub use abi::{State, WordAbi};
+#[cfg(test)]
+use abi::State;
+pub use abi::WordAbi;
 pub use wide::WIDE_IR;
 
 /// The floating-point functions the coprocessor does not do
@@ -117,10 +117,9 @@ pub struct Lower<'m> {
     pub signed_ptrs: bool,
     /// How an `i64` parameter or return of each local function travels,
     /// decided once for the module (`abi`). Empty, so every function
-    /// keeps the limbs, until `translate_module` sets it.
-    // Nothing lowers from it yet: #123 puts the table here first and
-    // changes the calls and prologues to read it next.
-    #[allow(dead_code)]
+    /// keeps the limbs, until `translate_module` sets it. Its returns
+    /// are limbs for now (`WordAbi::without_returns`): only parameters
+    /// travel as words.
     pub abi: WordAbi,
 }
 
@@ -1839,18 +1838,28 @@ impl<'m> Lower<'m> {
 
     /// A call to `sym`, or through the register `via`.
     fn call_named(&mut self, sym: &str, args: &[(Ty, Val)], ret: &Ty) -> R<Vec<&'static str>> {
-        self.call_to(Ok(sym), args, ret)
+        self.call_to(Ok(sym), None, args, ret)
     }
 
+    /// `local` is the name of the callee when it is a function the
+    /// module pass knows (`abi`): its word parameters are one register.
     fn call_to(
         &mut self,
         callee: Result<&str, &'static str>,
+        local: Option<&str>,
         args: &[(Ty, Val)],
         ret: &Ty,
     ) -> R<Vec<&'static str>> {
         let mut regs = Vec::new();
-        for (t, v) in args {
-            regs.extend(self.leaves_of(v, t)?);
+        for (k, (t, v)) in args.iter().enumerate() {
+            if local.is_some_and(|f| self.abi.param(f, k).is_word()) {
+                match self.word_of(v, t)? {
+                    Some(w) => regs.push(w),
+                    None => return Err("a word argument is not an i64".into()),
+                }
+            } else {
+                regs.extend(self.leaves_of(v, t)?);
+            }
         }
         // Words after the sixth go on the stack, the seventh at 0(sp)
         // (abi.md 2.2), in room the caller makes for the call.
@@ -1890,7 +1899,7 @@ impl<'m> Lower<'m> {
             Val::Const(Const::Global(n)) => n,
             _ => {
                 let r = self.scalar(callee, &Ty::Ptr)?;
-                return self.call_to(Err(r), args, ret);
+                return self.call_to(Err(r), None, args, ret);
             }
         };
         if name.starts_with("llvm.") {
@@ -1905,7 +1914,7 @@ impl<'m> Lower<'m> {
             return Ok(vec![]);
         }
         let sym = self.sym(name);
-        self.call_named(&sym, args, ret)
+        self.call_to(Ok(&sym), Some(name), args, ret)
     }
 
     // --- control flow ----------------------------------------------------
@@ -2351,8 +2360,11 @@ impl<'m> Lower<'m> {
         self.local_labels = 0;
         self.aligned.clear();
         // The IR as lowered, after the parser's expansions.
-        self.words = word::in_word(f);
-        self.unsigned = word::unsigned(f);
+        // The parameters the module pass made words are sources.
+        let (words, unsigned) = self.abi.seeds(f);
+        self.words =
+            word::in_word_given(f, &word::guarded_adds(f, word::WORD_MAX), words, &self.abi);
+        self.unsigned = word::unsigned_given(f, &word::guarded_adds(f, M32), unsigned, &self.abi);
         self.split = word::needs_limbs(f, &self.words, &self.unsigned);
         self.limbs.clear();
         if f.varargs {
@@ -2396,10 +2408,12 @@ impl<'m> Lower<'m> {
                 }
             }
         }
-        // Parameters arrive in a0.. (abi.md 2.2).
+        // Parameters arrive in a0.. (abi.md 2.2); a word is one register
+        // (`abi`), and the call counts the slots the same way.
         let mut k = 0;
         for (t, name) in &f.params {
-            let n = self.leaf_types(t).map_err(|e| fail(f.line, e))?.len();
+            let word = self.words.contains(name);
+            let n = if word { 1 } else { self.leaf_types(t).map_err(|e| fail(f.line, e))?.len() };
             let mut regs = Vec::new();
             for _ in 0..n {
                 let r = self.vreg();
@@ -2413,7 +2427,12 @@ impl<'m> Lower<'m> {
                 regs.push(r);
                 k += 1;
             }
-            self.env.insert(name.clone(), V::Regs(regs));
+            if word {
+                // Split at most once, here, if some use needs the limbs.
+                self.bind(&Some(name.clone()), regs, true);
+            } else {
+                self.env.insert(name.clone(), V::Regs(regs));
+            }
         }
         self.align_allocas(f).map_err(|e| fail(f.line, e))?;
         let results = self.leaf_types(&f.ret).map_err(|e| fail(f.line, e))?.len();
