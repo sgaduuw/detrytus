@@ -306,6 +306,51 @@ fn rename(line: &mut Line, from: &str, to: &str) {
     }
 }
 
+/// Rename every register `to` has a name for, all at once.
+fn rename_all(lines: &mut [Line], to: &HashMap<String, String>) {
+    for line in lines.iter_mut() {
+        if let Line::Op { args, .. } = line {
+            for a in args.iter_mut() {
+                if let Some(t) = to.get(a.as_str()) {
+                    *a = t.clone();
+                } else if let Some(b) = base_of(a)
+                    && let Some(t) = to.get(b)
+                {
+                    let open = a.find('(').unwrap();
+                    *a = format!("{}({t})", &a[..open]);
+                }
+            }
+        }
+    }
+}
+
+/// Name the function's virtual registers anew, from its own lines alone.
+///
+/// The allocator works through registers in the order of their names,
+/// as strings, and the names code generation gives run on through the
+/// module: without this, a function's code would depend on how many
+/// registers the functions before it took (`%9980` is after `%10000`).
+/// The new names have one width, so their order is the order of the
+/// numbers, and count down, so it is the reverse of the order code
+/// generation made them in. [`colour`] gives registers in reverse again,
+/// so a value made early has the first choice, which gave the fewest
+/// steps of the orders tried (CONTEXT.md, #131).
+fn number(lines: &mut [Line]) {
+    let mut made: BTreeSet<usize> = BTreeSet::new();
+    for line in lines.iter() {
+        if let Line::Op { args, .. } = line {
+            for a in args {
+                if let Some(n) = base_of(a).unwrap_or(a).strip_prefix('%') {
+                    made.insert(n.parse().expect("code generation numbers its registers"));
+                }
+            }
+        }
+    }
+    let to: HashMap<String, String> =
+        made.iter().rev().enumerate().map(|(k, n)| (format!("%{n}"), format!("%{k:08}"))).collect();
+    rename_all(lines, &to);
+}
+
 /// Liveness over the control flow graph: the registers live after
 /// each line.
 fn live_after(lines: &[Line], returns: usize) -> Vec<BTreeSet<String>> {
@@ -836,20 +881,7 @@ fn coalesce(lines: &mut [Line], returns: usize) {
             to.insert(classes.names[r].clone(), classes.names[name].clone());
         }
     }
-    for line in lines.iter_mut() {
-        if let Line::Op { args, .. } = line {
-            for a in args.iter_mut() {
-                if let Some(t) = to.get(a.as_str()) {
-                    *a = t.clone();
-                } else if let Some(b) = base_of(a)
-                    && let Some(t) = to.get(b)
-                {
-                    let open = a.find('(').unwrap();
-                    *a = format!("{}({t})", &a[..open]);
-                }
-            }
-        }
-    }
+    rename_all(lines, &to);
 }
 
 /// The entries a register is in, by the index `of`.
@@ -1175,6 +1207,7 @@ fn tidy(lines: &mut Vec<Line>) {
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
     let mut lines = parse(f.body);
+    number(&mut lines);
     reuse(&mut lines);
     let mut spills: i128 = 0;
     let mut fresh = 0;
@@ -1456,17 +1489,39 @@ mod tests {
     /// a thousand times over, and gave up.
     #[test]
     fn a_spills_temporary_is_never_spilled_again() {
+        assert!(fmt_inner(0).is_ok());
+    }
+
+    /// `fmt_inner`, its registers' numbers `by` higher.
+    fn fmt_inner(by: usize) -> Result<Vec<String>, String> {
         let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ll/spill_loop.txt"));
         let (head, body) = text.split_once('\n').unwrap();
         let head: Vec<&str> = head.split(' ').collect();
-        let f = Func {
+        let higher = |token: &str| {
+            let n: usize = token.strip_prefix('%')?.parse().ok()?;
+            Some(format!("%{}", n + by))
+        };
+        finish(Func {
             name: "fmt_inner",
             results: head[0].parse().unwrap(),
             slots: head[1].parse().unwrap(),
             stack_params: head[2] == "true",
-            body: body.lines().map(String::from).collect(),
-        };
-        assert!(finish(f).is_ok());
+            body: body.lines().map(|l| retoken(l, &mut |t| higher(t))).collect(),
+        })
+    }
+
+    /// Where a function's registers start in the module makes no
+    /// difference to its code (#131). `fmt_inner` fills the registers
+    /// and spills, so nearly any change of order shows; its numbers
+    /// start at 933, and those added take them past 10,000 part of the
+    /// way, where the order of the names as strings turns over, and
+    /// past it altogether.
+    #[test]
+    fn a_function_does_not_depend_on_where_its_registers_start() {
+        let first = fmt_inner(0).unwrap();
+        for by in [60, 8_500, 97_737] {
+            assert!(fmt_inner(by).unwrap() == first, "{by} higher");
+        }
     }
 
     /// Coalescing keeps each class's count of busy neighbours as merges
