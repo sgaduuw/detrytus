@@ -3076,3 +3076,42 @@ on an end symbol (the assembler has `.assert`, but the linked case has
 no symbol the start file can compare, since text follows program).
 Largest image ends measured at the change: 39,616 for the Trice tests
 (window 72,171), 97,971 for the ll ones (window 157,464).
+
+### 2026-12-10 · Register allocation in near-linear time, output unchanged (#122)
+
+Coalescing was cubic in function size: after every merge it scanned
+the whole move list again, and its `find` walked a chain of renames as
+long as the function on a chain of phi joins. Translating 250 such
+diamonds took 3.5 s (release), 1,000 took 281 s. Self-hosting means
+`detrytus ll` meets ever larger functions, so the allocator now does
+the same work in close to linear time on the shapes measured (phi
+chains, and a main of 1,700 calls):
+
+- **Every choice stays as it was.** Each round still takes the first
+  acceptable move in list order, merges keep the register the copy
+  kept as the class's name, Briggs counts what it counted, and colour
+  finds the same partner, so the Trice compiler and the translator
+  emit the same assembly, byte for byte. A move that can never be
+  taken (one class, two fixed registers, a register no value may have,
+  or interfering sides) leaves the list for good, since classes only
+  merge and neighbours only grow; only moves Briggs refused are looked
+  at again. They are looked at every round, though: a function with
+  many refused moves ahead of the ones that can be taken still costs
+  rounds times refused moves.
+- **Classes are slots in a union-find**, numbered, each holding its
+  neighbours' slots and a count of its busy ones. A merge moves the
+  smaller neighbour set into the larger, whichever side that is, and
+  Briggs needs only the busy neighbours the two share. Colour indexes
+  moves and lines by register once.
+- **A guard test compares two sizes**: translating a function twice
+  as large may take at most 3x the CPU time (the test thread's, so
+  waiting for a core does not count). No fixed time holds across
+  machines; the ratio of CPU times does.
+
+Rejected: George's test for merges into a large class, and naming a
+merged class by its larger side, both cheaper but changing which
+copies merge and so the output; counting the allocator's work for the
+guard instead of timing it (exact, but a counter in the allocator
+only for a test). After the change, 2,000 diamonds translate in 0.18 s
+(constants) and 0.76 s (loaded); on the loaded chain, the lowering's
+word analysis is then the larger cost.

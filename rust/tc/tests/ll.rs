@@ -1836,3 +1836,57 @@ fn every_compare_of_unsigned_words_gives_the_hosts_answer() {
         assert_eq!(run_text(&ir), (0, String::new()), "{p}");
     }
 }
+
+/// `main` as a chain of `n` phi diamonds on constants: each compares
+/// the value so far, and its join takes either that value or a new
+/// constant, so each join's register is copied from the last one's.
+/// Before #122, coalescing that chain cost the cube of its length.
+#[cfg(unix)]
+fn diamond_chain(n: usize) -> String {
+    let mut s = String::from("define i32 @main(i32 %argc, ptr %argv) {\nstart:\n  br label %d0\n");
+    let mut cur = "5".to_string();
+    for k in 0..n {
+        s += &format!(
+            "d{k}:\n  %c{k} = icmp slt i64 {cur}, {}\n  br i1 %c{k}, label %l{k}, label %r{k}\n\
+             l{k}:\n  br label %j{k}\nr{k}:\n  br label %j{k}\n\
+             j{k}:\n  %v{n1} = phi i64 [ {cur}, %l{k} ], [ {n1}, %r{k} ]\n  br label %d{n1}\n",
+            3 * k + 1,
+            n1 = k + 1,
+        );
+        cur = format!("%v{}", k + 1);
+    }
+    s + &format!("d{n}:\n  %r = trunc i64 {cur} to i32\n  ret i32 %r\n}}\n")
+}
+
+#[test]
+#[cfg(unix)]
+fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
+    // How long translating takes depends on the machine, so no fixed
+    // limit would hold. The ratio of two sizes does: linear growth
+    // doubles the time, quadratic quadruples it, cubic (as coalescing
+    // was, #122) multiplies it by eight. The time is this thread's CPU
+    // time, so waiting for a core while other work runs does not count.
+    // The sizes take turns and each keeps the least of five runs, which
+    // damps what remains (caches, frequency changes).
+    let cpu = || {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: t is a valid timespec for clock_gettime to fill.
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
+    let time = |src: &str| {
+        let start = cpu();
+        detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+        cpu() - start
+    };
+    // A few tens of milliseconds for n in a debug build.
+    let n = 100;
+    let (one, two) = (diamond_chain(n), diamond_chain(2 * n));
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(time(&one));
+        large = large.min(time(&two));
+    }
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    assert!(ratio < 3.0, "{n} diamonds took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+}

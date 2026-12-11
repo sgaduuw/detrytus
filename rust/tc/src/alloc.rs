@@ -27,7 +27,7 @@
 //! before all this ([`inline`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Marks a line from an `asm` block: passed through untouched.
 pub const RAW: &str = "\u{1}";
@@ -585,74 +585,257 @@ fn graph(lines: &[Line], returns: usize) -> Graph {
     (adj, moves)
 }
 
+/// The registers as coalescing merges them: each register a number,
+/// each class of merged registers a slot holding its neighbours (the
+/// slots of the classes it interferes with). A class is named by the
+/// register the copies kept, which need not be its slot's own:
+/// merging moves the smaller neighbour set into the larger, whichever
+/// side that is, so a merge costs the smaller side's neighbours.
+struct Classes {
+    names: Vec<String>,
+    /// Whether a register is virtual (`%n`).
+    virt: Vec<bool>,
+    /// Union-find over slots: a slot's class lives in its root.
+    parent: Vec<usize>,
+    /// The register a root slot's class is named by.
+    label: Vec<usize>,
+    adj: Vec<HashSet<usize>>,
+    /// How many of a root slot's neighbours are busy (see `busy`).
+    busy_near: Vec<usize>,
+    /// The number of colours.
+    k: usize,
+}
+
+impl Classes {
+    /// The classes before any merge, one a register, and the moves as
+    /// pairs of registers' numbers.
+    fn new(
+        adj: BTreeMap<String, BTreeSet<String>>,
+        moves: &[(String, String)],
+        k: usize,
+    ) -> (Self, Vec<(usize, usize)>) {
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut names = Vec::new();
+        let mut id = |r: &String| {
+            *index.entry(r.clone()).or_insert_with(|| {
+                names.push(r.clone());
+                names.len() - 1
+            })
+        };
+        let mut edges = Vec::new();
+        for (v, ns) in &adj {
+            let v = id(v);
+            edges.extend(ns.iter().map(|n| (v, id(n))));
+        }
+        let moves = moves.iter().map(|(a, b)| (id(a), id(b))).collect();
+        let n = names.len();
+        let mut c = Classes {
+            virt: names.iter().map(|r| r.starts_with('%')).collect(),
+            names,
+            parent: (0..n).collect(),
+            label: (0..n).collect(),
+            adj: vec![HashSet::new(); n],
+            busy_near: vec![0; n],
+            k,
+        };
+        // Both ways: the graph has only the virtual registers' side.
+        for (v, u) in edges {
+            c.adj[v].insert(u);
+            c.adj[u].insert(v);
+        }
+        for s in 0..n {
+            c.busy_near[s] = c.adj[s].iter().filter(|&&u| c.busy(u)).count();
+        }
+        (c, moves)
+    }
+
+    /// The root slot of `s`'s class; each slot passed is pointed
+    /// straight at it, so the next look is short.
+    fn find(&mut self, s: usize) -> usize {
+        let mut root = s;
+        while self.parent[root] != root {
+            root = self.parent[root];
+        }
+        let mut at = s;
+        while self.parent[at] != root {
+            at = std::mem::replace(&mut self.parent[at], root);
+        }
+        root
+    }
+
+    fn is_virtual(&self, s: usize) -> bool {
+        self.virt[self.label[s]]
+    }
+
+    /// Whether a neighbour counts against Briggs: a fixed register, or
+    /// a value with at least as many neighbours as colours.
+    fn busy(&self, s: usize) -> bool {
+        !self.is_virtual(s) || self.adj[s].len() >= self.k
+    }
+
+    /// Tell `s`'s neighbours (except `skip`) when `s` stopped or started
+    /// counting as busy; `before` is what it was.
+    fn busy_changed(&mut self, s: usize, before: bool, skip: usize) {
+        let after = self.busy(s);
+        if after == before {
+            return;
+        }
+        for &u in self.adj[s].iter().filter(|&&u| u != skip) {
+            if after {
+                self.busy_near[u] += 1;
+            } else {
+                self.busy_near[u] -= 1;
+            }
+        }
+    }
+
+    /// Add or remove the interference between root slots `u` and `v`,
+    /// keeping the busy counts right. A slot changes from busy to not
+    /// (or back) only at k neighbours, or with fewer, so telling its
+    /// neighbours costs at most k.
+    fn set_edge(&mut self, u: usize, v: usize, present: bool) {
+        if self.adj[u].contains(&v) == present {
+            return;
+        }
+        let (bu, bv) = (self.busy(u), self.busy(v));
+        if !present {
+            self.busy_near[u] -= bv as usize;
+            self.busy_near[v] -= bu as usize;
+            self.adj[u].remove(&v);
+            self.adj[v].remove(&u);
+        } else {
+            self.adj[u].insert(v);
+            self.adj[v].insert(u);
+        }
+        self.busy_changed(u, bu, v);
+        self.busy_changed(v, bv, u);
+        if present {
+            self.busy_near[u] += self.busy(v) as usize;
+            self.busy_near[v] += self.busy(u) as usize;
+        }
+    }
+
+    /// What coalescing makes of a copy between the classes of
+    /// registers `a` and `b`.
+    fn verdict(&mut self, palette: &[&str], a: usize, b: usize) -> Verdict {
+        let (a, b) = (self.find(a), self.find(b));
+        if a == b {
+            return Verdict::Never;
+        }
+        let (keep, gone) = match (self.is_virtual(a), self.is_virtual(b)) {
+            (true, true) => (a, b),
+            (true, false) => (b, a),
+            (false, true) => (a, b),
+            (false, false) => return Verdict::Never,
+        };
+        if !self.is_virtual(keep) && !palette.contains(&self.names[self.label[keep]].as_str()) {
+            return Verdict::Never;
+        }
+        if self.adj[gone].contains(&keep) {
+            return Verdict::Never;
+        }
+        if self.is_virtual(keep) {
+            // The busy neighbours of both, counting a shared one once.
+            let (small, large) = if self.adj[keep].len() <= self.adj[gone].len() {
+                (keep, gone)
+            } else {
+                (gone, keep)
+            };
+            let shared = self.adj[small]
+                .iter()
+                .filter(|&&u| self.busy(u) && self.adj[large].contains(&u))
+                .count();
+            if self.busy_near[keep] + self.busy_near[gone] - shared >= self.k {
+                return Verdict::Refused;
+            }
+        }
+        Verdict::Take(keep, gone)
+    }
+
+    /// Merge root slot `gone` into `keep`: one class, named by `keep`'s
+    /// register, with both sides' neighbours.
+    fn merge(&mut self, keep: usize, gone: usize) {
+        let name = self.label[keep];
+        let (large, small) =
+            if self.adj[keep].len() >= self.adj[gone].len() { (keep, gone) } else { (gone, keep) };
+        let ns: Vec<usize> = self.adj[small].iter().copied().collect();
+        for u in ns {
+            self.set_edge(small, u, false);
+            self.set_edge(large, u, true);
+        }
+        self.parent[small] = large;
+        let before = self.busy(large);
+        self.label[large] = name;
+        self.busy_changed(large, before, usize::MAX);
+    }
+}
+
+/// What coalescing makes of a copy.
+enum Verdict {
+    /// Never: nothing a later merge does changes that.
+    Never,
+    /// Not now (Briggs): a later merge may change that.
+    Refused,
+    /// Merge the class in the second slot into the first's.
+    Take(usize, usize),
+}
+
 /// Merge the two sides of a copy when they never hold different values
 /// at once, so the copy disappears. Two virtual registers merge only
 /// when the merged one still has fewer busy neighbours than there are
 /// registers (Briggs), so merging never forces a spill; a virtual
 /// register merges into a fixed one whenever they do not interfere.
 fn coalesce(lines: &mut [Line], returns: usize) {
-    let k = colours().len();
-    let (mut adj, moves) = graph(lines, returns);
-    // What each merged register became, and the graph kept up to date
-    // with the merges (the merged register's neighbours are both
-    // sides'), so the graph is built once.
-    let mut into: HashMap<String, String> = HashMap::new();
-    let find = |into: &HashMap<String, String>, r: &String| {
-        let mut r = r.clone();
-        while let Some(n) = into.get(&r) {
-            r = n.clone();
-        }
-        r
-    };
+    let palette = colours();
+    let (adj, moves) = graph(lines, returns);
+    // The graph, kept up to date with the merges (the merged class's
+    // neighbours are both sides'), so it is built once.
+    let (mut classes, moves) = Classes::new(adj, &moves, palette.len());
+    // Each round takes the first move, in order, that can be taken.
+    // A move whose sides are one class, are both fixed, keep a fixed
+    // register no value may have, or interfere can never be taken
+    // later either: classes only merge, and a merged one's neighbours
+    // are both sides'. It leaves the list for good, so a round looks
+    // again only at the moves Briggs refused, which a merge may have
+    // made safe, and the ones not yet looked at. `next[i]` is the move
+    // after `i` still in the list.
+    let mut next: Vec<usize> = (1..=moves.len()).collect();
+    let mut head = 0;
+    let mut merged = false;
     loop {
-        let pick = moves.iter().find_map(|(a, b)| {
-            let (a, b) = (find(&into, a), find(&into, b));
-            if a == b {
-                return None;
-            }
-            let (keep, gone) = match (a.starts_with('%'), b.starts_with('%')) {
-                (true, true) => (a, b),
-                (true, false) => (b, a),
-                (false, true) => (a, b),
-                (false, false) => return None,
-            };
-            if !colours().contains(&keep.as_str()) && !keep.starts_with('%') {
-                return None;
-            }
-            if adj[&gone].contains(&keep) || adj.get(&keep).is_some_and(|n| n.contains(&gone)) {
-                return None;
-            }
-            if keep.starts_with('%') {
-                let both: BTreeSet<&String> = adj[&keep].iter().chain(adj[&gone].iter()).collect();
-                let busy = both
-                    .iter()
-                    .filter(|n| {
-                        !n.starts_with('%') || adj.get(n.as_str()).is_none_or(|m| m.len() >= k)
-                    })
-                    .count();
-                if busy >= k {
-                    return None;
+        let mut pick = None;
+        let (mut before, mut i) = (None, head);
+        while i < moves.len() {
+            let verdict = classes.verdict(&palette, moves[i].0, moves[i].1);
+            if matches!(verdict, Verdict::Refused) {
+                before = Some(i);
+            } else {
+                match before {
+                    Some(p) => next[p] = next[i],
+                    None => head = next[i],
                 }
             }
-            Some((keep, gone))
-        });
-        let Some((keep, gone)) = pick else { break };
-        let ns = adj.remove(&gone).unwrap_or_default();
-        for n in &ns {
-            if let Some(m) = adj.get_mut(n) {
-                m.remove(&gone);
-                m.insert(keep.clone());
+            if let Verdict::Take(keep, gone) = verdict {
+                pick = Some((keep, gone));
+                break;
             }
+            i = next[i];
         }
-        if let Some(m) = adj.get_mut(&keep) {
-            m.extend(ns);
-        }
-        into.insert(gone, keep);
+        let Some((keep, gone)) = pick else { break };
+        classes.merge(keep, gone);
+        merged = true;
     }
-    if into.is_empty() {
+    if !merged {
         return;
     }
-    let to: HashMap<String, String> = into.keys().map(|g| (g.clone(), find(&into, g))).collect();
+    let mut to: HashMap<String, String> = HashMap::new();
+    for r in 0..classes.names.len() {
+        let root = classes.find(r);
+        let name = classes.label[root];
+        if name != r {
+            to.insert(classes.names[r].clone(), classes.names[name].clone());
+        }
+    }
     for line in lines.iter_mut() {
         if let Line::Op { args, .. } = line {
             for a in args.iter_mut() {
@@ -667,6 +850,11 @@ fn coalesce(lines: &mut [Line], returns: usize) {
             }
         }
     }
+}
+
+/// The entries a register is in, by the index `of`.
+fn at<'a>(of: &'a HashMap<&str, Vec<usize>>, r: &str) -> &'a [usize] {
+    of.get(r).map_or(&[], Vec::as_slice)
 }
 
 /// Colour the interference graph: a register for every virtual one, or
@@ -694,6 +882,28 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
             }
         }
         order.push(pick);
+    }
+    // The moves and the lines each register is in, in order, so looking
+    // for a register's partner visits only those.
+    let mut moves_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (a, b)) in moves.iter().enumerate() {
+        for r in [a, b] {
+            let list = moves_of.entry(r).or_default();
+            if list.last() != Some(&i) {
+                list.push(i);
+            }
+        }
+    }
+    let mut lines_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Line::Op { args, .. } = line {
+            for r in args {
+                let list = lines_of.entry(r).or_default();
+                if list.last() != Some(&i) {
+                    list.push(i);
+                }
+            }
+        }
     }
     let mut colour: BTreeMap<String, String> = BTreeMap::new();
     let mut spills = Vec::new();
@@ -725,7 +935,7 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
             continue;
         }
         // Prefer the register of a value this one is copied from or to.
-        let partner = moves.iter().find_map(|(a, b)| {
+        let partner = at(&moves_of, v).iter().map(|&i| &moves[i]).find_map(|(a, b)| {
             let other = if a == v {
                 b
             } else if b == v {
@@ -740,7 +950,7 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
         // this one, or of the result of one reading it: `rd = rd op rs`
         // has a compressed form (isa.md 6.1), `rd = rs1 op rs2` none.
         let partner = partner.or_else(|| {
-            lines.iter().find_map(|line| {
+            at(&lines_of, v).iter().map(|&i| &lines[i]).find_map(|line| {
                 let Line::Op { op, args } = line else { return None };
                 let two =
                     ALU3.contains(&op.as_str()) || ["addi", "shi", "cmpi"].contains(&op.as_str());
@@ -1257,5 +1467,56 @@ mod tests {
             body: body.lines().map(String::from).collect(),
         };
         assert!(finish(f).is_ok());
+    }
+
+    /// Coalescing keeps each class's count of busy neighbours as merges
+    /// go, rather than counting for every Briggs test. Random graphs,
+    /// with few colours so classes cross the busy line often, merged at
+    /// random: every count, and every Briggs answer, matches counting
+    /// afresh.
+    #[test]
+    fn coalescing_keeps_its_busy_counts_right() {
+        let mut seed = 12345u64;
+        let mut rand = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let fixed = ["a0", "a1", "t0"];
+        for _ in 0..200 {
+            let n = 4 + rand(20);
+            let reg = |i: usize| if i < 3 { fixed[i].to_string() } else { format!("%{i}") };
+            let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for v in 3..n {
+                adj.entry(reg(v)).or_default();
+                for _ in 0..rand(6) {
+                    let u = rand(n);
+                    if u != v {
+                        adj.get_mut(&reg(v)).unwrap().insert(reg(u));
+                        if u >= 3 {
+                            adj.entry(reg(u)).or_default().insert(reg(v));
+                        }
+                    }
+                }
+            }
+            let (mut c, _) = Classes::new(adj, &[], 3);
+            let m = c.names.len();
+            for _ in 0..m {
+                let (a, b) = (c.find(rand(m)), c.find(rand(m)));
+                if a == b || c.adj[a].contains(&b) || (!c.is_virtual(a) && !c.is_virtual(b)) {
+                    continue;
+                }
+                let (keep, gone) = if c.is_virtual(a) { (b, a) } else { (a, b) };
+                let both: BTreeSet<usize> = c.adj[keep].union(&c.adj[gone]).copied().collect();
+                let briggs = both.iter().filter(|&&u| c.busy(u)).count() >= c.k;
+                let refused = matches!(c.verdict(&fixed, keep, gone), Verdict::Refused);
+                assert_eq!(refused, briggs && c.is_virtual(keep));
+                c.merge(keep, gone);
+                let roots: Vec<usize> = (0..m).filter(|&s| c.find(s) == s).collect();
+                for s in roots {
+                    let count = c.adj[s].iter().filter(|&&u| c.busy(u)).count();
+                    assert_eq!(c.busy_near[s], count);
+                }
+            }
+        }
     }
 }
