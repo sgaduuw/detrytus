@@ -3151,3 +3151,56 @@ graph building and string hashing), and a straight run of N freezes or
 selects in one block is quadratic with or without the worklist (the
 profile of 12,000 freezes is in `alloc::finish` and string compares;
 1,000 selects take 5 s, not profiled).
+
+### 2026-12-11 · A loop counter under a constant bound stays a word (#119)
+
+A counter that a loop's top test bounds (`for i in 0..81`, lowered as
+`icmp ult i64 %i, 81` into the body) held two limbs: its step is `i64`
+arithmetic, which is never a word source, so every turn paid a limb
+compare (`cmp`, `cmp`, three `add`s, a branch) and a limb add with a
+mask. The guard is the proof, and it needs no induction. In the block
+the unsigned compare against a constant `N` bounds, the value is below
+`N` whatever it was before, so `add %i, K` with `K >= 0` is in range
+when `N + K` fits (word.rs `guarded_adds`; docs/rust.md "64-bit
+integers that fit a word"). It is a new source for both `in_word` and
+`unsigned`, and the existing optimistic closure then marks the loop's
+phi. The lowering gets a one-word path for an `i64` `add` that is a
+word (`word_add`: `add`, or `addi` for a constant), and `needs_limbs`
+stops splitting its operands. Not covered: signed bounds, a bound that
+is not a constant, a loop that tests at the bottom, and a counter kept
+in memory.
+
+- **Nothing else moved.** The CLI corpus (143 files) is byte for byte
+  what it was on 3c89920, and so is every function the `cargo test`
+  suite translates (12 are new, the tests of this change). In
+  trylobite's build (origin/main 064ff5d, 67 assembly files) the 64
+  program images, `fsd-rust.s` and `ipd-rust.s` are identical, and only
+  `kernel/trykern.s` differs, 713,597 bytes to 705,528: 18 of its 259
+  functions changed. Fifteen of them hold a guarded counter
+  (`rk_desc_inherit`, `names::find`, `mm::spawn`, `mm::env_len`,
+  `procinfo::name`, `sys_getcred`, `desc::hand`, `jobs::descends`, and
+  others). Three changed in register names
+  alone, with the same instructions: `rk_fault`, `ipc::callers_in` and
+  `rk_sys_reply`. Their cause is not found (below).
+- **Boot to the prompt**, `detrytus run --no-jit --stats`, a fresh copy
+  of the disk, two runs of each build, each with its own detrytus:
+  1,025,400 steps and 1,006,908, the same in both runs, 18,492 fewer
+  (1.8%). The estimate in the issue was about 15,000, 8,000 of them in
+  `rk_desc_inherit`. Per function (a trace of the boot, steps by
+  address range): `rk_desc_inherit` 19,515 to 10,673 (8,842),
+  `names::find` 5,248 to 3,096 (2,152), `mm::spawn` 21,969 to 19,899
+  (2,070), `sys_getcred` 3,611 to 2,337 (1,274). The estimate counted
+  the four named loops; the other 4,000 are the same shape in
+  `procinfo::name` (about 1,320), `env_len` (about 1,080) and smaller
+  ones, by the address ranges of the boot trace (the range of a
+  function not called with `jal` is not exact). `rk_desc_inherit`
+  runs a loop of 81 turns, whose test went from seven instructions
+  (two `cmp`s, three `add`s, the branch and the constant) to two.
+- **Open: three register-only changes.** `callers_in` translated alone
+  is identical on both binaries, and putting up to 10,000 vregs of
+  other code before it does not change it on the old one, so the
+  first guess (the lowering's vreg counter, which is never reset per
+  function, shifting the names the allocator breaks ties by) does not
+  hold in that form. In the whole module it changes, and with only
+  `rk_sys_reply` or `rk_fault` as roots it does not. Same steps, so
+  nothing is lost; not chased.

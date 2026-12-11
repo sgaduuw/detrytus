@@ -200,16 +200,38 @@ The sources are few, and anything else keeps its limbs:
   with a high limb of zero, so it is never split, and nor is a phi,
   `select` or `freeze` of such values and constants 0 to 2³² − 1;
 - an `i64` constant within the range;
+- a guarded add: `add i64 %x, K` for a constant `K` of 0 or more, in a
+  block that a branch on `icmp` of the same `%x` against a constant `N`
+  (0 up to the largest word) bounds from above, `%x < N` with `ult` or
+  `uge` or `%x <= N` with `ule` or `ugt`, read on the side of the branch
+  the block is on. The bound's edge must dominate the add (its target has
+  only the branch's block as predecessor, and dominates the add's
+  block), and `N - 1 + K` or `N + K` must still fit a word. The rule
+  reads the value's range off the compare, so it needs no induction
+  over the loop: `%x` is below `N` wherever the add runs, whatever
+  `%x` was before, and the sum is below `N + K`. `unsigned` takes it
+  too when that sum is at most 2³² − 1. A counter that a loop's top test
+  bounds this way (`for i in 0..64`: its phi, fed by 0 and by the add)
+  is then a word through the loop's phi like any other, and its compare
+  and its step are one instruction each (`bge` or `blt`, `addi`);
 - a `phi`, `select` or `freeze` all of whose inputs are one of these;
   a loop's phi fed by a builtin each turn qualifies.
 
-`i64` arithmetic (`add`, `sub`, `mul`, `shl` and the rest) is not a
-source, even on two values that fit: the result can leave the range (a
-product of two words, or the largest word plus one), and no operation
-here checks. Neither is an `i64` loaded from memory, a parameter or a
-call's result, which can hold any 64 bits; the calling convention and
-memory layout are unchanged, so such a value arrives as limbs and a
-word passed or stored is split there.
+The guarded add has limits, each one a rule, not a missed case: the bound
+is unsigned (`slt` bounds a value from above but not from below, so a
+negative `%x` would make the sum negative or wrap), a constant (a bound
+in a register may be any 64 bits), tested before the add (a loop that
+tests at the bottom, after the add, has no guard in front of it), and `K`
+is not negative (`add %x, -1` under `ult N` can give −1, which is a
+word but not unsigned). A counter not bounded this way keeps its limbs.
+
+Other `i64` arithmetic (`add` without such a guard, `sub`, `mul`, `shl`
+and the rest) is not a source, even on two values that fit: the result
+can leave the range (a product of two words, or the largest word plus
+one), and no operation here checks. Neither is an `i64` loaded from
+memory, a parameter or a call's result, which can hold any 64 bits; the
+calling convention and memory layout are unchanged, so such a value
+arrives as limbs and a word passed or stored is split there.
 
 A comparison of two words, or of a word and a constant in the range,
 compares the words: one `cmp` and a `tlut` for a value, or one
