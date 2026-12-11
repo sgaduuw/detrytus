@@ -753,6 +753,24 @@ struct Graph {
     /// registers' side.
     adj: Vec<Vec<usize>>,
     moves: Vec<(usize, usize)>,
+    /// What spilling each virtual register costs: a load before each
+    /// line that reads it and a store after each that writes it (`spill`).
+    cost: Vec<u64>,
+}
+
+impl Graph {
+    /// How good a register is to spill while it has `degree` neighbours:
+    /// the more neighbours it frees a register for, and the fewer loads
+    /// and stores it would need, the better (#125). A spill's own
+    /// temporary is worth nothing, so simplify takes it out last and it
+    /// is coloured before the values beside it: spilling it would only
+    /// make another just like it.
+    fn spill_worth(&self, v: usize, degree: usize) -> u64 {
+        if self.names[v].starts_with(SPILL) {
+            return 0;
+        }
+        ((degree as u64) << 24) / self.cost[v].max(1)
+    }
 }
 
 /// The interference graph (each virtual register and the registers live
@@ -788,7 +806,18 @@ fn graph(lines: &[Line], returns: usize) -> Graph {
     }
     let moves = facts.fx.iter().filter_map(|f| f.copy).collect();
     let adj = adj.into_iter().map(|n| n.into_iter().collect()).collect();
-    Graph { names: facts.names, virt: facts.virt, adj, moves }
+    let mut cost = vec![0; facts.virt];
+    for f in &facts.fx {
+        for side in [&f.uses, &f.defs] {
+            let mut regs: Vec<usize> = side.iter().copied().filter(|&r| r < facts.virt).collect();
+            regs.sort_unstable();
+            regs.dedup();
+            for r in regs {
+                cost[r] += 1;
+            }
+        }
+    }
+    Graph { names: facts.names, virt: facts.virt, adj, moves, cost }
 }
 
 /// The registers as coalescing merges them: each register a number,
@@ -1044,25 +1073,27 @@ fn coalesce(lines: &mut [Line], returns: usize) {
 
 /// The order to take the virtual registers out of the graph in
 /// (simplify): one with fewer neighbours than colours, the first by
-/// name, or else the busiest, the last of those by name, optimistically.
+/// name, or else the best to spill ([`Graph::spill_worth`]), the last
+/// of those by name, optimistically.
 /// Colouring goes through the order backward.
 fn simplify(g: &Graph, k: usize) -> Vec<usize> {
     let mut degree: Vec<usize> = g.adj.iter().map(Vec::len).collect();
     let mut low: BTreeSet<usize> = (0..g.virt).filter(|&v| degree[v] < k).collect();
-    // The rest, by degree and then name: the last is the one to take.
-    let mut high: BTreeSet<(usize, usize)> =
-        (0..g.virt).filter(|&v| degree[v] >= k).map(|v| (degree[v], v)).collect();
+    // The rest, by worth and then name: the last is the one to take.
+    let worth = |v: usize, d: usize| g.spill_worth(v, d);
+    let mut high: BTreeSet<(u64, usize)> =
+        (0..g.virt).filter(|&v| degree[v] >= k).map(|v| (worth(v, degree[v]), v)).collect();
     let mut gone = vec![false; g.virt];
     let mut order = Vec::with_capacity(g.virt);
     while let Some(pick) = low.pop_first().or_else(|| high.pop_last().map(|(_, v)| v)) {
         gone[pick] = true;
         for &n in g.adj[pick].iter().filter(|&&n| n < g.virt && !gone[n]) {
             if degree[n] == k {
-                high.remove(&(k, n));
+                high.remove(&(worth(n, k), n));
                 low.insert(n);
             } else if degree[n] > k {
-                high.remove(&(degree[n], n));
-                high.insert((degree[n] - 1, n));
+                high.remove(&(worth(n, degree[n]), n));
+                high.insert((worth(n, degree[n] - 1), n));
             }
             degree[n] -= 1;
         }
@@ -1125,13 +1156,13 @@ fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str
         if free.is_empty() {
             // A spill's own temporary lives across one instruction:
             // spilling it again only makes another just like it, for
-            // ever. Spill the busiest value live beside it instead.
+            // ever. Spill the value live beside it best to spill instead.
             let pick = if names[v].starts_with(SPILL) {
                 adj[v]
                     .iter()
                     .copied()
                     .filter(|&n| n < g.virt && !names[n].starts_with(SPILL))
-                    .max_by_key(|&n| adj[n].len())
+                    .max_by_key(|&n| g.spill_worth(n, adj[n].len()))
                     .unwrap_or(v)
             } else {
                 v
@@ -1704,6 +1735,39 @@ mod tests {
         for by in [60, 8_500, 97_737] {
             assert!(fmt_inner(by).unwrap() == first, "{by} higher");
         }
+    }
+
+    /// What to spill weighs what it costs (#125): with a register short,
+    /// a value read on eight lines (in a loop) stays in a register, and
+    /// the values read on one line each, after the loop, go to the frame,
+    /// though they have as many neighbours. The cost counts lines, not
+    /// turns of a loop.
+    #[test]
+    fn a_value_read_on_many_lines_is_not_the_one_spilled() {
+        let cold = colours().len();
+        let mut body = vec!["mv %n, a0".to_string(), "li %hot, 7".into(), "li %i, 0".into()];
+        body.extend((0..cold).map(|c| format!("li %c{c:02}, {}", 1000 + c)));
+        body.push("f$L1:".into());
+        body.extend((0..8).map(|_| "add %i, %i, %hot".to_string()));
+        body.push("blt %i, %n, f$L1".into());
+        body.push("mv %s, %i".into());
+        body.extend((0..cold).map(|c| format!("add %s, %s, %c{c:02}")));
+        body.push("mv a0, %s".into());
+        let body =
+            body.into_iter().map(|l| if l.ends_with(':') { l } else { format!("        {l}") });
+        let out = finish(Func {
+            name: "f",
+            results: 1,
+            slots: 0,
+            stack_params: false,
+            body: body.collect(),
+        })
+        .unwrap();
+        let start = out.iter().position(|l| l == "f$L1:").unwrap();
+        let end = out.iter().position(|l| l.contains("blt")).unwrap();
+        let in_loop = &out[start..end];
+        assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
     }
 
     /// Coalescing keeps each class's count of busy neighbours as merges

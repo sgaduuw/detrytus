@@ -3520,3 +3520,36 @@ was. Four causes, found by profiling:
   instruction reads only if what it writes is read) would fix the first
   and also remove dead values carried round loops, which changes the
   output.
+
+### 2026-12-11 · What to spill weighs what it costs (#125)
+
+When no register was left, the allocator spilled the value with the most
+neighbours, however often it was used. fsck's sign-bit constant,
+written once and read 506 times, was reloaded from the frame at each
+read. It now spills the value with the most neighbours per load and
+store spilling would add (`Graph::spill_worth`), counted by lines, not
+by how often they run. A spill's own temporary is worth nothing, so
+simplify now takes it out last and colours it before its neighbours;
+before, a busy one could come out early. Only this whole rule was
+measured, not that part of it alone.
+
+| trylobite 064ff5d | before | after |
+|---|---:|---:|
+| boot steps (`--clock`) | 833,880 | 821,972 |
+| instructions: kernel, fsd, ipd | 52,189 | 48,284 |
+| fsd's loads from the frame | 5,035 | 1,835 |
+| `rsort < words > s1`, only fsd changed | 386,138,594 | 380,514,462 |
+
+- **The benchmark** went from 173,010,012 to 173,431,980 steps (+0.24%).
+  That rise is not this change's code. With only sshd changed, which at
+  boot only waits in `accept`, `rsort < words > s1` takes 9.0M more steps:
+  sshd's boot reads put rsort's blocks in other fsd windows, and
+  `Windows::find` scans the windows in order, so each hit costs more
+  (trylobite#261). Until that is fixed, the benchmark moves by a few
+  tenths of a percent with any program's code, and can't judge a change
+  of that size.
+- **Also tried:** weighing a use by 4 or 8 per loop level (boot 822,301
+  and 822,925, a little worse); dropping a reload when the register
+  still holds that slot (boot 826,866 alone, 821,132 with this change);
+  making a small constant again instead of reloading it, as the issue
+  proposed (no change on top of this one). None of them is here.
