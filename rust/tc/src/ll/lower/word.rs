@@ -479,12 +479,114 @@ pub(super) fn word_compare(
     *ty == Ty::Int(64) && fits(a) && fits(b)
 }
 
+/// Whether the builtin `name` takes each of its `i64` arguments as a
+/// word, reduced to the 27 trits a word holds: the lowering reads one
+/// through `word_of`, which joins limbs to their value modulo 3^27. The
+/// i32 count of `wsh`, a pointer and a constant are not `i64` arguments.
+fn wraps_i64_args(name: &str) -> bool {
+    matches!(
+        name,
+        "detrytus.sw"
+            | "detrytus.csrw"
+            | "detrytus.tex"
+            | "detrytus.tins"
+            | "detrytus.fence.vm"
+            | "detrytus.wadd"
+            | "detrytus.wsub"
+            | "detrytus.wmul"
+            | "detrytus.wmulh"
+            | "detrytus.wdiv"
+            | "detrytus.wrem"
+            | "detrytus.wmin"
+            | "detrytus.wmax"
+            | "detrytus.tmin"
+            | "detrytus.tmax"
+            | "detrytus.wcmp"
+            | "detrytus.wsh"
+    )
+}
+
+/// Whether `v` is a word: a name in `words` or a constant that fits.
+fn is_word_val(v: &Val, words: &HashSet<String>) -> bool {
+    match v {
+        Val::Local(n) => words.contains(n),
+        Val::Const(Const::Int(k)) => const_in_word(*k),
+        Val::Const(_) => false,
+    }
+}
+
+/// The names of the `i64` `add`, `sub` and `mul`s of `func` whose
+/// result only ever reaches a word (#120), so each is one word
+/// instruction on the words of its operands, with no limbs made.
+///
+/// A word is an `i64` kept modulo 3^27, and the join of limbs (`join_word`)
+/// and the word `add`, `sub` and `mul` all wrap there. Arithmetic modulo
+/// 3^27 commutes with add, sub and mul on the integers, so a word op on
+/// the wrapped operands gives the wrap of the exact result. That is the
+/// `i64` the limbs hold as long as the exact result is not itself wrapped
+/// at 2^64: an `nsw` op says so, and so does an `add` or `sub` of two
+/// words, whose sum is under 2^43. A `mul` of words may pass 2^64, so it
+/// needs `nsw`, like any op with an operand that is no word.
+///
+/// A value is marked when every use of it is one of
+/// 1. an `i64` argument of a builtin that wraps it (`wraps_i64_args`),
+/// 2. an operand of another such op that is itself marked.
+///
+/// Any other use (a store of the `i64`, a compare, a call argument, a
+/// return, a phi, a trunc, a shift) needs the exact value, which the
+/// wrapped word does not hold. Greatest fixed point: every op that could
+/// be one starts marked, and one with a use of the other kind, or whose
+/// own mark goes, takes its operands' with it. A value `words` holds
+/// already is not here, and a marked value is not a word for anything
+/// else: it must not seed `in_word`.
+pub(super) fn wrap_only(func: &Function, words: &HashSet<String>) -> HashSet<String> {
+    let i64t = Ty::Int(64);
+    // The ops that could be word ops, with their operands to unmark.
+    let mut ops: HashMap<&str, Vec<&str>> = HashMap::new();
+    for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
+        let (Some(res), Op::Bin { op, flags, ty, a, b }) = (ins.res.as_deref(), &ins.op) else {
+            continue;
+        };
+        let word_operands = is_word_val(a, words) && is_word_val(b, words);
+        let fits = flags.iter().any(|f| f == "nsw") || (op != "mul" && word_operands);
+        let shape = *ty == i64t && matches!(op.as_str(), "add" | "sub" | "mul");
+        if shape && fits && !words.contains(res) {
+            ops.insert(res, instr_uses(&ins.op));
+        }
+    }
+    // The ops with a use that is neither of the two kinds.
+    let mut bad: Vec<&str> = Vec::new();
+    for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
+        match &ins.op {
+            Op::Call { callee: Val::Const(Const::Global(n)), args, .. } if wraps_i64_args(n) => {
+                for (t, v) in args {
+                    if let Val::Local(u) = v
+                        && *t != i64t
+                    {
+                        bad.push(u);
+                    }
+                }
+            }
+            Op::Bin { .. } if ins.res.as_deref().is_some_and(|r| ops.contains_key(r)) => {}
+            op => bad.extend(instr_uses(op)),
+        }
+    }
+    let mut set: HashSet<&str> = ops.keys().copied().collect();
+    while let Some(r) = bad.pop() {
+        if set.remove(r) {
+            bad.extend(ops[r].iter().filter(|u| set.contains(**u)));
+        }
+    }
+    set.into_iter().map(String::from).collect()
+}
+
 /// The values of `words` that some use needs as limbs, so they are
 /// split once, where they are defined (a phi at the start of its
 /// block), which dominates every use. A use that takes the word as it
 /// is does not count: an argument of a `detrytus.` builtin (each takes
 /// its `i64` arguments as words), an input of a phi, select or freeze
-/// that is itself in `words`, an operand of an `add` that is (#119), and
+/// that is itself in `words`, an operand of an `add` that is (#119) or an
+/// op in `wrap` (#120), and
 /// an operand of a compare done on words (`word_compare`). Every other
 /// use counts, so a use not thought of here costs a split, never a wrong
 /// value.
@@ -492,6 +594,7 @@ pub(super) fn needs_limbs(
     func: &Function,
     words: &HashSet<String>,
     unsigned: &HashSet<String>,
+    wrap: &HashSet<String>,
 ) -> HashSet<String> {
     let mut out = HashSet::new();
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
@@ -501,9 +604,11 @@ pub(super) fn needs_limbs(
                 ins.res.as_ref().is_some_and(|r| words.contains(r))
             }
             // A guarded add held as a word adds the words of its operands.
-            Op::Bin { op, ty, .. } if op == "add" && *ty == Ty::Int(64) => {
-                ins.res.as_ref().is_some_and(|r| words.contains(r))
-            }
+            // An op that only reaches a word takes the words of its
+            // operands too (`wrap_only`, #120).
+            Op::Bin { op, ty, .. } => ins.res.as_ref().is_some_and(|r| {
+                wrap.contains(r) || (op == "add" && *ty == Ty::Int(64) && words.contains(r))
+            }),
             Op::Icmp { pred, ty, a, b } => word_compare(pred, ty, a, b, words, unsigned),
             _ => false,
         };
@@ -522,6 +627,164 @@ pub(super) fn needs_limbs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wrap-only values of `@f` (#120), from a body written as IR.
+    fn wrapped(body: &str) -> HashSet<String> {
+        let src = format!("define i64 @f(i64 %p, ptr %q, i1 %k) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        let f = &m.funcs["f"];
+        wrap_only(f, &in_word(f))
+    }
+
+    fn wrap_yes(body: &str, names: &[&str]) {
+        let got = wrapped(body);
+        for n in names {
+            assert!(got.contains(*n), "{n} should be wrap-only: {got:?}\n{body}");
+        }
+    }
+
+    fn wrap_no(body: &str, names: &[&str]) {
+        let got = wrapped(body);
+        for n in names {
+            assert!(!got.contains(*n), "{n} must not be wrap-only: {got:?}\n{body}");
+        }
+    }
+
+    const SW: &str = "  call void @detrytus.sw(ptr %q, i64 %s)\n";
+
+    #[test]
+    fn a_word_plus_a_constant_that_is_only_stored_is_wrap_only() {
+        let body = format!("{LW}  %s = add i64 %a, 1\n{SW}  ret i64 0\n");
+        wrap_yes(&body, &["s"]);
+        let body = format!("{LW}  %s = sub i64 %a, 1\n{SW}  ret i64 0\n");
+        wrap_yes(&body, &["s"]);
+    }
+
+    #[test]
+    fn a_sum_that_is_also_compared_returned_or_stored_as_i64_is_not() {
+        for other in [
+            "  %c = icmp eq i64 %s, 0\n  ret i64 0\n",
+            "  ret i64 %s\n",
+            "  store i64 %s, ptr %q, align 8\n  ret i64 0\n",
+            "  %t = trunc i64 %s to i32\n  ret i64 0\n",
+            "  %t = shl i64 %s, 1\n  ret i64 0\n",
+            "  %t = call i64 @other(i64 %s)\n  ret i64 0\n",
+        ] {
+            let body = format!("{LW}  %s = add i64 %a, 1\n{SW}{other}");
+            wrap_no(&body, &["s"]);
+        }
+    }
+
+    #[test]
+    fn a_sum_that_is_already_a_word_is_not_a_wrap_only_value() {
+        // A guarded add is a word, held as one by in_word.
+        let body = "  %c = icmp ult i64 %p, 100\n  br i1 %c, label %in, label %out\n\
+                    in:\n  %s = add i64 %p, 1\n  call void @detrytus.sw(ptr %q, i64 %s)\n  \
+                    ret i64 0\nout:\n  ret i64 0\n";
+        wrap_no(body, &["s"]);
+    }
+
+    #[test]
+    fn a_chain_of_nsw_mul_and_add_into_sw_is_wrap_only_throughout() {
+        // The shape of out_trytes: (t2 * 19683 + t1) * 19683 + t0.
+        let body = "  %m = mul nsw i64 %p, 19683\n  %a1 = add nsw i64 %m, 5\n  \
+                    %m2 = mul nsw i64 %a1, 19683\n  %s = add nsw i64 %m2, 7\n  \
+                    call void @detrytus.sw(ptr %q, i64 %s)\n  ret i64 0\n";
+        wrap_yes(body, &["m", "a1", "m2", "s"]);
+    }
+
+    #[test]
+    fn a_link_with_another_use_leaves_the_chain_but_not_its_users() {
+        // %a1 is also returned: it leaves, and so does %m, which only
+        // feeds it. %s still reaches sw, and takes %a1 as the i64 it is.
+        let body = "  %m = mul nsw i64 %p, 19683\n  %a1 = add nsw i64 %m, 5\n  \
+                    %s = add nsw i64 %a1, 7\n  call void @detrytus.sw(ptr %q, i64 %s)\n  \
+                    ret i64 %a1\n";
+        wrap_yes(body, &["s"]);
+        wrap_no(body, &["a1", "m"]);
+    }
+
+    #[test]
+    fn a_mul_of_words_without_nsw_is_not_a_word_op() {
+        let b = "  %b = call i64 @detrytus.lw(ptr %q)\n";
+        let body = format!("{LW}{b}  %s = mul i64 %a, %b\n{SW}  ret i64 0\n");
+        wrap_no(&body, &["s"]);
+        let body = format!("{LW}{b}  %s = mul nsw i64 %a, %b\n{SW}  ret i64 0\n");
+        wrap_yes(&body, &["s"]);
+    }
+
+    #[test]
+    fn an_add_without_nsw_of_a_value_that_is_not_a_word_is_not() {
+        // %p may be any i64: the exact sum may wrap at 2^64, and then
+        // the wrapped i64 is not the sum modulo 3^27.
+        let body = "  %s = add i64 %p, 1\n  call void @detrytus.sw(ptr %q, i64 %s)\n  ret i64 0\n";
+        wrap_no(body, &["s"]);
+        let body =
+            "  %s = add nsw i64 %p, 1\n  call void @detrytus.sw(ptr %q, i64 %s)\n  ret i64 0\n";
+        wrap_yes(body, &["s"]);
+        // Nor is the add of a wrap-only value, which is no word.
+        let body = format!("{LW}  %m = mul nsw i64 %a, 3\n  %s = add i64 %m, 1\n{SW}  ret i64 0\n");
+        wrap_no(&body, &["s", "m"]);
+    }
+
+    #[test]
+    fn a_sum_feeding_a_phi_select_or_freeze_is_not() {
+        let body = format!(
+            "{LW}  %s = add i64 %a, 1\n{SW}  br label %j\nj:\n  %f = phi i64 [ %s, %start ]\n  ret i64 0\n"
+        );
+        wrap_no(&body, &["s"]);
+        let sel = "  %t = select i1 %k, i64 %s, i64 3\n";
+        wrap_no(&format!("{LW}  %s = add i64 %a, 1\n{SW}{sel}  ret i64 0\n"), &["s"]);
+        let fr = "  %t = freeze i64 %s\n";
+        wrap_no(&format!("{LW}  %s = add i64 %a, 1\n{SW}{fr}  ret i64 0\n"), &["s"]);
+    }
+
+    #[test]
+    fn every_builtin_that_wraps_its_i64_is_a_wrapping_use() {
+        for call in [
+            "call i64 @detrytus.wadd(i64 %s, i64 1)",
+            "call i64 @detrytus.wmul(i64 2, i64 %s)",
+            "call i64 @detrytus.wmin(i64 %s, i64 %s)",
+            "call i32 @detrytus.wcmp(i64 %s, i64 1)",
+            "call i64 @detrytus.wsh(i64 %s, i32 1)",
+            "call i64 @detrytus.tex(i64 %s, i32 1, i32 2)",
+            "call i64 @detrytus.tins(i64 %s, i64 %s, i32 1, i32 2)",
+            "call void @detrytus.csrw(i32 3, i64 %s)",
+            "call void @detrytus.fence.vm(ptr %q, i64 %s)",
+        ] {
+            let body = format!("{LW}  %s = add i64 %a, 1\n  %r = {call}\n  ret i64 0\n");
+            wrap_yes(&body, &["s"]);
+        }
+    }
+
+    #[test]
+    fn a_builtin_argument_that_is_not_an_i64_is_not_a_wrapping_use() {
+        // A count is an i32: a sum made one by trunc is a use as limbs.
+        // A call that is not a builtin takes the i64 whole.
+        let body = format!(
+            "{LW}  %s = add nsw i64 %a, 1\n  %c = trunc i64 %s to i32\n  \
+             %r = call i64 @detrytus.wsh(i64 %a, i32 %c)\n  ret i64 0\n"
+        );
+        wrap_no(&body, &["s"]);
+        let body =
+            format!("{LW}  %s = add nsw i64 %a, 1\n  %r = call i64 @other(i64 %s)\n  ret i64 0\n");
+        wrap_no(&body, &["s"]);
+    }
+
+    #[test]
+    fn a_long_chain_of_wrap_only_ops_is_decided() {
+        // A chain through one operand, the end stored; the start is also
+        // returned, which takes only the start out.
+        let mut body = String::from("  %v0 = add nsw i64 %p, 1\n");
+        for i in 1..200 {
+            body.push_str(&format!("  %v{i} = add nsw i64 %v{}, 1\n", i - 1));
+        }
+        body.push_str("  call void @detrytus.sw(ptr %q, i64 %v199)\n  ret i64 %v0\n");
+        let got = wrapped(&body);
+        assert!(!got.contains("v0"), "v0 is returned");
+        assert_eq!(got.len(), 199);
+    }
 
     /// The marked names of `@f`, from a function body written as IR.
     fn marked(body: &str) -> HashSet<String> {
@@ -711,7 +974,7 @@ mod tests {
         let mut m = Module::default();
         crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
         let f = &m.funcs["f"];
-        let got = needs_limbs(f, &in_word(f), &unsigned(f));
+        let got = needs_limbs(f, &in_word(f), &unsigned(f), &HashSet::new());
         assert!(!got.contains("a") && !got.contains("h"), "{got:?}");
         for n in ["b", "c", "d", "e", "f"] {
             assert!(got.contains(n), "{n}: {got:?}");

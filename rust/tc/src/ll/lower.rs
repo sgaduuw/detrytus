@@ -103,6 +103,10 @@ pub struct Lower<'m> {
     /// The `i64` values of the function being lowered that are held as
     /// one word (`V::Word`).
     words: HashSet<String>,
+    /// The `i64` `add`, `sub` and `mul`s of the function that only reach
+    /// a word (`word::wrap_only`): one word instruction each, a register
+    /// that is the sum modulo 3^27 and not an `i64` for anything else.
+    wrap: HashSet<String>,
     /// Of those, the ones holding 0 to 2^32 - 1 (`word::unsigned`):
     /// their limbs are the word and zero, with nothing to split.
     unsigned: HashSet<String>,
@@ -366,6 +370,7 @@ impl<'m> Lower<'m> {
             konst: HashMap::new(),
             split_from: HashMap::new(),
             words: HashSet::new(),
+            wrap: HashSet::new(),
             unsigned: HashSet::new(),
             ret_word: false,
             split: HashSet::new(),
@@ -912,22 +917,29 @@ impl<'m> Lower<'m> {
         }
     }
 
-    /// `a + b` for an `i64` add held as a word (word.rs `guarded_adds`):
-    /// the sum of two words, one `add`, or one `addi` for a constant that
-    /// fits. A word is no wider than 41 bits, so nothing wraps.
-    fn word_add(&mut self, a: &Val, b: &Val) -> R<&'static str> {
+    /// `a + b`, `a - b` or `a * b` of two `i64`s as one word instruction
+    /// on the words of the operands. For an add held as a word (word.rs
+    /// `guarded_adds`) nothing wraps, as a word is no wider than 41 bits;
+    /// for an op that only reaches a word (`wrap_only`, #120) the result
+    /// is the exact one modulo 3^27, which is all its users read. A
+    /// constant that fits is an immediate for an add or sub.
+    fn word_bin(&mut self, op: &str, a: &Val, b: &Val) -> R<&'static str> {
         let t = Ty::Int(64);
-        let not_i64 = "a word add of a value that is not an i64";
-        // A constant goes second.
-        let (x, y) = if matches!(a, Val::Const(_)) { (b, a) } else { (a, b) };
+        let not_i64 = "a word op of a value that is not an i64";
+        // A constant goes second where the order does not matter.
+        let swap = op != "sub" && matches!(a, Val::Const(_));
+        let (x, y) = if swap { (b, a) } else { (a, b) };
         let rx = self.word_of(x, &t)?.ok_or(not_i64)?;
-        if let Val::Const(Const::Int(k)) = y {
+        if let (Val::Const(Const::Int(k)), "add" | "sub") = (y, op)
+            && word::const_in_word(*k)
+        {
+            let k = Self::as_signed(*k, 64);
             let d = self.vreg();
-            self.add_imm(d, rx, Self::as_signed(*k, 64));
+            self.add_imm(d, rx, if op == "sub" { -k } else { k });
             return Ok(d);
         }
         let ry = self.word_of(y, &t)?.ok_or(not_i64)?;
-        Ok(self.op3("add", rx, ry))
+        Ok(self.op3(op, rx, ry))
     }
 
     fn materialise(&mut self, base: &'static str, off: i128) -> &'static str {
@@ -2068,8 +2080,14 @@ impl<'m> Lower<'m> {
         match &ins.op {
             Op::Bin { op, flags, ty, a, b } => {
                 if op == "add" && *ty == Ty::Int(64) && self.is_word(res) {
-                    let d = self.word_add(a, b)?;
+                    let d = self.word_bin(op, a, b)?;
                     self.bind(res, vec![d], true);
+                    return Ok(());
+                }
+                // Only a word reads it (`wrap_only`): it is not split.
+                if let Some(r) = res.as_ref().filter(|r| self.wrap.contains(*r)) {
+                    let d = self.word_bin(op, a, b)?;
+                    self.env.insert(r.clone(), V::Word(d));
                     return Ok(());
                 }
                 if let Some(bits) = self.wide(ty)? {
@@ -2382,7 +2400,8 @@ impl<'m> Lower<'m> {
         self.words =
             word::in_word_given(f, &word::guarded_adds(f, word::WORD_MAX), words, &self.abi);
         self.unsigned = word::unsigned_given(f, &word::guarded_adds(f, M32), unsigned, &self.abi);
-        self.split = word::needs_limbs(f, &self.words, &self.unsigned);
+        self.wrap = word::wrap_only(f, &self.words);
+        self.split = word::needs_limbs(f, &self.words, &self.unsigned, &self.wrap);
         self.ret_word = self.abi.ret(&f.name).is_word();
         self.limbs.clear();
         if f.varargs {
