@@ -454,4 +454,53 @@ mod tests {
         let got = marked(body);
         assert!(got.is_empty(), "{got:?}");
     }
+
+    /// `@f` as a chain of `n` freezes, each of the one before, from a
+    /// load the analysis cannot bound: every one falls out, in order.
+    fn freeze_chain(n: usize) -> Function {
+        let mut body = String::from("  %v0 = load i64, ptr %q, align 8\n");
+        for k in 0..n {
+            body += &format!("  %v{} = freeze i64 %v{k}\n", k + 1);
+        }
+        body += &format!("  ret i64 %v{n}\n");
+        let src = format!("define i64 @f(i64 %p, ptr %q) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        m.funcs.remove("f").unwrap()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_chain_of_joins_twice_as_long_takes_about_twice_as_long() {
+        // The analysis alone, where translating a whole function would
+        // bury it in other work: a pass of the fixed point per join made
+        // this chain quadratic (#127). Linear growth doubles the time,
+        // quadratic quadruples it; so the test takes the ratio, of this
+        // thread's CPU time (waiting for a core does not count), each
+        // size the least of five runs taken in turn.
+        let cpu = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: t is a valid timespec for clock_gettime to fill.
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        };
+        let time = |f: &Function| {
+            let start = cpu();
+            let (words, unsigned) = (in_word(f), unsigned(f));
+            let took = cpu() - start;
+            // Nothing in the chain fits.
+            assert!(words.is_empty() && unsigned.is_empty());
+            took
+        };
+        // A few tens of milliseconds for n in a debug build.
+        let n = 2000;
+        let (one, two) = (freeze_chain(n), freeze_chain(2 * n));
+        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..5 {
+            small = small.min(time(&one));
+            large = large.min(time(&two));
+        }
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        assert!(ratio < 3.0, "{n} joins took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    }
 }
