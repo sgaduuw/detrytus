@@ -3159,9 +3159,10 @@ fn the_low_limb_of_a_value_is_what_the_host_says() {
     assert_eq!(execute("input", translate_bare(&src)).0, 1);
 }
 
-/// A function's code is the same whatever the module holds before it
-/// (#131): here functions that take registers until `@g`'s numbers run
-/// past 100, then past 1,000, where their order as strings turns over.
+/// A function's code is the same wherever its registers' numbers start
+/// in the module (#131): here functions before `@g` that take registers
+/// until its numbers run past 100, where plain numbers' order as strings
+/// turns over.
 #[test]
 fn a_function_is_the_same_wherever_it_is_in_the_module() {
     // Twelve pairs of limbs live at once, more than there are registers.

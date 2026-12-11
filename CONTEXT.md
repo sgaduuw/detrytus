@@ -3441,3 +3441,42 @@ docs/rust.md "Words across calls to local functions".
   limb.
 - **trylobite's tests** on b43bdae: 2,366 passed and 2 failed, the ones
   the #123 entry names.
+
+### 2026-12-11 · Register names do not depend on a function's place (#131)
+
+The allocator works through virtual registers in the order of their
+names, as strings, and the names `%1`, `%2`, ... run on through a
+module, so a function whose numbers crossed a power of ten was allocated
+differently from the same function elsewhere, and a change in one
+function renamed registers in later ones. `alloc::vreg` now names them
+`%` and eight digits counting down from 99,999,999: one width, so the
+order is the numbers', whatever they start from. Nothing else in the
+allocator changes. A function still depends on the rest of the module
+where it is meant to (the word ABI of #123, inlining, shared helpers,
+label numbers).
+
+- **The order was chosen by measuring.** #131 expected the same
+  instructions with other register names. That cannot hold: the order
+  decides which value is simplified first, so also which is spilled and
+  which gets a saved register. trylobite 064ff5d, matched builds,
+  `--clock 1767225600`, figures as in the #120 entry; instructions are
+  the Rust of the kernel, fsd and ipd:
+
+  | order of names | boot | benchmark | instructions |
+  |---|---:|---:|---:|
+  | before (plain numbers over the module, as strings) | 845,493 | 173,397,544 | 52,364 |
+  | **reverse of creation (chosen)** | 833,880 | 173,010,012 | 52,189 |
+  | creation | 844,899 | 173,140,628 | 52,275 |
+  | first appearance | 847,342 | 172,853,080 | 51,706 |
+  | reverse of first appearance | 842,282 | 173,347,545 | 52,906 |
+  | plain numbers from 0 in a function, as strings, by creation | 841,178 | 173,029,597 | 52,360 |
+  | the same, by first appearance | 842,067 | 173,134,342 | 51,930 |
+
+  So the boot is 11,613 steps fewer (1.37%) and the benchmark 387,532
+  (0.22%). No test pins the order itself, only that it does not depend
+  on where the numbers start. First appearance is smallest and best on
+  the benchmark, worst at boot: a better heuristic than any fixed order
+  may be there to find.
+- **Translation time** is the same.
+- **trylobite's tests** on this output: 2,366 passed and 2 failed, the
+  ones the #123 entry names.
