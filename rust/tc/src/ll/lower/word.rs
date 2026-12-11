@@ -90,6 +90,11 @@ pub(super) fn unsigned(func: &Function) -> HashSet<String> {
 /// what lets a loop phi fed by a builtin stay marked; a cycle through
 /// an unmarked value (a counter's `add`) still collapses, because the
 /// `add` is never marked and drags its phi out.
+///
+/// A worklist of the joins known bad does the unmarking, so each join
+/// is looked at again only when one of its inputs goes: linear in the
+/// joins and their inputs, where a pass over all of them for each
+/// removal was quadratic on a chain (#127).
 fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
@@ -121,23 +126,31 @@ fn closure(
         }
     }
     // Constants are not instructions: a join's input is a name or a
-    // constant, judged here. Each pass only removes, so it terminates.
+    // constant, judged here.
     let fits = |set: &HashSet<String>, v: &Val| match v {
         Val::Local(n) => set.contains(n),
         Val::Const(Const::Int(k)) => fits(*k),
         Val::Const(_) => false,
     };
-    loop {
-        let bad: Vec<&str> = joins
-            .iter()
-            .filter(|(res, ins)| set.contains(*res) && !ins.iter().all(|v| fits(&set, v)))
-            .map(|(res, _)| *res)
-            .collect();
-        if bad.is_empty() {
-            break;
+    // Which joins read a name, to re-check only those when it goes.
+    let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (res, ins) in &joins {
+        for v in ins {
+            if let Val::Local(n) = v {
+                users.entry(n).or_default().push(res);
+            }
         }
-        for r in bad {
-            set.remove(r);
+    }
+    // The joins bad at the start; each removal makes its users bad.
+    // A join is removed once, so the work is O(joins + inputs).
+    let mut bad: Vec<&str> = joins
+        .iter()
+        .filter(|(_, ins)| !ins.iter().all(|v| fits(&set, v)))
+        .map(|(res, _)| *res)
+        .collect();
+    while let Some(r) = bad.pop() {
+        if set.remove(r) {
+            bad.extend(users.get(r).into_iter().flatten().filter(|u| set.contains(**u)));
         }
     }
     set
