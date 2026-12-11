@@ -3226,3 +3226,87 @@ in memory.
   lookup. The marked set is the same, and the output is byte for byte
   that of the first version on the corpus and on the whole kernel
   (`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`).
+
+### 2026-12-11 · A word travels in one register to a function only called directly (#123)
+
+An `i64` passed to or returned from a function whose every use is a
+direct call took two registers (limbs) even when it was a small
+constant or an `i32` widened: the caller built both limbs, and a callee
+that wanted the word (a `sw`, a 64-bit compare) joined them again, about
+twelve instructions. The translation is of a whole program, so a
+function that is not a root, not an alias's target, not varargs, never
+has its address used and is only ever called with its own signature is
+reached by those calls alone, and the convention for it is free to
+change (`rust/tc/src/ll/lower/abi.rs`; docs/rust.md "Words across calls
+to local functions"). Each `i64` parameter and result of such a function
+gets one of three states, Unsigned, Word or Limbs, from an optimistic
+worklist over the module that falls until stable (an argument is as
+good as the caller knows it, a result as the worst `ret`). Word and
+Unsigned take one register and seed the callee's word analysis; a call's
+word result seeds the caller's. Roots are the convention boundary:
+assembly may call only roots, and `memcpy`, `memmove`, `memset` and
+`abort`, which the lowering calls by name, keep limbs. The rule is the
+program's, not the linkage's (`module_locals` is not it: it only
+renames a later crate's private names).
+
+- **Nothing else moved.** Against e1dc2f2 every changed function either
+  defines or calls a function with a word parameter or result, or
+  differs only in which `s` or `t` register the allocator chose (the
+  vreg-ordering cause of #119): kernel 98 of 244 changed (2 by register
+  names alone, `console::putn` and `rk_sys_reply`), fsd 61 of 182, ipd
+  25 of 72, the CLI corpus 476 of 795, all explained. Translated
+  assembly in trylobite's build (origin/main 064ff5d): `trykern.s`
+  705,528 bytes to 679,233 (20,929 lines to 19,879), `fsd-rust.s`
+  1,095,091 to 1,086,982 (29,949 to 29,629), `ipd-rust.s` 305,558 to
+  300,235 (9,301 to 9,085).
+- **Boot to the prompt**, `detrytus run --no-jit --stats`, a fresh copy
+  of the disk, two runs of each build with matched binaries (base
+  e1dc2f2 on a disk built by it, 0e1adfd on its own), the same in both
+  runs: 1,006,908 steps and 969,721, 37,187 fewer (3.7%), with the same
+  console output. The first end-to-end run of the convention: it boots,
+  and a scripted session (`ls`, `cat`, a pipe, `ls /etc`: fsd and ipd
+  paths) prints the same lines, 4,700,669 steps and 4,558,130 (3.0%).
+  The estimate in the investigation was about 15,000 (params 11,500 to
+  12,500, returns about 3,500); the result is 2.4 times that. By a trace
+  of the boot (kernel 493,698 steps to 460,906, 32,792 fewer; the rest
+  of the boot, user mode, 513,177 to 508,784, 4,393 fewer):
+  - the sites the estimate counted came out as modelled: `wake_lookups`
+    24,200 to 16,181 (8,019, exactly 3 for each of 2,673 calls),
+    `Desc::set` 5,205 to 1,041 (4,164, with `Desc::clear` 658 more),
+    `ipc::notice` 884 to 260, `sched::enqueue` 11,834 to 11,001,
+    `Proc::pid` 7,868 to 7,293, `take_page` 300, `alloc_page` 261,
+    `free_page` 108;
+  - `Proc::retry_if` is the miss in the other direction: 28,216 to
+    36,566, 3 more steps for each of 2,782 calls (8,350). Its parameter
+    is a Word, not Unsigned (callers pass -10 and -9), so its `trunc`
+    to `i32` needs `li 4294967295` (two steps) and a `band`. The
+    estimate charged one. The caller's gain and the callee's cost
+    cancel: retry_if's callers and the callee together are about even
+    (`Proc::rouse` 165 and `ipc::call` 756 are what is left);
+  - the part the estimate did not model is the consumers: a value that
+    now arrives or leaves as a word stays one in the code that uses it.
+    Read off the assembly, `rk_release`'s loop over the process table
+    compared a 64-bit value with a split (`band`, `bsh`, `band`), two
+    `bxor`s, a `bor` and a mask reloaded from the frame on each turn
+    (972 turns), and now it is one `lw` and one `beq`, the mask kept in
+    a register. `rk_release` 38,895 to 27,376 (11,519), `rk_desc_ended`
+    6,392 to 2,792 (3,600), `rk_pick` 26,938 to 23,612 (3,326),
+    `rk_sys_receive` 48,413 to 46,570 (1,843): 20,288 steps, over half
+    the gain. Only `rk_release` was read line by line; which word
+    parameter or result feeds the other three was not traced.
+- **One trylobite test follows the old convention.** On this build
+  `uv run pytest` gives 2,366 passed and 2 failed, both
+  `tests/test_trynum.py::test_word_chain_fuses_on_detrytus` (1 and 3
+  harts; it passes with the e1dc2f2 binary). It expects one `bsh` in
+  `chain_words`, the split of a word result into limbs. The function is
+  local and its result is now a word returned in `a0`, so there is no
+  split (`bsh` count 0); the joins of its limb parameters are as before.
+  The expectation is the old convention's, to change in trylobite when
+  it takes this detrytus (`rtrynum.rs` says the same in a comment).
+- **Not done.** `retry_if`'s truncation could cost nothing: the callers
+  pass -10 and -9, which LLVM's `range(i64 -10, -8)` on the parameter
+  says (the translator skips `range`), and a state for "the low 32 bits
+  are the word's own" would let `trunc` read the register. About 8,300
+  steps in the boot, a change of its own. Per-site user-mode attribution
+  (fsd, ipd, programs share addresses) was not done; the 4,393 is the
+  difference of the totals.
