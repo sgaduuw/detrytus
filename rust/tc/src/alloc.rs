@@ -99,16 +99,16 @@ enum Line {
 /// What an instruction reads and writes, among the registers the
 /// allocator tracks (virtual ones, and `a0`..`a5`, `t0`..`t6`).
 #[derive(Default)]
-struct Effects {
-    defs: Vec<String>,
-    uses: Vec<String>,
-    targets: Vec<String>,
+struct Effects<'a> {
+    defs: Vec<&'a str>,
+    uses: Vec<&'a str>,
+    targets: Vec<&'a str>,
     /// Whether control can go on to the next line.
     falls: bool,
     /// It must stay even when nothing reads its result.
     keep: bool,
     /// `mv rd, rs`: the two may share a register.
-    copy: Option<(String, String)>,
+    copy: Option<(&'a str, &'a str)>,
 }
 
 fn tracked(r: &str) -> bool {
@@ -121,23 +121,27 @@ fn base_of(arg: &str) -> Option<&str> {
     arg.ends_with(')').then(|| &arg[open + 1..arg.len() - 1])
 }
 
-fn clobbered() -> Vec<String> {
-    ARGS.iter().chain(TEMPS.iter()).map(|r| r.to_string()).collect()
+/// `s` if the allocator tracks it.
+fn reg(s: &str) -> Option<&str> {
+    tracked(s).then_some(s)
 }
 
-fn effects(line: &Line) -> Effects {
+fn clobbered() -> Vec<&'static str> {
+    ARGS.iter().chain(TEMPS.iter()).copied().collect()
+}
+
+fn effects(line: &Line) -> Effects<'_> {
     let mut e = Effects { falls: true, ..Default::default() };
-    let reg = |s: &str| tracked(s).then(|| s.to_string());
     match line {
         Line::Text(_) | Line::Label(_) => {}
         Line::Raw(_) => {
-            e.uses = ARGS.iter().map(|r| r.to_string()).collect();
+            e.uses = ARGS.to_vec();
             e.defs = clobbered();
             e.keep = true;
         }
         Line::Op { op, args } => {
             let op = op.as_str();
-            let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+            let arg = |i: usize| args.get(i).map_or("", String::as_str);
             if ALU3.contains(&op) {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
@@ -146,7 +150,7 @@ fn effects(line: &Line) -> Effects {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
                 if op == "mv" && tracked(arg(0)) && tracked(arg(1)) {
-                    e.copy = Some((arg(0).to_string(), arg(1).to_string()));
+                    e.copy = Some((arg(0), arg(1)));
                 }
             } else if op == "tins" {
                 // Changes only a field of rd, so reads it too.
@@ -166,19 +170,19 @@ fn effects(line: &Line) -> Effects {
             } else if BRANCH2.contains(&op) {
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
-                e.targets.push(arg(2).to_string());
+                e.targets.push(arg(2));
                 e.keep = true;
             } else if BRANCH1.contains(&op) {
                 e.uses.extend(reg(arg(0)));
-                e.targets.push(arg(1).to_string());
+                e.targets.push(arg(1));
                 e.keep = true;
             } else if op == "br3" {
                 e.uses.extend(reg(arg(0)));
-                e.targets.push(arg(1).to_string());
-                e.targets.push(arg(2).to_string());
+                e.targets.push(arg(1));
+                e.targets.push(arg(2));
                 e.keep = true;
             } else if op == "j" {
-                e.targets.push(arg(0).to_string());
+                e.targets.push(arg(0));
                 e.falls = false;
                 e.keep = true;
             } else if op == "csrr" {
@@ -205,36 +209,32 @@ fn effects(line: &Line) -> Effects {
                 // (docs/rust.md, Size). `hcall SYM` reads nothing (the
                 // lock helpers). Each becomes `jal t6, SYM`.
                 if op != "hcall" {
-                    e.uses.push("t5".into());
+                    e.uses.push("t5");
                 }
                 if op == "hstore" {
-                    e.uses.push("t4".into());
+                    e.uses.push("t4");
                 }
-                e.defs = ["t2", "t3", "t4", "t5", "t6"].map(String::from).to_vec();
+                e.defs = vec!["t2", "t3", "t4", "t5", "t6"];
                 e.keep = true;
             } else if op == "callr" {
                 // `callr reg, n`: a call through a register (a function
                 // pointer), with n arguments; it becomes `jalr ra, 0(reg)`.
                 let n: usize = arg(1).parse().unwrap_or(ARGS.len());
-                e.uses = ARGS[..n.min(ARGS.len())].iter().map(|r| r.to_string()).collect();
+                e.uses = ARGS[..n.min(ARGS.len())].to_vec();
                 e.uses.extend(reg(arg(0)));
                 e.defs = clobbered();
                 e.keep = true;
             } else if op == "call" || op == "sys" {
                 let n: usize = args.last().and_then(|a| a.parse().ok()).unwrap_or(ARGS.len());
-                e.uses = ARGS[..n.min(ARGS.len())].iter().map(|r| r.to_string()).collect();
+                e.uses = ARGS[..n.min(ARGS.len())].to_vec();
                 // A system call answers in argument registers and leaves
                 // the rest as they were (trice.md 10).
-                e.defs = if op == "sys" {
-                    ARGS.iter().map(|r| r.to_string()).collect()
-                } else {
-                    clobbered()
-                };
+                e.defs = if op == "sys" { ARGS.to_vec() } else { clobbered() };
                 e.keep = true;
             } else {
                 // Anything else is taken to read and change everything a
                 // call may.
-                e.uses = ARGS.iter().map(|r| r.to_string()).collect();
+                e.uses = ARGS.to_vec();
                 e.defs = clobbered();
                 e.keep = true;
             }
@@ -315,123 +315,245 @@ fn rename(line: &mut Line, from: &str, to: &str) {
     }
 }
 
-/// Liveness over the control flow graph: the registers live after
-/// each line.
-fn live_after(lines: &[Line], returns: usize) -> Vec<BTreeSet<String>> {
-    let fx: Vec<Effects> = lines.iter().map(effects).collect();
-    // Blocks: a label starts one, a branch or jump ends one.
-    let mut starts = vec![0];
-    for (i, line) in lines.iter().enumerate() {
-        if matches!(line, Line::Label(_)) && i > 0 {
-            starts.push(i);
-        }
-        if (!fx[i].targets.is_empty() || !fx[i].falls) && i + 1 < lines.len() {
-            starts.push(i + 1);
-        }
+/// What an instruction reads and writes, as numbers: [`Effects`] with
+/// each register replaced by its number in [`Facts`].
+struct Fx {
+    defs: Vec<usize>,
+    uses: Vec<usize>,
+    targets: Vec<String>,
+    falls: bool,
+    keep: bool,
+    copy: Option<(usize, usize)>,
+}
+
+/// A function's tracked registers as numbers, for the passes that look
+/// at every line: the same registers, in the same order as their names
+/// sort as strings (so `%` ones first, then `a0`.., then `t0`..), and
+/// each line's effects on them. Looking registers up by name once,
+/// not at every pass, is what keeps these passes cheap.
+struct Facts {
+    names: Vec<String>,
+    /// The virtual registers are the first `virt` numbers.
+    virt: usize,
+    fx: Vec<Fx>,
+}
+
+impl Facts {
+    /// The facts of `lines`. The registers the function returns in are
+    /// numbered even when no line names them: they are live at the end.
+    fn new(lines: &[Line], returns: usize) -> Self {
+        let all: Vec<Effects> = lines.iter().map(effects).collect();
+        let mut names: Vec<&str> = ARGS[..returns].to_vec();
+        names.extend(all.iter().flat_map(|e| e.defs.iter().chain(&e.uses)).copied());
+        names.sort_unstable();
+        names.dedup();
+        let number: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let id = |r: &&str| number[*r];
+        let fx = all
+            .iter()
+            .map(|e| Fx {
+                defs: e.defs.iter().map(id).collect(),
+                uses: e.uses.iter().map(id).collect(),
+                targets: e.targets.iter().map(|t| t.to_string()).collect(),
+                falls: e.falls,
+                keep: e.keep,
+                copy: e.copy.as_ref().map(|(a, b)| (id(a), id(b))),
+            })
+            .collect();
+        let virt = names.iter().take_while(|n| n.starts_with('%')).count();
+        let names = names.into_iter().map(String::from).collect();
+        Facts { names, virt, fx }
     }
-    starts.sort();
-    starts.dedup();
-    let blocks: Vec<(usize, usize)> = starts
-        .iter()
-        .enumerate()
-        .map(|(k, &s)| (s, starts.get(k + 1).copied().unwrap_or(lines.len())))
-        .collect();
-    let mut at_label = BTreeMap::new();
-    for (b, &(s, e)) in blocks.iter().enumerate() {
-        for line in &lines[s..e] {
-            match line {
-                Line::Label(l) => {
-                    at_label.insert(l.clone(), b);
-                }
-                Line::Text(_) => {}
-                _ => break,
+}
+
+/// Liveness over the control flow graph: the blocks, and the registers
+/// live at the end of each. What is live after a line is found from
+/// that, walking its block backward ([`Flow::walk`]), so no set is kept
+/// for every line.
+struct Flow {
+    /// Each block's first line, and the one after its last.
+    blocks: Vec<(usize, usize)>,
+    /// The registers live out of a block, in order.
+    live_out: Vec<Vec<usize>>,
+}
+
+/// `a` and `b` merged, in order, each number once.
+fn sorted_union(mut a: Vec<usize>, b: impl Iterator<Item = usize>) -> Vec<usize> {
+    a.extend(b);
+    a.sort_unstable();
+    a.dedup();
+    a
+}
+
+impl Flow {
+    fn new(lines: &[Line], facts: &Facts, returns: usize) -> Self {
+        let fx = &facts.fx;
+        // Blocks: a label starts one, a branch or jump ends one.
+        let mut starts = vec![0];
+        for (i, line) in lines.iter().enumerate() {
+            if matches!(line, Line::Label(_)) && i > 0 {
+                starts.push(i);
+            }
+            if (!fx[i].targets.is_empty() || !fx[i].falls) && i + 1 < lines.len() {
+                starts.push(i + 1);
             }
         }
+        starts.sort();
+        starts.dedup();
+        let blocks: Vec<(usize, usize)> = starts
+            .iter()
+            .enumerate()
+            .map(|(k, &s)| (s, starts.get(k + 1).copied().unwrap_or(lines.len())))
+            .collect();
+        let mut at_label: HashMap<&str, usize> = HashMap::new();
+        for (b, &(s, e)) in blocks.iter().enumerate() {
+            for line in &lines[s..e] {
+                match line {
+                    Line::Label(l) => {
+                        at_label.insert(l, b);
+                    }
+                    Line::Text(_) => {}
+                    _ => break,
+                }
+            }
+        }
+        let exit = blocks.len();
+        let succs: Vec<Vec<usize>> = blocks
+            .iter()
+            .enumerate()
+            .map(|(b, &(s, e))| {
+                let mut out = Vec::new();
+                let last =
+                    (s..e).rev().find(|&i| matches!(lines[i], Line::Op { .. } | Line::Raw(_)));
+                let mut falls = true;
+                if let Some(i) = last {
+                    for t in &fx[i].targets {
+                        out.push(at_label.get(t.as_str()).copied().unwrap_or(exit));
+                    }
+                    falls = fx[i].falls;
+                }
+                if falls {
+                    out.push(if b + 1 < blocks.len() { b + 1 } else { exit });
+                }
+                out
+            })
+            .collect();
+        // What a block reads before it writes it, and what it writes.
+        let mut written = vec![false; facts.names.len()];
+        let (reads, writes): (Vec<Vec<usize>>, Vec<Vec<usize>>) = blocks
+            .iter()
+            .map(|&(s, e)| {
+                let (mut reads, mut writes) = (Vec::new(), Vec::new());
+                for f in &fx[s..e] {
+                    reads.extend(f.uses.iter().copied().filter(|&u| !written[u]));
+                    for &d in &f.defs {
+                        if !written[d] {
+                            written[d] = true;
+                            writes.push(d);
+                        }
+                    }
+                }
+                for &d in &writes {
+                    written[d] = false;
+                }
+                writes.sort_unstable();
+                (sorted_union(reads, std::iter::empty()), writes)
+            })
+            .unzip();
+        let exit_live: Vec<usize> = (0..returns)
+            .map(|r| facts.names.binary_search_by(|n| n.as_str().cmp(ARGS[r])).unwrap())
+            .collect();
+        let mut live_in = vec![Vec::<usize>::new(); blocks.len()];
+        let mut live_out = vec![Vec::<usize>::new(); blocks.len()];
+        loop {
+            let mut changed = false;
+            for b in (0..blocks.len()).rev() {
+                let mut out = Vec::new();
+                for &s in &succs[b] {
+                    out.extend(if s == exit { &exit_live } else { &live_in[s] }.iter().copied());
+                }
+                out.sort_unstable();
+                out.dedup();
+                let through = out.iter().copied().filter(|r| writes[b].binary_search(r).is_err());
+                let live = sorted_union(reads[b].clone(), through);
+                if live != live_in[b] || out != live_out[b] {
+                    live_in[b] = live;
+                    live_out[b] = out;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Flow { blocks, live_out }
     }
-    let exit = blocks.len();
-    let succs: Vec<Vec<usize>> = blocks
-        .iter()
-        .enumerate()
-        .map(|(b, &(s, e))| {
-            let mut out = Vec::new();
-            let last = (s..e).rev().find(|&i| matches!(lines[i], Line::Op { .. } | Line::Raw(_)));
-            let mut falls = true;
-            if let Some(i) = last {
-                for t in &fx[i].targets {
-                    out.push(at_label.get(t).copied().unwrap_or(exit));
-                }
-                falls = fx[i].falls;
-            }
-            if falls {
-                out.push(if b + 1 < blocks.len() { b + 1 } else { exit });
-            }
-            out
-        })
-        .collect();
-    let exit_live: BTreeSet<String> = ARGS[..returns].iter().map(|r| r.to_string()).collect();
-    let mut live_in = vec![BTreeSet::<String>::new(); blocks.len()];
-    let mut live_out = vec![BTreeSet::<String>::new(); blocks.len()];
-    loop {
-        let mut changed = false;
-        for b in (0..blocks.len()).rev() {
-            let mut out = BTreeSet::new();
-            for &s in &succs[b] {
-                out.extend(if s == exit { exit_live.iter() } else { live_in[s].iter() }.cloned());
-            }
-            let mut live = out.clone();
-            let (s, e) = blocks[b];
-            for i in (s..e).rev() {
-                for d in &fx[i].defs {
-                    live.remove(d);
-                }
-                live.extend(fx[i].uses.iter().cloned());
-            }
-            if live != live_in[b] || out != live_out[b] {
-                live_in[b] = live;
-                live_out[b] = out;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+
+    /// `live` set to the registers live out of block `b`.
+    fn enter(&self, b: usize, live: &mut BTreeSet<usize>) {
+        live.clear();
+        live.extend(&self.live_out[b]);
     }
-    let mut after = vec![BTreeSet::new(); lines.len()];
-    for (b, &(s, e)) in blocks.iter().enumerate() {
-        let mut live = live_out[b].clone();
+
+    /// Walk block `b` backward with one live set, calling `each` on each
+    /// line with the registers live after it.
+    fn walk(
+        &self,
+        b: usize,
+        facts: &Facts,
+        live: &mut BTreeSet<usize>,
+        mut each: impl FnMut(usize, &BTreeSet<usize>),
+    ) {
+        self.enter(b, live);
+        let (s, e) = self.blocks[b];
         for i in (s..e).rev() {
-            after[i] = live.clone();
-            for d in &fx[i].defs {
-                live.remove(d);
+            each(i, live);
+            for &d in &facts.fx[i].defs {
+                live.remove(&d);
             }
-            live.extend(fx[i].uses.iter().cloned());
+            for &u in &facts.fx[i].uses {
+                live.insert(u);
+            }
         }
     }
-    after
 }
 
 /// Remove instructions whose results nothing reads, until none is left.
+///
+/// A round goes back through each block, and what reads only for an
+/// instruction it removes does not count as reading, so a chain of them
+/// in one block goes in one round and not one a link.
 fn dead_code(lines: &mut Vec<Line>, returns: usize) {
     loop {
-        let after = live_after(lines, returns);
-        let mut removed = false;
-        let mut kept = Vec::with_capacity(lines.len());
-        for (i, line) in lines.drain(..).enumerate() {
-            let e = effects(&line);
-            let dead = matches!(line, Line::Op { .. })
-                && !e.keep
-                && !e.defs.is_empty()
-                && e.defs.iter().all(|d| d.starts_with('%') && !after[i].contains(d));
-            if dead {
-                removed = true;
-            } else {
-                kept.push(line);
+        let facts = Facts::new(lines, returns);
+        let flow = Flow::new(lines, &facts, returns);
+        let mut dead = vec![false; lines.len()];
+        // The registers live after a line, less those only a dead line
+        // reads: kept from line to line inside a block.
+        let mut live = BTreeSet::new();
+        for (b, &(s, e)) in flow.blocks.iter().enumerate() {
+            flow.enter(b, &mut live);
+            for i in (s..e).rev() {
+                let f = &facts.fx[i];
+                dead[i] = matches!(lines[i], Line::Op { .. })
+                    && !f.keep
+                    && !f.defs.is_empty()
+                    && f.defs.iter().all(|&d| d < facts.virt && !live.contains(&d));
+                if !dead[i] {
+                    for &d in &f.defs {
+                        live.remove(&d);
+                    }
+                    for &u in &f.uses {
+                        live.insert(u);
+                    }
+                }
             }
         }
-        *lines = kept;
-        if !removed {
+        if !dead.contains(&true) {
             break;
         }
+        let mut at = dead.iter();
+        lines.retain(|_| !at.next().unwrap());
     }
 }
 
@@ -441,11 +563,62 @@ fn def_counts(lines: &[Line]) -> BTreeMap<String, usize> {
     for line in lines {
         for d in effects(line).defs {
             if d.starts_with('%') {
-                *n.entry(d).or_insert(0) += 1;
+                match n.get_mut(d) {
+                    Some(c) => *c += 1,
+                    None => {
+                        n.insert(d.to_string(), 1);
+                    }
+                }
             }
         }
     }
     n
+}
+
+/// The values computed so far in a block (`reuse`).
+#[derive(Default)]
+struct Held {
+    /// The instruction that computed a value, and the register with it.
+    value: HashMap<String, String>,
+    /// The instructions each register may be in, to find those a write
+    /// to it makes stale. One already forgotten may still be listed.
+    of: HashMap<String, Vec<String>>,
+    /// The loads among them, the same way.
+    loads: Vec<String>,
+}
+
+impl Held {
+    /// The registers `key` reads, among other words.
+    fn words(key: &str) -> impl Iterator<Item = &str> {
+        key.split([' ', ',', '(', ')'])
+    }
+
+    /// `r` holds what `key` computes.
+    fn hold(&mut self, key: String, r: &str) {
+        for w in Self::words(&key).chain([r]).filter(|w| tracked(w)) {
+            self.of.entry(w.to_string()).or_default().push(key.clone());
+        }
+        if key.starts_with("lw ") || key.starts_with("lt ") {
+            self.loads.push(key.clone());
+        }
+        self.value.insert(key, r.to_string());
+    }
+
+    /// `r` changes: forget what it holds and what reads it.
+    fn forget(&mut self, r: &str) {
+        for key in self.of.remove(r).into_iter().flatten() {
+            if self.value.get(&key).is_some_and(|v| v == r || Self::words(&key).any(|w| w == r)) {
+                self.value.remove(&key);
+            }
+        }
+    }
+
+    /// Memory changes: forget the loads.
+    fn forget_loads(&mut self) {
+        for key in self.loads.drain(..) {
+            self.value.remove(&key);
+        }
+    }
 }
 
 /// Within a block, reuse a value already computed: a constant, an
@@ -458,8 +631,7 @@ fn def_counts(lines: &[Line]) -> BTreeMap<String, usize> {
 fn reuse(lines: &mut [Line]) {
     let defs = def_counts(lines);
     let once = |r: &str| defs.get(r) == Some(&1);
-    // What each register holds, as the instruction that computed it.
-    let mut held: Vec<(String, String)> = Vec::new();
+    let mut held = Held::default();
     for slot in lines.iter_mut() {
         let line = slot.clone();
         let e = effects(&line);
@@ -476,7 +648,7 @@ fn reuse(lines: &mut [Line]) {
             }
         }
         if let Some(k) = &key
-            && let Some((_, prev)) = held.iter().find(|(h, _)| h == k)
+            && let Some(prev) = held.value.get(k)
         {
             let Line::Op { args, .. } = &line else { unreachable!() };
             *slot = Line::Op { op: "mv".into(), args: vec![args[0].clone(), prev.clone()] };
@@ -484,28 +656,27 @@ fn reuse(lines: &mut [Line]) {
         // Forget what this line changes. Control arriving from elsewhere
         // (a label) or a call ends the block; keeping a value over a call would cost a saved register,
         // more than computing it again.
-        if matches!(line, Line::Label(_)) || e.defs.iter().any(|d| TEMPS.contains(&d.as_str())) {
-            held.clear();
+        if matches!(line, Line::Label(_)) || e.defs.iter().any(|d| TEMPS.contains(d)) {
+            held = Held::default();
             continue;
         }
-        let mentions = |k: &str, r: &str| k.split([' ', ',', '(', ')']).any(|w| w == r);
         for d in &e.defs {
-            held.retain(|(k, v)| v != d && !mentions(k, d));
+            held.forget(d);
         }
         if let Line::Op { op, args } = &line
             && (op == "sw" || op == "st" || op == "bst")
         {
-            held.retain(|(k, _)| !k.starts_with("lw ") && !k.starts_with("lt "));
+            held.forget_loads();
             // A word stored to a global is what loading it gives.
             if op == "sw" && base_of(&args[1]).is_none() && args[0].starts_with('%') {
-                held.push((format!("lw {}", args[1]), args[0].clone()));
+                held.hold(format!("lw {}", args[1]), &args[0]);
             }
         }
         if let Some(k) = key
             && matches!(&*slot, Line::Op { op, .. } if op != "mv")
         {
             let Line::Op { args, .. } = &line else { unreachable!() };
-            held.push((k, args[0].clone()));
+            held.hold(k, &args[0]);
         }
     }
     // Copies: once `%b = %a` with both written once, %b is %a.
@@ -521,21 +692,32 @@ fn reuse(lines: &mut [Line]) {
             alias.insert(args[0].clone(), args[1].clone());
         }
     }
-    let resolve = |mut r: String| {
-        while let Some(a) = alias.get(&r) {
-            r = a.clone();
+    // Each register of a chain of copies is pointed straight at its
+    // start, so the chain is walked once and not again for every copy.
+    let mut resolve = |r: &str| {
+        let mut chain = Vec::new();
+        let mut at = r;
+        while let Some(a) = alias.get(at) {
+            chain.push(at.to_string());
+            at = a;
         }
-        r
+        let start = at.to_string();
+        for c in chain {
+            alias.insert(c, start.clone());
+        }
+        start
     };
     for line in lines.iter_mut() {
-        let e = effects(line);
-        for u in e.uses {
-            if alias.contains_key(&u) {
-                let to = resolve(u.clone());
+        let (uses, first_is_def) = {
+            let e = effects(line);
+            (e.uses.iter().map(|u| u.to_string()).collect::<Vec<_>>(), !e.defs.is_empty())
+        };
+        for u in uses {
+            let to = resolve(&u);
+            if to != u {
                 // Only the operands read: the copy itself becomes a
                 // copy to itself, removed as dead.
                 if let Line::Op { args, .. } = line {
-                    let first_is_def = !e.defs.is_empty();
                     for (k, a) in args.iter_mut().enumerate() {
                         if k == 0 && first_is_def {
                             continue;
@@ -559,39 +741,54 @@ fn colours() -> Vec<&'static str> {
     TEMPS.iter().chain(ARGS.iter().rev()).chain(SAVED.iter()).copied().collect()
 }
 
-type Graph = (BTreeMap<String, BTreeSet<String>>, Vec<(String, String)>);
+/// The interference graph on registers' numbers, and the copies between
+/// registers.
+struct Graph {
+    names: Vec<String>,
+    /// The virtual registers are the first `virt` numbers.
+    virt: usize,
+    /// Each virtual register's neighbours, in order: the registers live
+    /// where it is written, and those it is live where they are written.
+    /// A fixed register's list is empty: the graph has only the virtual
+    /// registers' side.
+    adj: Vec<Vec<usize>>,
+    moves: Vec<(usize, usize)>,
+}
 
 /// The interference graph (each virtual register and the registers live
 /// where it is written, both ways) and the copies between registers.
 fn graph(lines: &[Line], returns: usize) -> Graph {
-    let after = live_after(lines, returns);
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut moves: Vec<(String, String)> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let e = effects(line);
-        for r in e.defs.iter().chain(e.uses.iter()) {
-            if r.starts_with('%') {
-                adj.entry(r.clone()).or_default();
+    let facts = Facts::new(lines, returns);
+    let flow = Flow::new(lines, &facts, returns);
+    let mut adj = vec![BTreeSet::new(); facts.names.len()];
+    let mut live = BTreeSet::new();
+    let mut here = Vec::new();
+    for b in 0..flow.blocks.len() {
+        flow.walk(b, &facts, &mut live, |i, live| {
+            let f = &facts.fx[i];
+            if f.defs.is_empty() {
+                return;
             }
-        }
-        if let Some(m) = &e.copy {
-            moves.push(m.clone());
-        }
-        for d in &e.defs {
-            for l in &after[i] {
-                if l == d || e.copy.as_ref().is_some_and(|(_, src)| src == l) {
-                    continue;
-                }
-                if d.starts_with('%') {
-                    adj.entry(d.clone()).or_default().insert(l.clone());
-                }
-                if l.starts_with('%') {
-                    adj.entry(l.clone()).or_default().insert(d.clone());
+            here.clear();
+            here.extend(live.iter().copied());
+            for &d in &f.defs {
+                for &l in &here {
+                    if l == d || f.copy.is_some_and(|(_, src)| src == l) {
+                        continue;
+                    }
+                    if d < facts.virt {
+                        adj[d].insert(l);
+                    }
+                    if l < facts.virt {
+                        adj[l].insert(d);
+                    }
                 }
             }
-        }
+        });
     }
-    (adj, moves)
+    let moves = facts.fx.iter().filter_map(|f| f.copy).collect();
+    let adj = adj.into_iter().map(|n| n.into_iter().collect()).collect();
+    Graph { names: facts.names, virt: facts.virt, adj, moves }
 }
 
 /// The registers as coalescing merges them: each register a number,
@@ -616,27 +813,9 @@ struct Classes {
 }
 
 impl Classes {
-    /// The classes before any merge, one a register, and the moves as
-    /// pairs of registers' numbers.
-    fn new(
-        adj: BTreeMap<String, BTreeSet<String>>,
-        moves: &[(String, String)],
-        k: usize,
-    ) -> (Self, Vec<(usize, usize)>) {
-        let mut index: HashMap<String, usize> = HashMap::new();
-        let mut names = Vec::new();
-        let mut id = |r: &String| {
-            *index.entry(r.clone()).or_insert_with(|| {
-                names.push(r.clone());
-                names.len() - 1
-            })
-        };
-        let mut edges = Vec::new();
-        for (v, ns) in &adj {
-            let v = id(v);
-            edges.extend(ns.iter().map(|n| (v, id(n))));
-        }
-        let moves = moves.iter().map(|(a, b)| (id(a), id(b))).collect();
+    /// The classes before any merge, one a register, from the graph's
+    /// neighbour lists.
+    fn new(names: Vec<String>, adj: &[Vec<usize>], k: usize) -> Self {
         let n = names.len();
         let mut c = Classes {
             virt: names.iter().map(|r| r.starts_with('%')).collect(),
@@ -648,14 +827,16 @@ impl Classes {
             k,
         };
         // Both ways: the graph has only the virtual registers' side.
-        for (v, u) in edges {
-            c.adj[v].insert(u);
-            c.adj[u].insert(v);
+        for (v, ns) in adj.iter().enumerate() {
+            for &u in ns {
+                c.adj[v].insert(u);
+                c.adj[u].insert(v);
+            }
         }
         for s in 0..n {
             c.busy_near[s] = c.adj[s].iter().filter(|&&u| c.busy(u)).count();
         }
-        (c, moves)
+        c
     }
 
     /// The root slot of `s`'s class; each slot passed is pointed
@@ -796,10 +977,10 @@ enum Verdict {
 /// register merges into a fixed one whenever they do not interfere.
 fn coalesce(lines: &mut [Line], returns: usize) {
     let palette = colours();
-    let (adj, moves) = graph(lines, returns);
+    let Graph { names, adj, moves, .. } = graph(lines, returns);
     // The graph, kept up to date with the merges (the merged class's
     // neighbours are both sides'), so it is built once.
-    let (mut classes, moves) = Classes::new(adj, &moves, palette.len());
+    let mut classes = Classes::new(names, &adj, palette.len());
     // Each round takes the first move, in order, that can be taken.
     // A move whose sides are one class, are both fixed, keep a fixed
     // register no value may have, or interfere can never be taken
@@ -861,90 +1042,108 @@ fn coalesce(lines: &mut [Line], returns: usize) {
     }
 }
 
-/// The entries a register is in, by the index `of`.
-fn at<'a>(of: &'a HashMap<&str, Vec<usize>>, r: &str) -> &'a [usize] {
-    of.get(r).map_or(&[], Vec::as_slice)
+/// The order to take the virtual registers out of the graph in
+/// (simplify): one with fewer neighbours than colours, the first by
+/// name, or else the busiest, the last of those by name, optimistically.
+/// Colouring goes through the order backward.
+fn simplify(g: &Graph, k: usize) -> Vec<usize> {
+    let mut degree: Vec<usize> = g.adj.iter().map(Vec::len).collect();
+    let mut low: BTreeSet<usize> = (0..g.virt).filter(|&v| degree[v] < k).collect();
+    // The rest, by degree and then name: the last is the one to take.
+    let mut high: BTreeSet<(usize, usize)> =
+        (0..g.virt).filter(|&v| degree[v] >= k).map(|v| (degree[v], v)).collect();
+    let mut gone = vec![false; g.virt];
+    let mut order = Vec::with_capacity(g.virt);
+    while let Some(pick) = low.pop_first().or_else(|| high.pop_last().map(|(_, v)| v)) {
+        gone[pick] = true;
+        for &n in g.adj[pick].iter().filter(|&&n| n < g.virt && !gone[n]) {
+            if degree[n] == k {
+                high.remove(&(k, n));
+                low.insert(n);
+            } else if degree[n] > k {
+                high.remove(&(degree[n], n));
+                high.insert((degree[n] - 1, n));
+            }
+            degree[n] -= 1;
+        }
+        order.push(pick);
+    }
+    order
 }
 
 /// Colour the interference graph: a register for every virtual one, or
 /// the virtual registers that must be spilled.
-fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Vec<String>> {
-    let (adj, moves) = graph(lines, returns);
+fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str>, Vec<String>> {
+    let g = graph(lines, returns);
+    let (names, adj, moves) = (&g.names, &g.adj, &g.moves);
     let palette = colours();
     let k = palette.len();
-    // Simplify: take out a node with fewer neighbours than colours, or
-    // else the busiest, optimistically.
-    let mut degree: BTreeMap<String, usize> =
-        adj.iter().map(|(v, n)| (v.clone(), n.len())).collect();
-    let mut order = Vec::new();
-    while !degree.is_empty() {
-        let pick = degree
-            .iter()
-            .find(|(_, d)| **d < k)
-            .or_else(|| degree.iter().max_by_key(|(_, d)| **d))
-            .map(|(v, _)| v.clone())
-            .unwrap();
-        degree.remove(&pick);
-        for n in &adj[&pick] {
-            if let Some(d) = degree.get_mut(n) {
-                *d -= 1;
-            }
+    let order = simplify(&g, k);
+    // The place of a register in the palette, if it is in it: a virtual
+    // one by what it was given so far.
+    let index: HashMap<&str, usize> =
+        names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+    let mut given: Vec<Option<usize>> = vec![None; g.virt];
+    let place = |r: &str, given: &[Option<usize>]| -> Option<usize> {
+        if r.starts_with('%') {
+            given[*index.get(r)?]
+        } else {
+            palette.iter().position(|p| *p == r)
         }
-        order.push(pick);
-    }
+    };
     // The moves and the lines each register is in, in order, so looking
     // for a register's partner visits only those.
-    let mut moves_of: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, (a, b)) in moves.iter().enumerate() {
+    let mut moves_of: Vec<Vec<usize>> = vec![Vec::new(); g.virt];
+    for (i, &(a, b)) in moves.iter().enumerate() {
         for r in [a, b] {
-            let list = moves_of.entry(r).or_default();
-            if list.last() != Some(&i) {
-                list.push(i);
+            if r < g.virt && moves_of[r].last() != Some(&i) {
+                moves_of[r].push(i);
             }
         }
     }
-    let mut lines_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut lines_of: Vec<Vec<usize>> = vec![Vec::new(); g.virt];
     for (i, line) in lines.iter().enumerate() {
         if let Line::Op { args, .. } = line {
-            for r in args {
-                let list = lines_of.entry(r).or_default();
-                if list.last() != Some(&i) {
-                    list.push(i);
+            for r in args.iter().filter_map(|a| index.get(a.as_str())).filter(|&&r| r < g.virt) {
+                if lines_of[*r].last() != Some(&i) {
+                    lines_of[*r].push(i);
                 }
             }
         }
     }
-    let mut colour: BTreeMap<String, String> = BTreeMap::new();
-    let mut spills = Vec::new();
-    let mut used_saved: BTreeSet<&str> = BTreeSet::new();
-    for v in order.iter().rev() {
-        let taken: BTreeSet<&str> = adj[v]
-            .iter()
-            .map(|n| {
-                if n.starts_with('%') { colour.get(n).map(String::as_str).unwrap_or("") } else { n }
-            })
-            .collect();
-        let free: Vec<&str> = palette.iter().copied().filter(|c| !taken.contains(c)).collect();
+    let mut spills: Vec<usize> = Vec::new();
+    let mut used_saved = [false; 32];
+    for &v in order.iter().rev() {
+        let mut taken = 0u32;
+        for &n in &adj[v] {
+            let c = if n < g.virt { given[n] } else { place(&names[n], &given) };
+            if let Some(c) = c {
+                taken |= 1 << c;
+            }
+        }
+        let free: Vec<usize> = (0..k).filter(|c| taken >> c & 1 == 0).collect();
         if free.is_empty() {
             // A spill's own temporary lives across one instruction:
             // spilling it again only makes another just like it, for
             // ever. Spill the busiest value live beside it instead.
-            let pick = if v.starts_with(SPILL) {
+            let pick = if names[v].starts_with(SPILL) {
                 adj[v]
                     .iter()
-                    .filter(|n| n.starts_with('%') && !n.starts_with(SPILL))
-                    .max_by_key(|n| adj[*n].len())
+                    .copied()
+                    .filter(|&n| n < g.virt && !names[n].starts_with(SPILL))
+                    .max_by_key(|&n| adj[n].len())
                     .unwrap_or(v)
             } else {
                 v
             };
-            if !spills.contains(pick) {
-                spills.push(pick.clone());
+            if !spills.contains(&pick) {
+                spills.push(pick);
             }
             continue;
         }
+        let free_at = |c: Option<usize>| c.filter(|c| free.contains(c));
         // Prefer the register of a value this one is copied from or to.
-        let partner = at(&moves_of, v).iter().map(|&i| &moves[i]).find_map(|(a, b)| {
+        let partner = moves_of[v].iter().map(|&i| moves[i]).find_map(|(a, b)| {
             let other = if a == v {
                 b
             } else if b == v {
@@ -952,14 +1151,14 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
             } else {
                 return None;
             };
-            let c = if other.starts_with('%') { colour.get(other)?.as_str() } else { other };
-            free.iter().find(|f| **f == c).copied()
+            free_at(place(&names[other], &given))
         });
         // Else the register of an operand of the instruction that writes
         // this one, or of the result of one reading it: `rd = rd op rs`
         // has a compressed form (isa.md 6.1), `rd = rs1 op rs2` none.
         let partner = partner.or_else(|| {
-            at(&lines_of, v).iter().map(|&i| &lines[i]).find_map(|line| {
+            let name = names[v].as_str();
+            lines_of[v].iter().map(|&i| &lines[i]).find_map(|line| {
                 let Line::Op { op, args } = line else { return None };
                 let two =
                     ALU3.contains(&op.as_str()) || ["addi", "shi", "cmpi"].contains(&op.as_str());
@@ -968,33 +1167,33 @@ fn colour(lines: &[Line], returns: usize) -> Result<BTreeMap<String, String>, Ve
                 }
                 let swaps = ["add", "mul", "min", "max", "tmin", "tmax"].contains(&op.as_str());
                 let mut others: Vec<&String> = Vec::new();
-                if &args[0] == v {
+                if args[0] == name {
                     others.push(&args[1]);
                     if swaps {
                         others.extend(args.get(2));
                     }
-                } else if &args[1] == v || (swaps && args.get(2) == Some(v)) {
+                } else if args[1] == name || (swaps && args.get(2).is_some_and(|a| a == name)) {
                     others.push(&args[0]);
                 }
-                others.into_iter().find_map(|o| {
-                    let c = if o.starts_with('%') { colour.get(o)?.as_str() } else { o.as_str() };
-                    free.iter().find(|f| **f == c).copied()
-                })
+                others.into_iter().find_map(|o| free_at(place(o, &given)))
             })
         });
         let choice = partner.unwrap_or_else(|| {
-            if SAVED.contains(&free[0]) {
-                free.iter().find(|c| used_saved.contains(*c)).copied().unwrap_or(free[0])
+            if SAVED.contains(&palette[free[0]]) {
+                free.iter().copied().find(|&c| used_saved[c]).unwrap_or(free[0])
             } else {
                 free[0]
             }
         });
-        if SAVED.contains(&choice) {
-            used_saved.insert(choice);
+        if SAVED.contains(&palette[choice]) {
+            used_saved[choice] = true;
         }
-        colour.insert(v.clone(), choice.to_string());
+        given[v] = Some(choice);
     }
-    if spills.is_empty() { Ok(colour) } else { Err(spills) }
+    if !spills.is_empty() {
+        return Err(spills.into_iter().map(|v| names[v].clone()).collect());
+    }
+    Ok((0..g.virt).map(|v| (names[v].clone(), palette[given[v].unwrap()])).collect())
 }
 
 /// Keep `v` in the frame word at `off` from `s0`: load it before each
@@ -1006,8 +1205,8 @@ fn spill(lines: &mut Vec<Line>, v: &str, off: i128, fresh: &mut usize) {
     let mut out = Vec::with_capacity(lines.len());
     for mut line in lines.drain(..) {
         let e = effects(&line);
-        let used = e.uses.iter().any(|u| u == v);
-        let defined = e.defs.iter().any(|d| d == v);
+        let used = e.uses.contains(&v);
+        let defined = e.defs.contains(&v);
         if !used && !defined {
             out.push(line);
             continue;
@@ -1050,12 +1249,12 @@ fn tidy(lines: &mut Vec<Line>) {
         l
     };
     for line in lines.iter_mut() {
-        let e = effects(line);
+        let targets: Vec<String> = effects(line).targets.iter().map(|t| t.to_string()).collect();
         if let Line::Op { args, .. } = line
-            && !e.targets.is_empty()
+            && !targets.is_empty()
         {
             for a in args.iter_mut() {
-                if e.targets.contains(a) {
+                if targets.contains(a) {
                     *a = last(a.clone());
                 }
             }
@@ -1085,12 +1284,14 @@ fn tidy(lines: &mut Vec<Line>) {
         // A label nothing jumps to would keep its neighbours out of a bundle.
         let named: BTreeSet<String> = lines
             .iter()
-            .flat_map(|l| match l {
-                Line::Raw(r) => r
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-                    .map(str::to_string)
-                    .collect(),
-                _ => effects(l).targets,
+            .flat_map(|l| -> Vec<String> {
+                match l {
+                    Line::Raw(r) => r
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                        .map(str::to_string)
+                        .collect(),
+                    _ => effects(l).targets.into_iter().map(str::to_string).collect(),
+                }
             })
             .collect();
         lines.retain(|l| !matches!(l, Line::Label(name) if !named.contains(name)));
@@ -1149,7 +1350,7 @@ fn tidy(lines: &mut Vec<Line>) {
                     }
                     let e = effects(line);
                     if !e.targets.is_empty()
-                        && e.targets.iter().all(|t| Some(t.clone()) == next_label(lines, i))
+                        && e.targets.iter().all(|t| next_label(lines, i).as_deref() == Some(*t))
                     {
                         changed = true;
                         continue;
@@ -1207,10 +1408,15 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     for line in lines.iter_mut() {
         let regs: Vec<String> = {
             let e = effects(line);
-            e.defs.into_iter().chain(e.uses).filter(|r| r.starts_with('%')).collect()
+            e.defs
+                .into_iter()
+                .chain(e.uses)
+                .filter(|r| r.starts_with('%'))
+                .map(String::from)
+                .collect()
         };
         for r in regs {
-            rename(line, &r, &colours[&r]);
+            rename(line, &r, colours[&r]);
         }
     }
     tidy(&mut lines);
@@ -1237,7 +1443,7 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     let ret_label = format!("{}$ret", f.name);
     let jumped = lines.iter().any(|l| match l {
         Line::Raw(r) => r.contains(&ret_label),
-        _ => effects(l).targets.contains(&ret_label),
+        _ => effects(l).targets.contains(&ret_label.as_str()),
     });
     let ret = format!("{ret_label}:");
     let mut out = Vec::new();
@@ -1350,8 +1556,9 @@ fn retoken(line: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
     s
 }
 
-fn effects_of(line: &str) -> Effects {
-    effects(&parse(vec![line.to_string()])[0])
+/// What `f` makes of the effects of the one line `line`.
+fn with_effects<R>(line: &str, f: impl FnOnce(&Effects) -> R) -> R {
+    f(&effects(&parse(vec![line.to_string()])[0]))
 }
 
 /// Copy the bodies of the functions in `callees` over the calls to them
@@ -1390,11 +1597,9 @@ pub fn inline(
             .iter()
             .rposition(|l| {
                 !l.trim_start().starts_with('#') && {
-                    let e = effects_of(l);
                     l.ends_with(':')
                         || l.starts_with(RAW)
-                        || !e.targets.is_empty()
-                        || e.defs.len() > 1
+                        || with_effects(l, |e| !e.targets.is_empty() || e.defs.len() > 1)
                 }
             })
             .map_or(0, |i| i + 1);
@@ -1404,14 +1609,15 @@ pub fn inline(
                 if l.trim_start().starts_with('#') {
                     return None;
                 }
-                let e = effects_of(l);
-                if e.uses.iter().any(|u| u == a) {
-                    Some(false)
-                } else if e.defs.iter().any(|d| d == a) {
-                    Some(true)
-                } else {
-                    None
-                }
+                with_effects(l, |e| {
+                    if e.uses.contains(a) {
+                        Some(false)
+                    } else if e.defs.contains(a) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
             });
             if first == Some(true) {
                 let v = fresh();
@@ -1515,21 +1721,26 @@ mod tests {
         let fixed = ["a0", "a1", "t0"];
         for _ in 0..200 {
             let n = 4 + rand(20);
-            let reg = |i: usize| if i < 3 { fixed[i].to_string() } else { format!("%{i}") };
-            let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            // The fixed registers' numbers come after the virtual ones, as
+            // names sort.
+            let name = |i: usize| if i < 3 { fixed[i].to_string() } else { format!("%{i:03}") };
+            let number = |i: usize| if i < 3 { n - 3 + i } else { i - 3 };
+            let mut names: Vec<String> = (0..n).map(name).collect();
+            names.sort();
+            let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
             for v in 3..n {
-                adj.entry(reg(v)).or_default();
                 for _ in 0..rand(6) {
                     let u = rand(n);
                     if u != v {
-                        adj.get_mut(&reg(v)).unwrap().insert(reg(u));
+                        adj[number(v)].insert(number(u));
                         if u >= 3 {
-                            adj.entry(reg(u)).or_default().insert(reg(v));
+                            adj[number(u)].insert(number(v));
                         }
                     }
                 }
             }
-            let (mut c, _) = Classes::new(adj, &[], 3);
+            let adj: Vec<Vec<usize>> = adj.into_iter().map(|s| s.into_iter().collect()).collect();
+            let mut c = Classes::new(names, &adj, 3);
             let m = c.names.len();
             for _ in 0..m {
                 let (a, b) = (c.find(rand(m)), c.find(rand(m)));
@@ -1549,5 +1760,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `reuse` gives back a held value only while it still is one: what
+    /// is asked for a second time is computed again when a register it
+    /// reads, the register holding it, or the memory it loads changed.
+    #[test]
+    fn reuse_forgets_what_changed() {
+        let third = |first: &str, between: &str, again: &str| {
+            let body = [first, between, again].map(|l| format!("        {l}")).to_vec();
+            let mut lines = parse(body);
+            reuse(&mut lines);
+            render(&lines[2]).trim().to_string()
+        };
+        let sum = ("add %5, %1, %2", "add %6, %1, %2");
+        assert_eq!(third(sum.0, "li %7, 1", sum.1), "mv    %6, %5");
+        for changes in ["addi %1, %1, 1", "addi %2, %2, 1", "li %5, 9", "call g, 0"] {
+            assert_eq!(third(sum.0, changes, sum.1), "add   %6, %1, %2", "{changes}");
+        }
+        let load = ("lw %5, G", "lw %6, G");
+        assert_eq!(third(load.0, "li %7, 1", load.1), "mv    %6, %5");
+        for changes in ["sw %7, H", "st %7, 0(%8)", "bst %7, H", "li %5, 9"] {
+            assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
+        }
+        assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
     }
 }
