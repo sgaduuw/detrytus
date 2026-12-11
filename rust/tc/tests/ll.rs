@@ -2513,3 +2513,340 @@ fn a_function_the_lowering_calls_itself_keeps_the_limbs() {
     assert_eq!(w.len(), 2, "{}", main.join("\n"));
     assert_eq!(w[0], w[1], "{}", main.join("\n"));
 }
+
+// --- an add whose result only reaches a word (#120) ---------------------------
+
+/// `v` as a word holds it: its residue modulo 3^27, from -WORD_MAX to
+/// WORD_MAX. The value `sw` stores of any `i64`.
+fn wrap27(v: i128) -> i64 {
+    let m = 2 * WORD_MAX as i128 + 1;
+    let r = v.rem_euclid(m);
+    (if r > WORD_MAX as i128 { r - m } else { r }) as i64
+}
+
+/// IR for `@f(p, q)`, with `body` (which ends in `ret i32`) after
+/// `%w`, the word at `p`; and `main`, which puts `input` at `p`, calls
+/// it and returns `want == the word f left at q` plus twice what f
+/// returned.
+fn wrap_program(input: i64, body: &str, want: i64) -> String {
+    format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i64 @id64(i64 %v) noinline {{\nstart:\n\x20 ret i64 %v\n}}\n\
+         define i32 @f(ptr %p, ptr %q) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @detrytus.lw(ptr %p)\n\
+         {body}}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %w2 = getelementptr i8, ptr @testwords, i32 3\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {input})\n\
+         \x20 %r = call i32 @f(ptr @testwords, ptr %w2)\n\
+         \x20 %b = call i64 @detrytus.lw(ptr %w2)\n\
+         \x20 %ok = icmp eq i64 %b, {want}\n\
+         \x20 %e = zext i1 %ok to i32\n\
+         \x20 %r2 = shl i32 %r, 1\n\
+         \x20 %t = add i32 %e, %r2\n\
+         \x20 ret i32 %t\n}}\n"
+    )
+}
+
+/// The instructions of `@f` in `src` that make or take limbs, and the
+/// run's exit code.
+fn limb_ops_and_exit(src: &str) -> (usize, i64) {
+    let out = translate_bare(src);
+    let body = function_asm(&out.assembly, "f");
+    let n = count_ops(&body, &["band", "bsh", "bxor", "mul"]);
+    (n, execute("input", out).0)
+}
+
+#[test]
+fn a_word_plus_one_stored_is_one_add_and_no_join() {
+    // The Proc::ready shape: lw, add 1, sw. No limb is made.
+    let body = "\x20 %s = add i64 %w, 1\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 ret i32 0\n";
+    let (limb_ops, exit) = limb_ops_and_exit(&wrap_program(41, body, 42));
+    assert_eq!((limb_ops, exit), (0, 1));
+}
+
+#[test]
+fn a_sum_stored_past_either_edge_of_a_word_wraps_as_the_join_did() {
+    // WORD_MAX + 1 is -WORD_MAX, and -WORD_MAX - 1 is WORD_MAX: what the
+    // join of the exact i64 stored on the base. The base was checked to
+    // store the same values in review; these are the 27-trit wraps.
+    assert_eq!(wrap27(WORD_MAX as i128 + 1), -WORD_MAX);
+    assert_eq!(wrap27(-(WORD_MAX as i128) - 1), WORD_MAX);
+    for (input, op, k, want) in [
+        (WORD_MAX, "add", 1, -WORD_MAX),
+        (-WORD_MAX, "add", -1, WORD_MAX),
+        (-WORD_MAX, "sub", 1, WORD_MAX),
+        (WORD_MAX, "sub", -1, -WORD_MAX),
+        (WORD_MAX, "add", WORD_MAX, -1),
+    ] {
+        let body = format!(
+            "\x20 %s = {op} i64 %w, {k}\n\
+             \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+             \x20 ret i32 0\n"
+        );
+        let (limb_ops, exit) = limb_ops_and_exit(&wrap_program(input, &body, want));
+        assert_eq!((limb_ops, exit), (0, 1), "{op} {input} {k}");
+    }
+}
+
+#[test]
+fn an_nsw_chain_past_the_word_range_stores_the_wrapped_sum() {
+    // out_trytes: ((t2 * 19683 + t1) * 19683 + t0) of three sexts, the
+    // first product past a word (2^31 * 19683 is 4e13) and the whole
+    // 8e17, inside an i64. Two multiplies and two adds, no join.
+    let (t2, t1, t0) = (2147483647i128, -2147483648i128, 1234567i128);
+    let exact = (t2 * 19683 + t1) * 19683 + t0;
+    assert!(exact < i64::MAX as i128 && exact > WORD_MAX as i128);
+    let body = "\x20 %a = call i64 @id64(i64 2147483647)\n\
+                \x20 %t2 = trunc i64 %a to i32\n\
+                \x20 %b = call i64 @id64(i64 -2147483648)\n\
+                \x20 %t1 = trunc i64 %b to i32\n\
+                \x20 %t0 = trunc i64 1234567 to i32\n\
+                \x20 %e2 = sext i32 %t2 to i64\n\
+                \x20 %e1 = sext i32 %t1 to i64\n\
+                \x20 %e0 = sext i32 %t0 to i64\n\
+                \x20 %m1 = mul nsw i64 %e2, 19683\n\
+                \x20 %a1 = add nsw i64 %m1, %e1\n\
+                \x20 %m2 = mul nsw i64 %a1, 19683\n\
+                \x20 %s = add nsw i64 %m2, %e0\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 ret i32 0\n";
+    let src = wrap_program(0, body, wrap27(exact));
+    let out = translate_bare(&src);
+    let f = function_asm(&out.assembly, "f");
+    // Two multiplies for the chain, and none to join: the sexts are
+    // words, and the products and sums are word ops.
+    assert_eq!(count_ops(&f, &["mul"]), 2, "{}", f.join("\n"));
+    assert_eq!(execute("input", out).0, 1);
+}
+
+#[test]
+fn a_sum_with_a_use_besides_the_store_keeps_its_exact_value() {
+    // %s = WORD_MAX + 1 is stored (wrapped) and compared (exactly):
+    // f returns 1 for s > WORD_MAX, so the compare saw the i64.
+    let body = "\x20 %s = add i64 %w, 1\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 %c = icmp sgt i64 %s, 3812798742493\n\
+                \x20 %r = zext i1 %c to i32\n\
+                \x20 ret i32 %r\n";
+    let (_, exit) = limb_ops_and_exit(&wrap_program(WORD_MAX, body, -WORD_MAX));
+    assert_eq!(exit, 3);
+}
+
+#[test]
+fn a_sum_returned_as_an_i64_keeps_its_exact_value() {
+    let src = format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i64 @f(ptr %p) noinline {{\n\
+         start:\n\
+         \x20 %w = call i64 @detrytus.lw(ptr %p)\n\
+         \x20 %s = add i64 %w, 1\n\
+         \x20 call void @detrytus.sw(ptr %p, i64 %s)\n\
+         \x20 ret i64 %s\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {WORD_MAX})\n\
+         \x20 %r = call i64 @f(ptr @testwords)\n\
+         \x20 %ok = icmp eq i64 %r, {}\n\
+         \x20 %e = zext i1 %ok to i32\n\
+         \x20 ret i32 %e\n}}\n",
+        WORD_MAX + 1
+    );
+    assert_eq!(run_text(&src).0, 1);
+}
+
+#[test]
+fn an_nsw_op_on_limbs_joins_them_and_stores_the_wrapped_sum() {
+    // %x is a call's result, so limbs, past a word. The add is nsw, so
+    // it is one word add of the joined %x: 5,000,000,007 wrapped.
+    let body = "\x20 %x = call i64 @id64(i64 5000000000000000000)\n\
+                \x20 %s = add nsw i64 %x, 7\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 ret i32 0\n";
+    let want = wrap27(5_000_000_000_000_000_007);
+    let (_, exit) = limb_ops_and_exit(&wrap_program(0, body, want));
+    assert_eq!(exit, 1);
+}
+
+#[test]
+fn an_add_without_nsw_that_wraps_at_2_to_the_64_stores_what_the_limbs_gave() {
+    // i64::MAX + 1 wraps to i64::MIN, and it is that which is stored.
+    let body = "\x20 %x = call i64 @id64(i64 9223372036854775807)\n\
+                \x20 %s = add i64 %x, 1\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 ret i32 0\n";
+    let want = wrap27(i64::MIN as i128);
+    let (_, exit) = limb_ops_and_exit(&wrap_program(0, body, want));
+    assert_eq!(exit, 1);
+}
+
+#[test]
+fn a_mul_of_words_without_nsw_that_stays_in_range_stores_the_product() {
+    // 3e9 squared is 9e18, inside an i64 though not a word.
+    let body = "\x20 %s = mul i64 %w, %w\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %s)\n\
+                \x20 ret i32 0\n";
+    let want = wrap27(9_000_000_000_000_000_000);
+    let (_, exit) = limb_ops_and_exit(&wrap_program(3_000_000_000, body, want));
+    assert_eq!(exit, 1);
+}
+
+#[test]
+fn a_wrap_only_sum_feeds_a_builtin_that_wraps_it_too() {
+    // wadd(s, 1) of s = WORD_MAX + 1 (-WORD_MAX as a word) is -WORD_MAX + 1.
+    let body = "\x20 %s = add i64 %w, 1\n\
+                \x20 %t = call i64 @detrytus.wadd(i64 %s, i64 1)\n\
+                \x20 call void @detrytus.sw(ptr %q, i64 %t)\n\
+                \x20 ret i32 0\n";
+    let src = wrap_program(WORD_MAX, body, -WORD_MAX + 1).replacen(
+        "declare i64 @detrytus.lw",
+        "declare i64 @detrytus.wadd(i64, i64)\ndeclare i64 @detrytus.lw",
+        1,
+    );
+    assert_eq!(limb_ops_and_exit(&src), (0, 1));
+}
+
+// --- signed division of words (#120) ---------------------------------------
+
+/// IR for `@f(p, q)`: the words at `p` and `p + 3` divided (`op` is
+/// `sdiv` or `srem`), the result stored at `q`, and checked three ways
+/// against `want`, a stored word, a `trunc` to `i32` and a signed
+/// compare with 0. `main` returns the bits that held, 7 for all.
+fn division_program(op: &str, a: i64, b: i64, want: i64) -> String {
+    format!(
+        "@testwords = external global [9 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i32 @f(ptr %p, ptr %q) noinline {{\n\
+         start:\n\
+         \x20 %pb = getelementptr i8, ptr %p, i32 3\n\
+         \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+         \x20 %b = call i64 @detrytus.lw(ptr %pb)\n\
+         \x20 %r = {op} i64 %a, %b\n\
+         \x20 call void @detrytus.sw(ptr %q, i64 %r)\n\
+         \x20 %s = call i64 @detrytus.lw(ptr %q)\n\
+         \x20 %o1 = icmp eq i64 %s, {want}\n\
+         \x20 %t = trunc i64 %r to i32\n\
+         \x20 %o2 = icmp eq i32 %t, {want32}\n\
+         \x20 %n = icmp slt i64 %r, 0\n\
+         \x20 %o3 = icmp eq i1 %n, {neg}\n\
+         \x20 %z1 = zext i1 %o1 to i32\n\
+         \x20 %z2 = zext i1 %o2 to i32\n\
+         \x20 %z3 = zext i1 %o3 to i32\n\
+         \x20 %y2 = shl i32 %z2, 1\n\
+         \x20 %y3 = shl i32 %z3, 2\n\
+         \x20 %u = or i32 %z1, %y2\n\
+         \x20 %v = or i32 %u, %y3\n\
+         \x20 ret i32 %v\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %pb = getelementptr i8, ptr @testwords, i32 3\n\
+         \x20 %q = getelementptr i8, ptr @testwords, i32 6\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {a})\n\
+         \x20 call void @detrytus.sw(ptr %pb, i64 {b})\n\
+         \x20 %r = call i32 @f(ptr @testwords, ptr %q)\n\
+         \x20 ret i32 %r\n}}\n",
+        want32 = want as i32,
+        neg = want < 0,
+    )
+}
+
+/// `f`'s instructions of the kinds `ops`, and whether the program calls
+/// a division helper, and what it returns.
+fn division_run(op: &str, a: i64, b: i64, want: i64) -> (usize, bool, i64) {
+    let out = translate_bare(&division_program(op, a, b, want));
+    let f = function_asm(&out.assembly, "f");
+    let n = count_ops(&f, &["div", "rem"]);
+    let helper = out.assembly.contains("ll$sdiv64") || out.assembly.contains("ll$srem64");
+    (n, helper, execute("input", out).0)
+}
+
+#[test]
+fn signed_division_of_two_words_is_one_div_or_rem() {
+    // Every sign combination, by 1 and -1, and a dividend of 0 or the
+    // extremes: the quotient truncates toward zero, the remainder takes
+    // the dividend's sign, as LLVM's do.
+    let w = WORD_MAX;
+    let mut cases = Vec::new();
+    for a in [7i64, -7, 0, 1, -1, 12, -12, w, -w] {
+        for b in [2i64, -2, 3, -3, 1, -1, 7, -7, 5, -5, w, -w, 13] {
+            cases.push((a, b));
+        }
+    }
+    for (a, b) in cases {
+        let q = a / b;
+        assert_eq!(division_run("sdiv", a, b, q), (1, false, 7), "sdiv {a} {b}");
+        let r = a % b;
+        assert_eq!(division_run("srem", a, b, r), (1, false, 7), "srem {a} {b}");
+    }
+}
+
+#[test]
+fn division_by_zero_is_the_machines() {
+    // LLVM leaves it undefined and rustc checks it before it gets here.
+    // The `div` of two words gives 0, and `rem` the dividend (isa.md);
+    // the helper on limbs gave -1 (1 for a negative dividend) and the
+    // dividend, so the quotient differs and the remainder does not.
+    for a in [5i64, -5, 0] {
+        assert_eq!(division_run("sdiv", a, 0, 0), (1, false, 7), "sdiv {a} 0");
+        assert_eq!(division_run("srem", a, 0, a), (1, false, 7), "srem {a} 0");
+    }
+}
+
+#[test]
+fn a_division_with_a_dividend_on_limbs_stays_on_the_helper() {
+    // The dividend is an i64 load, not a word: limbs, as before.
+    for (op, want) in [("sdiv", -3i64), ("srem", -1)] {
+        let src = format!(
+            "define i32 @main(i32 %argc, ptr %argv) {{\n\
+             start:\n\
+             \x20 %m = alloca i64, align 8\n\
+             \x20 store i64 -7, ptr %m, align 8\n\
+             \x20 %a = load i64, ptr %m, align 8\n\
+             \x20 %r = {op} i64 %a, 2\n\
+             \x20 %ok = icmp eq i64 %r, {want}\n\
+             \x20 %e = zext i1 %ok to i32\n\
+             \x20 ret i32 %e\n}}\n"
+        );
+        let out = translate_bare(&src);
+        assert!(out.assembly.contains(&format!("ll${op}64")), "{op}");
+        assert_eq!(execute("input", out).0, 1, "{op}");
+    }
+}
+
+#[test]
+fn a_quotient_of_words_is_a_word_that_feeds_more_word_code() {
+    // (a / b) / c of three words is two divs and no helper, and a
+    // remainder, which may be negative, is signed all the way.
+    let src = "declare i64 @detrytus.lw(ptr)\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = sext i32 -100 to i64\n\
+               \x20 %b = sext i32 7 to i64\n\
+               \x20 %c = sext i32 -3 to i64\n\
+               \x20 %q = sdiv i64 %a, %b\n\
+               \x20 %r = srem i64 %q, %c\n\
+               \x20 %s = sdiv i64 %r, 1\n\
+               \x20 %ok = icmp eq i64 %s, -2\n\
+               \x20 %t = srem i64 %a, %b\n\
+               \x20 %ok2 = icmp eq i64 %t, -2\n\
+               \x20 %u = sdiv i64 %a, %c\n\
+               \x20 %ok3 = icmp eq i64 %u, 33\n\
+               \x20 %z = zext i1 %ok to i32\n\
+               \x20 %z2 = zext i1 %ok2 to i32\n\
+               \x20 %z3 = zext i1 %ok3 to i32\n\
+               \x20 %s2 = add i32 %z, %z2\n\
+               \x20 %s3 = add i32 %s2, %z3\n\
+               \x20 ret i32 %s3\n}\n";
+    let out = translate_bare(src);
+    assert!(!out.assembly.contains("ll$sdiv64") && !out.assembly.contains("ll$srem64"));
+    assert_eq!(execute("input", out).0, 3);
+}

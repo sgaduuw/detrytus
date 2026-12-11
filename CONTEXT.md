@@ -3310,3 +3310,100 @@ renames a later crate's private names).
   steps in the boot, a change of its own. Per-site user-mode attribution
   (fsd, ipd, programs share addresses) was not done; the 4,393 is the
   difference of the totals.
+
+### 2026-12-11 · An add whose result is only wrapped stays a word (#120)
+
+An `i64` `add`, `sub` or `mul` is never a word source, so `lw`, plus or
+minus a constant, then `sw` (a counter in the kernel's tables) made limbs
+for the add, joined them, and only then stored: about 8 steps of add and
+8 of join for one word instruction's worth of work. The investigation's
+two options (a range per value, an add checked for overflow) both missed
+that these need neither. The join already wraps the exact value to 27
+trits, a word op wraps there too, and add, sub and mul commute with that
+reduction, so when every use of the result wraps it to a word anyway (a
+`sw`, `wadd` through `wsh`, another such op) the result is one word
+instruction and the exact `i64` is not needed, provided the exact result
+does not wrap at 2^64 (two words, or `nsw`). `wrap_only` in word.rs is a
+backward greatest fixed point over those uses; a value it keeps is held
+as a word but is not a word source, and reading one as an `i64` is an
+internal error. Separately, `sdiv` and `srem` of two words are one `div`
+or `rem` (the ISA truncates toward zero as LLVM does), where each was a
+call to `ll$sdiv64` or `ll$srem64`. docs/rust.md "Arithmetic whose result
+is only wrapped".
+
+- **Nothing else moved.** The CLI corpus (71 asm outputs) is identical to
+  9c77499. In trylobite's build (origin/main 064ff5d) `ipd-rust.s` is
+  byte for byte the same, `fsd-rust.s` differs in one function of 182
+  (`Server::out_trytes`, 1,086,982 to 1,085,820 bytes), `trykern.s` in 35
+  of 259 (679,233 to 662,751 bytes, 19,879 to 19,222 lines): 25 hold a
+  wrap-only op, 7 an `srem` of words (`rk_signal`, `rk_sys_hartinfo`,
+  `rk_sys_info`, `rk_sys_proc`, `rk_sys_spawnas`, `sys_getcred`,
+  `sys_setgroups`), the rest are register or spill choices.
+- **Boot to the prompt**, `detrytus run --no-jit --stats --clock
+  1767225600`, a fresh copy of the disk, two runs of each build with
+  matched binaries (9c77499 and d2dae64, each with its own trylobite
+  build): 879,123 steps and 852,673, 26,450 fewer (3.0%), the same in
+  both runs, with the same console output but for the last line, "all
+  processes exited after 26 timer interrupts" and now 25, which follows
+  from the step count. `make benchmark` (`--seed 1958 --clock
+  1767225600`): 176,773,070 and 173,524,943, 3,248,127 fewer (1.8%), the
+  same `wc` output. A trace of each boot, attributed to a program and a
+  function as in the #123 entry: kernel 524,518 steps to 505,806 (18,712
+  fewer), fsd 273,383 to 265,785 (7,598), ipd unchanged. Of the benchmark,
+  kernel 97,022,812 to 93,565,160 and fsd 27,251,246 to 27,247,618.
+- **The sites, against the estimate** (steps of the whole function, boot
+  then benchmark; the estimate was 13.4k kernel plus 3.8k fsd plus 1.9k
+  for `srem` at boot, about 2.9M on the benchmark):
+
+  | site | boot | estimate | benchmark | estimate |
+  |---|---:|---:|---:|---:|
+  | `Proc::ready` | 2,570 | 3.0k | 1,235,146 | 1.24M |
+  | `mm::take_page` | 3,564 | 3.1k | 7,348 | |
+  | `rk_sys_receive` | 1,194 | 0.8k | 694,388 | 0.55M |
+  | `mm::free_page` | 504 | 0.6k | 2,128 | |
+  | `Proc::flag_on` | 608 | 0.6k | | |
+  | `ipc::flagged` | 522 | 0.5k | | |
+  | `srem` of words (`ll$srem64`, `urem64`, `udiv64`, `mul64`) | 1,880 | 1.9k | 245k | 0.25M |
+  | `Server::out_trytes` | 3,628 | about 3.8k (all of fsd) | 3,628 | |
+
+  Also on the benchmark: `desc::io` 779,262 (estimate 0.64M),
+  `harts::wake_one` 274,476, `rk_requeue` 92,613 (75k), `rk_device_irqs`
+  60,432 (60k), `rk_sys_arm` 41,558 (57k). The kernel's wrap-only and
+  `srem` sites at boot add up to 16.0k and `out_trytes` to 3.6k, 19.7k
+  against the estimate's 19.1k, which is the result: the estimate held.
+  - Where it differs, the estimate counted the add, its join and its
+    split as saved and not the one `addi` that replaces them (once per
+    execution: 166 for `Proc::ready`, 36 for `free_page`), which explains
+    166 of `Proc::ready`'s 418 short. `take_page`, `rk_sys_receive` and
+    the benchmark's `desc::io` and `wake_one` gained more than modelled
+    because a result that stays a word also removes the masks and spills
+    of its consumers in the same function; only the first was not traced
+    line by line.
+  - 26,450 is more than the 19.7k those sites explain. The rest is
+    code that did not change running a different number of times, because
+    the timer interrupts land elsewhere in a shorter run: functions whose
+    translation is identical in both builds, kernel about 1.7k (`rk_pick`,
+    `rk_syscall`, `mem::user_at`) and fsd 3.7k (`Server::read`,
+    `Windows::find`, `fsd_main`), and on the benchmark `piped` 6,339,273
+    to 6,552,431, 213,158 more. This is inferred from the code being
+    identical, not traced further.
+- **Division by zero is not the same on every path.** A word `div` gives
+  quotient 0, as does a narrow type, and `ll$sdiv64` gives -1 (1 for a
+  negative dividend), so an `sdiv` of words by a zero divisor now gives 0
+  where it gave -1. Rust checks for zero first, so only undefined
+  behaviour reaches it. #134 (trap on division by zero) would end the
+  difference.
+- **One trylobite test follows the old convention.** `uv run pytest -n 6`
+  on this build: 2,366 passed, 1 skipped, 2 xfailed and 2 failed, both
+  `tests/test_trynum.py::test_word_chain_fuses_on_detrytus` (1 and 3
+  harts), the failures the #123 entry names.
+- **Not done.** A range per value (a width plus a non-negative bit) would
+  add about 0.5k at boot beyond this, mainly `rk_sys_brk`'s `sext` plus a
+  constant used by further arithmetic, and is the way to prove an add that
+  has an operand on limbs. `udiv` and `urem` of words need both operands
+  known not to be negative, which that bit would give; they and the
+  `sdiv`s that divide `i64` loads (`mm::spawn`, `spawn_file`, fsd's
+  `Server::spawn`) still call the helpers. #133 (a parameter used only as
+  an `i32`) is related: it is the same question of which bits a use
+  demands, mod 3^27 here and mod 2^32 there, and `retry_if`'s `trunc`
+  would be its first case.

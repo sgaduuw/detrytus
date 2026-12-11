@@ -243,6 +243,79 @@ be negative (a `zext`, a phi, `select` or `freeze` of those, or a
 constant from 0 up), since `i64`'s unsigned order puts every negative
 value above every other; otherwise they compare limbs as before.
 
+### Arithmetic whose result is only wrapped
+
+An `i64` `add`, `sub` or `mul` is not a word source (above): its result
+can leave the word's range. When every use of the result wraps it to a
+word anyway, the range does not matter, and the operation is one word
+instruction on the words of its operands, with no limb made (`wrap_only`
+in `rust/tc/src/ll/lower/word.rs`). The common shape is `lw`, plus or
+minus a constant, then `sw`: a counter in the kernel's tables.
+
+Why it is sound. A join of limbs into a word (`join_word`) yields the
+value wrapped to 27 trits, and `detrytus.sw` and the other builtins
+below keep a word, so the `i64` they see is already `x` modulo 3²⁷. A
+word `add`, `sub` or `mul` wraps there too, and arithmetic modulo 3²⁷
+commutes with add, sub and mul over the integers: the word op on the
+wrapped operands is the wrap of the exact result. That is the `i64` the
+limbs hold as long as the exact result does not itself wrap at 2⁶⁴,
+which the operation must show:
+
+- an `add` or `sub` whose operands are both words (or constants within
+  the range) cannot, since the sum is under 2⁴³;
+- an operation marked `nsw` cannot, by what `nsw` says; its operands may
+  be words, other such operations, or limb values (the join of the
+  operand is then taken, which is exact because the result is only
+  wrapped);
+- a `mul` without `nsw` can pass 2⁶⁴ even for two words, so it is never
+  a word op, and neither is an `add` or `sub` without `nsw` that has an
+  operand known only as limbs.
+
+No overflow check is needed, and none of this changes a value the
+program can see.
+
+A result qualifies when every use is one of:
+
+- an `i64` argument of a builtin that wraps it to a word: `detrytus.sw`,
+  `csrw`, `tex`, `tins`, `fence.vm`, `wadd`, `wsub`, `wmul`, `wmulh`,
+  `wdiv`, `wrem`, `wmin`, `wmax`, `tmin`, `tmax`, `wcmp` and `wsh`
+  (`wraps_i64_args`; each takes its `i64` arguments through `word()`, so
+  the lowering reads their words);
+- an operand of another such operation that itself qualifies.
+
+Any other use needs the exact `i64`: a store of the `i64`, a compare, a
+call argument, a return, a `phi`, a `trunc`, a shift. The analysis is a
+backward greatest fixed point: every candidate starts in, and a use of
+the second kind takes the candidate and, through it, its operands out.
+A sum that is stored by `sw` and also compared keeps its limbs. A
+qualifying value is held as a word but is **not** a word source:
+`in_word` and `unsigned` do not see it, so it never reaches a word
+compare, a split, a word parameter or a return. Reading one as an `i64`
+(through `leaves_of`) would split its value modulo 3²⁷, which is not the
+`i64`, so the lowering refuses with an internal error (`only reaches a
+word (wrap_only) but is read as an i64`) instead of guessing. The error
+means the analysis missed a use: a new `Op` left out of `instr_uses`, or
+a builtin in `wraps_i64_args` that now reads an argument as limbs. A
+function with no such operation is translated as before.
+
+Signed division and remainder. An `sdiv` or `srem` of `i64` whose
+operands are both words is one `div` or `rem` on the words, and its
+result is a word (a source for `in_word`, not for `unsigned`: a quotient
+may be negative). The instruction truncates toward zero and a remainder
+takes the dividend's sign, as LLVM's `sdiv` and `srem` do (docs/isa.md,
+`div` and `rem`), and the quotient's magnitude is at most the dividend's, so it
+is a word; `INT_MIN / -1` cannot arise from words. Division by zero is
+undefined in LLVM, and rustc checks for a zero divisor before it
+divides, so only undefined behaviour reaches it. What it gives depends
+on the path: a word `div` gives the machine's quotient 0 and a `rem` the
+dividend; a narrow type gives the same; the limb helper `ll$sdiv64`
+gives -1 (1 for a negative dividend) and `ll$srem64` the dividend. #134
+would make every path trap, which would end the difference. An `sdiv` or
+`srem` with an operand held as limbs still calls `ll$sdiv64` or
+`ll$srem64`, and `udiv` and `urem` always do (or divide inline by a small
+constant): they need both operands known not to be negative, a state the
+analysis does not have.
+
 ### Words across calls to local functions
 
 The translation is of a whole program, so some functions are known to
