@@ -38,6 +38,10 @@ pub struct Options {
     pub signed_pointers: bool,
     /// The functions to keep, and what they reach; `main` when empty. A
     /// kernel has no `main` but entry points its assembly calls.
+    ///
+    /// The roots are also the calling-convention boundary: assembly may
+    /// call only a root. Every other function may take an `i64` as one
+    /// register (#123), which assembly does not know to pass.
     pub roots: Vec<String>,
     /// The sections for code and for data, by name: code that keeps
     /// its data apart (a kernel's pages) names two the including

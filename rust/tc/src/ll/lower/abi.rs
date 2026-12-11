@@ -86,6 +86,20 @@ pub enum State {
     Unsigned,
 }
 
+impl State {
+    /// Whether a value in this state is in the word range, so a word
+    /// that holds it is a source for `word::in_word_given`.
+    pub fn is_word(self) -> bool {
+        self >= State::Word
+    }
+
+    /// Whether a value in this state is 0 to 2^32 - 1, so it is a source
+    /// for `word::unsigned_given`.
+    pub fn is_unsigned(self) -> bool {
+        self == State::Unsigned
+    }
+}
+
 /// Why a defined function keeps the old convention; see the module
 /// documentation for each. In this order when more than one applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +119,7 @@ pub enum Keep {
 /// helper of the wide-integer module) is not local and reads as
 /// `Limbs` throughout, so the default table, empty, is today's
 /// convention for everything.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct WordAbi {
     params: HashMap<String, Vec<State>>,
     rets: HashMap<String, State>,
@@ -124,6 +138,41 @@ impl WordAbi {
     /// The state of the return of `f`, the same way.
     pub fn ret(&self, f: &str) -> State {
         self.rets.get(f).copied().unwrap_or(State::Limbs)
+    }
+
+    /// The names of the parameters of `f` that the table says are words,
+    /// and those it says are unsigned: the seeds of `word::in_word_given`
+    /// and `word::unsigned_given` for `f`. A function that is not local
+    /// has none.
+    ///
+    /// The pass that makes the table and the lowering of `f` must both
+    /// take their seeds from here, so that the decision is made in one
+    /// place. Seeding more than the table says is the wrong-answer
+    /// direction: an `Unsigned` seed for a parameter that is only a
+    /// `Word` makes a `trunc` read the word as its low limb, which is
+    /// wrong for -9. Seeding fewer only costs a use that joins limbs
+    /// (`word_of`), for the fact still holds.
+    pub fn seeds(&self, f: &Function) -> (HashSet<String>, HashSet<String>) {
+        let (mut words, mut unsigned) = (HashSet::new(), HashSet::new());
+        for ((_, p), s) in f.params.iter().zip(self.params.get(&f.name).into_iter().flatten()) {
+            if s.is_word() {
+                words.insert(p.clone());
+            }
+            if s.is_unsigned() {
+                unsigned.insert(p.clone());
+            }
+        }
+        (words, unsigned)
+    }
+
+    /// This table with every return on limbs. Safe, for it only drops
+    /// facts (see `seeds`): a lowering that still returns limbs can use
+    /// it until it returns words, so that a call result is not taken to
+    /// be a word it is not bound as.
+    // For the lowering of #123, which has parameters before returns.
+    #[allow(dead_code)]
+    pub fn without_returns(&self) -> WordAbi {
+        WordAbi { rets: HashMap::new(), ..self.clone() }
     }
 
     /// Whether `f` is local: defined, reached, and every use a call
@@ -297,17 +346,7 @@ impl<'m> Lower<'m> {
         while let Some(name) = queue.pop_front() {
             queued.remove(name);
             let f = &self.m.funcs[name];
-            let (mut words, mut unsigned) = (HashSet::new(), HashSet::new());
-            if let Some(states) = abi.params.get(name) {
-                for ((_, p), s) in f.params.iter().zip(states) {
-                    if *s >= State::Word {
-                        words.insert(p.clone());
-                    }
-                    if *s == State::Unsigned {
-                        unsigned.insert(p.clone());
-                    }
-                }
-            }
+            let (words, unsigned) = abi.seeds(f);
             let (gw, gu) = &guards[name];
             let words = in_word_given(f, gw, words, abi);
             let unsigned = unsigned_given(f, gu, unsigned, abi);
@@ -659,64 +698,42 @@ mod tests {
         );
     }
 
-    /// `main` calling a chain of `n` functions, each passing its
-    /// parameter on and returning what the next returns, the last one
-    /// returning its parameter; `main` gives the head a wide value.
-    fn call_chain(n: usize) -> Module {
-        let mut src = String::from(
-            "define void @main(ptr %q) {\nstart:\n  %w = load i64, ptr %q, align 8\n  \
-             %r = call i64 @f0(i64 %w)\n  ret void\n}\n",
+    #[test]
+    fn the_seeds_are_the_parameters_the_table_calls_words_and_unsigned() {
+        let g =
+            "define internal void @g(ptr %a, i64 %b, i64 %c, i64 %d) {\nstart:\n  ret void\n}\n";
+        let src = format!(
+            "define void @main(ptr %q) {{\nstart:\n  %w = load i64, ptr %q, align 8\n  \
+             call void @g(ptr %q, i64 5, i64 -9, i64 %w)\n  ret void\n}}\n{g}"
         );
-        for k in 0..n {
-            src += &format!(
-                "define internal i64 @f{k}(i64 %p) {{\nstart:\n  %r = call i64 @f{}(i64 %p)\n  ret i64 %r\n}}\n",
-                k + 1
-            );
-        }
-        src += &format!("define internal i64 @f{n}(i64 %p) {{\nstart:\n  ret i64 %p\n}}\n");
         let mut m = Module::default();
         crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
-        m
+        let low = Lower::new(&m);
+        let (funcs, globals, _) = low.reachable(&["main"]);
+        let abi = low.word_abi(&["main"], &funcs, &globals);
+        let names = |s: HashSet<String>| {
+            let mut v: Vec<String> = s.into_iter().collect();
+            v.sort();
+            v
+        };
+        let (words, unsigned) = abi.seeds(&m.funcs["g"]);
+        // `b` is unsigned and so a word too; `d` is neither.
+        assert_eq!(names(words), ["b", "c"]);
+        assert_eq!(names(unsigned), ["b"]);
+        // A function that is not local has none.
+        let (words, unsigned) = abi.seeds(&m.funcs["main"]);
+        assert!(words.is_empty() && unsigned.is_empty());
     }
 
     #[test]
-    #[cfg(unix)]
-    fn a_chain_of_calls_twice_as_long_takes_about_twice_as_long() {
-        // The method of `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`
-        // (word.rs): CPU time of this thread, least of several runs, the
-        // ratio of two sizes, 3.0 as the limit. The pass alone, as a
-        // whole pass over the functions for each fall would make this
-        // chain quadratic: the wide value falls down the parameters and
-        // back up the returns, a fall at each of the n functions.
-        let cpu = || {
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: t is a valid timespec for clock_gettime to fill.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-        };
-        let time = |m: &Module, n: usize| {
-            let low = Lower::new(m);
-            let (funcs, globals, _) = low.reachable(&["main"]);
-            let start = cpu();
-            let abi = low.word_abi(&["main"], &funcs, &globals);
-            let took = cpu() - start;
-            // Every function fell, parameter and return.
-            assert_eq!(
-                (abi.param("f0", 0), abi.param(&format!("f{n}"), 0)),
-                (State::Limbs, State::Limbs)
-            );
-            assert_eq!((abi.ret("f0"), abi.ret(&format!("f{n}"))), (State::Limbs, State::Limbs));
-            took
-        };
-        // A few milliseconds for n in a debug build.
-        let n = 1000;
-        let (one, two) = (call_chain(n), call_chain(2 * n));
-        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..15 {
-            small = small.min(time(&one, n));
-            large = large.min(time(&two, 2 * n));
-        }
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        assert!(ratio < 3.0, "{n} calls took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    fn a_table_without_returns_keeps_the_parameters_and_drops_the_returns() {
+        let t = program(
+            "  %r = call i64 @r(i64 -9)\n",
+            "define internal i64 @r(i64 %p) {\nstart:\n  ret i64 %p\n}\n",
+        );
+        assert_eq!((t.param("r", 0), t.ret("r")), (State::Word, State::Word));
+        let t = t.without_returns();
+        assert_eq!((t.param("r", 0), t.ret("r")), (State::Word, State::Limbs));
+        assert!(t.is_local("r"));
     }
 }

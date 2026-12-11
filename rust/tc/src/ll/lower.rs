@@ -14,6 +14,12 @@ use crate::Error;
 use crate::alloc;
 
 mod abi;
+#[cfg(test)]
+mod abi_fuzz;
+#[cfg(test)]
+mod abi_probe;
+#[cfg(test)]
+mod abi_time;
 mod wide;
 mod word;
 pub use abi::{State, WordAbi};
