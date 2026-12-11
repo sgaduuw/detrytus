@@ -3207,9 +3207,9 @@ in memory.
   other colours. The branch emits fewer limb instructions in its 15
   guarded functions, so every later function starts at a lower vreg
   number: `callers_in` starts at 9,979 on the base and 9,824 here, and
-  its 70 or so vregs cross 10,000 on the base only. Forcing its start
-  to 9,979 on the new binary gives the old assembly exactly, and any
-  other start gives the new. With each function's start rounded up to a
+  its 70 or so vregs cross 10,000 on the base only. On the base binary,
+  forcing its start to 9,979 gives the old assembly exactly, and starts
+  of 9,824, 0 and 100,000 give the new. With each function's start rounded up to a
   multiple of 10^6 in both builds, the three come out identical. The
   instructions and steps are the same, so the output rule for #119 is:
   unchanged up to vreg numbering outside guarded functions. This

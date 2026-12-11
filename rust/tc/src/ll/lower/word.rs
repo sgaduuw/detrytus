@@ -104,7 +104,8 @@ pub(super) fn unsigned(func: &Function) -> HashSet<String> {
 ///
 /// This is read off the branch, not worked out by induction, so it holds
 /// whether or not `%x` is itself a word: the guard alone bounds the
-/// value at the add.
+/// value at the add. Only adds in blocks the entry reaches are marked;
+/// a dead block is never lowered.
 pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let i64t = Ty::Int(64);
     // The adds of a name and a constant, with their block.
@@ -936,6 +937,27 @@ mod tests {
         // `uge 64, %i` is `%i ule 64`: in range on the true edge only.
         both(&mirror("uge", "body", "x"), &["i", "n"]);
         no(&mirror("uge", "x", "body"), &["i", "n"]);
+    }
+
+    #[test]
+    fn a_looser_inner_guard_neither_widens_nor_ends_the_outer_one() {
+        // `ult 64` bounds %p to 63 in %in and below. The inner `ult
+        // WORD_MAX` is looser: in %deep the tighter 63 still holds, and
+        // after %deep's subtree the outer bound holds again in %side.
+        // Either add reaches WORD_MAX exactly from 63.
+        let k = WORD_MAX - 63;
+        // Both orders of the siblings in the walk: the guarded %deep first
+        // (uge, false edge) and last (ult, true edge).
+        for (pred, t, f) in [("ult", "deep", "side"), ("uge", "side", "deep")] {
+            let body = format!(
+                "  br label %o\no:\n  %c1 = icmp ult i64 %p, 64\n  br i1 %c1, label %in, label %x\n\
+                 in:\n  %c2 = icmp {pred} i64 %p, {WORD_MAX}\n  br i1 %c2, label %{t}, label %{f}\n\
+                 deep:\n  %a = add i64 %p, {k}\n  br label %x\n\
+                 side:\n  %b = add i64 %p, {k}\n  br label %x\n\
+                 x:\n  ret i64 %p\n"
+            );
+            yes(&body, &["a", "b"]);
+        }
     }
 
     /// A small deterministic generator, so a failure replays.
