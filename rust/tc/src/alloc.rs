@@ -411,27 +411,42 @@ fn live_after(lines: &[Line], returns: usize) -> Vec<BTreeSet<String>> {
 }
 
 /// Remove instructions whose results nothing reads, until none is left.
+///
+/// A round goes back through each block, and what reads only for an
+/// instruction it removes does not count as reading, so a chain of them
+/// in one block goes in one round and not one a link.
 fn dead_code(lines: &mut Vec<Line>, returns: usize) {
     loop {
         let after = live_after(lines, returns);
-        let mut removed = false;
-        let mut kept = Vec::with_capacity(lines.len());
-        for (i, line) in lines.drain(..).enumerate() {
-            let e = effects(&line);
-            let dead = matches!(line, Line::Op { .. })
-                && !e.keep
-                && !e.defs.is_empty()
-                && e.defs.iter().all(|d| d.starts_with('%') && !after[i].contains(d));
-            if dead {
-                removed = true;
-            } else {
-                kept.push(line);
+        let fx: Vec<Effects> = lines.iter().map(effects).collect();
+        let mut dead = vec![false; lines.len()];
+        // The registers live after line `i`, less those only a dead line
+        // reads: kept from line to line inside a block.
+        let mut live: BTreeSet<String> = BTreeSet::new();
+        for i in (0..lines.len()).rev() {
+            let ends = !fx[i].targets.is_empty()
+                || !fx[i].falls
+                || i + 1 == lines.len()
+                || matches!(lines[i + 1], Line::Label(_));
+            if ends {
+                live = after[i].clone();
+            }
+            dead[i] = matches!(lines[i], Line::Op { .. })
+                && !fx[i].keep
+                && !fx[i].defs.is_empty()
+                && fx[i].defs.iter().all(|d| d.starts_with('%') && !live.contains(d));
+            if !dead[i] {
+                for d in &fx[i].defs {
+                    live.remove(d);
+                }
+                live.extend(fx[i].uses.iter().cloned());
             }
         }
-        *lines = kept;
-        if !removed {
+        if !dead.contains(&true) {
             break;
         }
+        let mut at = dead.iter();
+        lines.retain(|_| !at.next().unwrap());
     }
 }
 
@@ -448,6 +463,52 @@ fn def_counts(lines: &[Line]) -> BTreeMap<String, usize> {
     n
 }
 
+/// The values computed so far in a block (`reuse`).
+#[derive(Default)]
+struct Held {
+    /// The instruction that computed a value, and the register with it.
+    value: HashMap<String, String>,
+    /// The instructions each register may be in, to find those a write
+    /// to it makes stale. One already forgotten may still be listed.
+    of: HashMap<String, Vec<String>>,
+    /// The loads among them, the same way.
+    loads: Vec<String>,
+}
+
+impl Held {
+    /// The registers `key` reads, among other words.
+    fn words(key: &str) -> impl Iterator<Item = &str> {
+        key.split([' ', ',', '(', ')'])
+    }
+
+    /// `r` holds what `key` computes.
+    fn hold(&mut self, key: String, r: &str) {
+        for w in Self::words(&key).chain([r]).filter(|w| tracked(w)) {
+            self.of.entry(w.to_string()).or_default().push(key.clone());
+        }
+        if key.starts_with("lw ") || key.starts_with("lt ") {
+            self.loads.push(key.clone());
+        }
+        self.value.insert(key, r.to_string());
+    }
+
+    /// `r` changes: forget what it holds and what reads it.
+    fn forget(&mut self, r: &str) {
+        for key in self.of.remove(r).into_iter().flatten() {
+            if self.value.get(&key).is_some_and(|v| v == r || Self::words(&key).any(|w| w == r)) {
+                self.value.remove(&key);
+            }
+        }
+    }
+
+    /// Memory changes: forget the loads.
+    fn forget_loads(&mut self) {
+        for key in self.loads.drain(..) {
+            self.value.remove(&key);
+        }
+    }
+}
+
 /// Within a block, reuse a value already computed: a constant, an
 /// address, a result of arithmetic on the same registers, or a global
 /// loaded (or stored) since the last store. Then, for virtual registers
@@ -458,8 +519,7 @@ fn def_counts(lines: &[Line]) -> BTreeMap<String, usize> {
 fn reuse(lines: &mut [Line]) {
     let defs = def_counts(lines);
     let once = |r: &str| defs.get(r) == Some(&1);
-    // What each register holds, as the instruction that computed it.
-    let mut held: Vec<(String, String)> = Vec::new();
+    let mut held = Held::default();
     for slot in lines.iter_mut() {
         let line = slot.clone();
         let e = effects(&line);
@@ -476,7 +536,7 @@ fn reuse(lines: &mut [Line]) {
             }
         }
         if let Some(k) = &key
-            && let Some((_, prev)) = held.iter().find(|(h, _)| h == k)
+            && let Some(prev) = held.value.get(k)
         {
             let Line::Op { args, .. } = &line else { unreachable!() };
             *slot = Line::Op { op: "mv".into(), args: vec![args[0].clone(), prev.clone()] };
@@ -485,27 +545,26 @@ fn reuse(lines: &mut [Line]) {
         // (a label) or a call ends the block; keeping a value over a call would cost a saved register,
         // more than computing it again.
         if matches!(line, Line::Label(_)) || e.defs.iter().any(|d| TEMPS.contains(&d.as_str())) {
-            held.clear();
+            held = Held::default();
             continue;
         }
-        let mentions = |k: &str, r: &str| k.split([' ', ',', '(', ')']).any(|w| w == r);
         for d in &e.defs {
-            held.retain(|(k, v)| v != d && !mentions(k, d));
+            held.forget(d);
         }
         if let Line::Op { op, args } = &line
             && (op == "sw" || op == "st" || op == "bst")
         {
-            held.retain(|(k, _)| !k.starts_with("lw ") && !k.starts_with("lt "));
+            held.forget_loads();
             // A word stored to a global is what loading it gives.
             if op == "sw" && base_of(&args[1]).is_none() && args[0].starts_with('%') {
-                held.push((format!("lw {}", args[1]), args[0].clone()));
+                held.hold(format!("lw {}", args[1]), &args[0]);
             }
         }
         if let Some(k) = key
             && matches!(&*slot, Line::Op { op, .. } if op != "mv")
         {
             let Line::Op { args, .. } = &line else { unreachable!() };
-            held.push((k, args[0].clone()));
+            held.hold(k, &args[0]);
         }
     }
     // Copies: once `%b = %a` with both written once, %b is %a.
@@ -521,17 +580,26 @@ fn reuse(lines: &mut [Line]) {
             alias.insert(args[0].clone(), args[1].clone());
         }
     }
-    let resolve = |mut r: String| {
-        while let Some(a) = alias.get(&r) {
-            r = a.clone();
+    // Each register of a chain of copies is pointed straight at its
+    // start, so the chain is walked once and not again for every copy.
+    let mut resolve = |r: &str| {
+        let mut chain = Vec::new();
+        let mut at = r;
+        while let Some(a) = alias.get(at) {
+            chain.push(at.to_string());
+            at = a;
         }
-        r
+        let start = at.to_string();
+        for c in chain {
+            alias.insert(c, start.clone());
+        }
+        start
     };
     for line in lines.iter_mut() {
         let e = effects(line);
         for u in e.uses {
-            if alias.contains_key(&u) {
-                let to = resolve(u.clone());
+            let to = resolve(&u);
+            if to != u {
                 // Only the operands read: the copy itself becomes a
                 // copy to itself, removed as dead.
                 if let Line::Op { args, .. } = line {

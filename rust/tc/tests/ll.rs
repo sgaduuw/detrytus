@@ -1861,9 +1861,56 @@ fn diamond_chain(n: usize) -> String {
     s + &format!("d{n}:\n  %r = trunc i64 {cur} to i32\n  ret i32 %r\n}}\n")
 }
 
+/// `main` as a chain of `n` freezes, each a copy of the last: reading
+/// through them walked the whole chain again for each (#129).
+#[cfg(unix)]
+fn freeze_chain(n: usize) -> String {
+    let mut s = String::from(
+        "define i32 @main(i32 %argc, ptr %argv) {\nstart:\n  %v0 = load i64, ptr %argv\n",
+    );
+    for k in 1..=n {
+        s += &format!("  %v{k} = freeze i64 %v{}\n", k - 1);
+    }
+    s + &format!("  %r = trunc i64 %v{n} to i32\n  ret i32 %r\n}}\n")
+}
+
+/// `main` as a chain of `n` `i64` operations of which only the low half
+/// is read in the end, so each high half is dead, but only once the next
+/// one is gone: removing them took a round of liveness each (#129).
+#[cfg(unix)]
+fn dead_chain(n: usize) -> String {
+    let mut s = String::from(
+        "define i32 @main(i32 %argc, ptr %argv) {\nstart:\n  %x = load i64, ptr %argv\n\
+         \x20 %v0 = xor i64 %x, 1\n",
+    );
+    for k in 1..=n {
+        s += &format!("  %v{k} = xor i64 %v{}, %x\n", k - 1);
+    }
+    s + &format!("  %r = trunc i64 %v{n} to i32\n  ret i32 %r\n}}\n")
+}
+
 #[test]
 #[cfg(unix)]
 fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
+    twice_the_size_takes_about_twice_as_long("diamonds", diamond_chain, 100);
+}
+
+#[test]
+#[cfg(unix)]
+fn translating_twice_the_copies_takes_about_twice_as_long() {
+    twice_the_size_takes_about_twice_as_long("freezes", freeze_chain, 500);
+}
+
+#[test]
+#[cfg(unix)]
+fn translating_twice_the_dead_code_takes_about_twice_as_long() {
+    twice_the_size_takes_about_twice_as_long("dead halves", dead_chain, 50);
+}
+
+/// Panics when translating `shape(2 * n)` takes 3 times as long as
+/// `shape(n)`.
+#[cfg(unix)]
+fn twice_the_size_takes_about_twice_as_long(what: &str, shape: fn(usize) -> String, n: usize) {
     // Its twin for the word analysis alone is
     // `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` (word.rs):
     // CPU clock, least of N, the 3.0 limit kept in step.
@@ -1885,16 +1932,15 @@ fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
         detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
         cpu() - start
     };
-    // A few tens of milliseconds for n in a debug build.
-    let n = 100;
-    let (one, two) = (diamond_chain(n), diamond_chain(2 * n));
+    let (one, two) = (shape(n), shape(2 * n));
     let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
     for _ in 0..5 {
         small = small.min(time(&one));
         large = large.min(time(&two));
     }
     let ratio = large.as_secs_f64() / small.as_secs_f64();
-    assert!(ratio < 3.0, "{n} diamonds took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    eprintln!("{n} {what} took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    assert!(ratio < 3.0, "{n} {what} took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
 }
 
 /// IR for `@f(ptr %q)`: a counter `%i` from 0 under `guard` (the rest of
