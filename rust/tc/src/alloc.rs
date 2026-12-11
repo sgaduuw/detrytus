@@ -366,45 +366,6 @@ impl Facts {
     }
 }
 
-/// A set of registers' numbers, one bit each.
-struct Bits(Vec<u64>);
-
-impl Bits {
-    fn new(n: usize) -> Self {
-        Bits(vec![0; n.div_ceil(64)])
-    }
-
-    fn insert(&mut self, r: usize) {
-        self.0[r / 64] |= 1 << (r % 64);
-    }
-
-    fn remove(&mut self, r: usize) {
-        self.0[r / 64] &= !(1 << (r % 64));
-    }
-
-    fn contains(&self, r: usize) -> bool {
-        self.0[r / 64] >> (r % 64) & 1 == 1
-    }
-
-    fn clear(&mut self) {
-        self.0.fill(0);
-    }
-
-    /// The members, in order.
-    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            let mut left = bits;
-            std::iter::from_fn(move || {
-                (left != 0).then(|| {
-                    let b = left.trailing_zeros() as usize;
-                    left &= left - 1;
-                    w * 64 + b
-                })
-            })
-        })
-    }
-}
-
 /// Liveness over the control flow graph: the blocks, and the registers
 /// live at the end of each. What is live after a line is found from
 /// that, walking its block backward ([`Flow::walk`]), so no set is kept
@@ -529,22 +490,26 @@ impl Flow {
     }
 
     /// `live` set to the registers live out of block `b`.
-    fn enter(&self, b: usize, live: &mut Bits) {
+    fn enter(&self, b: usize, live: &mut BTreeSet<usize>) {
         live.clear();
-        for &r in &self.live_out[b] {
-            live.insert(r);
-        }
+        live.extend(&self.live_out[b]);
     }
 
     /// Walk block `b` backward with one live set, calling `each` on each
     /// line with the registers live after it.
-    fn walk(&self, b: usize, facts: &Facts, live: &mut Bits, mut each: impl FnMut(usize, &Bits)) {
+    fn walk(
+        &self,
+        b: usize,
+        facts: &Facts,
+        live: &mut BTreeSet<usize>,
+        mut each: impl FnMut(usize, &BTreeSet<usize>),
+    ) {
         self.enter(b, live);
         let (s, e) = self.blocks[b];
         for i in (s..e).rev() {
             each(i, live);
             for &d in &facts.fx[i].defs {
-                live.remove(d);
+                live.remove(&d);
             }
             for &u in &facts.fx[i].uses {
                 live.insert(u);
@@ -565,7 +530,7 @@ fn dead_code(lines: &mut Vec<Line>, returns: usize) {
         let mut dead = vec![false; lines.len()];
         // The registers live after a line, less those only a dead line
         // reads: kept from line to line inside a block.
-        let mut live = Bits::new(facts.names.len());
+        let mut live = BTreeSet::new();
         for (b, &(s, e)) in flow.blocks.iter().enumerate() {
             flow.enter(b, &mut live);
             for i in (s..e).rev() {
@@ -573,10 +538,10 @@ fn dead_code(lines: &mut Vec<Line>, returns: usize) {
                 dead[i] = matches!(lines[i], Line::Op { .. })
                     && !f.keep
                     && !f.defs.is_empty()
-                    && f.defs.iter().all(|&d| d < facts.virt && !live.contains(d));
+                    && f.defs.iter().all(|&d| d < facts.virt && !live.contains(&d));
                 if !dead[i] {
                     for &d in &f.defs {
-                        live.remove(d);
+                        live.remove(&d);
                     }
                     for &u in &f.uses {
                         live.insert(u);
@@ -790,34 +755,13 @@ struct Graph {
     moves: Vec<(usize, usize)>,
 }
 
-/// Edges as pairs, each kept once however often it is found: the list is
-/// sorted and deduplicated whenever it has doubled since the last time,
-/// so it never holds much more than the edges there are.
-struct Edges {
-    list: Vec<(usize, usize)>,
-    limit: usize,
-}
-
-impl Edges {
-    const FLOOR: usize = 1 << 12;
-
-    fn push(&mut self, edge: (usize, usize)) {
-        self.list.push(edge);
-        if self.list.len() > self.limit {
-            self.list.sort_unstable();
-            self.list.dedup();
-            self.limit = (2 * self.list.len()).max(Self::FLOOR);
-        }
-    }
-}
-
 /// The interference graph (each virtual register and the registers live
 /// where it is written, both ways) and the copies between registers.
 fn graph(lines: &[Line], returns: usize) -> Graph {
     let facts = Facts::new(lines, returns);
     let flow = Flow::new(lines, &facts, returns);
-    let mut edges = Edges { list: Vec::new(), limit: Edges::FLOOR };
-    let mut live = Bits::new(facts.names.len());
+    let mut adj = vec![BTreeSet::new(); facts.names.len()];
+    let mut live = BTreeSet::new();
     let mut here = Vec::new();
     for b in 0..flow.blocks.len() {
         flow.walk(b, &facts, &mut live, |i, live| {
@@ -826,29 +770,24 @@ fn graph(lines: &[Line], returns: usize) -> Graph {
                 return;
             }
             here.clear();
-            here.extend(live.iter());
+            here.extend(live.iter().copied());
             for &d in &f.defs {
                 for &l in &here {
                     if l == d || f.copy.is_some_and(|(_, src)| src == l) {
                         continue;
                     }
                     if d < facts.virt {
-                        edges.push((d, l));
+                        adj[d].insert(l);
                     }
                     if l < facts.virt {
-                        edges.push((l, d));
+                        adj[l].insert(d);
                     }
                 }
             }
         });
     }
     let moves = facts.fx.iter().filter_map(|f| f.copy).collect();
-    edges.list.sort_unstable();
-    edges.list.dedup();
-    let mut adj = vec![Vec::new(); facts.names.len()];
-    for (a, b) in edges.list {
-        adj[a].push(b);
-    }
+    let adj = adj.into_iter().map(|n| n.into_iter().collect()).collect();
     Graph { names: facts.names, virt: facts.virt, adj, moves }
 }
 
@@ -1821,5 +1760,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `reuse` gives back a held value only while it still is one: what
+    /// is asked for a second time is computed again when a register it
+    /// reads, the register holding it, or the memory it loads changed.
+    #[test]
+    fn reuse_forgets_what_changed() {
+        let third = |first: &str, between: &str, again: &str| {
+            let body = [first, between, again].map(|l| format!("        {l}")).to_vec();
+            let mut lines = parse(body);
+            reuse(&mut lines);
+            render(&lines[2]).trim().to_string()
+        };
+        let sum = ("add %5, %1, %2", "add %6, %1, %2");
+        assert_eq!(third(sum.0, "li %7, 1", sum.1), "mv    %6, %5");
+        for changes in ["addi %1, %1, 1", "addi %2, %2, 1", "li %5, 9", "call g, 0"] {
+            assert_eq!(third(sum.0, changes, sum.1), "add   %6, %1, %2", "{changes}");
+        }
+        let load = ("lw %5, G", "lw %6, G");
+        assert_eq!(third(load.0, "li %7, 1", load.1), "mv    %6, %5");
+        for changes in ["sw %7, H", "st %7, 0(%8)", "bst %7, H", "li %5, 9"] {
+            assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
+        }
+        assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
     }
 }

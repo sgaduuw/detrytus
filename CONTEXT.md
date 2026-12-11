@@ -3480,3 +3480,43 @@ label numbers).
 - **Translation time** is the same.
 - **trylobite's tests** on this output: 2,366 passed and 2 failed, the
   ones the #123 entry names.
+
+### 2026-12-11 · Translating big functions is near-linear, and about 2.5 times faster (#129)
+
+All of #129's time was the register allocator (`alloc::finish`, 93% of
+translating trylobite's fsd), and the output is byte for byte what it
+was. Four causes, found by profiling:
+
+- **A chain of copies** (a run of `freeze`s) was walked again for each
+  copy in it when `reuse` read through them. Each is now pointed
+  straight at the start. This is the issue's first case.
+- **A chain of dead instructions** (the unread high halves of a run of
+  `i64` operations) went one link a round, each round solving liveness
+  afresh. A round now goes back through each block without counting what
+  a removed instruction reads.
+- **`reuse`'s held values** were a list, scanned as strings at every
+  line. They are now in a map, with the registers each reads beside it.
+- **Registers were strings** and liveness a set of them for every line.
+  A pass now numbers them, in the string order the picks depend on, and
+  walks each block with one live set.
+
+| user seconds, release | before | after |
+|---|---:|---:|
+| 8,000 freezes in a row | 4.31 | 0.04 |
+| 120 selects whose results all stay in use | 2.51 | 0.05 |
+| 2,000 wide diamonds | 0.79 | 0.40 |
+| fsd | 1.16 | 0.48 |
+| ipd | 0.56 | 0.23 |
+
+- **Identity.** In trylobite 064ff5d the Rust of the kernel, fsd and ipd
+  and all 64 programs on the disk are identical; so are some 245,000
+  generated functions, a tenth of which spill.
+- **Guards.** The timing guard in tests/ll.rs now has three shapes:
+  diamonds, freezes and dead halves.
+- **Still quadratic:** a chain of dead instructions spread over many
+  blocks loses one link a block each round (2,000 blocks, 8.7 s), and
+  `spill` rewrites the whole function for each value it spills. Neither
+  is in real code so far. Finding dead values in one pass (an
+  instruction reads only if what it writes is read) would fix the first
+  and also remove dead values carried round loops, which changes the
+  output.
