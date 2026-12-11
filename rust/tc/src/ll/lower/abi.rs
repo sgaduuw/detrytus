@@ -46,6 +46,27 @@
 //! as good as the worst argument of any call of its function; a return
 //! only as good as the worst `ret` value.
 //!
+//! # A parameter that is only truncated
+//!
+//! After the pass settles, a local function's `i64` parameter that is
+//! not `Unsigned`, and that has at least one use, all of them a `trunc`
+//! to 32 bits or fewer (#133), becomes [`Low32`](State::Low32). The
+//! callee cannot tell the value from its low 32 bits, so a caller passes
+//! just the low limb of its argument, one register, a constant's made at
+//! the call (2^32 - 10 for -10), where the callee would have had to mask
+//! the word. It is a fact about the callee's uses, not about the values
+//! callers hold, so a `Low32` parameter says nothing of them (it is not
+//! `is_word` or `is_unsigned`), and the callee takes its register as a
+//! word and as unsigned, so its trunc is free.
+//!
+//! Nothing flows out of such a parameter: a trunc to an `i32` or narrower
+//! is its only reader, and the value it makes is not an `i64`, so no
+//! node of the graph reads the parameter, and the table that the pass
+//! settled is still a fixed point with `Low32` in it. A parameter that is
+//! also compared, stored, passed on (even to another `Low32`
+//! parameter), returned, in a phi, truncated to more than 32 bits, or
+//! unused, keeps its state. A return is never `Low32`.
+//!
 //! # The fixed point
 //!
 //! What a function knows of its values reads the states of its own
@@ -79,11 +100,13 @@ use super::word::{
 };
 use super::*;
 
-/// How an `i64` parameter or return travels, best first: the order is
-/// the lattice, and `min` of two states is the one both are good for.
-///
-/// The doc of each state is what holds for every value that crosses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// How an `i64` parameter or return travels. `Limbs`, `Word` and
+/// `Unsigned` are the lattice of the pass, best last: what the values
+/// that come in (or go out) are, so a state holds for every value that
+/// crosses. `Low32` is not in it: it is a fact about the callee's uses,
+/// given to a parameter after the pass has settled (see the module
+/// documentation), so a state has no order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// Two limbs: the convention of abi.md 2.2. Also what a parameter or
     /// return that is not an `i64` has, and every one of a function that
@@ -95,19 +118,33 @@ pub enum State {
     /// One register: the value is 0 to 2^32 - 1, so the word is also
     /// its low limb and its high limb is zero (`word::unsigned`).
     Unsigned,
+    /// One register, for a parameter only: the callee reads nothing but
+    /// the low 32 bits of the value (every use is a `trunc` to 32 bits or
+    /// fewer), and the caller passes just that low limb. Of the caller's
+    /// value it says nothing: that may be any `i64`, so the register is
+    /// not the value, and not evidence that the value is a word or
+    /// unsigned. A return is never `Low32`.
+    Low32,
 }
 
 impl State {
-    /// Whether a value in this state is in the word range, so a word
-    /// that holds it is a source for `word::in_word_given`.
+    /// Whether the register of a value in this state is the value, in the
+    /// word range, so a word that holds it is a source for
+    /// `word::in_word_given`. Not `Low32`: its register is only the low
+    /// limb of the value.
     pub fn is_word(self) -> bool {
-        self >= State::Word
+        matches!(self, State::Word | State::Unsigned)
     }
 
     /// Whether a value in this state is 0 to 2^32 - 1, so it is a source
     /// for `word::unsigned_given`.
     pub fn is_unsigned(self) -> bool {
         self == State::Unsigned
+    }
+
+    /// Whether it travels as one register, not two limbs.
+    pub fn is_one_register(self) -> bool {
+        self != State::Limbs
     }
 }
 
@@ -142,7 +179,8 @@ pub struct WordAbi {
 
 impl WordAbi {
     /// The state of parameter `k` of `f`; `Limbs` unless `f` is local
-    /// and the parameter an `i64` that every call gives a word.
+    /// and the parameter an `i64` that every call gives a word, or that
+    /// `f` only truncates.
     pub fn param(&self, f: &str, k: usize) -> State {
         self.params.get(f).and_then(|p| p.get(k)).copied().unwrap_or(State::Limbs)
     }
@@ -155,7 +193,8 @@ impl WordAbi {
     /// The names of the parameters of `f` that the table says are words,
     /// and those it says are unsigned: the seeds of `word::in_word_given`
     /// and `word::unsigned_given` for `f`. A function that is not local
-    /// has none.
+    /// has none. A `Low32` parameter is both: inside `f` its register is
+    /// all there is, and it is read only by truncs.
     ///
     /// The pass that makes the table and the lowering of `f` must both
     /// take their seeds from here, so that the decision is made in one
@@ -167,10 +206,12 @@ impl WordAbi {
     pub fn seeds(&self, f: &Function) -> (HashSet<String>, HashSet<String>) {
         let (mut words, mut unsigned) = (HashSet::new(), HashSet::new());
         for ((_, p), s) in f.params.iter().zip(self.params.get(&f.name).into_iter().flatten()) {
-            if s.is_word() {
+            // A `Low32` parameter is read by truncs alone: seeded as
+            // unsigned, so the trunc is its register as it is.
+            if s.is_word() || *s == State::Low32 {
                 words.insert(p.clone());
             }
-            if s.is_unsigned() {
+            if s.is_unsigned() || *s == State::Low32 {
                 unsigned.insert(p.clone());
             }
         }
@@ -227,6 +268,7 @@ impl<'m> Lower<'m> {
         }
         abi.kept = kept;
         self.settle(funcs, &mut abi);
+        self.truncated_params(funcs, &mut abi);
         abi
     }
 
@@ -326,6 +368,42 @@ impl<'m> Lower<'m> {
         }
         for (name, r) in rets {
             abi.rets.insert(name.to_string(), g.state(r));
+        }
+    }
+
+    /// Give `Low32` to each parameter that its function only truncates
+    /// (#133), unless every caller already passes it unsigned, which is
+    /// one register as it is.
+    fn truncated_params(&self, funcs: &[String], abi: &mut WordAbi) {
+        let i64t = Ty::Int(64);
+        for name in funcs {
+            let Some(states) = abi.params.get_mut(name) else { continue };
+            let f = &self.m.funcs[name];
+            let candidate = |t: &Ty, s: &State| *t == i64t && *s != State::Unsigned;
+            if !f.params.iter().zip(states.iter()).any(|((t, _), s)| candidate(t, s)) {
+                continue;
+            }
+            // The parameters read by a trunc to 32 bits or fewer, and
+            // those read in any other way.
+            let mut trunc: HashSet<&str> = HashSet::new();
+            let mut other: HashSet<&str> = HashSet::new();
+            for ins in f.blocks.iter().flat_map(|b| &b.instrs) {
+                match &ins.op {
+                    Op::Cast { op, from, v: Val::Local(u), to, .. }
+                        if op == "trunc"
+                            && *from == i64t
+                            && matches!(self.resolve(to), Ok(Ty::Int(b)) if b <= 32) =>
+                    {
+                        trunc.insert(u);
+                    }
+                    op => other.extend(instr_uses(op)),
+                }
+            }
+            for ((t, p), s) in f.params.iter().zip(states.iter_mut()) {
+                if candidate(t, s) && trunc.contains(p.as_str()) && !other.contains(p.as_str()) {
+                    *s = State::Low32;
+                }
+            }
         }
     }
 }
@@ -566,6 +644,14 @@ pub(super) fn assert_fixed_point(low: &Lower, funcs: &[String], abi: &WordAbi) {
         Val::Const(Const::Undef | Const::Zero) => State::Unsigned,
         _ => State::Limbs,
     };
+    // The lattice of the pass, worst first; `Low32` is not in it.
+    let rank = |s: State| match s {
+        State::Limbs => 0,
+        State::Word => 1,
+        State::Unsigned => 2,
+        State::Low32 => unreachable!("a call is judged by what it passes"),
+    };
+    let worse = |a: State, b: State| if rank(a) <= rank(b) { a } else { b };
     let mut params: HashMap<(&str, usize), State> = HashMap::new();
     let mut rets: HashMap<&str, State> = HashMap::new();
     for name in funcs {
@@ -578,12 +664,12 @@ pub(super) fn assert_fixed_point(low: &Lower, funcs: &[String], abi: &WordAbi) {
                 Op::Call { callee: Val::Const(Const::Global(g)), args, .. } if abi.is_local(g) => {
                     for (k, (_, v)) in args.iter().enumerate().filter(|(_, (t, _))| *t == i64t) {
                         let at = params.entry((g.as_str(), k)).or_insert(State::Unsigned);
-                        *at = (*at).min(level(v, &w, &u));
+                        *at = worse(*at, level(v, &w, &u));
                     }
                 }
                 Op::Ret(Some((t, v))) if *t == i64t && abi.is_local(name) => {
                     let at = rets.entry(name.as_str()).or_insert(State::Unsigned);
-                    *at = (*at).min(level(v, &w, &u));
+                    *at = worse(*at, level(v, &w, &u));
                 }
                 _ => {}
             }
@@ -597,7 +683,16 @@ pub(super) fn assert_fixed_point(low: &Lower, funcs: &[String], abi: &WordAbi) {
             } else {
                 State::Limbs
             };
-            assert_eq!(abi.param(name, k), want, "parameter {k} of {name}");
+            // `Low32` is the callee's own fact: it stands where the
+            // callers' state is not unsigned, and then holds nothing of it.
+            let got = match abi.param(name, k) {
+                State::Low32 => {
+                    assert_ne!(want, State::Unsigned, "parameter {k} of {name} is Low32");
+                    want
+                }
+                s => s,
+            };
+            assert_eq!(got, want, "parameter {k} of {name}");
         }
         let want = if f.ret == i64t {
             rets.get(name.as_str()).copied().unwrap_or(State::Unsigned)
@@ -987,5 +1082,137 @@ mod tests {
             assert_eq!(t.kept(name), Some(Keep::Lowering), "{name}");
             assert!(!t.is_local(name), "{name}");
         }
+    }
+
+    /// `@g(i64 %p)` with `body` after its entry, and what it needs.
+    fn trunc_callee(body: &str) -> String {
+        format!(
+            "declare void @sink(i32)\ndeclare void @sink64(i64)\n\
+             define internal void @g(i64 %p) {{\nstart:\n{body}  ret void\n}}\n"
+        )
+    }
+
+    /// The state of `@g`'s parameter for a callee that does `body` with
+    /// it, called with `arg`.
+    fn param_with(body: &str, arg: &str) -> State {
+        program(&format!("  call void @g(i64 {arg})\n"), &trunc_callee(body)).param("g", 0)
+    }
+
+    const TRUNC: &str = "  %t = trunc i64 %p to i32\n  call void @sink(i32 %t)\n";
+
+    #[test]
+    fn a_parameter_only_truncated_is_low32_for_word_and_limb_callers() {
+        // -9 is a word and not unsigned: the shape of retry_if.
+        assert_eq!(param_with(TRUNC, "-9"), State::Low32);
+        // A wide value the callers hold in limbs: only its low limb is read.
+        assert_eq!(param_with(TRUNC, "%wide"), State::Low32);
+        assert_eq!(param_with(TRUNC, "3812798742494"), State::Low32);
+        // One caller of each kind.
+        let t = program("  call void @g(i64 5)\n  call void @g(i64 %wide)\n", &trunc_callee(TRUNC));
+        assert_eq!(t.param("g", 0), State::Low32);
+    }
+
+    #[test]
+    fn a_parameter_only_truncated_stays_unsigned_when_every_caller_is() {
+        assert_eq!(param_with(TRUNC, "5"), State::Unsigned);
+        assert_eq!(param_with(TRUNC, "4294967295"), State::Unsigned);
+    }
+
+    #[test]
+    fn a_truncation_to_32_bits_or_fewer_counts_each_time() {
+        let many = "  %a = trunc i64 %p to i8\n  %b = trunc i64 %p to i16\n  \
+                    %c = trunc nuw i64 %p to i32\n  %d = trunc i64 %p to i1\n  \
+                    call void @sink(i32 %c)\n";
+        assert_eq!(param_with(many, "-9"), State::Low32);
+    }
+
+    #[test]
+    fn any_other_use_of_a_truncated_parameter_keeps_its_state() {
+        let uses = [
+            ("compared", "  %c = icmp eq i64 %p, 7\n"),
+            ("stored", "  store i64 %p, ptr @slot, align 8\n"),
+            ("passed to a declaration", "  call void @sink64(i64 %p)\n"),
+            ("forwarded to a local", "  call void @h(i64 %p)\n"),
+            ("added", "  %n = add i64 %p, 1\n"),
+            ("shifted", "  %n = lshr i64 %p, 32\n"),
+            ("selected", "  %n = select i1 true, i64 %p, i64 3\n"),
+            ("frozen", "  %n = freeze i64 %p\n"),
+            ("truncated to 48 bits", "  %n = trunc i64 %p to i48\n"),
+            ("truncated to 33 bits", "  %n = trunc i64 %p to i33\n"),
+            ("cast to a pointer", "  %n = inttoptr i64 %p to ptr\n"),
+        ];
+        for (what, body) in uses {
+            let rest = format!(
+                "@slot = internal global i64 0\n\
+                 define internal void @h(i64 %p) {{\nstart:\n  ret void\n}}\n{}",
+                trunc_callee(&format!("{TRUNC}{body}"))
+            );
+            let t = program("  call void @g(i64 -9)\n", &rest);
+            assert_eq!(t.param("g", 0), State::Word, "{what}");
+        }
+        // The same for a function that returns the parameter.
+        let g = "define internal i64 @g(i64 %p) {\nstart:\n  %t = trunc i64 %p to i32\n  \
+                 ret i64 %p\n}\n";
+        let t = program("  %v = call i64 @g(i64 -9)\n", g);
+        assert_eq!(t.param("g", 0), State::Word);
+    }
+
+    #[test]
+    fn a_truncated_parameter_in_a_phi_is_not_low32() {
+        let g = "define internal void @g(i64 %p, i1 %c) {\nstart:\n  \
+                 br i1 %c, label %a, label %b\na:\n  br label %j\nb:\n  br label %j\nj:\n  \
+                 %x = phi i64 [ %p, %a ], [ 3, %b ]\n  %t = trunc i64 %x to i32\n  ret void\n}\n";
+        let t = program("  call void @g(i64 -9, i1 true)\n", g);
+        assert_eq!(t.param("g", 0), State::Word);
+    }
+
+    #[test]
+    fn an_unused_parameter_is_not_low32() {
+        assert_eq!(param_with("", "-9"), State::Word);
+        assert_eq!(param_with("", "%wide"), State::Limbs);
+    }
+
+    #[test]
+    fn a_kept_function_s_truncated_parameter_is_limbs() {
+        // Address taken, and a root: the old convention, whatever the uses.
+        let t = program("  call void @g(i64 -9)\n  call void @use(ptr @g)\n", &trunc_callee(TRUNC));
+        assert_eq!((t.kept("g"), t.param("g", 0)), (Some(Keep::AddressTaken), State::Limbs));
+        let src = format!(
+            "define void @main() {{\nstart:\n  call void @g(i64 -9)\n  ret void\n}}\n{}",
+            trunc_callee(TRUNC)
+        );
+        let t = table(&src, &["main", "g"]);
+        assert_eq!((t.kept("g"), t.param("g", 0)), (Some(Keep::Root), State::Limbs));
+    }
+
+    #[test]
+    fn each_parameter_is_low32_on_its_own_uses() {
+        let g = "declare void @sink(i32)\n\
+                 define internal i32 @g(i64 %a, i64 %b, i64 %c) {\nstart:\n  \
+                 %t = trunc i64 %a to i32\n  %u = trunc i64 %c to i32\n  \
+                 %w = add i64 %b, 1\n  %v = trunc i64 %w to i32\n  \
+                 %r = add i32 %t, %u\n  %s = add i32 %r, %v\n  ret i32 %s\n}\n";
+        let t = program("  %r = call i32 @g(i64 -9, i64 -9, i64 %wide)\n", g);
+        let states: Vec<State> = (0..3).map(|k| t.param("g", k)).collect();
+        assert_eq!(states, [State::Low32, State::Word, State::Low32]);
+    }
+
+    #[test]
+    fn the_seeds_make_a_low32_parameter_a_word_and_unsigned() {
+        let g = "define internal void @g(i64 %a, i64 %b) {\nstart:\n  \
+                 %t = trunc i64 %a to i32\n  %c = icmp eq i64 %b, 1\n  ret void\n}\n";
+        let src = format!(
+            "define void @main(ptr %q) {{\nstart:\n  %w = load i64, ptr %q, align 8\n  \
+             call void @g(i64 %w, i64 -9)\n  ret void\n}}\n{g}"
+        );
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        let low = Lower::new(&m);
+        let (funcs, globals, _) = low.reachable(&["main"]);
+        let abi = low.word_abi(&["main"], &funcs, &globals);
+        assert_eq!((abi.param("g", 0), abi.param("g", 1)), (State::Low32, State::Word));
+        let (words, unsigned) = abi.seeds(&m.funcs["g"]);
+        assert_eq!((words.contains("a"), unsigned.contains("a")), (true, true));
+        assert_eq!((words.contains("b"), unsigned.contains("b")), (true, false));
     }
 }

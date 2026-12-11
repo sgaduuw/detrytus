@@ -3407,3 +3407,37 @@ is only wrapped".
   an `i32`) is related: it is the same question of which bits a use
   demands, mod 3^27 here and mod 2^32 there, and `retry_if`'s `trunc`
   would be its first case.
+
+### 2026-12-11 · A parameter that is only truncated is its low limb (#133)
+
+#123 made `Proc::retry_if`'s parameter a Word but not Unsigned (its
+callers pass -10 and -9), so the `trunc` to `i32` that is its only use
+cost a mask on every call, and gave back what the callers had gained. A
+callee whose every use of an `i64` parameter is a `trunc` to `i32` or
+narrower cannot tell the value from its low 32 bits zero-extended, so it
+may take those as an Unsigned parameter, and only the caller changes: it
+passes the low limb. That is the state Low32, given after #123's pass
+settles (nothing flows out of such a parameter, so the table stays a
+fixed point). It says nothing of the callers' values, so it also serves
+parameters that were limbs, whose high limb is no longer passed.
+docs/rust.md "Words across calls to local functions".
+
+- **Figures**, measured as in the #120 entry (trylobite 064ff5d, matched
+  builds of 50435db and 7b4e7f1, two runs each): boot 852,673 steps to
+  845,493, 7,180 fewer (0.84%), with the same console output; `make
+  benchmark` 173,524,943 to 173,397,544, 127,399 fewer (0.07%). The
+  estimate was 5.6k and 95k, for `retry_if` alone.
+- **What changed.** `ipd-rust.s` has no such parameter and is byte for
+  byte the same. `retry_if` is 15 instructions to 13; `rk_ipc_ended` is
+  140 to 120, `desc::hand` 229 to 217, fsd's `Server::stat` 222 to 177.
+- **The caller's mask.** For a word that may be negative the mask moves
+  to the caller, and is made where the value is defined, so a path that
+  does not make the call pays for it too (a loop that rarely calls is
+  the bad case). Here it costs next to nothing: no function grew by more
+  than three instructions (`desc::named`, which forwards two words to
+  `desc::count`). Placing it at the call is the fix if it ever shows.
+- **Not done.** A parameter only passed on to another Low32 parameter
+  (`desc::named`), and uses other than a `trunc` that read only the low
+  limb.
+- **trylobite's tests** on b43bdae: 2,366 passed and 2 failed, the ones
+  the #123 entry names.
