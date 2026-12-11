@@ -297,7 +297,10 @@ each function as assembly over those registers:
   copy are merged first when that cannot force a spill, and a result
   prefers its operand's register, since `rd = rd op rs` has a
   compressed form and `rd = rs1 op rs2` none. What does not fit goes to
-  the frame, and allocation runs again.
+  the frame, and allocation runs again. The value sent there is the one
+  with the most neighbours per load and store it would need, so a value
+  read on few lines goes before one read on many. Loops are not
+  weighed: a line counts once however often it runs.
 - **Copying small functions in.** A function that calls nothing, has
   nothing in memory and no `asm` is copied into its callers when it has
   at most four instructions besides copies, or only one caller. A
