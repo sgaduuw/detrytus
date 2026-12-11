@@ -194,8 +194,10 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
         adds_in[k].push((res, x, c));
     }
     let mut in_force: HashMap<&str, i128> = HashMap::new();
-    // (block, next child to visit, what its guard replaced).
-    let mut walk: Vec<(usize, usize, Option<(&str, Option<i128>)>)> = Vec::new();
+    // Per block on the path: the next child to visit, and the name its
+    // guard bounded with the top it held before.
+    type Saved<'a> = Option<(&'a str, Option<i128>)>;
+    let mut walk: Vec<(usize, usize, Saved)> = Vec::new();
     let mut entering = Some(0);
     loop {
         if let Some(k) = entering.take() {
@@ -1038,10 +1040,12 @@ mod tests {
                         // The truth: the edge bounds %x to [0, top] only if
                         // it is taken on that outcome alone and N is not
                         // negative (unsigned).
-                        if let Some((e, top)) = sem {
-                            if t != f && nn >= 0 && top >= 0 {
-                                bound[b] = Some((e, top));
-                            }
+                        if let Some((e, top)) = sem
+                            && t != f
+                            && nn >= 0
+                            && top >= 0
+                        {
+                            bound[b] = Some((e, top));
                         }
                     }
                     2 => {
@@ -1081,10 +1085,10 @@ mod tests {
                     let mut cut = Vec::new();
                     let mut ok = kk >= 0;
                     for b in 0..n {
-                        if let Some((e, top)) = bound[b] {
-                            if top + kk <= max {
-                                cut.push((b, succs[b][e]));
-                            }
+                        if let Some((e, top)) = bound[b]
+                            && top + kk <= max
+                        {
+                            cut.push((b, succs[b][e]));
                         }
                     }
                     ok &= !reach(n, &succs, None, &cut)[*blk];

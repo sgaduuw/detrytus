@@ -904,12 +904,9 @@ impl<'m> Lower<'m> {
         let (x, y) = if matches!(a, Val::Const(_)) { (b, a) } else { (a, b) };
         let rx = self.word_of(x, &t)?.ok_or(not_i64)?;
         if let Val::Const(Const::Int(k)) = y {
-            let k = Self::as_signed(*k, 64);
-            if k.abs() <= IMM_MAX {
-                let d = self.vreg();
-                self.add_imm(d, rx, k);
-                return Ok(d);
-            }
+            let d = self.vreg();
+            self.add_imm(d, rx, Self::as_signed(*k, 64));
+            return Ok(d);
         }
         let ry = self.word_of(y, &t)?.ok_or(not_i64)?;
         Ok(self.op3("add", rx, ry))
