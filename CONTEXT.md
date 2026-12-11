@@ -3115,3 +3115,39 @@ guard instead of timing it (exact, but a counter in the allocator
 only for a test). After the change, 2,000 diamonds translate in 0.18 s
 (constants) and 0.76 s (loaded); on the loaded chain, the lowering's
 word analysis is then the larger cost.
+
+### 2026-12-11 · The word analysis's fixed point in linear time, output unchanged (#127)
+
+`word::closure`, which decides which `i64` values are words and which
+are unsigned, removed the joins (phi, select, freeze) with an input
+already gone in passes over all the joins. A chain whose one wide input
+is at the head lost one join per pass: N passes of N joins. At 8,000
+wide diamonds it was about 60% of the samples (release, 5.8 s); it now
+does not show in the profile, and 1,000 to 16,000 diamonds grow with an
+exponent of 1.05 to 1.11, where they grew with 1.3 to 1.7 and climbing.
+
+- **A worklist, the same set.** It starts with the joins bad at the
+  start (an input that is not marked, or a constant that does not fit)
+  and, when a join goes, looks again only at the joins that read it.
+  Each goes at most once. The start is still optimistic, for the same
+  reason: a loop phi fed by a builtin stays marked. The greatest fixed
+  point does not depend on the order of removal, so the assembly is
+  byte for byte what it was: the translator's output for the repo's
+  inputs and generated chains, every function's output during
+  `cargo test` (1,293), and trylobite's build (67 assembly files, 64
+  program images).
+- **Computed once per function** (`in_word` and `unsigned` are each
+  called once, when a function starts), so nothing there repeats.
+- **The guard times the analysis alone.** Whole-function translation
+  buries it in a debug build: wide diamond chains of 250 and 500 took
+  0.47 s and 1.1 s and passed the 3x limit on the old closure too
+  (2.3x). `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`
+  (word.rs) times `in_word` and `unsigned` on 2,000 and 4,000 chained
+  freezes of a load: 4.2x on the old closure, about 1.9 to 2.25 now (median 2.05).
+
+Not linear yet, and not this change: a wide chain still costs about
+three times the constant one (2.4 s against 0.8 s at 8,000; allocator
+graph building and string hashing), and a straight run of N freezes or
+selects in one block is quadratic with or without the worklist (the
+profile of 12,000 freezes is in `alloc::finish` and string compares;
+1,000 selects take 5 s, not profiled).

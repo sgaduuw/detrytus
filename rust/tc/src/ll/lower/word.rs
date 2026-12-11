@@ -90,6 +90,11 @@ pub(super) fn unsigned(func: &Function) -> HashSet<String> {
 /// what lets a loop phi fed by a builtin stay marked; a cycle through
 /// an unmarked value (a counter's `add`) still collapses, because the
 /// `add` is never marked and drags its phi out.
+///
+/// A worklist of the joins known bad does the unmarking, so each join
+/// is looked at again only when one of its inputs goes: linear in the
+/// joins and their inputs, where a pass over all of them for each
+/// round of removals was quadratic on a chain (#127).
 fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
@@ -121,23 +126,31 @@ fn closure(
         }
     }
     // Constants are not instructions: a join's input is a name or a
-    // constant, judged here. Each pass only removes, so it terminates.
+    // constant, judged here.
     let fits = |set: &HashSet<String>, v: &Val| match v {
         Val::Local(n) => set.contains(n),
         Val::Const(Const::Int(k)) => fits(*k),
         Val::Const(_) => false,
     };
-    loop {
-        let bad: Vec<&str> = joins
-            .iter()
-            .filter(|(res, ins)| set.contains(*res) && !ins.iter().all(|v| fits(&set, v)))
-            .map(|(res, _)| *res)
-            .collect();
-        if bad.is_empty() {
-            break;
+    // Which joins read a name, to re-check only those when it goes.
+    let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (res, ins) in &joins {
+        for v in ins {
+            if let Val::Local(n) = v {
+                users.entry(n).or_default().push(res);
+            }
         }
-        for r in bad {
-            set.remove(r);
+    }
+    // The joins bad at the start; each removal makes its users bad.
+    // A join is removed once, so the work is O(joins + inputs).
+    let mut bad: Vec<&str> = joins
+        .iter()
+        .filter(|(_, ins)| !ins.iter().all(|v| fits(&set, v)))
+        .map(|(res, _)| *res)
+        .collect();
+    while let Some(r) = bad.pop() {
+        if set.remove(r) {
+            bad.extend(users.get(r).into_iter().flatten().filter(|u| set.contains(**u)));
         }
     }
     set
@@ -440,5 +453,57 @@ mod tests {
                     %s = select i1 %c, i32 %a, i32 1\n  %f = freeze i32 %a\n  ret i64 %p\n";
         let got = marked(body);
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// `@f` as a chain of `n` freezes, each of the one before, from a
+    /// load the analysis cannot bound: every one falls out, in order.
+    fn freeze_chain(n: usize) -> Function {
+        let mut body = String::from("  %v0 = load i64, ptr %q, align 8\n");
+        for k in 0..n {
+            body += &format!("  %v{} = freeze i64 %v{k}\n", k + 1);
+        }
+        body += &format!("  ret i64 %v{n}\n");
+        let src = format!("define i64 @f(i64 %p, ptr %q) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        m.funcs.remove("f").unwrap()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_chain_of_joins_twice_as_long_takes_about_twice_as_long() {
+        // The analysis alone, where translating a whole function would
+        // bury it in other work: a pass of the fixed point per join made
+        // this chain quadratic (#127). Linear growth doubles the time,
+        // quadratic quadruples it; so the test takes the ratio, of this
+        // thread's CPU time (waiting for a core does not count), each
+        // size the least of fifteen runs taken in turn.
+        // The twin for whole functions is
+        // `translating_a_function_twice_the_size_takes_about_twice_as_long`
+        // (tests/ll.rs): CPU clock, least of N, the 3.0 limit kept in step.
+        let cpu = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: t is a valid timespec for clock_gettime to fill.
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        };
+        let time = |f: &Function| {
+            let start = cpu();
+            let (words, unsigned) = (in_word(f), unsigned(f));
+            let took = cpu() - start;
+            // Nothing in the chain fits.
+            assert!(words.is_empty() && unsigned.is_empty());
+            took
+        };
+        // A few tens of milliseconds for n in a debug build.
+        let n = 2000;
+        let (one, two) = (freeze_chain(n), freeze_chain(2 * n));
+        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..15 {
+            small = small.min(time(&one));
+            large = large.min(time(&two));
+        }
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        assert!(ratio < 3.0, "{n} joins took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
     }
 }
