@@ -2562,22 +2562,32 @@ impl<'m> Lower<'m> {
     }
 }
 
+/// The indices of the blocks each block of `f` can go to, from the
+/// terminator; a label that names no block is dropped.
+fn successors(f: &Function) -> Vec<Vec<usize>> {
+    let index: HashMap<&str, usize> =
+        f.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
+    f.blocks
+        .iter()
+        .map(|b| {
+            let labels: Vec<&String> = match b.instrs.last().map(|i| &i.op) {
+                Some(Op::Jump(l)) => vec![l],
+                Some(Op::Br { t, f, .. }) => vec![t, f],
+                Some(Op::Switch { default, cases, .. }) => {
+                    std::iter::once(default).chain(cases.iter().map(|(_, l)| l)).collect()
+                }
+                _ => Vec::new(),
+            };
+            labels.into_iter().filter_map(|l| index.get(l.as_str()).copied()).collect()
+        })
+        .collect()
+}
+
 /// The blocks of `f` that its entry reaches, in reverse postorder: every
 /// block after those that dominate it.
 fn reverse_postorder(f: &Function) -> Vec<usize> {
-    let index: HashMap<&str, usize> =
-        f.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
-    let succs = |k: usize| -> Vec<usize> {
-        let labels: Vec<&String> = match f.blocks[k].instrs.last().map(|i| &i.op) {
-            Some(Op::Jump(l)) => vec![l],
-            Some(Op::Br { t, f, .. }) => vec![t, f],
-            Some(Op::Switch { default, cases, .. }) => {
-                std::iter::once(default).chain(cases.iter().map(|(_, l)| l)).collect()
-            }
-            _ => Vec::new(),
-        };
-        labels.into_iter().filter_map(|l| index.get(l.as_str()).copied()).collect()
-    };
+    let all = successors(f);
+    let succs = |k: usize| all[k].clone();
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::new();
     // Depth first without recursion: (block, successors still to visit).

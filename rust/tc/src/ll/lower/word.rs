@@ -62,6 +62,7 @@ pub(super) fn in_word(func: &Function) -> HashSet<String> {
             _ => false,
         },
         const_in_word,
+        guarded_adds(func, WORD_MAX),
     )
 }
 
@@ -79,11 +80,203 @@ pub(super) fn unsigned(func: &Function) -> HashSet<String> {
             _ => false,
         },
         |v| (0..=M32).contains(&as_i64(v)),
+        guarded_adds(func, M32),
     )
 }
 
-/// The `i64` values made by an instruction `source` accepts, closed
-/// under `phi`, `select` and `freeze` with constants `fits` accepts.
+/// The names of the `i64` `add`s of `func` that a branch bounds to
+/// 0 to `max` (#119): `%s = add i64 %x, K` where `%x` is tested against
+/// a constant N by an unsigned compare, and the add sits where only the
+/// in-range edge leads.
+///
+/// All of these hold:
+/// 1. A block B ends in `br (icmp P %x, N), T, F`, the compare in B, N a
+///    constant from 0 to the top of the word range.
+/// 2. The in-range edge B to S, S being T or F as the predicate says, is
+///    S's only way in (S is not B, not the entry, and has B as its one
+///    predecessor), and S dominates the add's block.
+/// 3. `ult N` on T or `uge N` on F bound `%x` to 0..N-1; `ule N` on T or
+///    `ugt N` on F to 0..N. `%x` on the right mirrors the predicate.
+/// 4. K is not negative and the top of that range plus K is at most
+///    `max`.
+///
+/// This is read off the branch, not worked out by induction, so it holds
+/// whether or not `%x` is itself a word: the guard alone bounds the
+/// value at the add.
+pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
+    let i64t = Ty::Int(64);
+    // The adds of a name and a constant, with their block.
+    let mut adds: Vec<(&str, &str, i128, usize)> = Vec::new();
+    for (k, b) in func.blocks.iter().enumerate() {
+        for ins in &b.instrs {
+            if let (Some(res), Op::Bin { op, ty, a, b, .. }) = (ins.res.as_deref(), &ins.op) {
+                if op != "add" || *ty != i64t {
+                    continue;
+                }
+                match (a, b) {
+                    (Val::Local(x), Val::Const(Const::Int(c)))
+                    | (Val::Const(Const::Int(c)), Val::Local(x)) => {
+                        adds.push((res, x, as_i64(*c), k));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    if adds.is_empty() {
+        return out;
+    }
+    let succs = successors(func);
+    let mut preds = vec![0usize; func.blocks.len()];
+    let mut only_pred = vec![usize::MAX; func.blocks.len()];
+    for (k, ss) in succs.iter().enumerate() {
+        for &s in ss {
+            preds[s] += 1;
+            only_pred[s] = k;
+        }
+    }
+    let idom = dominators(func.blocks.len(), &succs);
+    let dominates = |a: usize, mut b: usize| loop {
+        if a == b {
+            return true;
+        }
+        match idom[b] {
+            Some(d) if d != b => b = d,
+            _ => return false,
+        }
+    };
+    // The guards: for each name, the edge targets that bound it and the
+    // largest value it holds there.
+    let mut guards: HashMap<&str, Vec<(usize, i128)>> = HashMap::new();
+    let index: HashMap<&str, usize> =
+        func.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
+    for (k, b) in func.blocks.iter().enumerate() {
+        let Some(Op::Br { c: Val::Local(c), t, f }) = b.instrs.last().map(|i| &i.op) else {
+            continue;
+        };
+        let Some((pred, x, n)) = b.instrs.iter().find_map(|i| match (&i.res, &i.op) {
+            (Some(r), Op::Icmp { pred, ty, a, b }) if r == c && *ty == i64t => match (a, b) {
+                (Val::Local(x), Val::Const(Const::Int(n))) => Some((pred.as_str(), x, *n)),
+                (Val::Const(Const::Int(n)), Val::Local(x)) => Some((mirror(pred), x, *n)),
+                _ => None,
+            },
+            _ => None,
+        }) else {
+            continue;
+        };
+        let n = as_i64(n);
+        if !(0..=WORD_MAX).contains(&n) || t == f {
+            continue;
+        }
+        // The edge that stays in range, and the top of the range there.
+        let (edge, top) = match pred {
+            "ult" => (t, n - 1),
+            "uge" => (f, n - 1),
+            "ule" => (t, n),
+            "ugt" => (f, n),
+            _ => continue,
+        };
+        let Some(&s) = index.get(edge.as_str()) else { continue };
+        if top >= 0 && s != k && s != 0 && preds[s] == 1 && only_pred[s] == k {
+            guards.entry(x).or_default().push((s, top));
+        }
+    }
+    for (res, x, c, k) in adds {
+        let bounded = guards.get(x).into_iter().flatten();
+        if c >= 0 && bounded.into_iter().any(|&(s, top)| top + c <= max && dominates(s, k)) {
+            out.insert(res.to_string());
+        }
+    }
+    out
+}
+
+/// The predicate of `icmp P a, b` as `icmp P' b, a`.
+fn mirror(pred: &str) -> &str {
+    match pred {
+        "ult" => "ugt",
+        "ugt" => "ult",
+        "ule" => "uge",
+        "uge" => "ule",
+        other => other,
+    }
+}
+
+/// The immediate dominator of each block, from the entry (block 0),
+/// by the iterative method of Cooper, Harvey and Kennedy over reverse
+/// postorder. The entry is its own; a block the entry does not reach
+/// has none.
+fn dominators(n: usize, succs: &[Vec<usize>]) -> Vec<Option<usize>> {
+    let mut idom = vec![None; n];
+    if n == 0 {
+        return idom;
+    }
+    // Reverse postorder from the entry, and each block's place in it.
+    let mut seen = vec![false; n];
+    let mut post = Vec::new();
+    let mut stack = vec![(0usize, 0usize)];
+    seen[0] = true;
+    while let Some((k, i)) = stack.last_mut() {
+        if let Some(&s) = succs[*k].get(*i) {
+            *i += 1;
+            if !seen[s] {
+                seen[s] = true;
+                stack.push((s, 0));
+            }
+        } else {
+            post.push(*k);
+            stack.pop();
+        }
+    }
+    let rpo: Vec<usize> = post.into_iter().rev().collect();
+    let mut order = vec![usize::MAX; n];
+    for (i, &k) in rpo.iter().enumerate() {
+        order[k] = i;
+    }
+    let mut preds = vec![Vec::new(); n];
+    for &k in &rpo {
+        for &s in &succs[k] {
+            preds[s].push(k);
+        }
+    }
+    idom[0] = Some(0);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &k in rpo.iter().skip(1) {
+            let mut new: Option<usize> = None;
+            for &p in &preds[k] {
+                if idom[p].is_none() {
+                    continue;
+                }
+                new = Some(match new {
+                    None => p,
+                    Some(mut a) => {
+                        let mut b = p;
+                        while a != b {
+                            while order[a] > order[b] {
+                                a = idom[a].unwrap();
+                            }
+                            while order[b] > order[a] {
+                                b = idom[b].unwrap();
+                            }
+                        }
+                        a
+                    }
+                });
+            }
+            if new != idom[k] {
+                idom[k] = new;
+                changed = true;
+            }
+        }
+    }
+    idom
+}
+
+/// The `i64` values made by an instruction `source` accepts, or named in
+/// `guarded`, closed under `phi`, `select` and `freeze` with constants
+/// `fits` accepts.
 ///
 /// An optimistic fixed point: every `i64` phi, select and freeze starts
 /// marked and is unmarked while some input is not. Starting high is
@@ -99,6 +292,7 @@ fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
     fits: impl Fn(i128) -> bool,
+    guarded: HashSet<String>,
 ) -> HashSet<String> {
     let i64t = Ty::Int(64);
     let mut set = HashSet::new();
@@ -107,7 +301,7 @@ fn closure(
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
         let Some(res) = ins.res.as_deref() else { continue };
         match &ins.op {
-            op if source(op) => {
+            op if source(op) || guarded.contains(res) => {
                 set.insert(res.to_string());
             }
             Op::Phi { ty, incoming } if *ty == i64t => {
@@ -453,6 +647,158 @@ mod tests {
                     %s = select i1 %c, i32 %a, i32 1\n  %f = freeze i32 %a\n  ret i64 %p\n";
         let got = marked(body);
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// A counter loop: `%i` runs from 0, `%n = add i64 %i, STEP` after the
+    /// guard `icmp PRED i64 %i, N`; `T` and `F` are the blocks it goes to.
+    fn counter(pred: &str, n: &str, step: &str, t: &str, f: &str) -> String {
+        format!(
+            "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %body ]\n  \
+             %c = icmp {pred} i64 %i, {n}\n  br i1 %c, label %{t}, label %{f}\n\
+             body:\n  %n = add i64 %i, {step}\n  br label %h\nx:\n  ret i64 %i\n"
+        )
+    }
+
+    /// The marked names of `@f` under both analyses.
+    fn marked_both(body: &str) -> (HashSet<String>, HashSet<String>) {
+        let src = format!("define i64 @f(i64 %p, ptr %q) {{\nstart:\n{body}}}\n");
+        let mut m = Module::default();
+        crate::ll::ir::parse(&src, "t.ll", 0, &mut m).unwrap();
+        (in_word(&m.funcs["f"]), unsigned(&m.funcs["f"]))
+    }
+
+    fn both(body: &str, names: &[&str]) {
+        let (w, u) = marked_both(body);
+        for n in names {
+            assert!(w.contains(*n) && u.contains(*n), "{n} in both: {w:?} {u:?}\n{body}");
+        }
+    }
+
+    #[test]
+    fn a_counter_under_ult_is_marked() {
+        both(&counter("ult", "64", "1", "body", "x"), &["i", "n"]);
+    }
+
+    #[test]
+    fn a_counter_exiting_on_true_is_bounded_on_false() {
+        both(&counter("ugt", "37", "1", "x", "body"), &["i", "n"]);
+    }
+
+    #[test]
+    fn the_four_predicates_read_against_their_edge() {
+        both(&counter("ule", "64", "1", "body", "x"), &["i", "n"]);
+        both(&counter("uge", "64", "1", "x", "body"), &["i", "n"]);
+        // The wrong side of each is not bounded.
+        for (p, t, f) in [("ult", "x", "body"), ("ule", "x", "body")] {
+            no(&counter(p, "64", "1", t, f), &["i", "n"]);
+        }
+        for (p, t, f) in [("ugt", "body", "x"), ("uge", "body", "x")] {
+            no(&counter(p, "64", "1", t, f), &["i", "n"]);
+        }
+    }
+
+    #[test]
+    fn the_mirrored_compare_counts() {
+        let mirrored = counter("ugt", "64", "1", "body", "x").replace("i64 %i, 64", "i64 64, %i");
+        both(&mirrored, &["i", "n"]);
+        let wrong = counter("ult", "64", "1", "body", "x").replace("i64 %i, 64", "i64 64, %i");
+        no(&wrong, &["i", "n"]);
+    }
+
+    #[test]
+    fn the_wrong_side_is_not_bounded() {
+        no(&counter("ugt", "37", "1", "body", "x"), &["i", "n"]);
+    }
+
+    #[test]
+    fn a_guard_that_does_not_dominate_does_not_count() {
+        // The add block is also entered straight from the entry block.
+        let body = "  br i1 %k, label %h, label %body\nh:\n  \
+                    %i = phi i64 [ 0, %start ], [ %n, %body ]\n  \
+                    %c = icmp ult i64 %i, 64\n  br i1 %c, label %body, label %x\n\
+                    body:\n  %n = add i64 %i, 1\n  br label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_merge_that_can_be_entered_around_the_guard_does_not_count() {
+        // S has one predecessor, but the add's block is also reached from
+        // the exit side: S does not dominate it.
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %m ]\n  \
+                    %c = icmp ult i64 %i, 64\n  br i1 %c, label %a, label %e\n\
+                    a:\n  br label %m\ne:\n  br i1 %k, label %m, label %x\n\
+                    m:\n  %n = add i64 %i, 1\n  br label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_body_with_two_predecessors_does_not_count() {
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %body ]\n  \
+                    %c = icmp ult i64 %i, 64\n  br i1 %c, label %body, label %side\n\
+                    side:\n  br i1 %k, label %body, label %x\n\
+                    body:\n  %n = add i64 %i, 1\n  br label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_dominated_merge_block_counts() {
+        // The env_len shape: the add is in a merge block the stay edge
+        // dominates, though the merge has two predecessors itself.
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %m ]\n  \
+                    %c = icmp ult i64 %i, 59049\n  br i1 %c, label %a, label %x\n\
+                    a:\n  br i1 %k, label %l, label %r\nl:\n  br label %m\nr:\n  br label %m\n\
+                    m:\n  %n = add i64 %i, 1\n  br label %h\nx:\n  ret i64 %i\n";
+        both(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_negative_step_is_not_marked() {
+        no(&counter("ult", "64", "-1", "body", "x"), &["i", "n"]);
+    }
+
+    #[test]
+    fn the_edge_of_the_range() {
+        // N = 64 under ult gives at most 63, so a step of WORD_MAX - 63
+        // reaches the top exactly.
+        let top = (WORD_MAX - 63).to_string();
+        let over = (WORD_MAX - 62).to_string();
+        let (w, _) = marked_both(&counter("ult", "64", &top, "body", "x"));
+        assert!(w.contains("n"), "{w:?}");
+        let (w, _) = marked_both(&counter("ult", "64", &over, "body", "x"));
+        assert!(!w.contains("n"), "{w:?}");
+        // The unsigned set stops at 2^32 - 1.
+        let u32top = (M32 - 63).to_string();
+        let u32over = (M32 - 62).to_string();
+        let (w, u) = marked_both(&counter("ult", "64", &u32top, "body", "x"));
+        assert!(w.contains("n") && u.contains("n"), "{w:?} {u:?}");
+        let (w, u) = marked_both(&counter("ult", "64", &u32over, "body", "x"));
+        assert!(w.contains("n") && !u.contains("n"), "{w:?} {u:?}");
+        // The bound itself may sit at the top; ule counts N, not N - 1.
+        let (w, _) = marked_both(&counter("ule", &WORD_MAX.to_string(), "0", "body", "x"));
+        assert!(w.contains("n"), "{w:?}");
+        let (w, _) = marked_both(&counter("ule", &WORD_MAX.to_string(), "1", "body", "x"));
+        assert!(!w.contains("n"), "{w:?}");
+        let (w, _) = marked_both(&counter("ult", &(WORD_MAX + 1).to_string(), "0", "body", "x"));
+        assert!(!w.contains("n"), "{w:?}");
+        // An empty range bounds nothing worth marking.
+        no(&counter("ult", "0", "1", "body", "x"), &["n"]);
+    }
+
+    #[test]
+    fn a_bound_that_is_not_a_constant_does_not_count() {
+        no(&counter("ult", "%p", "1", "body", "x"), &["i", "n"]);
+    }
+
+    #[test]
+    fn a_counter_with_no_bound_keeps_its_limbs() {
+        let body = "  br label %h\nh:\n  %i = phi i64 [ 0, %start ], [ %n, %h ]\n  \
+                    %n = add i64 %i, 1\n  br i1 %k, label %x, label %h\nx:\n  ret i64 %i\n";
+        no(body, &["i", "n"]);
+    }
+
+    #[test]
+    fn a_signed_bound_does_not_count() {
+        no(&counter("slt", "64", "1", "body", "x"), &["i", "n"]);
     }
 
     /// `@f` as a chain of `n` freezes, each of the one before, from a
