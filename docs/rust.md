@@ -343,7 +343,8 @@ name with limbs, keep limbs the same way.
 
 Each `i64` parameter and each `i64` result of a local function is in one
 of three states, decided once for the whole module, so a caller and its
-callee cannot disagree:
+callee cannot disagree (a fourth, **Low32**, is for a parameter only and
+is given after them, below):
 
 - **Unsigned**: every value that comes in is 0 to 2³² − 1. One register,
   a word source and an `unsigned` one in the callee, and a `trunc` to
@@ -351,7 +352,8 @@ callee cannot disagree:
 - **Word**: every value fits a word. One register and a word source,
   but not unsigned: a parameter that is passed −9 is a word, and the
   callee's `trunc` to `i32` has to mask the low 32 bits (a `li` and a
-  `band`), where limbs gave the low limb for nothing.
+  `band`), where limbs gave the low limb for nothing. (A parameter that
+  is only truncated is **Low32** instead, below.)
 - **Limbs**: some value is not known to fit, such as a load or a
   parameter of a root. The old convention, two registers.
 
@@ -383,7 +385,26 @@ builds one register instead of two (a small negative constant is one
 wants (about twelve instructions before a `sw` of an `i64`), and a result
 that is compared or stored stays a word, which also frees registers in
 the caller's loops. It can move cost as well: a Word parameter that the
-callee only truncates gains a mask there.
+callee reads whole, or in part, can gain a mask there. One that the callee
+only truncates does not, because of Low32:
+
+**Low32** (#133). If every use of a local function's `i64` parameter is a
+`trunc` to `i32` or narrower, and it has at least one, the callee cannot
+tell the value from its low 32 bits, and those travel in one register,
+whatever the callers hold: a word, a word that is not unsigned (−10), or
+limbs. It is a fact about the callee's uses, not about the callers'
+values, so it is given after the states above settle, to a parameter
+that is not already Unsigned (which is one register as it is), and
+nothing flows out of such a parameter: a trunc is its only reader, so the
+settled table stays a fixed point. The caller passes the low limb of the
+argument (for a constant, made at the call: 2³² − 10 for −10, one `li`),
+never the argument as a word; the callee takes the register as a word and
+unsigned, so the `trunc` is free, with `nuw` or without, and a `trunc`
+to `i8` or `i16` masks that register as usual. A parameter that is also
+compared, stored, passed on, returned, in a phi, truncated to more than
+32 bits, or not read at all, keeps the state above. A result is never
+Low32. A caller's mask for a value it holds as a word is made where that
+word is defined, as for any use of its limbs.
 
 ### Pointers
 
@@ -423,8 +444,8 @@ slice or a 64-bit integer two, and words after the sixth go on the
 stack, the seventh at `0(sp)` (abi.md 2.2): core's formatting calls
 `pad_integral` with eight. A result of one or two scalars comes back in
 `a0` and `a1`. (An `i64` that is a word, passed to or returned from a
-function only called directly, takes one register: Words across calls to
-local functions.) A call through a function pointer (a trait object's vtable, a
+function only called directly, takes one register, or a trunc-only
+parameter its low limb alone: Words across calls to local functions.) A call through a function pointer (a trait object's vtable, a
 `fn` value) is `jalr ra`. An `alloca` gets room in the frame, below
 `s0`. Static data is emitted byte by byte; a pointer in it is four
 trytes worked out from the label by the assembler. An `alias` is

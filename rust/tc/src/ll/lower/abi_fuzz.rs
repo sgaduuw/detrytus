@@ -48,6 +48,9 @@ enum Def {
     /// `sdiv` (true) or `srem` (false) of two operands (#120).
     Div(bool, Opnd, Opnd),
     Select(Opnd, Opnd),
+    /// `zext` of the `trunc` to i32 of an operand: the only use of an
+    /// operand that reads its low 32 bits alone (#133).
+    Trunc(Opnd),
     Freeze(usize),
     /// callee index, through its alias, c literal (None = %c), args
     Call(usize, bool, Option<bool>, Opnd, Opnd),
@@ -76,11 +79,19 @@ fn make(r: &mut Rng) -> Prog {
     for fi in 0..total {
         let m = 1 + r.below(6) as usize;
         let mut defs: Vec<Def> = Vec::new();
+        // A parameter that this function only truncates (#133): it is
+        // an operand of a `Trunc` and of nothing else.
+        let only_trunc = [r.chance(30), r.chance(30)];
         let opnd = |r: &mut Rng, k: usize, main: bool| -> Opnd {
             loop {
                 match r.below(10) {
                     0..=3 if k > 0 => return Opnd::Val(r.below(k as u64) as usize),
-                    4..=5 if !main => return Opnd::Param(r.below(2) as usize),
+                    4..=5 if !main => {
+                        let q = r.below(2) as usize;
+                        if !only_trunc[q] {
+                            return Opnd::Param(q);
+                        }
+                    }
                     6..=8 => {
                         let ks: [i64; 10] = [
                             0,
@@ -102,7 +113,15 @@ fn make(r: &mut Rng) -> Prog {
             }
         };
         for k in 0..m {
-            let d = match r.below(14) {
+            let d = match r.below(16) {
+                14 | 15 => {
+                    let x = if fi > 0 && r.chance(60) {
+                        Opnd::Param(r.below(2) as usize)
+                    } else {
+                        opnd(r, k, fi == 0)
+                    };
+                    Def::Trunc(x)
+                }
                 12 | 13 => Def::Div(r.chance(50), opnd(r, k, fi == 0), opnd(r, k, fi == 0)),
                 0 => Def::Load,
                 1 => Def::Zext,
@@ -174,6 +193,9 @@ fn text(p: &Prog) -> String {
                     format!("%v{k} = {op} i64 {}, {}", o(a), o(b))
                 }
                 Def::Select(a, b) => format!("%v{k} = select i1 %c, i64 {}, i64 {}", o(a), o(b)),
+                Def::Trunc(a) => {
+                    format!("%t{k} = trunc i64 {} to i32\n  %v{k} = zext i32 %t{k} to i64", o(a))
+                }
                 Def::Freeze(j) => format!("%v{k} = freeze i64 %v{j}"),
                 Def::Call(g, via, c, a, b) => {
                     let callee =
@@ -219,6 +241,9 @@ enum L {
     Limbs,
     Word,
     Uns,
+    /// Only the low 32 bits are read (#133): outside the order, and
+    /// claims nothing of the caller's value.
+    Low32,
 }
 
 fn of_int(k: i128) -> L {
@@ -307,7 +332,7 @@ fn oracle(p: &Prog) -> Oracle {
             for d in &fun.defs {
                 let l = match d {
                     Def::Load | Def::Add1(_) | Def::Store(_) => L::Limbs,
-                    Def::Zext | Def::BadCall(_) => L::Uns,
+                    Def::Zext | Def::Trunc(_) | Def::BadCall(_) => L::Uns,
                     Def::Sext | Def::Lw => L::Word,
                     Def::Select(a, b) => join(&lv, a).min(join(&lv, b)),
                     // A word when both operands are, never unsigned.
@@ -339,6 +364,37 @@ fn oracle(p: &Prog) -> Oracle {
         params = np;
         rets = nr;
     }
+    // A parameter that is used, and only as the operand of a `Trunc`,
+    // travels as its low limb unless every caller gives it unsigned.
+    for (f, slots) in params.iter_mut().enumerate().skip(1) {
+        if !local[f] {
+            continue;
+        }
+        let fun = &p.funs[f];
+        for (k, slot) in slots.iter_mut().enumerate() {
+            let (mut trunc, mut other) = (false, false);
+            let mut see = |x: &Opnd, is_trunc: bool| {
+                if matches!(x, Opnd::Param(q) if *q == k) {
+                    if is_trunc { trunc = true } else { other = true }
+                }
+            };
+            for d in &fun.defs {
+                match d {
+                    Def::Trunc(a) => see(a, true),
+                    Def::Add1(a) => see(a, false),
+                    Def::Select(a, b) | Def::Div(_, a, b) | Def::Call(_, _, _, a, b) => {
+                        see(a, false);
+                        see(b, false);
+                    }
+                    _ => {}
+                }
+            }
+            fun.rets.iter().for_each(|x| see(x, false));
+            if trunc && !other && *slot != L::Uns {
+                *slot = L::Low32;
+            }
+        }
+    }
     Oracle { reach, local, params, rets }
 }
 
@@ -347,6 +403,7 @@ fn conv(s: State) -> L {
         State::Limbs => L::Limbs,
         State::Word => L::Word,
         State::Unsigned => L::Uns,
+        State::Low32 => L::Low32,
     }
 }
 
@@ -405,6 +462,7 @@ impl Run<'_> {
                         (false, _) => x.wrapping_rem(y),
                     }
                 }
+                Def::Trunc(a) => get(&v, a) as u32 as i64,
                 Def::Select(a, b) => {
                     if c {
                         get(&v, a)
@@ -441,13 +499,14 @@ fn fits(l: L, v: i64) -> bool {
         L::Limbs => true,
         L::Word => (-WMAX..=WMAX).contains(&v),
         L::Uns => (0..=M32).contains(&v),
+        L::Low32 => true,
     }
 }
 
 #[test]
 fn word_abi_agrees_with_a_naive_fixed_point_and_with_execution() {
     let iters: u64 = std::env::var("FUZZ_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(800);
-    let mut nontrivial = 0;
+    let (mut nontrivial, mut low32) = (0, 0);
     for seed in 1..=iters {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let p = make(&mut r);
@@ -476,6 +535,7 @@ fn word_abi_agrees_with_a_naive_fixed_point_and_with_execution() {
             if got.iter().any(|l| *l != L::Limbs) {
                 nontrivial += 1;
             }
+            low32 += got[..2].iter().filter(|l| **l == L::Low32).count();
         }
         // Soundness: run main (and the extra root, as the assembly would,
         // with any values) and check what crossed.
@@ -503,5 +563,9 @@ fn word_abi_agrees_with_a_naive_fixed_point_and_with_execution() {
             }
         }
     }
-    eprintln!("fuzz: {iters} modules, {nontrivial} functions with a non-limbs slot");
+    eprintln!(
+        "fuzz: {iters} modules, {nontrivial} functions with a non-limbs slot, \
+         {low32} Low32 parameters"
+    );
+    assert!(iters < 200 || low32 > 0, "the fuzz never made a Low32 parameter");
 }

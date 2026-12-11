@@ -22,7 +22,6 @@ mod abi_probe;
 mod abi_time;
 mod wide;
 mod word;
-#[cfg(test)]
 use abi::State;
 pub use abi::WordAbi;
 pub use wide::WIDE_IR;
@@ -1874,13 +1873,20 @@ impl<'m> Lower<'m> {
     ) -> R<Vec<&'static str>> {
         let mut regs = Vec::new();
         for (k, (t, v)) in args.iter().enumerate() {
-            if local.is_some_and(|f| self.abi.param(f, k).is_word()) {
-                match self.word_of(v, t)? {
+            match local.map_or(State::Limbs, |f| self.abi.param(f, k)) {
+                State::Word | State::Unsigned => match self.word_of(v, t)? {
                     Some(w) => regs.push(w),
                     None => return Err("a word argument is not an i64".into()),
-                }
-            } else {
-                regs.extend(self.leaves_of(v, t)?);
+                },
+                // The callee reads only the low 32 bits: the low limb of
+                // the value, whatever the value is (a constant's, made
+                // here, so the callee has no mask to apply). Not
+                // `word_of`: the value need not be a word.
+                State::Low32 => match self.leaves_of(v, t)?[..] {
+                    [lo, _] => regs.push(lo),
+                    _ => return Err("a low-limb argument is not an i64".into()),
+                },
+                State::Limbs => regs.extend(self.leaves_of(v, t)?),
             }
         }
         // Words after the sixth go on the stack, the seventh at 0(sp)
@@ -2467,10 +2473,10 @@ impl<'m> Lower<'m> {
             }
         }
         // Parameters arrive in a0.. (abi.md 2.2); a word is one register
-        // (`abi`), and the call counts the slots the same way.
+        // (`abi`; a trunc-only one too), and the call counts the slots the same way.
         let mut k = 0;
         for (i, (t, name)) in f.params.iter().enumerate() {
-            let word = self.abi.param(&f.name, i).is_word();
+            let word = self.abi.param(&f.name, i).is_one_register();
             let n = if word { 1 } else { self.leaf_types(t).map_err(|e| fail(f.line, e))?.len() };
             let mut regs = Vec::new();
             for _ in 0..n {
