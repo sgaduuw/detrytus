@@ -2479,7 +2479,8 @@ impl<'m> Lower<'m> {
             }
         }
         // Parameters arrive in a0.. (abi.md 2.2); a word is one register
-        // (`abi`; a trunc-only one too), and the call counts the slots the same way.
+        // (`abi`; a trunc-only one too), and the call counts the slots the
+        // same way.
         let mut k = 0;
         for (i, (t, name)) in f.params.iter().enumerate() {
             let word = self.abi.param(&f.name, i).is_one_register();
