@@ -1893,3 +1893,151 @@ fn translating_a_function_twice_the_size_takes_about_twice_as_long() {
     let ratio = large.as_secs_f64() / small.as_secs_f64();
     assert!(ratio < 3.0, "{n} diamonds took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
 }
+
+/// IR for `@f(ptr %q)`: a counter `%i` from 0 under `guard` (the rest of
+/// an `icmp`, leaving on true when `exits_on_true`), summed with `wadd`
+/// into a word. `@f` returns 0 when the sum is `want`, else 1, and
+/// `main` returns that. `bound_setup` is IR for the start block.
+fn counted_loop(guard: &str, exits_on_true: bool, want: i64, bound_setup: &str) -> String {
+    let (t, f) = if exits_on_true { ("done", "body") } else { ("body", "done") };
+    format!(
+        "@testwords = external global [6 x i8]\n\
+         declare i64 @detrytus.wadd(i64, i64)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i32 @f(ptr %q) noinline {{\n\
+         start:\n\
+         {bound_setup}\
+         \x20 br label %head\n\
+         head:\n\
+         \x20 %i = phi i64 [ 0, %start ], [ %n, %body ]\n\
+         \x20 %acc = phi i64 [ 0, %start ], [ %acc2, %body ]\n\
+         \x20 %c = icmp {guard}\n\
+         \x20 br i1 %c, label %{t}, label %{f}\n\
+         body:\n\
+         \x20 %acc2 = call i64 @detrytus.wadd(i64 %acc, i64 %i)\n\
+         \x20 %n = add nuw nsw i64 %i, 1\n\
+         \x20 br label %head\n\
+         done:\n\
+         \x20 %ok = icmp eq i64 %acc, {want}\n\
+         \x20 %e = select i1 %ok, i32 0, i32 1\n\
+         \x20 ret i32 %e\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %r = call i32 @f(ptr @testwords)\n\
+         \x20 ret i32 %r\n}}\n"
+    )
+}
+
+#[test]
+fn a_counted_loop_compares_and_steps_one_word() {
+    // The sum of 0..64 is 2016. The counter is bounded by the compare,
+    // so it is one register: the loop has no limb code (band, bsh, bxor,
+    // mul), one compare-and-branch for the guard, and its step is
+    // one addi.
+    let src = counted_loop("ult i64 %i, 64", false, 2016, "");
+    let out = translate_bare(&src);
+    let body = function_asm(&out.assembly, "f");
+    let text = body.join("\n");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul"]), 0, "{text}");
+    assert_eq!(count_ops(&body, &["bltu", "bgeu", "blt", "bge", "bgt", "ble"]), 1, "{text}");
+    assert_eq!(count_ops(&body, &["addi"]), 1, "{text}");
+    assert_eq!(execute("input", out).0, 0);
+}
+
+#[test]
+fn a_loop_that_exits_on_true() {
+    // The compare is true to leave, and the counter is bounded on the
+    // false side: 0..=37 sums to 703.
+    let src = counted_loop("ugt i64 %i, 37", true, 703, "");
+    let out = translate_bare(&src);
+    let body = function_asm(&out.assembly, "f");
+    assert_eq!(count_ops(&body, &["band", "bsh", "bxor", "mul"]), 0, "{}", body.join("\n"));
+    assert_eq!(execute("input", out).0, 0);
+}
+
+#[test]
+fn a_counter_with_a_wide_bound_keeps_its_limbs() {
+    // The bound is a call's result, so nothing bounds the counter and it
+    // stays on limbs. This checks the answer only: the compare against a
+    // limb bound emits limb code either way, so the shape cannot tell.
+    // That the counter is not marked is
+    // `a_bound_that_is_not_a_constant_does_not_count` (word.rs).
+    let setup = "\x20 %nb = call i64 @id64(i64 64)\n";
+    let src = counted_loop("ult i64 %i, %nb", false, 2016, setup)
+        + "define i64 @id64(i64 %v) noinline {\nstart:\n\x20 ret i64 %v\n}\n";
+    assert_eq!(execute("input", translate_bare(&src)).0, 0);
+}
+
+#[test]
+fn a_counter_used_as_an_address_and_a_call_argument() {
+    // The counter is truncated to an index into an array, stored through
+    // it, and passed to a noinline function, each of which takes it
+    // through the funnel. 0..16: the array holds i*i, @sq squares in the
+    // call, and the result is the last slot plus the sum of the squares.
+    let src = "@arr = global [16 x i32] zeroinitializer, align 4\n\
+               define i64 @sq(i64 %v) noinline {\n\
+               start:\n\
+               \x20 %m = mul i64 %v, %v\n\
+               \x20 ret i64 %m\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 br label %head\n\
+               head:\n\
+               \x20 %i = phi i64 [ 0, %start ], [ %n, %body ]\n\
+               \x20 %t = phi i64 [ 0, %start ], [ %t2, %body ]\n\
+               \x20 %c = icmp ult i64 %i, 16\n\
+               \x20 br i1 %c, label %body, label %done\n\
+               body:\n\
+               \x20 %s = call i64 @sq(i64 %i)\n\
+               \x20 %ix = trunc i64 %i to i32\n\
+               \x20 %p = getelementptr inbounds i32, ptr @arr, i32 %ix\n\
+               \x20 %v = trunc i64 %s to i32\n\
+               \x20 store i32 %v, ptr %p, align 4\n\
+               \x20 %t2 = add i64 %t, %s\n\
+               \x20 %n = add nuw nsw i64 %i, 1\n\
+               \x20 br label %head\n\
+               done:\n\
+               \x20 %p15 = getelementptr inbounds i32, ptr @arr, i32 15\n\
+               \x20 %l = load i32, ptr %p15, align 4\n\
+               \x20 %tt = trunc i64 %t to i32\n\
+               \x20 %r = add i32 %l, %tt\n\
+               \x20 ret i32 %r\n}\n";
+    // 15^2 = 225 in the last slot; the squares of 0..15 sum to 1240.
+    assert_eq!(run_text(src).0, 225 + 1240);
+}
+
+#[test]
+fn a_guarded_add_of_a_value_held_in_limbs_and_past_32_bits() {
+    // %x is a call's result, so it is limbs; the guard bounds it under
+    // 6e9, so the add of 7 is a word (past 2^32, so not unsigned). Its
+    // uses as limbs, a shift and a trunc, must get 5,000,000,007: high
+    // limb 1, low limb 705,032,711. Each failed check sets a bit.
+    let src = "define i64 @id64(i64 %v) noinline {\nstart:\n\x20 ret i64 %v\n}\n\
+               define i32 @f(i64 %x) noinline {\n\
+               start:\n\
+               \x20 %c = icmp ult i64 %x, 6000000000\n\
+               \x20 br i1 %c, label %in, label %out\n\
+               in:\n\
+               \x20 %y = add i64 %x, 7\n\
+               \x20 %hi = lshr i64 %y, 32\n\
+               \x20 %h = trunc i64 %hi to i32\n\
+               \x20 %l = trunc i64 %y to i32\n\
+               \x20 %ha = icmp eq i32 %h, 1\n\
+               \x20 %la = icmp eq i32 %l, 705032711\n\
+               \x20 %a = select i1 %ha, i32 0, i32 1\n\
+               \x20 %b = select i1 %la, i32 0, i32 2\n\
+               \x20 %r = or i32 %a, %b\n\
+               \x20 ret i32 %r\n\
+               out:\n\
+               \x20 ret i32 4\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %x = call i64 @id64(i64 5000000000)\n\
+               \x20 %r = call i32 @f(i64 %x)\n\
+               \x20 %z = call i64 @id64(i64 6000000000)\n\
+               \x20 %q = call i32 @f(i64 %z)\n\
+               \x20 %s = add i32 %r, %q\n\
+               \x20 ret i32 %s\n}\n";
+    // The first call is right (0); the second is out of range (4).
+    assert_eq!(run_text(src).0, 4);
+}

@@ -894,6 +894,24 @@ impl<'m> Lower<'m> {
         }
     }
 
+    /// `a + b` for an `i64` add held as a word (word.rs `guarded_adds`):
+    /// the sum of two words, one `add`, or one `addi` for a constant that
+    /// fits. A word is no wider than 41 bits, so nothing wraps.
+    fn word_add(&mut self, a: &Val, b: &Val) -> R<&'static str> {
+        let t = Ty::Int(64);
+        let not_i64 = "a word add of a value that is not an i64";
+        // A constant goes second.
+        let (x, y) = if matches!(a, Val::Const(_)) { (b, a) } else { (a, b) };
+        let rx = self.word_of(x, &t)?.ok_or(not_i64)?;
+        if let Val::Const(Const::Int(k)) = y {
+            let d = self.vreg();
+            self.add_imm(d, rx, Self::as_signed(*k, 64));
+            return Ok(d);
+        }
+        let ry = self.word_of(y, &t)?.ok_or(not_i64)?;
+        Ok(self.op3("add", rx, ry))
+    }
+
     fn materialise(&mut self, base: &'static str, off: i128) -> &'static str {
         let d = self.vreg();
         self.add_imm(d, base, off);
@@ -2008,6 +2026,11 @@ impl<'m> Lower<'m> {
         let res = &ins.res;
         match &ins.op {
             Op::Bin { op, flags, ty, a, b } => {
+                if op == "add" && *ty == Ty::Int(64) && self.is_word(res) {
+                    let d = self.word_add(a, b)?;
+                    self.bind(res, vec![d], true);
+                    return Ok(());
+                }
                 if let Some(bits) = self.wide(ty)? {
                     let d = self.wide_bin(op, bits, ty, a, b)?;
                     self.set(res, d);
@@ -2562,22 +2585,32 @@ impl<'m> Lower<'m> {
     }
 }
 
+/// The indices of the blocks each block of `f` can go to, from the
+/// terminator; a label that names no block is dropped.
+fn successors(f: &Function) -> Vec<Vec<usize>> {
+    let index: HashMap<&str, usize> =
+        f.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
+    f.blocks
+        .iter()
+        .map(|b| {
+            let labels: Vec<&String> = match b.instrs.last().map(|i| &i.op) {
+                Some(Op::Jump(l)) => vec![l],
+                Some(Op::Br { t, f, .. }) => vec![t, f],
+                Some(Op::Switch { default, cases, .. }) => {
+                    std::iter::once(default).chain(cases.iter().map(|(_, l)| l)).collect()
+                }
+                _ => Vec::new(),
+            };
+            labels.into_iter().filter_map(|l| index.get(l.as_str()).copied()).collect()
+        })
+        .collect()
+}
+
 /// The blocks of `f` that its entry reaches, in reverse postorder: every
 /// block after those that dominate it.
 fn reverse_postorder(f: &Function) -> Vec<usize> {
-    let index: HashMap<&str, usize> =
-        f.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
-    let succs = |k: usize| -> Vec<usize> {
-        let labels: Vec<&String> = match f.blocks[k].instrs.last().map(|i| &i.op) {
-            Some(Op::Jump(l)) => vec![l],
-            Some(Op::Br { t, f, .. }) => vec![t, f],
-            Some(Op::Switch { default, cases, .. }) => {
-                std::iter::once(default).chain(cases.iter().map(|(_, l)| l)).collect()
-            }
-            _ => Vec::new(),
-        };
-        labels.into_iter().filter_map(|l| index.get(l.as_str()).copied()).collect()
-    };
+    let all = successors(f);
+    let succs = |k: usize| all[k].clone();
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::new();
     // Depth first without recursion: (block, successors still to visit).

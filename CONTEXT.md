@@ -3151,3 +3151,78 @@ graph building and string hashing), and a straight run of N freezes or
 selects in one block is quadratic with or without the worklist (the
 profile of 12,000 freezes is in `alloc::finish` and string compares;
 1,000 selects take 5 s, not profiled).
+
+### 2026-12-11 · A loop counter under a constant bound stays a word (#119)
+
+A counter that a loop's top test bounds (`for i in 0..81`, lowered as
+`icmp ult i64 %i, 81` into the body) held two limbs: its step is `i64`
+arithmetic, which is never a word source, so every turn paid a limb
+compare (`cmp`, `cmp`, three `add`s, a branch) and a limb add with a
+mask. The guard is the proof, and it needs no induction. In the block
+the unsigned compare against a constant `N` bounds, the value is below
+`N` whatever it was before, so `add %i, K` with `K >= 0` is in range
+when `N + K` fits (word.rs `guarded_adds`; docs/rust.md "64-bit
+integers that fit a word"). It is a new source for both `in_word` and
+`unsigned`, and the existing optimistic closure then marks the loop's
+phi. The lowering gets a one-word path for an `i64` `add` that is a
+word (`word_add`: `add`, or `addi` for a constant), and `needs_limbs`
+stops splitting its operands. Not covered: signed bounds, a bound that
+is not a constant, a loop that tests at the bottom, and a counter kept
+in memory.
+
+- **Nothing else moved.** The CLI corpus (143 files) is byte for byte
+  what it was on 3c89920, and so is every function the `cargo test`
+  suite translates (12 are new, the tests of this change). In
+  trylobite's build (origin/main 064ff5d, 67 assembly files) the 64
+  program images, `fsd-rust.s` and `ipd-rust.s` are identical, and only
+  `kernel/trykern.s` differs, 713,597 bytes to 705,528: 18 of its 259
+  functions changed. Fifteen of them hold a guarded counter
+  (`rk_desc_inherit`, `names::find`, `mm::spawn`, `mm::env_len`,
+  `procinfo::name`, `sys_getcred`, `desc::hand`, `jobs::descends`, and
+  others). Three changed in register names
+  alone, with the same instructions: `rk_fault`, `ipc::callers_in` and
+  `rk_sys_reply`. The cause is below: it is not #119's.
+- **Boot to the prompt**, `detrytus run --no-jit --stats`, a fresh copy
+  of the disk, two runs of each build, each with its own detrytus:
+  1,025,400 steps and 1,006,908, the same in both runs, 18,492 fewer
+  (1.8%). The estimate in the issue was about 15,000, 8,000 of them in
+  `rk_desc_inherit`. Per function (a trace of the boot, steps by
+  address range): `rk_desc_inherit` 19,515 to 10,673 (8,842),
+  `names::find` 5,248 to 3,096 (2,152), `mm::spawn` 21,969 to 19,899
+  (2,070), `sys_getcred` 3,611 to 2,337 (1,274). The estimate counted
+  the four named loops; the other 4,000 are the same shape in
+  `procinfo::name` (about 1,320), `env_len` (about 1,080) and smaller
+  ones, by the address ranges of the boot trace (the range of a
+  function not called with `jal` is not exact). `rk_desc_inherit`
+  runs a loop of 81 turns, whose test went from seven instructions
+  (two `cmp`s, three `add`s, the branch and the constant) to two.
+- **Three register-only changes: cause found, left alone.**
+  `Lower::vregs` starts at 0 once per translation and never resets, so
+  vreg names are unique across the module, and the allocator orders
+  vregs by their names as strings (`alloc.rs`: the interference graph is
+  a `BTreeMap<String, ...>`, simplify takes the first entry of it, and
+  slots are numbered in that order). String order is not numeric order
+  (`"%10000" < "%9980"`), so a function whose vreg range crosses a
+  power of ten gets its vregs ordered differently, and simplify picks
+  other colours. The branch emits fewer limb instructions in its 15
+  guarded functions, so every later function starts at a lower vreg
+  number: `callers_in` starts at 9,979 on the base and 9,824 here, and
+  its 70 or so vregs cross 10,000 on the base only. On the base binary,
+  forcing its start to 9,979 gives the old assembly exactly, and starts
+  of 9,824, 0 and 100,000 give the new. With each function's start rounded up to a
+  multiple of 10^6 in both builds, the three come out identical. The
+  instructions and steps are the same, so the output rule for #119 is:
+  unchanged up to vreg numbering outside guarded functions. This
+  predates #119 and any change that moves vreg counts early in a module
+  can do it again. It is not fixed here: resetting `vregs` per function
+  would break `Lower::konst`, which is keyed by vreg name and relies on
+  names being unique across the module. The fix is to order vregs
+  numerically in the allocator, a byte-changing change of its own.
+- **The guard check is linear (#119 review).** `guarded_adds` first
+  looked for a dominating guard from each add, up the idom chain, for
+  every guard on that name: cubic on a chain of guards that do not
+  dominate (2.6 s at 1,000 diamonds). It now walks the dominator tree
+  once, keeps the tightest bound per name in force, and each add is one
+  lookup. The marked set is the same, and the output is byte for byte
+  that of the first version on the corpus and on the whole kernel
+  (`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`).
