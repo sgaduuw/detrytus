@@ -122,6 +122,20 @@ pub(super) fn join_inputs(op: &Op) -> Option<Vec<&Val>> {
     }
 }
 
+/// The operands of an `i64` `sdiv` or `srem` (#120), whose result is a
+/// word when both are: the quotient and the remainder are no larger in
+/// magnitude than the dividend (and a zero divisor gives the machine's
+/// 0 or the dividend, isa.md), so it is a join for `in_word` and, unlike
+/// `join_inputs`, not for `unsigned`: a remainder can be negative.
+pub(super) fn division_inputs(op: &Op) -> Option<Vec<&Val>> {
+    match op {
+        Op::Bin { op, ty, a, b, .. } if *ty == Ty::Int(64) && (op == "sdiv" || op == "srem") => {
+            Some(vec![a, b])
+        }
+        _ => None,
+    }
+}
+
 /// `in_word`, given what the module pass assumes (`abi`): `params`, the
 /// names of `func`'s parameters taken to be words, are sources, and so
 /// is a call of a local function whose return is. `guarded` is
@@ -140,6 +154,7 @@ pub(super) fn in_word_given(
             Source::Ret(n) => abi.ret(n).is_word(),
             Source::No => false,
         },
+        |op| join_inputs(op).or_else(|| division_inputs(op)),
         const_in_word,
         guarded,
         params,
@@ -171,6 +186,7 @@ pub(super) fn unsigned_given(
             Source::Ret(n) => abi.ret(n).is_unsigned(),
             Source::No => false,
         },
+        join_inputs,
         const_in_unsigned,
         guarded,
         params,
@@ -401,6 +417,7 @@ fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize
 fn closure(
     func: &Function,
     source: impl Fn(&Op) -> bool,
+    join: impl for<'a> Fn(&'a Op) -> Option<Vec<&'a Val>>,
     fits: impl Fn(i128) -> bool,
     guarded: &HashSet<String>,
     seeds: HashSet<String>,
@@ -412,7 +429,7 @@ fn closure(
         let Some(res) = ins.res.as_deref() else { continue };
         if source(&ins.op) || guarded.contains(res) {
             set.insert(res.to_string());
-        } else if let Some(inputs) = join_inputs(&ins.op) {
+        } else if let Some(inputs) = join(&ins.op) {
             set.insert(res.to_string());
             joins.push((res, inputs));
         }
@@ -605,9 +622,13 @@ pub(super) fn needs_limbs(
             }
             // A guarded add held as a word adds the words of its operands.
             // An op that only reaches a word takes the words of its
-            // operands too (`wrap_only`, #120).
+            // operands too (`wrap_only`, #120), and so does a signed
+            // division held as a word.
             Op::Bin { op, ty, .. } => ins.res.as_ref().is_some_and(|r| {
-                wrap.contains(r) || (op == "add" && *ty == Ty::Int(64) && words.contains(r))
+                wrap.contains(r)
+                    || (*ty == Ty::Int(64)
+                        && matches!(op.as_str(), "add" | "sdiv" | "srem")
+                        && words.contains(r))
             }),
             Op::Icmp { pred, ty, a, b } => word_compare(pred, ty, a, b, words, unsigned),
             _ => false,
@@ -1038,6 +1059,34 @@ mod tests {
         for n in names {
             assert!(w.contains(*n) && u.contains(*n), "{n} in both: {w:?} {u:?}\n{body}");
         }
+    }
+
+    #[test]
+    fn a_signed_division_of_words_is_a_word_but_not_unsigned() {
+        // Both operands words (#120): the quotient and the remainder
+        // are words. A remainder may be negative, so neither is unsigned,
+        // not even of two unsigned values.
+        let z = "  %x = zext i32 1 to i64\n  %y = zext i32 2 to i64\n";
+        let body = format!("{LW}{z}  %d = sdiv i64 %a, %x\n  %r = srem i64 %d, %y\n  ret i64 %r\n");
+        let (w, u) = marked_both(&body);
+        for n in ["d", "r"] {
+            assert!(w.contains(n), "{n} is a word: {w:?}");
+            assert!(!u.contains(n), "{n} is not unsigned: {u:?}");
+        }
+        let body = format!("{z}  %d = sdiv i64 %x, %y\n  ret i64 %d\n");
+        let (w, u) = marked_both(&body);
+        assert!(w.contains("d") && !u.contains("d"), "{w:?} {u:?}");
+    }
+
+    #[test]
+    fn a_signed_division_needs_both_operands_to_be_words() {
+        no("  %d = sdiv i64 %p, 3\n  ret i64 %d\n", &["d"]);
+        no("  %d = srem i64 3, %p\n  ret i64 %d\n", &["d"]);
+        no(&format!("{LW}  %d = sdiv i64 %a, 3811111111111111\n  ret i64 %d\n"), &["d"]);
+        // udiv and urem are not part of it.
+        no(&format!("{LW}  %d = udiv i64 %a, 3\n  ret i64 %d\n"), &["d"]);
+        no(&format!("{LW}  %d = urem i64 %a, 3\n  ret i64 %d\n"), &["d"]);
+        yes(&format!("{LW}  %d = srem i64 %a, -3\n  ret i64 %d\n"), &["d"]);
     }
 
     #[test]

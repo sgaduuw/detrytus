@@ -74,8 +74,8 @@
 //! lowering gets the table back into them.
 
 use super::word::{
-    Source, WORD_MAX, const_in_unsigned, const_in_word, guarded_adds, join_inputs, unsigned_source,
-    word_source,
+    Source, WORD_MAX, const_in_unsigned, const_in_word, division_inputs, guarded_adds, join_inputs,
+    unsigned_source, word_source,
 };
 use super::*;
 
@@ -465,6 +465,7 @@ impl Graph {
                 || gw.contains(res)
                 || gu.contains(res)
                 || join_inputs(&ins.op).is_some()
+                || division_inputs(&ins.op).is_some()
             {
                 names.insert(res, self.node());
             }
@@ -479,6 +480,12 @@ impl Graph {
                     for v in inputs {
                         self.input(&names, v, n, Edge::Both);
                     }
+                } else if let Some(inputs) = division_inputs(&ins.op) {
+                    // A word if both operands are, never unsigned.
+                    for v in inputs {
+                        self.input(&names, v, n, Edge::Word);
+                    }
+                    self.never(n, Edge::Unsigned);
                 } else {
                     let w = (word_source(&ins.op), gw.contains(res));
                     let u = (unsigned_source(&ins.op), gu.contains(res));
@@ -809,6 +816,22 @@ mod tests {
              define internal void @h(i64 %p) {\nstart:\n  ret void\n}\n",
         );
         assert_eq!((t.param("g", 0), t.param("h", 0)), (State::Unsigned, State::Limbs));
+    }
+
+    #[test]
+    fn a_signed_division_of_words_passes_a_word_never_unsigned() {
+        // g divides its parameter by 3 and passes the result on (#120):
+        // a word if g's parameter is one, never unsigned (a remainder can
+        // be negative), and limbs if the caller's value is wide.
+        let g = "define internal void @g(i64 %p) {\nstart:\n  %n = srem i64 %p, 3\n  \
+                 call void @h(i64 %n)\n  ret void\n}\n\
+                 define internal void @h(i64 %p) {\nstart:\n  ret void\n}\n";
+        let t = program(CALL_G, g);
+        assert_eq!((t.param("g", 0), t.param("h", 0)), (State::Unsigned, State::Word));
+        let t = program("  call void @g(i64 -5)\n", g);
+        assert_eq!((t.param("g", 0), t.param("h", 0)), (State::Word, State::Word));
+        let t = program("  call void @g(i64 %wide)\n", g);
+        assert_eq!((t.param("g", 0), t.param("h", 0)), (State::Limbs, State::Limbs));
     }
 
     #[test]

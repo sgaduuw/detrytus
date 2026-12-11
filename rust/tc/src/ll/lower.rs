@@ -2084,6 +2084,18 @@ impl<'m> Lower<'m> {
                     self.bind(res, vec![d], true);
                     return Ok(());
                 }
+                // Both operands words (word.rs `division_inputs`): the
+                // machine's `div` and `rem` truncate toward zero and
+                // give the remainder the dividend's sign, as LLVM does.
+                if (op == "sdiv" || op == "srem") && *ty == Ty::Int(64) && self.is_word(res) {
+                    let t = Ty::Int(64);
+                    let not_i64 = "a word op of a value that is not an i64";
+                    let x = self.word_of(a, &t)?.ok_or(not_i64)?;
+                    let y = self.word_of(b, &t)?.ok_or(not_i64)?;
+                    let d = self.op3(if op == "sdiv" { "div" } else { "rem" }, x, y);
+                    self.bind(res, vec![d], true);
+                    return Ok(());
+                }
                 // Only a word reads it (`wrap_only`): it is not split.
                 if let Some(r) = res.as_ref().filter(|r| self.wrap.contains(*r)) {
                     let d = self.word_bin(op, a, b)?;

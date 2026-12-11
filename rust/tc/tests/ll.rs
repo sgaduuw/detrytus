@@ -2712,3 +2712,140 @@ fn a_wrap_only_sum_feeds_a_builtin_that_wraps_it_too() {
     );
     assert_eq!(limb_ops_and_exit(&src), (0, 1));
 }
+
+// --- signed division of words (#120) ---------------------------------------
+
+/// IR for `@f(p, q)`: the words at `p` and `p + 3` divided (`op` is
+/// `sdiv` or `srem`), the result stored at `q`, and checked three ways
+/// against `want`, a stored word, a `trunc` to `i32` and a signed
+/// compare with 0. `main` returns the bits that held, 7 for all.
+fn division_program(op: &str, a: i64, b: i64, want: i64) -> String {
+    format!(
+        "@testwords = external global [9 x i8]\n\
+         declare i64 @detrytus.lw(ptr)\n\
+         declare void @detrytus.sw(ptr, i64)\n\
+         define i32 @f(ptr %p, ptr %q) noinline {{\n\
+         start:\n\
+         \x20 %pb = getelementptr i8, ptr %p, i32 3\n\
+         \x20 %a = call i64 @detrytus.lw(ptr %p)\n\
+         \x20 %b = call i64 @detrytus.lw(ptr %pb)\n\
+         \x20 %r = {op} i64 %a, %b\n\
+         \x20 call void @detrytus.sw(ptr %q, i64 %r)\n\
+         \x20 %s = call i64 @detrytus.lw(ptr %q)\n\
+         \x20 %o1 = icmp eq i64 %s, {want}\n\
+         \x20 %t = trunc i64 %r to i32\n\
+         \x20 %o2 = icmp eq i32 %t, {want32}\n\
+         \x20 %n = icmp slt i64 %r, 0\n\
+         \x20 %o3 = icmp eq i1 %n, {neg}\n\
+         \x20 %z1 = zext i1 %o1 to i32\n\
+         \x20 %z2 = zext i1 %o2 to i32\n\
+         \x20 %z3 = zext i1 %o3 to i32\n\
+         \x20 %y2 = shl i32 %z2, 1\n\
+         \x20 %y3 = shl i32 %z3, 2\n\
+         \x20 %u = or i32 %z1, %y2\n\
+         \x20 %v = or i32 %u, %y3\n\
+         \x20 ret i32 %v\n}}\n\
+         define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %pb = getelementptr i8, ptr @testwords, i32 3\n\
+         \x20 %q = getelementptr i8, ptr @testwords, i32 6\n\
+         \x20 call void @detrytus.sw(ptr @testwords, i64 {a})\n\
+         \x20 call void @detrytus.sw(ptr %pb, i64 {b})\n\
+         \x20 %r = call i32 @f(ptr @testwords, ptr %q)\n\
+         \x20 ret i32 %r\n}}\n",
+        want32 = want as i32,
+        neg = want < 0,
+    )
+}
+
+/// `f`'s instructions of the kinds `ops`, and whether the program calls
+/// a division helper, and what it returns.
+fn division_run(op: &str, a: i64, b: i64, want: i64) -> (usize, bool, i64) {
+    let out = translate_bare(&division_program(op, a, b, want));
+    let f = function_asm(&out.assembly, "f");
+    let n = count_ops(&f, &["div", "rem"]);
+    let helper = out.assembly.contains("ll$sdiv64") || out.assembly.contains("ll$srem64");
+    (n, helper, execute("input", out).0)
+}
+
+#[test]
+fn signed_division_of_two_words_is_one_div_or_rem() {
+    // Every sign combination, by 1 and -1, and a dividend of 0 or the
+    // extremes: the quotient truncates toward zero, the remainder takes
+    // the dividend's sign, as LLVM's do.
+    let w = WORD_MAX;
+    let mut cases = Vec::new();
+    for a in [7i64, -7, 0, 1, -1, 12, -12, w, -w] {
+        for b in [2i64, -2, 3, -3, 1, -1, 7, -7, 5, -5, w, -w, 13] {
+            cases.push((a, b));
+        }
+    }
+    for (a, b) in cases {
+        let q = a / b;
+        assert_eq!(division_run("sdiv", a, b, q), (1, false, 7), "sdiv {a} {b}");
+        let r = a % b;
+        assert_eq!(division_run("srem", a, b, r), (1, false, 7), "srem {a} {b}");
+    }
+}
+
+#[test]
+fn division_by_zero_is_the_machines() {
+    // LLVM leaves it undefined and rustc checks it before it gets here.
+    // The `div` of two words gives 0, and `rem` the dividend (isa.md);
+    // the helper on limbs gave -1 (1 for a negative dividend) and the
+    // dividend, so the quotient differs and the remainder does not.
+    for a in [5i64, -5, 0] {
+        assert_eq!(division_run("sdiv", a, 0, 0), (1, false, 7), "sdiv {a} 0");
+        assert_eq!(division_run("srem", a, 0, a), (1, false, 7), "srem {a} 0");
+    }
+}
+
+#[test]
+fn a_division_with_a_dividend_on_limbs_stays_on_the_helper() {
+    // The dividend is an i64 load, not a word: limbs, as before.
+    for (op, want) in [("sdiv", -3i64), ("srem", -1)] {
+        let src = format!(
+            "define i32 @main(i32 %argc, ptr %argv) {{\n\
+             start:\n\
+             \x20 %m = alloca i64, align 8\n\
+             \x20 store i64 -7, ptr %m, align 8\n\
+             \x20 %a = load i64, ptr %m, align 8\n\
+             \x20 %r = {op} i64 %a, 2\n\
+             \x20 %ok = icmp eq i64 %r, {want}\n\
+             \x20 %e = zext i1 %ok to i32\n\
+             \x20 ret i32 %e\n}}\n"
+        );
+        let out = translate_bare(&src);
+        assert!(out.assembly.contains(&format!("ll${op}64")), "{op}");
+        assert_eq!(execute("input", out).0, 1, "{op}");
+    }
+}
+
+#[test]
+fn a_quotient_of_words_is_a_word_that_feeds_more_word_code() {
+    // (a / b) / c of three words is two divs and no helper, and a
+    // remainder, which may be negative, is signed all the way.
+    let src = "declare i64 @detrytus.lw(ptr)\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %a = sext i32 -100 to i64\n\
+               \x20 %b = sext i32 7 to i64\n\
+               \x20 %c = sext i32 -3 to i64\n\
+               \x20 %q = sdiv i64 %a, %b\n\
+               \x20 %r = srem i64 %q, %c\n\
+               \x20 %s = sdiv i64 %r, 1\n\
+               \x20 %ok = icmp eq i64 %s, -2\n\
+               \x20 %t = srem i64 %a, %b\n\
+               \x20 %ok2 = icmp eq i64 %t, -2\n\
+               \x20 %u = sdiv i64 %a, %c\n\
+               \x20 %ok3 = icmp eq i64 %u, 33\n\
+               \x20 %z = zext i1 %ok to i32\n\
+               \x20 %z2 = zext i1 %ok2 to i32\n\
+               \x20 %z3 = zext i1 %ok3 to i32\n\
+               \x20 %s2 = add i32 %z, %z2\n\
+               \x20 %s3 = add i32 %s2, %z3\n\
+               \x20 ret i32 %s3\n}\n";
+    let out = translate_bare(src);
+    assert!(!out.assembly.contains("ll$sdiv64") && !out.assembly.contains("ll$srem64"));
+    assert_eq!(execute("input", out).0, 3);
+}
