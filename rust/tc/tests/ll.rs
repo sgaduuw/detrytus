@@ -2991,6 +2991,40 @@ fn a_division_of_words_by_zero_traps() {
 }
 
 #[test]
+fn a_division_by_zero_traps_whatever_the_width() {
+    // An i32 divides on the machine's div or rem. Wider integers on
+    // limbs run a helper, and a zero divisor known only at run time
+    // reaches the machine's div there, so it traps too: -7 / 0 neither
+    // loops nor returns a value.
+    for ty in ["i32", "i64", "i128"] {
+        for op in ["udiv", "urem", "sdiv", "srem"] {
+            let ret =
+                if ty == "i32" { "ret i32 %r" } else { "%t = trunc {ty} %r to i32\n  ret i32 %t" };
+            let ret = ret.replace("{ty}", ty);
+            let src = format!(
+                "@a = global {ty} -7\n\
+                 @z = global {ty} 0\n\
+                 define i32 @main(i32 %argc, ptr %argv) {{\n\
+                 start:\n\
+                 \x20 %a = load {ty}, ptr @a\n\
+                 \x20 %z = load {ty}, ptr @z\n\
+                 \x20 %r = {op} {ty} %a, %z\n\
+                 \x20 {ret}\n}}\n"
+            );
+            let out = translate_bare(&src);
+            let want = if ty == "i32" {
+                if op.ends_with("div") { "div" } else { "rem" }
+            } else {
+                let helper = format!("ll${op}{}", &ty[1..]);
+                assert!(out.assembly.contains(&helper), "{op} {ty} calls {helper}");
+                "div"
+            };
+            assert_eq!(division_trap(&out), want, "{op} {ty}");
+        }
+    }
+}
+
+#[test]
 fn a_division_with_a_dividend_on_limbs_stays_on_the_helper() {
     // The dividend is an i64 load, not a word: limbs, as before.
     for (op, want) in [("sdiv", -3i64), ("srem", -1)] {
