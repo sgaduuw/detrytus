@@ -3686,3 +3686,71 @@ rule cannot see what core pulls in; the translator can.
 - **Not with `--prune`,** which writes IR, not code: the check belongs
   to translating that IR, so the pair is a usage error rather than an
   option accepted and ignored.
+
+### 2026-12-12 · Division the translator makes up never traps (#151)
+
+#134 made a division by zero trap, which is right for a division the
+program asked for: LLVM makes it undefined behaviour, and rustc checks
+the divisor first. It is wrong for a division the translator made up to
+build something else, where a divisor of 0 can come from IR that is
+legal. A variable `shl` above 20 bits was one: it dropped the bits that
+would pass the type with `rem x, 1 << (bits - n)`, whose divisor is 0
+once n passes the width. LLVM makes that shift poison, not undefined,
+so rustc runs it and selects the result away (trynum's `B32::shl` is
+`shl i32 %b, %n` then `select (n < 32), %shl, 0`), and `B32::shl(33)`
+trapped with cause +10.
+
+- **The fix masks instead of dividing**: `band x, (2^bits - 1) >> n`,
+  the same bits within the width and 0 past it, in 5 instructions where
+  the remainder took 6. Clamping the shifted-down amount at 0 (a `max`
+  before the `rem`), which the issue suggested, also works, but adds an
+  instruction and keeps a division in a shift.
+- **The rule:** a `div` or `rem` the translator emits for its own
+  purposes has a divisor that is nonzero for every input the IR allows,
+  poison included. Only the program's `udiv`, `sdiv`, `urem`, `srem`,
+  Trice's `/` and `%` and the `wdiv`, `wrem`, `divr` and `remr`
+  builtins may trap.
+
+The audit, at the commit that fixed the shift (lines as there):
+
+| site | what it divides | divisor | zero? |
+|---|---|---|---|
+| ll/lower.rs:141, `ll$st2` | a 2-byte store split into bytes | 256 | never |
+| ll/lower.rs:1139, variable `shl` above 20 bits | the bits that fit, `x mod 2^(bits - n)` | was `1 << (bits - n)` | **was**, for n > bits: now a `band`, no division |
+| ll/lower.rs:1213, 1215, `mul` in 16-bit halves | each operand's high half | 65,536 | never |
+| ll/lower.rs:1469, `llvm.umul.with.overflow` | `(2^bits - 1) / max(a, 1)` | `max(a, 1)` | never, whatever `a` holds |
+| ll/lower.rs:1837, `reverse_pieces` (`bswap`, `bitreverse`) | a piece down to place 0 | `2^from`, from at least 1 | never |
+| ll/lower/wide.rs:200, 201, `wide_divmod` | a wide `udiv` or `urem` by a constant, a digit at a time | that constant | never: only 1 to 2^25 − 1 reach it (`wide_bin`, `wide_helper`) |
+| ll/lower/wide.ll:26, `ll$udiv64` | the fast path's `wdiv` | the program's divisor | only when the program's is 0, the trap #134 wants: the fast path needs 1 or more, and the long path sends only 0 there |
+| ll/lower/wide.ll:202, `ll$udiv128` | `wdiv(1, d)` | the program's divisor | only when it is 0, on purpose |
+| ll/lower/wide.ll, `ll$urem64`, `ll$sdiv64`, `ll$srem64` and the 128-bit ones | through `ll$udiv64` or `ll$udiv128` | the program's divisor or its absolute value | only when the program's is 0 |
+| codegen.rs:1850 (Trice) | a pointer difference by the element size | the size: 0 is refused, 1 and 3 take no division | never |
+
+The program's own, which keep trapping: ll/lower.rs:1115 to 1120
+(narrow `udiv`, `urem`, `sdiv`, `srem`), 1721 and 1722 (`wdiv`,
+`wrem`), 2172 (an `sdiv` or `srem` of words), the 64- and 128-bit ones
+routed to the helpers above (wide.rs:230 to 241), and Trice's `/` and
+`%` (codegen.rs:1765, 1766, 1869, 1870) and `divr` and `remr`
+builtins. ll/lower.rs:2680's `/` is in an assembler expression for data,
+by a power of 256, worked out when the program is assembled. Nothing
+else under rust/tc divides: the allocator adds no instruction of its
+own, ir.rs's expansions (funnel shifts, min and max, saturating
+conversions) make no division, and lower/float.ll divides no integers.
+
+- **The shifts the translator makes** reach the fixed arm too, and
+  never passed the width: ir.rs's funnel shifts shift by less, and
+  wide.ll's `ll$shl64`, `ll$lshr64` and `ll$ashr64` shift an `i32`
+  left by at most 32 (`32 - n` when n is 0), where the old divisor was
+  1. So they never trapped, and now could not.
+- **Seen in passing, not changed:** ir.rs takes a funnel shift's count
+  with `and w − 1`, which is the count mod w only when w is a power of
+  two. An `fshl` on an `i24` would be wrong. rustc's rotates are on
+  8 to 128 bits, all powers of two (reasoned, not tested).
+- **Measured on trylobite** 0bc6964, matched builds of 06ccb37 and this
+  change (each built then run before the other, `make clean
+  clean-rust` between): `make benchmark` 163,425,123 steps both, the
+  same `wc` output; boot to the prompt (`--no-jit --stats --clock
+  1767225600 --seed 1958`, input at end) 804,191 steps both, the same
+  console output. The kernel and fsd are byte for byte the same; ipd,
+  sh, ssh, ssh-keygen and sshd changed, so their variable shifts are
+  not on either path (inferred from the equal counts, not traced).
