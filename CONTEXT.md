@@ -3756,3 +3756,56 @@ conversions) make no division, and lower/float.ll divides no integers.
   console output. The kernel and fsd are byte for byte the same; ipd,
   sh, ssh, ssh-keygen and sshd changed, so their variable shifts are
   not on either path (inferred from the equal counts, not traced).
+
+### 2026-12-13 · A funnel shift's count is taken mod the width, not masked (#153)
+
+`llvm.fshl` and `llvm.fshr` shift by the count mod the width. ir.rs took
+it with `and c, w - 1` (and `inv` as `c xor (w - 1)`), which is that
+only when w is a power of two. #151's review found it: `fshl.i24(1, 0,
+8)` gave 1, not 256, because `8 & 23` is 0. The constant path had the
+same fault, and a constant count held signed (all ones is -1) took a
+further wrong turn once it was reduced.
+
+- **A power of two keeps the mask**, which is the cheapest form, so
+  every width rustc emits (8 to 128) produces the same code as before.
+- **Any other width divides**: a constant count is folded, as
+  `(c mod 2^w) mod w` (the count wrapped into the width first, so -1
+  is 2^w - 1, not -1 mod w) and `inv = (w - 1) - c`; a variable one
+  is `urem c, w` then `inv = sub (w - 1), c`. The divisor is the width,
+  a nonzero constant, which meets #151's rule that a division the
+  translator makes up never traps.
+- **Refusing the width** with a translation error was the alternative.
+  It is quicker, but it moves the problem to whoever first meets a
+  funnel shift on an `i24`, and the correct expansion is three
+  instructions.
+
+The audit of other places that reduce a count with a mask, over rust/tc
+(a grep for `& (w - 1)`, `wm`, `& 31`, `& 63`, `& 127` and the rotate
+and funnel names, TRACED): ir.rs's funnel shift was the only one.
+`wide.rs:30` masks a constant to a width it was given, not a count, and
+the shifts in lower.rs and wide.ll take a count the program must keep
+below the width (poison otherwise), so none reduces it.
+
+The test, `rust/tc/tests/funnel_width.rs`, runs `fshl` and `fshr` on
+i24, i21 and i31 (the odd widths) and i16 and i32 (controls), with a
+variable and a literal count of 0, 1, w - 1, w, w + 1, 2w and all ones,
+against `fshl_ref` and `fshr_ref` written from LangRef. The operands
+come from globals, so nothing folds. MEASURED: the four odd-width tests
+failed at da5c615 (the first miss at count 24) and the control passed;
+all five pass with the fix. Four mutants fail it (`inv` as an xor on a
+variable count, `and` for `urem`, the constant not wrapped into the
+width, `inv` as an xor on a constant count), as does breaking the
+power-of-two mask.
+
+Latent until now: in the real IR (core, alloc, compiler_builtins,
+trystd, trynum and the trylobite programs) funnel shifts appear only on
+i8 to i128 (#151's review, MEASURED), so no program changes.
+
+MEASURED on trylobite 9a1d1df, matched builds of da5c615 and this
+change (each built then run before the other, `make clean clean-rust`
+between, its own program cache): `make benchmark` 162,696,091 steps
+both, the same `wc` output; boot to the prompt (`--no-jit --stats
+--clock 1767225600 --seed 1958`, input at end) 787,452 steps both, the
+same console output. kernel/trykern.s, servers/fsd/fsd-rust.s and
+servers/ipd/ipd-rust.s are byte for byte the same, as are all 64
+programs of bin/ and sbin/ as built.

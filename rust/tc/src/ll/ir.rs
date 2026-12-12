@@ -816,16 +816,30 @@ fn float_intrinsic(f: &mut FloatOps, name: &str, ret: &Ty, args: &[(Ty, Val)]) -
         return Ok(true);
     }
     // Funnel shifts, which core uses: shifts and an or,
-    // the amount mod the width, folded when it is a constant.
+    // the amount mod the width, folded when it is a constant. The mod is
+    // a mask only when the width is a power of two; any other width
+    // divides, by a constant that is never 0 (CONTEXT.md, #151: a
+    // division the translator makes up never traps).
     if let ("fshl" | "fshr", Ty::Int(w)) = (base, ret) {
         let k = |v: i128| Val::Const(Const::Int(v));
         let (a, b) = (args[0].1.clone(), args[1].1.clone());
         let wm = *w as i128 - 1;
-        let (c, inv) = match &args[2].1 {
-            Val::Const(Const::Int(c)) => (k(c & wm), k(wm - (c & wm))),
-            c => {
+        let (c, inv) = match (&args[2].1, w.is_power_of_two()) {
+            (Val::Const(Const::Int(c)), true) => (k(c & wm), k(wm - (c & wm))),
+            // A constant is held signed: all ones is -1, which is
+            // 2^w - 1 as the count, so wrap it into the width first.
+            (Val::Const(Const::Int(c)), false) => {
+                let c = c.rem_euclid(1i128 << w) % *w as i128;
+                (k(c), k(wm - c))
+            }
+            (c, true) => {
                 let c = f.bin("and", ret, c.clone(), k(wm), false);
                 let inv = f.bin("xor", ret, c.clone(), k(wm), false);
+                (c, inv)
+            }
+            (c, false) => {
+                let c = f.bin("urem", ret, c.clone(), k(*w as i128), false);
+                let inv = f.bin("sub", ret, k(wm), c.clone(), false);
                 (c, inv)
             }
         };
