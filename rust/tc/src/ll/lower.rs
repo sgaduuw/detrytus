@@ -1137,7 +1137,7 @@ impl<'m> Lower<'m> {
                     d
                 }
                 // The mask shifted down is 2^(bits - k) - 1, and 0 once
-                // k passes the width. That count is legal IR (the shift
+                // k reaches the width. That count is legal IR (the shift
                 // is poison, often selected away after), so no division
                 // here: a remainder by 2^(bits - k) traps there (#151).
                 _ => {
