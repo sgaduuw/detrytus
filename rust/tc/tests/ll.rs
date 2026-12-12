@@ -3274,6 +3274,74 @@ fn a_division_by_zero_traps_whatever_the_width() {
 }
 
 #[test]
+fn a_shift_left_by_a_variable_past_the_width_does_not_trap() {
+    // LLVM makes `shl` by the width or more poison, not undefined
+    // behaviour, so rustc may shift before it knows the count is in range
+    // and select the result away after: trynum's `B32::shl` is `shl i32
+    // %b, %n` then `select (n < 32), %shl, 0` (#151). The shift must give
+    // some value without trapping, and the exact one below the width.
+    // Each width is one program, which returns 0 or the failing case + 1.
+    for bits in [21u32, 24, 31, 32, 64] {
+        let ty = format!("i{bits}");
+        let max = if bits == 64 { u64::MAX as u128 } else { (1u128 << bits) - 1 };
+        let mut counts = vec![0, 1, 31, 32, 33, bits - 1, bits, bits + 1, 63, 64, 65];
+        counts.retain(|&n| (n as u128) <= max);
+        let counts: Vec<u128> = counts.into_iter().map(u128::from).chain([max]).collect();
+        let cases: Vec<(u128, u128)> = counts
+            .iter()
+            .flat_map(|&n| [max, 0x5a5a_5a5a_5a5a_5a5a & max, 1].map(|a| (a, n)))
+            .collect();
+        // Globals of 32 or 64 bits, as LLVM writes their constants: signed.
+        let gt = if bits <= 32 { "i32" } else { "i64" };
+        let stored = |v: u128| if bits <= 32 { v as u32 as i32 as i64 } else { v as u64 as i64 };
+        let signed = |v: u128| {
+            if v >> (bits - 1) == 1 { v as i128 - (max as i128 + 1) } else { v as i128 }
+        };
+        let mut src = String::new();
+        let mut body = String::from("start:\n  br label %c0\n");
+        for (k, &(a, n)) in cases.iter().enumerate() {
+            let want = if n < bits as u128 { (a << n) & max } else { 0 };
+            src +=
+                &format!("@a{k} = global {gt} {}\n@n{k} = global {gt} {}\n", stored(a), stored(n));
+            // Loaded from memory, so that neither operand is a constant
+            // the translator could fold.
+            let g = if bits < 32 { ".0" } else { "" };
+            body += &format!(
+                "c{k}:\n  %a{k}{g} = load {gt}, ptr @a{k}\n  %n{k}{g} = load {gt}, ptr @n{k}\n"
+            );
+            if bits < 32 {
+                body += &format!(
+                    "  %a{k} = trunc i32 %a{k}.0 to {ty}\n  %n{k} = trunc i32 %n{k}.0 to {ty}\n"
+                );
+            }
+            body += &format!(
+                "  %in{k} = icmp ult {ty} %n{k}, {bits}\n\
+                 \x20 %s{k} = shl {ty} %a{k}, %n{k}\n\
+                 \x20 %r{k} = select i1 %in{k}, {ty} %s{k}, {ty} 0\n\
+                 \x20 %ok{k} = icmp eq {ty} %r{k}, {}\n\
+                 \x20 br i1 %ok{k}, label %c{}, label %bad{k}\n\
+                 bad{k}:\n  ret i32 {}\n",
+                signed(want),
+                k + 1,
+                k + 1,
+            );
+        }
+        body += &format!("c{}:\n  ret i32 0\n", cases.len());
+        src += &format!("define i32 @main(i32 %argc, ptr %argv) {{\n{body}}}\n");
+        let out = translate_bare(&src);
+        let divides = count_ops(&function_asm(&out.assembly, "main"), &["div", "rem"]);
+        let failed = execute("input", out).0;
+        let case = (failed > 0).then(|| cases[failed as usize - 1]);
+        assert_eq!(failed, 0, "shl {ty}: (a, n) = {case:x?} gives the wrong value");
+        // A count past the width given to no case above must not trap
+        // either: up to 32 bits the shift is done in line, by no division.
+        if bits <= 32 {
+            assert_eq!(divides, 0, "shl {ty}: nothing that can trap");
+        }
+    }
+}
+
+#[test]
 fn a_division_with_a_dividend_on_limbs_stays_on_the_helper() {
     // The dividend is an i64 load, not a word: limbs, as before.
     for (op, want) in [("sdiv", -3i64), ("srem", -1)] {
