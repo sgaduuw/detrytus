@@ -1,5 +1,5 @@
 //! Every width the in-line variable `shl` serves (21..=32), at every
-//! count up to past the width: exact within it, 0 and no trap past it
+//! count up to past the width: exact within it, and no trap past it
 //! (#151). Its own target so the run stays one program per width.
 
 use std::path::Path;

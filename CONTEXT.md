@@ -3703,9 +3703,10 @@ trapped with cause +10.
 - **The fix masks instead of dividing**: `band x, (2^bits - 1) >> n`,
   the same bits within the width and 0 from it on: 5 instructions where
   the remainder took 6 up to 24 bits, and 6 as before above, where the
-  mask no longer fits `addi` and takes a `lui`. Clamping the shifted-down amount at 0 (a `max`
-  before the `rem`), which the issue suggested, also works, but adds an
-  instruction and keeps a division in a shift.
+  mask no longer fits `addi` and takes a `lui`. Clamping the
+  shifted-down amount at 0 (a `max` before the `rem`), which the issue
+  suggested, also works, but adds an instruction and keeps a division
+  in a shift.
 - **The rule:** a `div` or `rem` the translator emits for its own
   purposes has a divisor that is nonzero for every input the IR allows,
   poison included. Only the program's `udiv`, `sdiv`, `urem`, `srem`,
