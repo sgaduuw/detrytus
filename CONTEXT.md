@@ -3756,3 +3756,145 @@ conversions) make no division, and lower/float.ll divides no integers.
   console output. The kernel and fsd are byte for byte the same; ipd,
   sh, ssh, ssh-keygen and sshd changed, so their variable shifts are
   not on either path (inferred from the equal counts, not traced).
+
+### 2026-12-13 · Parallel harts: the contract before the code (#114)
+
+#114 plans an opt-in parallel mode, `run --threads`, one host thread
+per running hart. Before any code depends on it, what it guarantees is
+written down: platform.md "Rounds and parallel mode", and isa.md 0.17
+(5.5, 7.9, 7.12). The decisions are the owner's, taken from Sherlock's
+survey of the code at da5c615. Labels: **MEASURED** (the survey's
+single-threaded microbenchmarks on an Apple A18 Pro, best of 7, two
+runs; not the emulator), **TRACED** (read in code or docs),
+**REASONED** (inference, to check before relying on it).
+
+The rule throughout: rounds mode stays the reference, byte for byte,
+and each thing it gives beyond the ISA is now named as rounds-only, so
+software is written to the guarantee. Rounds mode gives sequential
+consistency, new code seen on every hart at once, a reservation kept
+across the hart's own stores, and waits that end within a round.
+
+1. **Two RAM layouts behind one interface.** Rounds keeps one `i16` per
+   tryte; parallel mode packs each word into one host `AtomicU64`
+   (three tryte lanes and a spare one). One layout for both would cost
+   rounds (MEASURED, packed against today's): word loads at parity,
+   word stores +6 to 9%, tryte loads +23 to 26%, tryte stores +20 to
+   24%, and the page-copy fast path `tmove` takes +34 to 98% per
+   tryte, the path trylobite's httpd and fsd moved to with ISA 0.15.
+   Rounds must not get slower. Rejected: one layout (those costs);
+   `i16` per tryte with striped locks in parallel mode (MEASURED 4.9 to
+   5.1 ns a locked word store against 3.6, uncontended; REASONED to
+   scale badly contended); a word kept as its integer (REASONED: a
+   division by 19,683 on every tryte access). Accepted: a second memory
+   implementation, and later a second JIT code shape.
+2. **`sc` is one compare-and-swap of the word and a reservation
+   epoch.** `lr` puts an epoch in the spare lane, every store clears it
+   in the same host access, and `sc` swaps only if the word still holds
+   the trytes and epoch `lr` left. Plain stores pay nothing; another
+   hart's store always fails the `sc` (MEASURED: the `sc` CAS 4.4 ns,
+   uncontended). The price is that the hart's own store fails it too.
+   Today it does not (TRACED: `break_reservations` keeps the current
+   hart's, rust/core/src/bus.rs:451-459, held only by the unit test
+   `a_store_breaks_other_harts_reservations_only`, no conformance
+   case). isa.md 7.9 now says such an `sc` *may* fail, so rounds mode
+   conforms unchanged. trylobite's lock stores nothing between its `lr`
+   and `sc` (TRACED: kernel/lock.s:25-31). **ABA** is closed in
+   practice, not provably: a 16-bit epoch would have to wrap to the
+   same value on the word, with the word back at the trytes `lr` saw,
+   inside one `lr`/`sc` window, and nothing bounds that window
+   (REASONED). The same case would let a `wrs` on that word miss the
+   store (REASONED). Rejected: a value-only CAS, QEMU's way, under
+   which a store and a store back go unnoticed, against 5.5's atomicity
+   axiom, and `wrs` cannot see a same-value store; a side table with
+   line locks, exact but needing a full fence on every plain store
+   (MEASURED: 13 to 23 ns a store for the fence, against 0.25 to 0.33
+   ns for the store alone).
+3. **`time` is host microseconds in parallel mode.** One tick, one
+   microsecond of the host's monotonic clock, shared by every hart: the
+   rate `--clock` and live pacing already use (TRACED platform.md), and
+   what trylobite assumes (TRACED: `QUANTUM` 10,000 ticks, "10 ms",
+   trylobite include/layout.s:165). It is new: neither `--live` nor
+   `Source::Told` moves `time` today, which is the round count
+   everywhere (TRACED: machine.rs:432; `clock::Source` feeds only the
+   power page's clocks). Rounds keeps the round count. Devices finish
+   when their host work does: a parallel run has nothing to keep
+   deterministic, and #103 already removed waits of the emulator's own
+   making.
+4. **`fence.i` is the contract for new code across harts.** isa.md
+   7.12 and 5.5 now say it covers stores by any hart ordered before it.
+   The global invalidation of "Decoded code, kept until it is written"
+   stays, as a best effort software must not rely on: a hart decoding a
+   word while another stores over it can keep the old one until its
+   own `fence.i` (REASONED). Rejected for now: `fence.i` alone, exact
+   and cheapest, because trylobite never runs one (TRACED by the
+   survey: only `fence.vm`, kernel/trap.s:88) and would run stale code
+   on a recycled frame. trylobite#278 adds it; after that the best
+   effort could go.
+5. **Options.** `--threads` refuses `--max-steps` (it counts rounds)
+   and `--trace` and `--mix` (both read one recorded stream of every
+   instruction in order: TRACED rust/cli/src/main.rs:446-491).
+   `--stats` reports wall time and each hart's `instret`. `debug` and
+   the WebAssembly module stay rounds-only: a debugging session is
+   worth most when it repeats a run ("Debugging several harts", above),
+   and the module runs on a page's one thread. Rounds stays the
+   default, and deterministic.
+6. **Waiting parks the host thread.** Interrupts wake it explicitly
+   (mailbox sends, device lines, hot-plug events; the timer by a timed
+   sleep). A `wrs` also looks at its word again after a short timeout,
+   since a plain store cannot wake anyone without a fence on every
+   store (the side table's cost, above). So a wake-up can be late,
+   never lost. isa.md 7.9 said `wrs` returns "at the latest when" a
+   condition holds, which even rounds mode meets only to a round; it
+   now says a wake may come a little late, a delay the platform keeps
+   short, but is never missed. Rejected: `wfi` and `wrs` as no-ops (the ISA allows
+   it), which burns a host core per idle hart.
+7. **Fences become host barriers.** Today `fence` is a no-op in the
+   interpreter (TRACED: hart.rs:1177-1180) and the JIT never compiles
+   it: `accel::class` puts it in `Class::Other`, so a compiled block
+   stops before it (TRACED: accel.rs:72-81). That is right only because
+   rounds mode is sequentially consistent. #114's text said the JIT
+   lowers `fence` to nothing; that was `detrytus ll`'s lowering under
+   the program lock ("Atomics through one lock"), since revised by
+   #115. In parallel mode `fence` and `aq`/`rl` order as 5.5 says. 5.5's
+   load-value axiom makes the model multi-copy atomic, which arm64
+   (since ARMv8) and x86-64 give and some hosts (POWER) do not
+   (REASONED). Guest fences are rare, so a barrier's 13 to 23 ns
+   (MEASURED) is affordable there and nowhere else.
+8. **Atomicity.** Word accesses are single-copy atomic and always
+   aligned (a misaligned one traps), so a word fits one host atomic.
+   Tryte accesses are atomic, neighbours included (#115 depends on it:
+   a tryte store into a packed word is an atomic update of that word).
+   AMOs are atomic. Binary loads and stores and block operations are
+   atomic per tryte only. 5.5 said a block operation was one access per
+   tryte *or word* it visits; `wsum`'s words are now per tryte too, the
+   one place ISA 0.17 narrows a guarantee, so one rule covers every
+   block operation (REASONED: under the packed layout per-word reads
+   for `wsum` would cost nothing, so this is for the single rule, not
+   for speed).
+
+**ISA 0.17.** The own-store `sc` rule and `wsum`'s narrowing change
+what a program may rely on, and the `fence.i` and `wrs` wording
+sharpens it; rounds mode conforms with no code change.
+
+**Not decided here, open:**
+- The `wrs` re-check timeout, and whether platform.md states a bound
+  (the survey suggests about 50 µs, capped).
+- When the network link is looked at in parallel mode: rounds mode
+  looks every `POLL_ROUNDS` (1,000) rounds.
+- The epoch's width: 16 bits, or 19 with trytes packed at 15 bits.
+- Whether `wsum` keeps per-word reads after all (item 8).
+- What "ordered before a `fence.i`" means formally: `fence.i` is not a
+  memory operation in 5.5's global order, so the text leans on 5.6's
+  hand-over pattern. If it stays open it belongs in isa.md 13.
+- Whether `--threads` needs `--live`, and what a fixed `--input` means
+  without rounds.
+- The survey's staging (the interpreter first, the JIT later; one lock
+  for the devices) stands as a proposal, not a decision.
+- Hosts: CI runs x86-64 only (TRACED: .github/workflows/ci.yml), and
+  #114's done-when asks for aarch64 too. Relaxed loads keep dependency
+  order on both hosts' hardware but not in Rust's abstract model
+  (REASONED).
+
+No runtime test can fail on today's sequentially consistent rounds;
+the litmus suite is #114's acceptance test, each case seen to fail
+against a deliberately broken parallel build.
