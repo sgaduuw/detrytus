@@ -3621,3 +3621,30 @@ cause, +10 (ISA 0.16).
 - Programs that divided by zero and relied on the old result changed:
   conformance/devices/block.toml ran into its page list and executed
   `.word 5`, a `div zero, zero, zero`, so it now jumps over it.
+
+### 2026-12-12 · A 64-bit multiply of a 32-bit value is done in line (#142)
+
+A 64-bit `mul` of two variables called `ll$mul64` whenever a module had
+more than one: a full 64×64 product in 16-bit pieces, ten piece
+products and a call, about 44 steps. Profiling for #107 found it was
+46% of an ssh session, from curve25519's u32 field backend, which only
+multiplies zero-extended `u32`s. When an operand is known to fit 32
+bits (its high limb is zero, or the word analysis holds it as 0 to
+2^32 − 1), the multiply is now done in line, where `wide_mul` already
+drops zero pieces: four products for two such operands, seven for one.
+
+Matched builds, trylobite origin/main (`--no-jit --clock 1767225600`;
+the ssh session is ssh-keygen then `ssh 10.0.0.2 wc < sbig`, 100 KB,
+`--net loop --seed 1958 --ram-pages 6561`):
+
+| | before (98d3745) | after |
+|---|---|---|
+| ssh session | 286,244,911 | 197,220,983 (−31.1%) |
+| boot | 821,723 | 821,867 (+144) |
+| benchmark | 173,309,186 | 173,308,912 |
+| ssh / sshd / ssh-keygen size | 130,962 / 143,814 / 62,520 | 142,746 / 155,614 / 68,920 |
+
+The programs grow 8 to 10%: each multiply is about twenty
+instructions in place of a call. Boot and benchmark move by a few
+hundred steps, within what code layout alone moves them (trylobite
+#261).
