@@ -55,7 +55,9 @@ reach instead of `main`, which a kernel does not have;
 `--signed-pointers` makes pointers signed (Pointers); and
 `--sections CODE,DATA` puts the code in section CODE and the static
 data in DATA, sections the including assembly has placed, ending back
-in CODE.
+in CODE. `--no-binary-float` refuses a program whose code would use the
+binary floating point coprocessor (Floating point), for a system that
+does not map it.
 
 ## What the program and its runtime agree on
 
@@ -518,6 +520,30 @@ Floating point brought in what core's float code needs: `llvm.ctlz`,
 formatting of floats (`{}`, `{:.3}`, `{:e}`) works: Grisu with Dragon
 as its fallback, as on any target. It is not small: most of
 `rust/tc/tests/ll/floats.rs` is float formatting.
+
+### Without the coprocessor
+
+A system may leave page −15 unmapped and give its programs the
+machine's ternary floats instead, through the `detrytus.f*` builtins
+(Words and the machine); an `f32` or `f64` that slipped into such a
+program would fault at its first coprocessor operation. With
+`--no-binary-float`, `detrytus ll` refuses it at translation:
+
+```
+detrytus: prog.ll:12: @_ZN4prog3avg17h…E: uses the binary floating point coprocessor (--no-binary-float): %q = fdiv double %s, %n
+```
+
+The error names the function and the IR line. A call into a library
+function that uses the coprocessor is named at the caller (`calls @floor
+(lower/float.ll), which uses ...`). Only the functions translated are
+checked, those the roots reach, so core's float code a program does not
+call fails nothing, as it costs nothing. What the coprocessor never
+sees passes: `fneg`, `llvm.fabs` and `llvm.copysign` on the sign bit, a
+`bitcast`, and `frem` on doubles (`fmod`, integer long division); the
+`float` `fmodf` widens to `double` on the coprocessor and is refused.
+The check is of the code `detrytus ll` writes, which reaches page −15
+only through `Op::Fpu`; a pointer the program forms to that page itself
+is a memory access like any other.
 
 ## Atomics
 

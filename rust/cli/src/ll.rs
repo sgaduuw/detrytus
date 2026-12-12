@@ -20,6 +20,7 @@ pub(crate) fn cmd_ll(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
             }
             "--prune" => prune = true,
             "--signed-pointers" => options.signed_pointers = true,
+            "--no-binary-float" => options.no_binary_float = true,
             "--root" => roots.push(args.next().ok_or_else(|| usage("--root needs a name"))?),
             "--sections" => {
                 let v = args.next().ok_or_else(|| usage("--sections needs CODE,DATA"))?;

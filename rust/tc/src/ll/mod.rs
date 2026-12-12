@@ -47,6 +47,11 @@ pub struct Options {
     /// its data apart (a kernel's pages) names two the including
     /// assembly has placed. The output ends back in the code section.
     pub sections: Option<(String, String)>,
+    /// Refuse code that would use the binary floating point coprocessor
+    /// (docs/platform.md, page −15): a system that does not map it, and
+    /// has the machine's own ternary floats instead, wants a build error
+    /// rather than a page fault (docs/rust.md, Floating point).
+    pub no_binary_float: bool,
 }
 
 /// Translate the LLVM IR modules at `paths` into one assembly file that
@@ -189,6 +194,73 @@ pub fn prune(paths: &[&Path], roots: &[&str]) -> Result<String, Error> {
     Ok(text)
 }
 
+/// The file lower/float.ll's functions come from (`with_float`).
+const FLOAT_FILE: &str = "lower/float.ll";
+
+/// `--no-binary-float`: an error for the first of `funcs`, the functions
+/// to be emitted, that would use the binary floating point coprocessor.
+/// Only `Op::Fpu` reaches the device (lowered to the page −15
+/// registers), whether parsed from a float operation in the function or
+/// in a lower/float.ll function it calls. A function the roots do not
+/// reach is not emitted, so its floats cannot run and are no error.
+fn refuse_binary_float(m: &ir::Module, funcs: &[String]) -> Result<(), Error> {
+    let instrs = |f: &str| m.funcs[f].blocks.iter().flat_map(|b| &b.instrs);
+    fn callee(i: &ir::Instr) -> Option<&str> {
+        match &i.op {
+            ir::Op::Call { callee: ir::Val::Const(ir::Const::Global(g)), .. } => Some(g),
+            _ => None,
+        }
+    }
+    let is_fpu = |i: &ir::Instr| matches!(i.op, ir::Op::Fpu { .. });
+    // The float library's functions that reach the device, directly or
+    // through another of them.
+    let library: Vec<&str> =
+        funcs.iter().map(String::as_str).filter(|f| m.funcs[*f].file == FLOAT_FILE).collect();
+    let mut device: Vec<&str> = library.iter().copied().filter(|f| instrs(f).any(is_fpu)).collect();
+    loop {
+        let more: Vec<&str> = library
+            .iter()
+            .copied()
+            .filter(|f| !device.contains(f))
+            .filter(|f| instrs(f).filter_map(callee).any(|g| device.contains(&g)))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        device.extend(more);
+    }
+    let refuse = |f: &ir::Function, i: &ir::Instr, why: String| {
+        // The IR line the operation came from, as the source has it.
+        let text = m.source[&('f', f.name.clone())]
+            .lines()
+            .nth(i.line.saturating_sub(f.line))
+            .map_or("", str::trim);
+        Error::new(&f.file, i.line, format!("@{}: {why} (--no-binary-float): {text}", f.name))
+    };
+    const USES: &str = "uses the binary floating point coprocessor";
+    for name in funcs.iter().filter(|f| m.funcs[*f].file != FLOAT_FILE) {
+        let f = &m.funcs[name];
+        for i in instrs(name) {
+            if is_fpu(i) {
+                return Err(refuse(f, i, USES.into()));
+            }
+            if let Some(g) = callee(i).filter(|g| device.contains(g)) {
+                let why = format!("calls @{g} ({FLOAT_FILE}), which {USES}");
+                return Err(refuse(f, i, why));
+            }
+        }
+    }
+    // Reached some other way (an address taken, say): the function itself.
+    if let Some(name) = device.first() {
+        let f = &m.funcs[*name];
+        let i = instrs(name).find(|i| is_fpu(i)).or_else(|| instrs(name).next());
+        if let Some(i) = i {
+            return Err(refuse(f, i, USES.into()));
+        }
+    }
+    Ok(())
+}
+
 /// Translate LLVM IR given as text, for tests.
 pub fn translate_text(text: &str, includes: &[String]) -> Result<Output, Error> {
     translate_text_with(text, includes, &Options::default())
@@ -224,6 +296,9 @@ fn translate_module(
     let mut low = lower::Lower::new(m);
     low.signed_ptrs = options.signed_pointers;
     let (funcs, globals, external) = low.reachable(&roots);
+    if options.no_binary_float {
+        refuse_binary_float(m, &funcs)?;
+    }
     // The word state of every local function's i64 parameters and
     // returns, decided once for the module (lower/abi.rs).
     low.abi = low.word_abi(&roots, &funcs, &globals);

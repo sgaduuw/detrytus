@@ -36,6 +36,15 @@ stderr = '''
 '''
 
 [[case]]
+name = "ll --no-binary-float refuses the binary float coprocessor"
+args = ["ll", "--no-binary-float", "{here}/programs/float.ll"]
+status = 65
+stdout = ''
+stderr = '''
+detrytus: {here}/programs/float.ll:3: @main: uses the binary floating point coprocessor (--no-binary-float): %d = sitofp i32 %argc to double
+'''
+
+[[case]]
 name = "tc needs a file"
 args = ["tc"]
 status = 2
@@ -53,6 +62,6 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
-                   [--prune] FILE... [-o FILE]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: tc needs a file
 '''
