@@ -44,6 +44,13 @@ const ALU3: [&str; 24] = [
 /// Instructions of the form rd, rs1[, immediates].
 const ALU2: [&str; 11] =
     ["mv", "addi", "shi", "cmpi", "tex", "neg", "tabs", "abs", "lzt", "tzt", "nzt"];
+/// The ternary float instructions (isa.md 7.11) of the form rd, rs1,
+/// rs2, and of the form rd, rs1. Most also raise flags in fcsr (all but
+/// fmin, fmax, fcmp and fclass), so none is dropped when its result is
+/// unused.
+const FLOAT3: [&str; 10] =
+    ["fadd", "fsub", "fmul", "fdiv", "fmin", "fmax", "fcmp", "feq", "flt", "fle"];
+const FLOAT2: [&str; 5] = ["fsqrt", "fclass", "fcvt.f.i", "fcvt.i.f", "fcvt.i.f.rtz"];
 const BRANCH2: [&str; 6] = ["beq", "bne", "blt", "bge", "ble", "bgt"];
 const BRANCH1: [&str; 6] = ["beqz", "bnez", "bltz", "bgez", "blez", "bgtz"];
 
@@ -152,6 +159,12 @@ fn effects(line: &Line) -> Effects<'_> {
                 if op == "mv" && tracked(arg(0)) && tracked(arg(1)) {
                     e.copy = Some((arg(0), arg(1)));
                 }
+            } else if FLOAT3.contains(&op) || FLOAT2.contains(&op) || op == "fma" {
+                e.defs.extend(reg(arg(0)));
+                for a in &args[1..] {
+                    e.uses.extend(reg(a));
+                }
+                e.keep = true;
             } else if op == "tins" {
                 // Changes only a field of rd, so reads it too.
                 e.defs.extend(reg(arg(0)));

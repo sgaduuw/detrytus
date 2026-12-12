@@ -3553,3 +3553,27 @@ measured, not that part of it alone.
   still holds that slot (boot 826,866 alone, 821,132 with this change);
   making a small constant again instead of reloading it, as the issue
   proposed (no change on top of this one). None of them is here.
+
+### 2026-12-12 · Ternary floats reach Rust as builtins (#118)
+
+Rust had no way to the core's own floats (isa.md 7.11). Each 7.11
+instruction is now a `detrytus.*` builtin, one instruction each, on
+floats held as words: `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fma`,
+`fmin`, `fmax`, `fcvt.f.i`, `fcvt.i.f` give a word; `fcmp`, `feq`,
+`flt`, `fle`, `fclass` an `i32` limb, with the `band` `wcmp` has.
+
+- Rounding is to nearest only, with one exception, `fcvt.i.f.rtz`:
+  Rust's `as` truncates, and nearest gives 3 for 2.7. A mode argument
+  on every builtin would cost each call for modes nothing uses yet.
+- The allocator keeps every float instruction even when its result is
+  unused, since most raise flags in `fcsr` (all but `fmin`, `fmax`,
+  `fcmp` and `fclass`); it neither reuses one result for another nor
+  drops it. A test reads the divide-by-zero flag of an unused `fdiv`.
+- The names follow the mnemonics (`fcvt.f.i`, as `fence.vm`), not the
+  issue's `fcvt_f_i`.
+- tests/ll/tfloats.rs checks results against words worked out from
+  7.11's text alone, and `fma` against `fmul` then `fadd`. A test in
+  ll.rs checks the rounding exception: a sum 4/9 of a place below
+  exponent 0's bottom significand rounds to exponent −1's largest.
+
+`trynum::Float` in trylobite is the next step, once this is pinned.

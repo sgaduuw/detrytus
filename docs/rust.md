@@ -192,9 +192,9 @@ and a phi or `select` of such words moves one register, not two.
 
 The sources are few, and anything else keeps its limbs:
 
-- the `i64` result of a word builtin (`lw`, `csrr`, `tex`, `tins`, and
-  `wadd` through `wsh`: Words and the machine), which is the word the
-  instruction wrote;
+- the `i64` result of a word builtin (`lw`, `csrr`, `tex`, `tins`,
+  `wadd` through `wsh`, and the float builtins that return an `i64`:
+  Words and the machine), which is the word the instruction wrote;
 - a `sext` or `zext` to `i64` of an integer of 32 bits or fewer: the
   `zext`'s word is the value itself, which is also its own low limb
   with a high limb of zero, so it is never split, and nor is a phi,
@@ -278,7 +278,8 @@ A result qualifies when every use is one of:
 
 - an `i64` argument of a builtin that wraps it to a word: `detrytus.sw`,
   `csrw`, `tex`, `tins`, `fence.vm`, `wadd`, `wsub`, `wmul`, `wmulh`,
-  `wdiv`, `wrem`, `wmin`, `wmax`, `tmin`, `tmax`, `wcmp` and `wsh`
+  `wdiv`, `wrem`, `wmin`, `wmax`, `tmin`, `tmax`, `wcmp`, `wsh` and
+  the float builtins (`fadd` through `fclass`)
   (`wraps_i64_args`; each takes its `i64` arguments through `word()`, so
   the lowering reads their words);
 - an operand of another such operation that itself qualifies.
@@ -625,11 +626,28 @@ words.
 | `wsh(w, n) -> i64` | `sh`: `w` shifted left by `n` trits, `n` an `i32`; negative shifts right |
 | `fence.vm(addr, asid)` | flush translations; a null `addr` or a 0 `asid` means all (isa.md 9.7) |
 | `wfi()` | wait for an interrupt |
+| `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax(a, b) -> i64` | the ternary float instruction of that name (isa.md 7.11) |
+| `fsqrt(a) -> i64`, `fma(a, b, c) -> i64` | `fsqrt`; `fma`, `a × b + c` rounded once |
+| `fcvt.f.i(n) -> i64`, `fcvt.i.f(f) -> i64` | integer to float, `n` taken as a word (modulo 3²⁷); float to integer, saturating at ±(3²⁷ − 1)/2, NaN giving 0 |
+| `fcvt.i.f.rtz(f) -> i64` | `fcvt.i.f.rtz`: float to integer toward zero, as Rust's `as` within a word's range (it saturates at a word's bounds, not an `i64`'s) |
+| `fcmp(a, b) -> i32` | `fcmp`: −1, 0 or +1 in the total order, NaNs included, as one limb |
+| `feq`, `flt`, `fle(a, b) -> i32` | +1 true, −1 false, 0 if an operand is NaN, as one limb |
+| `fclass(a) -> i32` | the class code, −4 to +4, as one limb |
 
 The arithmetic builtins give what the instruction gives: a result
 wraps at 27 trits as the ISA does (nothing is checked here), and
 `wdiv` by zero gives 0 and `wrem` by zero gives the dividend; neither traps.
 Negation needs no builtin: `wsub(0, x)` negates trit by trit in balanced ternary.
+
+A float builtin works on ternary floats (isa.md 7.11), not on `f32` or
+`f64`: a float is a word, its exponent in the top six trits and its
+significand in the rest, so it is an `i64` here like any word, and a
+chain of float and word builtins stays in registers as words do. All
+round to nearest, the all-zero mode field, but for `fcvt.i.f.rtz`,
+which truncates; the other modes have no builtin until something needs
+one. Most raise flags in `fcsr`, which `csrr` reads, so none is
+left out, even when its result is unused. Negation is `fsub(0, x)`:
+negating the word would negate the exponent too.
 
 Each is a call to Rust, so it is never left out or moved past other
 memory accesses: `lw` and `sw` serve device registers as well as

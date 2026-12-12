@@ -1751,6 +1751,59 @@ impl<'m> Lower<'m> {
                 let d = self.op3("sh", a, n);
                 V::Word(d)
             }
+            // The ternary floats (isa.md 7.11), a float being a word:
+            // fadd, fsub, fmul, fdiv, fmin, fmax(a, b), fsqrt(a),
+            // fma(a, b, c), fcvt.f.i(n), fcvt.i.f(f) and fcvt.i.f.rtz(f)
+            // -> i64, each its instruction, rounding to nearest (the
+            // all-zero mode field) but for fcvt.i.f.rtz, which truncates
+            // as Rust's `as` does.
+            "detrytus.fadd" | "detrytus.fsub" | "detrytus.fmul" | "detrytus.fdiv"
+            | "detrytus.fmin" | "detrytus.fmax" => {
+                want(2)?;
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                V::Word(self.op3(&name["detrytus.".len()..], a, b))
+            }
+            "detrytus.fsqrt"
+            | "detrytus.fcvt.f.i"
+            | "detrytus.fcvt.i.f"
+            | "detrytus.fcvt.i.f.rtz" => {
+                want(1)?;
+                let a = word(self, 0)?;
+                let d = self.vreg();
+                self.emit(format!("{:5} {d}, {a}", &name["detrytus.".len()..]));
+                V::Word(d)
+            }
+            "detrytus.fma" => {
+                want(3)?;
+                let a = word(self, 0)?;
+                let b = word(self, 1)?;
+                let c = word(self, 2)?;
+                let d = self.vreg();
+                self.emit(format!("fma   {d}, {a}, {b}, {c}"));
+                V::Word(d)
+            }
+            // fcmp, feq, flt, fle(a, b) and fclass(a) -> i32: a trit
+            // (fclass a small code), as one limb, the `band` making a
+            // negative one 2^32 less, as wcmp does.
+            "detrytus.fcmp" | "detrytus.feq" | "detrytus.flt" | "detrytus.fle"
+            | "detrytus.fclass" => {
+                let op = &name["detrytus.".len()..];
+                let d = if op == "fclass" {
+                    want(1)?;
+                    let a = word(self, 0)?;
+                    let d = self.vreg();
+                    self.emit(format!("fclass {d}, {a}"));
+                    d
+                } else {
+                    want(2)?;
+                    let a = word(self, 0)?;
+                    let b = word(self, 1)?;
+                    self.op3(op, a, b)
+                };
+                let m = self.li(mask(32));
+                V::Regs(vec![self.op3("band", d, m)])
+            }
             "detrytus.wfi" => {
                 want(0)?;
                 self.emit("wfi");
