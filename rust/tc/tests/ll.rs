@@ -1327,6 +1327,25 @@ fn no_binary_float_passes_what_is_not_emitted_or_not_the_device() {
 }
 
 #[test]
+fn no_binary_float_refuses_a_float_library_function_reached_otherwise() {
+    // Its address taken, never called: no program function names it in
+    // a call, so the refusal is at @floor itself, in lower/float.ll, with
+    // its IR line (Granny's review of 358a35f: this panicked).
+    let src = "@hook = global ptr null\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 store ptr @floor, ptr @hook\n\
+               \x20 ret i32 0\n}\n\
+               declare double @floor(double)\n";
+    let refused = std::panic::catch_unwind(|| refused_float(src)).expect("no panic");
+    let (file, _, message) = refused;
+    let prefix = "@floor: uses the binary floating point coprocessor (--no-binary-float): ";
+    let text = message.strip_prefix(prefix).unwrap_or_else(|| panic!("{message}"));
+    assert_eq!(file, "lower/float.ll");
+    assert!(!text.is_empty() && text.contains('='), "{message}");
+}
+
+#[test]
 fn a_pointer_may_be_negative_with_signed_pointers() {
     // Pointers are signed: an address below zero (a kernel's, a device
     // page's) is 32 bits of two's complement in memory and in integers,

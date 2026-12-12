@@ -543,7 +543,9 @@ sees passes: `fneg`, `llvm.fabs` and `llvm.copysign` on the sign bit, a
 `float` `fmodf` widens to `double` on the coprocessor and is refused.
 The check is of the code `detrytus ll` writes, which reaches page −15
 only through `Op::Fpu`; a pointer the program forms to that page itself
-is a memory access like any other.
+is a memory access like any other. A library function the program reaches other than
+by a call (its address taken) is named itself, in `lower/float.ll`.
+`--prune` writes IR rather than code and does not take the option.
 
 ## Atomics
 

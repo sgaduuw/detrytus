@@ -72,32 +72,44 @@ pub fn translate_with(
 }
 
 /// Add the floating-point functions (lower/float.ll) to a module: what
-/// it defines and the module does not. Only what the program calls is
-/// lowered, so a program without floating point pays nothing.
+/// it defines and the module does not, each with its IR text, as for
+/// the module's own (a diagnostic quotes it). Only what the program
+/// calls is lowered, so a program without floating point pays nothing.
 fn with_float(m: &mut ir::Module) -> Result<(), Error> {
     let mut fm = ir::Module::default();
     // Its own private names get a suffix of their own (ir::parse).
-    ir::parse(lower::FLOAT_IR, "lower/float.ll", 999, &mut fm)?;
+    ir::parse(lower::FLOAT_IR, FLOAT_FILE, 999, &mut fm)?;
+    let mut source = std::mem::take(&mut fm.source);
+    let mut text = |kind: char, name: &String| {
+        if let Some(t) = source.remove(&(kind, name.clone())) {
+            m.source.entry((kind, name.clone())).or_insert(t);
+        }
+    };
     for (k, v) in fm.funcs {
         if !m.funcs.contains_key(&k) && !m.aliases.contains_key(&k) {
+            text('f', &k);
             m.decls.remove(&k);
             m.funcs.insert(k, v);
         }
     }
     for (k, v) in fm.aliases {
         if !m.funcs.contains_key(&k) && !m.aliases.contains_key(&k) {
+            text('a', &k);
             m.decls.remove(&k);
             m.aliases.insert(k, v);
         }
     }
     for (k, v) in fm.globals {
+        text('g', &k);
         m.globals.entry(k).or_insert(v);
     }
     for (k, v) in fm.types {
+        text('t', &k);
         m.types.entry(k).or_insert(v);
     }
     for d in fm.decls {
         if !m.funcs.contains_key(&d) && !m.aliases.contains_key(&d) {
+            text('d', &d);
             m.decls.insert(d);
         }
     }

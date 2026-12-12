@@ -3676,4 +3676,13 @@ rule cannot see what core pulls in; the translator can.
   (`fneg`, `fabs`, `copysign`, `bitcast`, and `frem` on doubles, whose
   `fmod` is integer long division) pass: they cannot fault. Refusing
   every `double` would be a stricter rule with no machine reason.
-
+- **A library function reached otherwise** (its address taken, an
+  alias, a `--root`) is refused at itself, in `lower/float.ll`, with its
+  IR line. Review found that path panicked: `with_float` copied
+  float.ll's functions into the module but not their IR text. It now
+  copies the text with each function, alias, global, type and
+  declaration it adds, so every diagnostic can quote them, rather than
+  this one falling back to no text.
+- **Not with `--prune`,** which writes IR, not code: the check belongs
+  to translating that IR, so the pair is a usage error rather than an
+  option accepted and ignored.

@@ -45,6 +45,12 @@ pub(crate) fn cmd_ll(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
             .map_err(|e| Fail::new(format!("{path}: {}", crate::program::strerror(&e)), NO_INPUT))
     };
     if prune {
+        // Pruned IR is not code: whether it would use the coprocessor is
+        // for the translation of it to refuse, not for --prune to accept
+        // the option and do nothing.
+        if options.no_binary_float {
+            return Err(usage("--no-binary-float translates; --prune writes IR, not code"));
+        }
         if roots.is_empty() {
             roots.push("main".to_string());
         }
