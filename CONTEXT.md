@@ -3577,3 +3577,45 @@ floats held as words: `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fma`,
   exponent 0's bottom significand rounds to exponent −1's largest.
 
 `trynum::Float` in trylobite is the next step, once this is pinned.
+
+### 2026-12-12 · Integer division by zero traps (#134)
+
+`div`, `rem`, `divr` and `remr` by zero gave quotient 0 and remainder
+`rs1`, the RISC-V choice, which leaves the check to software: a missing
+one yielded a plausible number. They now trap with a new exception
+cause, +10 (ISA 0.16).
+
+- **`tval` is the instruction word**, as for an illegal instruction.
+  `tpc` already gives the address, so `tval` carrying it again would
+  add nothing, and the dividend is in a register the handler can read
+  (`rd` is untouched, so every operand is still there). No
+  compressed form divides, so a bundle slot never traps this way.
+- **`rd` is not written**, as with every other trap.
+- **`edeleg` delegates it like any cause**, so a kernel takes its
+  programs' divisions by zero (trylobite will map them to `SIGFPE`).
+- **The core decides; the JIT defers.** `alu::div_trunc` and
+  `div_round` return `None` for a zero divisor and the hart raises the
+  trap. Compiled `div` and `rem` leave the instruction to the
+  interpreter when the divisor is zero, one compare and branch before
+  the host division; `divr` and `remr` already ran on the core.
+- **Every translator path traps.** Word division, narrow types and the
+  `wdiv`/`wrem` builtins are the instruction. The limb helpers sent a
+  zero divisor to the bit loop (so `sdiv i64` by zero gave -1, or 1 for
+  a negative dividend, ending #120's noted difference): `ll$udiv64` now
+  checks for zero off its fast path, which already excluded it, and
+  calls `detrytus.wdiv`; `ll$udiv128` checks before its loop. `urem`,
+  `sdiv` and `srem` reach these through `udiv`. Inline wide division is
+  by constants from 1 to 2^25 only.
+- **Rust programs are unaffected**: rustc checks for a zero divisor
+  before it divides, so translated Rust never reaches the instruction
+  with zero. The trap is the backstop for assembly, Trice and languages
+  without that check.
+- **An unused quotient can still vanish.** The allocator drops an
+  arithmetic instruction whose result nothing reads, `div` included, so
+  Trice's `x / 0` in a statement whose value is unused does not trap.
+  Keeping every division would cost the inline wide division its
+  dropped digits and remainders, which divide by nonzero constants;
+  docs/trice.md states the caveat instead.
+- Programs that divided by zero and relied on the old result changed:
+  conformance/devices/block.toml ran into its page list and executed
+  `.word 5`, a `div zero, zero, zero`, so it now jumps over it.
