@@ -154,7 +154,10 @@ limbs:
   the program, only those it uses: division by anything else a bit at
   a time, signed division, shifts by an amount known at run time, and
   multiplication of two unknown values (for 64 bits, only when a
-  program does it more than once). The 128-bit shifts are made of the
+  program does it more than once, and only when neither value is known
+  to fit 32 bits: a zero-extended `u32` times another is done in line,
+  four piece products for two of them instead of the helper's ten and
+  its call). The 128-bit shifts are made of the
   64-bit ones. A helper returns its four limbs in `a0`..`a3`, which
   only these helpers do: Rust returns a `u128` through memory
   (abi.md 2.3);
