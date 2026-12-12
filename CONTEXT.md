@@ -3648,3 +3648,41 @@ The programs grow 8 to 10%: each multiply is about twenty
 instructions in place of a call. Boot and benchmark move by a few
 hundred steps, within what code layout alone moves them (trylobite
 #261).
+
+### 2026-12-12 · `detrytus ll --no-binary-float`
+
+trylobite stopped mapping the binary floating point coprocessor (page
+−15) once its programs had the machine's ternary floats (trylobite
+#263). Its Rust subset forbids `f32` and `f64`, but a review found one
+reach a program anyway through core (`Duration::as_secs_f64`), and with
+the page unmapped that is a page fault at run time. A source-level
+rule cannot see what core pulls in; the translator can.
+
+- **What is refused:** any `Op::Fpu` in a function `detrytus ll`
+  translates, which is the only way its output reaches page −15
+  (`FPU_CENTRE` is used nowhere else). An operation the parser expands
+  into a call to a `lower/float.ll` function that uses the device is
+  named at the caller, so the error points at the program's code, not
+  the library. The error is the function, as the IR names it (nothing
+  in the translator demangles), and the IR line.
+- **Translated functions only.** The check runs on what the roots
+  reach, after `reachable`, not on every function in the module: core's
+  float functions sit in every module a program links, and failing on
+  code that is never emitted would make the option unusable, while that
+  code can never run. A test pins it: a module with `fadd` in a
+  function `main` does not reach passes, and fails with that function
+  as the root.
+- **The device, not the type.** Float operations done on the bits
+  (`fneg`, `fabs`, `copysign`, `bitcast`, and `frem` on doubles, whose
+  `fmod` is integer long division) pass: they cannot fault. Refusing
+  every `double` would be a stricter rule with no machine reason.
+- **A library function reached otherwise** (its address taken, an
+  alias, a `--root`) is refused at itself, in `lower/float.ll`, with its
+  IR line. Review found that path panicked: `with_float` copied
+  float.ll's functions into the module but not their IR text. It now
+  copies the text with each function, alias, global, type and
+  declaration it adds, so every diagnostic can quote them, rather than
+  this one falling back to no text.
+- **Not with `--prune`,** which writes IR, not code: the check belongs
+  to translating that IR, so the pair is a usage error rather than an
+  option accepted and ignored.

@@ -1247,6 +1247,104 @@ fn a_number_as_a_pointer_in_data() {
     assert!(out.assembly.contains(".tryte 1, 0, 0, 0, 0, 0, 0, 0"), "{}", out.assembly);
 }
 
+// --no-binary-float (docs/rust.md, Floating point): code that would use
+// the binary floating point coprocessor is refused, by function and IR
+// line. Each module's double is made from main's argc with integer
+// operations only, so nothing else in it touches the device.
+fn no_binary_float() -> detrytus_tc::ll::Options {
+    detrytus_tc::ll::Options { no_binary_float: true, ..Default::default() }
+}
+
+/// A module whose main makes double `%d` and then runs `line` (line 5).
+fn with_double(line: &str, extra: &str) -> String {
+    format!(
+        "define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %w = sext i32 %argc to i64\n\
+         \x20 %d = bitcast i64 %w to double\n\
+         \x20 {line}\n\
+         \x20 ret i32 0\n}}\n{extra}"
+    )
+}
+
+/// What translating `src` under --no-binary-float refused: file, line
+/// and message. It translates without the option.
+fn refused_float(src: &str) -> (String, usize, String) {
+    detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("without: {e}"));
+    let e = detrytus_tc::ll::translate_text_with(src, &[], &no_binary_float())
+        .map(drop)
+        .expect_err("refused");
+    (e.file, e.line, e.message)
+}
+
+const SUM: &str = "define double @sum(double %a, double %b) {\n\
+                   start:\n\
+                   \x20 %s = fadd double %a, %b\n\
+                   \x20 ret double %s\n}\n";
+
+#[test]
+fn no_binary_float_refuses_a_float_operation_by_function() {
+    let src = with_double("%x = call double @sum(double %d, double %d)", SUM);
+    let want = "@sum: uses the binary floating point coprocessor (--no-binary-float): \
+                %s = fadd double %a, %b";
+    assert_eq!(refused_float(&src), ("input.ll".into(), 10, want.into()));
+}
+
+#[test]
+fn no_binary_float_refuses_a_conversion() {
+    let src = with_double("%n = fptosi double %d to i32", "");
+    let want = "@main: uses the binary floating point coprocessor (--no-binary-float): \
+                %n = fptosi double %d to i32";
+    assert_eq!(refused_float(&src), ("input.ll".into(), 5, want.into()));
+}
+
+#[test]
+fn no_binary_float_refuses_a_call_into_the_float_library() {
+    // llvm.floor is lower/float.ll's floor, whose arithmetic is the
+    // device's.
+    let src = with_double(
+        "%r = call double @llvm.floor.f64(double %d)",
+        "declare double @llvm.floor.f64(double)\n",
+    );
+    let want = "@main: calls @floor (lower/float.ll), which uses the binary floating \
+                point coprocessor (--no-binary-float): %r = call double @llvm.floor.f64(double %d)";
+    assert_eq!(refused_float(&src), ("input.ll".into(), 5, want.into()));
+}
+
+#[test]
+fn no_binary_float_passes_what_is_not_emitted_or_not_the_device() {
+    // @sum is in the module but main does not reach it, so it is not
+    // translated; with it as the root it is refused. fneg is a sign bit
+    // flipped in the integer, and frem on doubles lower/float.ll's fmod,
+    // long division in integers: the device sees neither.
+    let src = with_double("%x = fneg double %d\n  %y = frem double %x, %d", SUM);
+    detrytus_tc::ll::translate_text_with(&src, &[], &no_binary_float())
+        .unwrap_or_else(|e| panic!("refused: {e}"));
+    let rooted = detrytus_tc::ll::Options { roots: vec!["sum".into()], ..no_binary_float() };
+    let e =
+        detrytus_tc::ll::translate_text_with(&src, &[], &rooted).map(drop).expect_err("refused");
+    assert_eq!((e.line, e.message.starts_with("@sum: uses the binary")), (11, true), "{e}");
+}
+
+#[test]
+fn no_binary_float_refuses_a_float_library_function_reached_otherwise() {
+    // Its address taken, never called: no program function names it in
+    // a call, so the refusal is at @floor itself, in lower/float.ll, with
+    // its IR line (Granny's review of 358a35f: this panicked).
+    let src = "@hook = global ptr null\n\
+               define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 store ptr @floor, ptr @hook\n\
+               \x20 ret i32 0\n}\n\
+               declare double @floor(double)\n";
+    let refused = std::panic::catch_unwind(|| refused_float(src)).expect("no panic");
+    let (file, _, message) = refused;
+    let prefix = "@floor: uses the binary floating point coprocessor (--no-binary-float): ";
+    let text = message.strip_prefix(prefix).unwrap_or_else(|| panic!("{message}"));
+    assert_eq!(file, "lower/float.ll");
+    assert!(!text.is_empty() && text.contains('='), "{message}");
+}
+
 #[test]
 fn a_pointer_may_be_negative_with_signed_pointers() {
     // Pointers are signed: an address below zero (a kernel's, a device
