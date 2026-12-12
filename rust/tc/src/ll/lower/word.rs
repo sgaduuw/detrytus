@@ -15,8 +15,9 @@ use super::*;
 /// The largest value a word holds, (3^27 - 1) / 2.
 pub(super) const WORD_MAX: i128 = 3_812_798_742_493;
 
-/// The builtins whose `i64` result is a word. `lw32` and `wcmp` return
-/// an `i32`, and `sw` nothing, so they are not here.
+/// The builtins whose `i64` result is a word. `lw32`, `wcmp` and the
+/// float compares and `fclass` return an `i32`, and `sw` nothing, so
+/// they are not here.
 fn word_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -35,6 +36,17 @@ fn word_builtin(name: &str) -> bool {
             | "detrytus.tmin"
             | "detrytus.tmax"
             | "detrytus.wsh"
+            | "detrytus.fadd"
+            | "detrytus.fsub"
+            | "detrytus.fmul"
+            | "detrytus.fdiv"
+            | "detrytus.fsqrt"
+            | "detrytus.fma"
+            | "detrytus.fmin"
+            | "detrytus.fmax"
+            | "detrytus.fcvt.f.i"
+            | "detrytus.fcvt.i.f"
+            | "detrytus.fcvt.i.f.rtz"
     )
 }
 
@@ -523,6 +535,22 @@ fn wraps_i64_args(name: &str) -> bool {
             | "detrytus.tmax"
             | "detrytus.wcmp"
             | "detrytus.wsh"
+            | "detrytus.fadd"
+            | "detrytus.fsub"
+            | "detrytus.fmul"
+            | "detrytus.fdiv"
+            | "detrytus.fsqrt"
+            | "detrytus.fma"
+            | "detrytus.fmin"
+            | "detrytus.fmax"
+            | "detrytus.fcvt.f.i"
+            | "detrytus.fcvt.i.f"
+            | "detrytus.fcvt.i.f.rtz"
+            | "detrytus.fcmp"
+            | "detrytus.feq"
+            | "detrytus.flt"
+            | "detrytus.fle"
+            | "detrytus.fclass"
     )
 }
 

@@ -125,6 +125,80 @@ fn wcmp_returns_a_canonical_i32_limb() {
     assert_eq!(run_text(src).0, 1);
 }
 
+#[test]
+fn ternary_float_builtins_match_isa_7_11() {
+    assert_eq!(run("tfloats"), (0, String::new()));
+}
+
+#[test]
+fn each_float_builtin_is_its_one_instruction() {
+    // (builtin, its i64 arguments, what it returns, the line it becomes)
+    let cases = [
+        ("fadd", 2, "i64", "fadd "),
+        ("fsub", 2, "i64", "fsub "),
+        ("fmul", 2, "i64", "fmul "),
+        ("fdiv", 2, "i64", "fdiv "),
+        ("fsqrt", 1, "i64", "fsqrt "),
+        ("fma", 3, "i64", "fma "),
+        ("fmin", 2, "i64", "fmin "),
+        ("fmax", 2, "i64", "fmax "),
+        ("fcvt.f.i", 1, "i64", "fcvt.f.i "),
+        ("fcvt.i.f", 1, "i64", "fcvt.i.f "),
+        ("fcvt.i.f.rtz", 1, "i64", "fcvt.i.f.rtz "),
+        ("fcmp", 2, "i32", "fcmp "),
+        ("feq", 2, "i32", "feq "),
+        ("flt", 2, "i32", "flt "),
+        ("fle", 2, "i32", "fle "),
+        ("fclass", 1, "i32", "fclass "),
+    ];
+    for (b, n, ret, line) in cases {
+        let params: Vec<String> = (0..n).map(|k| format!("i64 %a{k}")).collect();
+        let types = vec!["i64"; n].join(", ");
+        // The arguments are words already (wadd results), so nothing
+        // joins limbs around the instruction.
+        let words: Vec<String> = (0..n)
+            .map(|k| format!("  %w{k} = call i64 @detrytus.wadd(i64 %a{k}, i64 0)\n"))
+            .collect();
+        let args: Vec<String> = (0..n).map(|k| format!("i64 %w{k}")).collect();
+        let src = format!(
+            "declare i64 @detrytus.wadd(i64, i64)\n\
+             declare {ret} @detrytus.{b}({types})\n\
+             define {ret} @f({}) noinline {{\n\
+             start:\n{}\
+             \x20 %r = call {ret} @detrytus.{b}({})\n\
+             \x20 ret {ret} %r\n}}\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\n\
+             start:\n\
+             \x20 %r = call {ret} @f({})\n\
+             \x20 ret i32 0\n}}\n",
+            params.join(", "),
+            words.concat(),
+            args.join(", "),
+            vec!["i64 1"; n].join(", "),
+        );
+        let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{b}: {e}"));
+        let body = function_asm(&out.assembly, "f");
+        let hits = body.iter().filter(|l| l.trim_start().starts_with(line)).count();
+        assert_eq!(hits, 1, "{b}:\n{}", body.join("\n"));
+        let floats = body.iter().filter(|l| l.trim_start().starts_with('f')).count();
+        assert_eq!(floats, 1, "{b}: one float instruction only\n{}", body.join("\n"));
+    }
+}
+
+#[test]
+fn float_compares_return_a_canonical_i32_limb() {
+    // fcmp(-1.0, 1.0) is -1, so the limb 0xFFFFFFFF, as for wcmp.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %c = call i32 @detrytus.fcmp(i64 -3486784401, i64 3486784401)\n\
+               \x20 %w = zext i32 %c to i64\n\
+               \x20 %e = icmp eq i64 %w, 4294967295\n\
+               \x20 %r = zext i1 %e to i32\n\
+               \x20 ret i32 %r\n}\n\
+               declare i32 @detrytus.fcmp(i64, i64)\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
 /// The assembly of function `name` in `asm`: its label to the next
 /// label that is not one of its own.
 fn function_asm<'a>(asm: &'a str, name: &str) -> Vec<&'a str> {
