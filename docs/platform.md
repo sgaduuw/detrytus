@@ -70,6 +70,10 @@ read 0, so runs stay deterministic.
 
 ## Time
 
+This section is rounds mode, the default. Parallel mode (planned)
+counts microseconds of host time instead (Rounds and parallel mode,
+below).
+
 `time` advances by one per step, so runs are deterministic. `wfi` skips
 `time` forward to the earliest enabled timer compare, since a lone hart
 has nothing else to wait for.
@@ -276,6 +280,168 @@ reach its own mailbox without computing its address from `hartid`.
   `--unplug TIME:HART` asks for one to go, when `time` reaches TIME, so
   runs stay deterministic. Each may be given more than once.
 
+## Rounds and parallel mode
+
+`run` steps the harts in rounds (Time, above) on one host thread. Rounds
+are the default and stay deterministic: a run with `--input`, `--clock`
+and `--seed` and no outside link repeats exactly, which the golden
+transcripts, the debugger and `--max-steps` depend on. They also use
+one host core however many harts there are, so more harts only split
+it.
+
+**Parallel mode is planned (#114), not built.** `run --threads` will run
+each running hart on a host thread of its own. This section is its
+contract: what a guest may rely on in either mode, and what rounds mode
+gives beyond the ISA that parallel mode will not. Code written to
+isa.md runs in both. Code that leans on one of rounds mode's extras may
+fail in parallel mode, rarely and not reproducibly, so the parts below
+say what to rely on instead.
+
+| | Rounds mode (default) | Parallel mode (planned) |
+|---|---|---|
+| Memory order | sequentially consistent | isa.md 5.5's model only |
+| `fence`, `aq`, `rl` | nothing to order | host barriers |
+| `sc` after the hart's own store to the reserved word | can succeed | may fail |
+| Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
+| `time` | the round count | microseconds of the host's monotonic clock |
+| Block and network commands | finish after their stated rounds | finish when the host's work is done |
+| `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
+| The same run every time | yes | no |
+| `--max-steps`, `--trace`, `--mix` | yes | refused |
+| `--stats` | a count of rounds and the exit status | wall time and each hart's `instret` |
+| `debug`, the WebAssembly module | always | not available |
+
+### Atomicity
+
+Both modes keep isa.md 5.5's single-copy atomicity:
+
+- **A word access is atomic.** Every word access is aligned, since a
+  misaligned one traps (isa.md 5.2), which is what lets parallel mode
+  keep each word in one host atomic.
+- **A tryte access is atomic**, also while other harts store to the
+  other trytes of its word: a tryte store never loses a neighbour's.
+  `detrytus ll`'s lock-free Relaxed load depends on this (docs/rust.md,
+  Atomics).
+- **AMOs are atomic**, against each other and against plain stores.
+- **Binary loads and stores (isa.md 7.8) and block operations (7.14)
+  are atomic per tryte only.** Another hart may see some trytes of a
+  `bst` or a `tmove` written and not others, and a word `wsum` reads may
+  mix old and new trytes. Data shared across harts this way needs a lock
+  or a flag with the ordering 5.5 asks for.
+
+In rounds mode no other hart runs during a hart's step, so a binary
+store may look atomic as a whole. That is not promised.
+
+### Fences
+
+In parallel mode `fence pred, succ` and the `aq` and `rl` trits order
+accesses as isa.md 5.5 says, on host memory, through host barriers.
+Today the interpreter runs `fence` as a no-op, and the JIT never
+compiles it: a compiled block ends before it and the interpreter runs
+it. That is right only because rounds mode is sequentially consistent,
+so there is no reordering to prevent. Code that works in rounds mode
+with a fence missing can fail in parallel mode.
+
+### Reservations
+
+In parallel mode an `sc` is one host compare-and-swap of the word
+together with a reservation stamp its `lr` set, and every store to the
+word clears the stamp as part of the same host access. So a store to
+the reserved word between `lr` and `sc` by any hart, the reserving
+hart's own included, makes the `sc` fail, as isa.md 7.9 allows, and a
+plain store pays nothing extra for it. Rounds mode keeps a reservation
+across the hart's own stores, which do not break it there; code must
+not depend on that.
+
+The stamp has a limited width (16 bits in the planned layout). An `sc`
+could succeed in error, after another hart's store, only if within one
+`lr`/`sc` window the stamp counter wrapped round to the same value on
+that word and the word again held the trytes `lr` read. That is closed
+in practice, not provably: nothing bounds how long a hart stays between
+its `lr` and its `sc` (an interrupt taken there, or its host thread
+descheduled). Rounds mode has no such case.
+
+### Time and devices
+
+In parallel mode one tick of `time` is one microsecond of the host's
+monotonic clock, shared by every hart. That is the rate a live console
+already paces idle time at and `--clock` moves the real-time clock at,
+so code that reads ticks as microseconds (trylobite's 10,000-tick
+scheduling slice is meant as 10 ms) is right in a live rounds run and a
+parallel one alike. Rounds mode keeps `time` as the round count, which
+keeps its runs deterministic. Timer compares, `wrs` deadlines and
+`--plug` and `--unplug` times are ticks in both modes, so microseconds
+in parallel mode.
+
+In parallel mode a block command or a network send finishes when the
+host has done its work, with no added latency. The block device's
+1,000 + 100 rounds per block and a send's 100 + one round per octet are
+rounds mode's: they keep a run deterministic and give a kernel a real
+wait to fill. A parallel run has nothing to keep deterministic, and a
+wait added there would be a limit of the emulator's own making
+(CONTEXT.md, #103).
+
+### Code written at run time
+
+isa.md 7.12: `fence.i` makes instructions written by stores ordered
+before it, by any hart, visible to the hart that runs it. That is the
+contract in both modes.
+
+detrytus also notes every word a hart has decoded, and a store over
+one makes every hart drop its decoded and compiled code before its next
+fetch. In rounds mode every hart therefore sees new code at once,
+`fence.i` or not. Parallel mode keeps that invalidation as a best
+effort only: another hart may run the old instructions for a while
+after the store, and if it was decoding the word as the store landed,
+until it runs `fence.i`. Software must not rely on it. A kernel that
+writes code on one hart and runs it on another has the running hart run
+`fence.i` after the hand-over (isa.md 5.6, Remote flushes). trylobite
+does not do so yet (trylobite#278).
+
+### Waiting
+
+In parallel mode `wfi` and `wrs` put the hart's host thread to sleep, so
+a waiting hart costs no host core. What wakes it:
+
+- **An interrupt** coming pending and enabled. A mailbox send, a device
+  interrupt or a hot-plug event wakes the hart's thread explicitly, and
+  a sleeping thread wakes by itself when `time` reaches its timer
+  compare.
+- **For `wrs`**, its deadline, or its reservation being gone. A plain
+  store wakes nobody, since that would cost every store a host barrier.
+  A sleeping `wrs` looks at its word again after a short timeout
+  instead.
+
+What a guest may rely on:
+
+- **A wake-up is never lost.** Once a condition holds, the wait ends.
+- **It may come late**: after an interrupt by the time the host takes
+  to wake a thread, after a lost reservation by up to the `wrs`
+  timeout. To wake a hart promptly, send it a message: the doorbell is
+  an interrupt.
+- **It may come early**, as isa.md 7.9 allows, so a `wrs` stays in a
+  loop that checks the word again.
+- **There is no time skip.** `time` is the host's, so a machine whose
+  harts all wait sleeps in real time, as a live rounds run does.
+
+In rounds mode a waiting hart sits rounds out, and wakes in the round
+its condition comes to hold or the next one (Time, above).
+
+### Options
+
+`run --threads` selects parallel mode; `--harts`, `--plug` and
+`--unplug` keep their meaning.
+
+- **Refused with it:** `--max-steps`, which counts rounds, and `--trace`
+  and `--mix`, which read one recorded stream of every instruction in
+  the order it ran. Parallel mode has neither rounds nor one order.
+- **`--stats`** reports the wall time and each hart's `instret` instead
+  of a count of rounds.
+- **`debug` and the WebAssembly module** (docs/wasm.md) run rounds
+  only: the debugger is worth most as a session that repeats a run
+  exactly, and the module runs on a page's one thread.
+- **Rounds stay the default**, and stay deterministic.
+
 ## Device interrupts and a block device
 
 Two devices that isa.md 12.3 lists. With them a kernel can sleep until
@@ -383,8 +549,8 @@ Page −14 is centred on `D = −275562`.
 - **Scatter list.** LIST is read without translation when the command
   starts, so the pages need not be next to each other. A kernel builds
   the list in RAM and points LIST at it.
-- **Timing.** A command finishes 1,000 + 100·COUNT rounds after it is
-  given, and copies everything at that moment. Eight blocks in one
+- **Timing.** In rounds mode a command finishes 1,000 + 100·COUNT
+  rounds after it is given, and copies everything at that moment. Eight blocks in one
   command take 1,800 rounds instead of 8,000, much as a seek dominates
   on a real disk, so gathering a large transfer into one command pays,
   while a small one is still a single block. Runs stay deterministic,
@@ -570,7 +736,7 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   The send fails, and is finished at once, when there is no link,
   TX_LEN is outside `FRAME_MIN`..`FRAME_MAX`, a tryte of the frame is
   not RAM, or a tryte is not an octet. Otherwise it finishes 100 +
-  TX_LEN rounds later, when the frame leaves on the link.
+  TX_LEN rounds later in rounds mode, when the frame leaves on the link.
 - **Receiving.** RX_COMMAND checks the buffer: if any of its RX_SIZE
   trytes is not RAM, or RX_SIZE is below 1, the receive fails at once.
   The next frame to arrive is then written into it, RX_LEN is set and
@@ -654,7 +820,7 @@ timeouts run out before the host answers.
   "unhandled trap" message (exit status 70), naming the cause, `pc` and
   `tval`. Address 0 is the reset vector, so no real handler lives there.
 - `run` gives up after `--max-steps` steps (default 10 million, exit
-  status 124).
+  status 124). Parallel mode (planned) refuses the option.
 - Features not implemented yet stop the emulator with a message (exit
   status 69): debug triggers.
 - An unhandled trap on a hart other than 0 names the hart: "... tval 21

@@ -6,7 +6,9 @@ WebAssembly module that a page can boot a disk in, as `detrytus run
 as the block device, the console as the page's terminal. There is no
 network device link and no JIT (Cranelift compiles for the host it runs
 on, not for WebAssembly). The harts are as many as `boot` asks for; they
-run in turns on the page's one thread, as they do in `detrytus run`.
+run in turns on the page's one thread, as they do in `detrytus run`'s
+rounds mode. The module has no parallel mode (platform.md, Rounds and
+parallel mode).
 
 ```sh
 rustup target add wasm32-unknown-unknown
