@@ -45,8 +45,9 @@ const ALU3: [&str; 24] = [
 const ALU2: [&str; 11] =
     ["mv", "addi", "shi", "cmpi", "tex", "neg", "tabs", "abs", "lzt", "tzt", "nzt"];
 /// The ternary float instructions (isa.md 7.11) of the form rd, rs1,
-/// rs2, and of the form rd, rs1. Each also raises flags in fcsr, so
-/// none is dropped when its result is unused.
+/// rs2, and of the form rd, rs1. Most also raise flags in fcsr (all but
+/// fmin, fmax, fcmp and fclass), so none is dropped when its result is
+/// unused.
 const FLOAT3: [&str; 10] =
     ["fadd", "fsub", "fmul", "fdiv", "fmin", "fmax", "fcmp", "feq", "flt", "fle"];
 const FLOAT2: [&str; 5] = ["fsqrt", "fclass", "fcvt.f.i", "fcvt.i.f", "fcvt.i.f.rtz"];

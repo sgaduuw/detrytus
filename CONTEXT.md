@@ -3566,12 +3566,14 @@ floats held as words: `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fma`,
   Rust's `as` truncates, and nearest gives 3 for 2.7. A mode argument
   on every builtin would cost each call for modes nothing uses yet.
 - The allocator keeps every float instruction even when its result is
-  unused, since each raises flags in `fcsr`; it neither reuses one
-  result for another nor drops it.
+  unused, since most raise flags in `fcsr` (all but `fmin`, `fmax`,
+  `fcmp` and `fclass`); it neither reuses one result for another nor
+  drops it. A test reads the divide-by-zero flag of an unused `fdiv`.
 - The names follow the mnemonics (`fcvt.f.i`, as `fence.vm`), not the
   issue's `fcvt_f_i`.
 - tests/ll/tfloats.rs checks results against words worked out from
-  7.11's text alone, the rounding exception included (1/2 rounds to the
-  largest float of exponent −1), and `fma` against `fmul` then `fadd`.
+  7.11's text alone, and `fma` against `fmul` then `fadd`. A test in
+  ll.rs checks the rounding exception: a sum 4/9 of a place below
+  exponent 0's bottom significand rounds to exponent −1's largest.
 
 `trynum::Float` in trylobite is the next step, once this is pinned.

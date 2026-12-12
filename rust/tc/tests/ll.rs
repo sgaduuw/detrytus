@@ -186,6 +186,40 @@ fn each_float_builtin_is_its_one_instruction() {
 }
 
 #[test]
+fn a_float_whose_result_is_unused_still_raises_its_flag() {
+    // fdiv(1.0, 0.0) with its result dropped, then fcsr (-4374): its
+    // divide-by-zero flag, trit 3 (isa.md 7.11, 8.2), must be set.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 call i64 @detrytus.fdiv(i64 3486784401, i64 0)\n\
+               \x20 %f = call i64 @detrytus.csrr(i32 -4374)\n\
+               \x20 %z = call i64 @detrytus.tex(i64 %f, i32 3, i32 1)\n\
+               \x20 %r = trunc i64 %z to i32\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.fdiv(i64, i64)\n\
+               declare i64 @detrytus.csrr(i32)\n\
+               declare i64 @detrytus.tex(i64, i32, i32)\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+#[test]
+fn a_sum_four_ninths_of_a_place_below_an_exponent_rounds_to_the_one_below() {
+    // E = -1's largest float, (3^21 - 1)/2 / 3^21 = 1/2 - 3^-21/2, plus
+    // 2 * 3^-22 (E = -21, M = 2 * 3^19) is 1/2 + 3^-22/2. That truncates
+    // to E = 0's bottom significand, (3^20 + 1)/2, but lies 4/9 of an
+    // E = 0 place below it, so isa.md 7.11's exception rounds it to
+    // E = -1's largest again.
+    let src = "define i32 @main(i32 %argc, ptr %argv) {\n\
+               start:\n\
+               \x20 %s = call i64 @detrytus.fadd(i64 -5230176602, i64 -217342894329)\n\
+               \x20 %e = icmp eq i64 %s, -5230176602\n\
+               \x20 %r = zext i1 %e to i32\n\
+               \x20 ret i32 %r\n}\n\
+               declare i64 @detrytus.fadd(i64, i64)\n";
+    assert_eq!(run_text(src).0, 1);
+}
+
+#[test]
 fn float_compares_return_a_canonical_i32_limb() {
     // fcmp(-1.0, 1.0) is -1, so the limb 0xFFFFFFFF, as for wcmp.
     let src = "define i32 @main(i32 %argc, ptr %argv) {\n\

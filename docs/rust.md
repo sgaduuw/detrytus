@@ -192,9 +192,9 @@ and a phi or `select` of such words moves one register, not two.
 
 The sources are few, and anything else keeps its limbs:
 
-- the `i64` result of a word builtin (`lw`, `csrr`, `tex`, `tins`, and
-  `wadd` through `wsh`: Words and the machine), which is the word the
-  instruction wrote;
+- the `i64` result of a word builtin (`lw`, `csrr`, `tex`, `tins`,
+  `wadd` through `wsh`, and the float builtins that return an `i64`:
+  Words and the machine), which is the word the instruction wrote;
 - a `sext` or `zext` to `i64` of an integer of 32 bits or fewer: the
   `zext`'s word is the value itself, which is also its own low limb
   with a high limb of zero, so it is never split, and nor is a phi,
@@ -628,8 +628,8 @@ words.
 | `wfi()` | wait for an interrupt |
 | `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax(a, b) -> i64` | the ternary float instruction of that name (isa.md 7.11) |
 | `fsqrt(a) -> i64`, `fma(a, b, c) -> i64` | `fsqrt`; `fma`, `a × b + c` rounded once |
-| `fcvt.f.i(n) -> i64`, `fcvt.i.f(f) -> i64` | integer to float; float to integer, saturating, NaN giving 0 |
-| `fcvt.i.f.rtz(f) -> i64` | `fcvt.i.f.rtz`: float to integer toward zero, as Rust's `as` |
+| `fcvt.f.i(n) -> i64`, `fcvt.i.f(f) -> i64` | integer to float, `n` taken as a word (modulo 3²⁷); float to integer, saturating at ±(3²⁷ − 1)/2, NaN giving 0 |
+| `fcvt.i.f.rtz(f) -> i64` | `fcvt.i.f.rtz`: float to integer toward zero, as Rust's `as` within a word's range (it saturates at a word's bounds, not an `i64`'s) |
 | `fcmp(a, b) -> i32` | `fcmp`: −1, 0 or +1 in the total order, NaNs included, as one limb |
 | `feq`, `flt`, `fle(a, b) -> i32` | +1 true, −1 false, 0 if an operand is NaN, as one limb |
 | `fclass(a) -> i32` | the class code, −4 to +4, as one limb |
@@ -645,7 +645,7 @@ significand in the rest, so it is an `i64` here like any word, and a
 chain of float and word builtins stays in registers as words do. All
 round to nearest, the all-zero mode field, but for `fcvt.i.f.rtz`,
 which truncates; the other modes have no builtin until something needs
-one. Each raises its flags in `fcsr`, which `csrr` reads, and is never
+one. Most raise flags in `fcsr`, which `csrr` reads, so none is
 left out, even when its result is unused. Negation is `fsub(0, x)`:
 negating the word would negate the exponent too.
 

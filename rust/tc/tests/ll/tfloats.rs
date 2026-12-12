@@ -48,9 +48,8 @@ const WORD_MAX: i64 = 3_812_798_742_493;
 const ONE: i64 = 3_486_784_401;
 /// 1/3 is exact: E = -1, M = 3^20, so -3^21 + 3^20.
 const THIRD: i64 = -6_973_568_802;
-/// 1/2 lies a third of a place below E = 0's bottom significand, so it
-/// rounds to E = -1's largest, M = (3^21 - 1)/2: the exception in 7.11's
-/// rounding.
+/// 1/2 is 0.+++... in balanced ternary, so it truncates to E = -1's
+/// largest, M = (3^21 - 1)/2 (ll.rs tests the rounding exception).
 const HALF: i64 = -5_230_176_602;
 /// 2.7 and the square root of 2, rounded to nearest.
 const TWO_POINT_SEVEN: i64 = 13_598_459_164;
