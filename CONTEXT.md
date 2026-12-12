@@ -3771,13 +3771,14 @@ further wrong turn once it was reduced.
 - **Any other width divides**: a constant count is folded, a variable
   one is `urem c, w` then `inv = sub (w - 1), c`. The divisor is the
   width, a nonzero constant, which meets #151's rule that a division
-  the translator makes up never traps. On a wide odd width (i129 to
-  i255, WIDE_BITS) the `urem` goes through `wide_divmod`, whose divisor
-  stays at most 255, so the rule holds there too; the variable `shl`
-  that follows is refused past 32 bits ("shl of 129-bit integers by a
-  variable amount is not supported yet"), as it was before, so a
-  variable count on a wide odd width is a clear refusal, not wrong code
-  (TRACED to the message, run on i129).
+  the translator makes up never traps. On a wide width that is not a power
+  of two (i33 to i255, WIDE_BITS, except i64 and i128) the `urem` goes
+  through `wide_divmod`, whose divisor stays at most 255, so the rule
+  holds there too; the variable `shl` that follows is refused past 32
+  bits ("shl of N-bit integers by a variable amount is not supported
+  yet"), as it was before, so a variable count on a wide odd width is
+  a clear refusal, not wrong code
+  (MEASURED on i48, i129, i200 and i255, the same at da5c615).
 - **The constant fold is `(c mod 2^w) mod w` for every width**, without
   forming 2^w once that does not fit. The parser reads an integer
   literal into an `i128` (`text.parse()`; a literal beyond it is a
