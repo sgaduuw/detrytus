@@ -3768,12 +3768,27 @@ further wrong turn once it was reduced.
 
 - **A power of two keeps the mask**, which is the cheapest form, so
   every width rustc emits (8 to 128) produces the same code as before.
-- **Any other width divides**: a constant count is folded, as
-  `(c mod 2^w) mod w` (the count wrapped into the width first, so -1
-  is 2^w - 1, not -1 mod w) and `inv = (w - 1) - c`; a variable one
-  is `urem c, w` then `inv = sub (w - 1), c`. The divisor is the width,
-  a nonzero constant, which meets #151's rule that a division the
-  translator makes up never traps.
+- **Any other width divides**: a constant count is folded, a variable
+  one is `urem c, w` then `inv = sub (w - 1), c`. The divisor is the
+  width, a nonzero constant, which meets #151's rule that a division
+  the translator makes up never traps. On a wide odd width (i129 to
+  i255, WIDE_BITS) the `urem` goes through `wide_divmod`, whose divisor
+  stays at most 255, so the rule holds there too; the variable `shl`
+  that follows is refused past 32 bits ("shl of 129-bit integers by a
+  variable amount is not supported yet"), as it was before, so a
+  variable count on a wide odd width is a clear refusal, not wrong code
+  (TRACED to the message, run on i129).
+- **The constant fold is `(c mod 2^w) mod w` for every width**, without
+  forming 2^w once that does not fit. The parser reads an integer
+  literal into an `i128` (`text.parse()`; a literal beyond it is a
+  "bad number" refusal), so the count is held signed, and all ones is
+  -1 at every width (TRACED). Up to i126 it is `rem_euclid(1 << w) %
+  w`. From i127 a non-negative `c` is below 2^127, so already below
+  2^w, and `c % w` is exact; a negative one is `2^w + c` (its
+  magnitude is at most 2^127), so the count is `(2^w mod w + c mod w)
+  mod w`, with `2^w mod w` by squaring (`pow2_mod`). The first version
+  shifted `1 << w` for every odd width and overflowed from i129: a
+  panic in debug, a wrong count in release (found in review, MEASURED).
 - **Refusing the width** with a translation error was the alternative.
   It is quicker, but it moves the problem to whoever first meets a
   funnel shift on an `i24`, and the correct expansion is three
@@ -3786,13 +3801,17 @@ and funnel names, TRACED): ir.rs's funnel shift was the only one.
 the shifts in lower.rs and wide.ll take a count the program must keep
 below the width (poison otherwise), so none reduces it.
 
-The test, `rust/tc/tests/funnel_width.rs`, runs `fshl` and `fshr` on
-i24, i21 and i31 (the odd widths) and i16 and i32 (controls), with a
+The tests: `rust/tc/tests/funnel_width.rs` runs `fshl` and `fshr` on
+i24, i21, i31 and i12 (the odd widths; i12 is the narrow arm, 20 bits
+and under) and i16 and i32 (controls), with a
 variable and a literal count of 0, 1, w - 1, w, w + 1, 2w and all ones,
 against `fshl_ref` and `fshr_ref` written from LangRef. The operands
 come from globals, so nothing folds. MEASURED: the four odd-width tests
 failed at da5c615 (the first miss at count 24) and the control passed;
-all five pass with the fix. Four mutants fail it (`inv` as an xor on a
+all five pass with the fix. `funnel_past_128.rs` takes a constant
+count on i129 (8, 134, all ones) and all ones on i127 and i255: it
+panicked at the first version of the fold and passes now, and a
+`pow2_mod` of 0 fails it. Four mutants fail it (`inv` as an xor on a
 variable count, `and` for `urem`, the constant not wrapped into the
 width, `inv` as an xor on a constant count), as does breaking the
 power-of-two mask.

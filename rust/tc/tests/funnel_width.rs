@@ -133,7 +133,7 @@ fn check(op: &str, w: u32, constant_count: bool) {
 }
 
 /// Widths that are not a power of two: the mask is wrong for these.
-const ODD: [u32; 3] = [24, 21, 31];
+const ODD: [u32; 4] = [24, 21, 31, 12];
 /// Controls: a power of two keeps its mask, so these must keep passing.
 const POW2: [u32; 2] = [16, 32];
 
