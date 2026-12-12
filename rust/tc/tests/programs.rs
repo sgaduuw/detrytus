@@ -109,6 +109,10 @@ fn division_by_zero_traps() {
         let src = format!("int main() {{ int a = 5; int b = 0; return {e}; }}");
         let stopped = stop(&src);
         assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "{e}: {stopped:?}");
+        // Also when nothing reads the quotient: the division stays.
+        let src = format!("int main() {{ int a = 5; int b = 0; int q = {e}; return 7; }}");
+        let stopped = stop(&src);
+        assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "unused {e}: {stopped:?}");
     }
 }
 

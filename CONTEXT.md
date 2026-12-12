@@ -2748,7 +2748,8 @@ ternary words, so `detrytus ll` gains the builtins it needs, each one
 instruction in place: `wadd`, `wsub`, `wmul`, `wmulh`, `wdiv`, `wrem`,
 `wcmp`, `wmin`, `wmax`, `tmin`, `tmax` and `wsh` (docs/rust.md, Words and
 the machine). A result wraps as the machine's does, and `wdiv` and `wrem`
-by zero give what the instruction gives instead of trapping, because
+by zero give what the instruction gives instead of trapping (until
+0.16, #134, made the instruction trap), because
 they are the instruction and nothing more. `wcmp` returns its −1, 0 or
 +1 as a canonical `i32` limb (−1 as 2^32 − 1), which costs a `band`
 after the `cmp`; every other `i32` holds that form, so it stays.
@@ -3610,12 +3611,13 @@ cause, +10 (ISA 0.16).
   before it divides, so translated Rust never reaches the instruction
   with zero. The trap is the backstop for assembly, Trice and languages
   without that check.
-- **An unused quotient can still vanish.** The allocator drops an
-  arithmetic instruction whose result nothing reads, `div` included, so
-  Trice's `x / 0` in a statement whose value is unused does not trap.
-  Keeping every division would cost the inline wide division its
-  dropped digits and remainders, which divide by nonzero constants;
-  docs/trice.md states the caveat instead.
+- **An unused quotient still traps.** The allocator keeps every `div`,
+  `rem`, `divr` and `remr` even when nothing reads its result, as it
+  keeps loads, so Trice's `x / 0` traps whether or not its value is
+  used. Measured on trylobite (origin/main at the time): the allocator
+  had dropped 35 divisions in the whole build, all by nonzero constants
+  (`rem` by 10 and the like); keeping them changes neither boot
+  (821,723 steps) nor the benchmark (173,309,186).
 - Programs that divided by zero and relied on the old result changed:
   conformance/devices/block.toml ran into its page list and executed
   `.word 5`, a `div zero, zero, zero`, so it now jumps over it.

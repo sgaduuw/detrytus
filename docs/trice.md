@@ -79,7 +79,7 @@ operand becomes an `int` of the same value; the result of `+ - * / %`
 is an `int`, reduced into the word range as the ISA's `wrap` does, so
 overflow is defined. `/` and `%` are the machine's `div` and `rem`, so
 dividing by zero traps (cause +10, isa.md 7.1), as `divr` and `remr`
-do; a quotient nothing reads may be left out, and its trap with it.
+do, even when nothing reads the quotient.
 Assigning an `int` to a `tryte` keeps its low 9
 trits. Because balanced values need no sign or zero extension, nothing
 else happens on the way.

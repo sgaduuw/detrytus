@@ -153,6 +153,11 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
                 e.uses.extend(reg(arg(2)));
+                // A division traps on a zero divisor (isa.md 7.1), so it
+                // stays even when nothing reads its result, as a load does.
+                if ["div", "rem", "divr", "remr"].contains(&op) {
+                    e.keep = true;
+                }
             } else if ALU2.contains(&op) {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
