@@ -1703,9 +1703,8 @@ impl<'m> Lower<'m> {
             }
             // wadd, wsub, wmul, wmulh, wdiv, wrem, wmin, wmax, tmin, tmax
             // (w, w) -> i64: the instruction of that name, on whole
-            // words; a result wraps as the machine's does, and wdiv by
-            // zero gives 0 and wrem the dividend (isa.md), as the
-            // instructions do.
+            // words; a result wraps as the machine's does, and wdiv and
+            // wrem by zero trap (isa.md 7.1), as the instructions do.
             "detrytus.wadd" | "detrytus.wsub" | "detrytus.wmul" | "detrytus.wmulh"
             | "detrytus.wdiv" | "detrytus.wrem" | "detrytus.wmin" | "detrytus.wmax"
             | "detrytus.tmin" | "detrytus.tmax" => {

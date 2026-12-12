@@ -14,8 +14,6 @@
 @alloc_3dfb51cb2a9ce65f7f635623a02b2659 = private unnamed_addr constant [11 x i8] c"wmulh small", align 1, !guid !11
 @alloc_d60225d4a02bea7ea7d38eb2d4382565 = private unnamed_addr constant [14 x i8] c"wdiv truncates", align 1, !guid !12
 @alloc_4d8c3c9de88420a3c50ea2d8539b33d9 = private unnamed_addr constant [18 x i8] c"wrem dividend sign", align 1, !guid !13
-@alloc_84ea89fbe6a99f686eaf55af595cb6fc = private unnamed_addr constant [12 x i8] c"wdiv by zero", align 1, !guid !14
-@alloc_3401eb140fe61996f4a1733b464ef5c3 = private unnamed_addr constant [12 x i8] c"wrem by zero", align 1, !guid !15
 @alloc_c643d600baa252699200540bbbf26649 = private unnamed_addr constant [7 x i8] c"wcmp lt", align 1, !guid !16
 @alloc_9e3e53c54dde65a790f3aca6ab6d6ca7 = private unnamed_addr constant [7 x i8] c"wcmp eq", align 1, !guid !17
 @alloc_d09f1bed8c254d2d48951b055a9ceab6 = private unnamed_addr constant [7 x i8] c"wcmp gt", align 1, !guid !18
@@ -72,12 +70,6 @@ start:
   %_43 = tail call noundef i64 @detrytus.wrem(i64 noundef -7, i64 noundef 2) #3
 ; call prog::check
   tail call fastcc void @_RNvCsagqHhwTJjZU_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_4d8c3c9de88420a3c50ea2d8539b33d9, i32 noundef 18, i64 noundef %_43, i64 noundef -1) #3
-  %_46 = tail call noundef i64 @detrytus.wdiv(i64 noundef 5, i64 noundef 0) #3
-; call prog::check
-  tail call fastcc void @_RNvCsagqHhwTJjZU_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_84ea89fbe6a99f686eaf55af595cb6fc, i32 noundef 12, i64 noundef %_46, i64 noundef 0) #3
-  %_49 = tail call noundef i64 @detrytus.wrem(i64 noundef 5, i64 noundef 0) #3
-; call prog::check
-  tail call fastcc void @_RNvCsagqHhwTJjZU_4prog5check(ptr noalias nofree noundef nonnull readonly captures(address, read_provenance) @alloc_3401eb140fe61996f4a1733b464ef5c3, i32 noundef 12, i64 noundef %_49, i64 noundef 5) #3
   %_53 = tail call noundef i32 @detrytus.wcmp(i64 noundef -1, i64 noundef 1) #3
   %_52 = sext i32 %_53 to i64
 ; call prog::check

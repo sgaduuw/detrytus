@@ -136,8 +136,10 @@ wait2:  lw    t0, STATUS(s1)
         li    t1, PAGE * 12
         lw    s6, 0(t1)           # block 8: from page 9
         li    a0, 0
+        j     1f                  # over the lists: .word 5 is a div by zero
 out:    .word 5, 2, 9
 in:     .word 10, 11, 12
+1:
 '''
 expect.exit_code = 0
 # s3: 1,300 rounds for three blocks, plus the instructions around them

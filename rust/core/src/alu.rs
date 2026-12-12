@@ -12,26 +12,24 @@ pub fn mul_parts(a: i64, b: i64) -> (i64, i64) {
 }
 
 /// C-style division: quotient toward zero, remainder signed like a.
-/// Division by zero gives (0, a).
-pub fn div_trunc(a: i64, b: i64) -> (i64, i64) {
+/// None for a zero divisor, which traps (isa.md 7.1).
+pub fn div_trunc(a: i64, b: i64) -> Option<(i64, i64)> {
     if b == 0 {
-        return (0, a);
+        return None;
     }
     let q = a / b;
-    (wrap(q), a - q * b)
+    Some((wrap(q), a - q * b))
 }
 
 /// Division rounding to nearest, ties toward zero; |rem| ≤ |b|/2.
-pub fn div_round(a: i64, b: i64) -> (i64, i64) {
-    if b == 0 {
-        return (0, a);
-    }
-    let (mut q, mut r) = div_trunc(a, b);
+/// None for a zero divisor, as div_trunc.
+pub fn div_round(a: i64, b: i64) -> Option<(i64, i64)> {
+    let (mut q, mut r) = div_trunc(a, b)?;
     if 2 * r.abs() > b.abs() {
         q += r.signum() * b.signum();
         r = a - q * b;
     }
-    (wrap(q), r)
+    Some((wrap(q), r))
 }
 
 /// Shift left by n trits; a negative n shifts right, rounding to nearest.
@@ -273,10 +271,11 @@ mod tests {
 
     #[test]
     fn division_rounds_as_specified() {
-        assert_eq!(div_trunc(-7, 2), (-3, -1));
-        assert_eq!(div_round(8, 3), (3, -1));
-        assert_eq!(div_round(-8, 3), (-3, 1));
-        assert_eq!(div_trunc(5, 0), (0, 5));
+        assert_eq!(div_trunc(-7, 2), Some((-3, -1)));
+        assert_eq!(div_round(8, 3), Some((3, -1)));
+        assert_eq!(div_round(-8, 3), Some((-3, 1)));
+        assert_eq!(div_trunc(5, 0), None);
+        assert_eq!(div_round(5, 0), None);
     }
 
     #[test]

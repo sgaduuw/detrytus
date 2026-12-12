@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.15, **draft**. Everything here may change until the emulator
+Version 0.16, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -470,8 +470,12 @@ does what RISC-V needs `mulh`, `mulhu` and `mulhsu` for.
 `div`/`rem` give C's familiar semantics. `divr`/`remr` are the
 ternary-native pair: the remainder lands in the balanced range, the
 way a right shift does. Division cannot overflow, since the range is
-symmetric. Division by zero does not trap: the quotient is 0 and the
-remainder is `rs1`, which keeps `rs1 = q × rs2 + r` true for both pairs.
+symmetric. Division by zero traps with cause +10 (8.5) and leaves `rd`
+unchanged. As for an illegal instruction, `tpc` is its address and
+`tval` the instruction word (no compressed form divides), and `edeleg`
+can send it to ring 0 like any other cause (8.3). A missing check in
+software then fails loudly instead of giving a plausible number. Until
+0.16 it did not trap: the quotient was 0 and the remainder `rs1`.
 
 ### 7.2 Compare, select, min/max (R)
 
@@ -1215,6 +1219,7 @@ RISC-V gives the top bit of `mcause`.
 | −2 | external interrupt: devices, and the hart controller announcing a hart added or a removal requested |
 | −3 | software interrupt: this hart's mailbox holds a message (5.6), or software set `ip` trit 3 |
 | +9 | single step |
+| +10 | division by zero: `div`, `rem`, `divr` or `remr` with `rs2 = 0` (7.1) |
 
 ### 8.6 Debug
 

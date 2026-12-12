@@ -430,6 +430,7 @@ pub const INSTR_PAGE_FAULT: i64 = 6;
 pub const LOAD_PAGE_FAULT: i64 = 7;
 pub const STORE_PAGE_FAULT: i64 = 8;
 pub const SINGLE_STEP: i64 = 9;
+pub const DIVISION_BY_ZERO: i64 = 10;
 
 // --- CSRs (8.2) --------------------------------------------------------------
 

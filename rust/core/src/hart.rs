@@ -951,6 +951,15 @@ impl Hart {
                 self.set_x(d.rd, alu::trit_insert(self.x(d.rd), a, pos, len));
             }
             Kind::Auipc => self.set_x(d.rd, wrap(self.pc + d.imm * pow3(8))),
+            Kind::Div | Kind::Rem | Kind::Divr | Kind::Remr => {
+                let rounded = matches!(d.op.kind, Kind::Divr | Kind::Remr);
+                let parts = if rounded { alu::div_round(a, b) } else { alu::div_trunc(a, b) };
+                // A zero divisor traps with rd untouched (isa.md 7.1).
+                let Some((q, r)) = parts else {
+                    return Some(Err(trap(isa::DIVISION_BY_ZERO, d.word)));
+                };
+                self.set_x(d.rd, if matches!(d.op.kind, Kind::Div | Kind::Divr) { q } else { r });
+            }
             _ => return None,
         }
         Some(Ok(()))
@@ -1004,10 +1013,6 @@ impl Hart {
             Kind::Sub => wrap(a - b),
             Kind::Mul => alu::mul_parts(a, b).1,
             Kind::Mulh => alu::mul_parts(a, b).0,
-            Kind::Div => alu::div_trunc(a, b).0,
-            Kind::Rem => alu::div_trunc(a, b).1,
-            Kind::Divr => alu::div_round(a, b).0,
-            Kind::Remr => alu::div_round(a, b).1,
             Kind::Cmp => (a - b).signum(),
             Kind::Min => a.min(b),
             Kind::Max => a.max(b),

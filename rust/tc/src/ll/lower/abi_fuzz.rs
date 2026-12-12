@@ -452,7 +452,8 @@ impl Run<'_> {
                 Def::Sext => self.r.next() as u32 as i32 as i64,
                 Def::Lw => (self.r.next() % (2 * WMAX as u64 + 1)) as i64 - WMAX as i64,
                 Def::Add1(a) => get(&v, a).wrapping_add(1),
-                // A zero divisor: the machine's 0 or dividend (UB in LLVM).
+                // A zero divisor traps (isa.md 7.1; UB in LLVM), so the
+                // run would end here: the old 0 or dividend stand in.
                 Def::Div(q, a, b) => {
                     let (x, y) = (get(&v, a), get(&v, b));
                     match (q, y) {

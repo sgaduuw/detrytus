@@ -636,7 +636,7 @@ words.
 
 The arithmetic builtins give what the instruction gives: a result
 wraps at 27 trits as the ISA does (nothing is checked here), and
-`wdiv` by zero gives 0 and `wrem` by zero gives the dividend; neither traps.
+`wdiv` and `wrem` by zero trap with cause +10, as the instructions do.
 Negation needs no builtin: `wsub(0, x)` negates trit by trit in balanced ternary.
 
 A float builtin works on ternary floats (isa.md 7.11), not on `f32` or
