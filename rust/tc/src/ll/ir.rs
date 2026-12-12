@@ -494,6 +494,21 @@ fn shown(t: &Ty) -> String {
     }
 }
 
+/// 2^`e` mod `m`, by squaring, for the funnel shift's count on a wide
+/// width, where 2^`e` itself does not fit. `m` is a width of at most
+/// WIDE_BITS, so the products fit a u128.
+fn pow2_mod(mut e: u32, m: u128) -> u128 {
+    let (mut result, mut base) = (1 % m, 2 % m);
+    while e > 0 {
+        if e & 1 == 1 {
+            result = result * base % m;
+        }
+        base = base * base % m;
+        e >>= 1;
+    }
+    result
+}
+
 /// The integer type as wide as a float type, and the suffix of the
 /// conversion functions for it (`__fixdfti`), if it is one supported.
 fn float_kind(t: &Ty) -> Option<(u32, &'static str)> {
@@ -816,16 +831,41 @@ fn float_intrinsic(f: &mut FloatOps, name: &str, ret: &Ty, args: &[(Ty, Val)]) -
         return Ok(true);
     }
     // Funnel shifts, which core uses: shifts and an or,
-    // the amount mod the width, folded when it is a constant.
+    // the amount mod the width, folded when it is a constant. The mod is
+    // a mask only when the width is a power of two; any other width
+    // divides, by a constant that is never 0 (CONTEXT.md, #151: a
+    // division the translator makes up never traps).
     if let ("fshl" | "fshr", Ty::Int(w)) = (base, ret) {
         let k = |v: i128| Val::Const(Const::Int(v));
         let (a, b) = (args[0].1.clone(), args[1].1.clone());
         let wm = *w as i128 - 1;
-        let (c, inv) = match &args[2].1 {
-            Val::Const(Const::Int(c)) => (k(c & wm), k(wm - (c & wm))),
-            c => {
+        let (c, inv) = match (&args[2].1, w.is_power_of_two()) {
+            (Val::Const(Const::Int(c)), true) => (k(c & wm), k(wm - (c & wm))),
+            // A constant is held as an i128, signed: all ones is -1,
+            // which is 2^w - 1 as the count. The count is
+            // (c mod 2^w) mod w, worked out without forming 2^w, which
+            // does not fit an i128 from w = 127 on (up to WIDE_BITS).
+            (Val::Const(Const::Int(c)), false) => {
+                let wi = *w as i128;
+                let c = if *w < 127 {
+                    c.rem_euclid(1i128 << w) % wi
+                } else if *c >= 0 {
+                    // Below 2^127, so already below 2^w.
+                    c % wi
+                } else {
+                    // At least -2^127, so c mod 2^w is 2^w + c.
+                    (pow2_mod(*w, wi as u128) as i128 + c.rem_euclid(wi)) % wi
+                };
+                (k(c), k(wm - c))
+            }
+            (c, true) => {
                 let c = f.bin("and", ret, c.clone(), k(wm), false);
                 let inv = f.bin("xor", ret, c.clone(), k(wm), false);
+                (c, inv)
+            }
+            (c, false) => {
+                let c = f.bin("urem", ret, c.clone(), k(*w as i128), false);
+                let inv = f.bin("sub", ret, k(wm), c.clone(), false);
                 (c, inv)
             }
         };
