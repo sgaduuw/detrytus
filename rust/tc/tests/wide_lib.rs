@@ -3,7 +3,8 @@
 //! arithmetic. The values sit on both sides of where the native `div`
 //! takes over from the bit loop: a word's positive range, 3^27 - 1 over
 //! 2. 128-bit division is the bit loop alone, so it is the loop's
-//! reference for the same operands.
+//! reference for the same operands. A zero divisor traps (isa.md 7.1),
+//! which ll.rs checks; the tables leave it out.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -56,12 +57,14 @@ fn edges() -> Vec<u64> {
     v
 }
 
-/// Every pair of edges, then pairs of random width.
+/// Every pair of edges, then pairs of random width, none with a zero
+/// divisor.
 fn pairs() -> Vec<(u64, u64)> {
     let e = edges();
     let mut p: Vec<(u64, u64)> = e.iter().flat_map(|&a| e.iter().map(move |&b| (a, b))).collect();
     let r = &mut Rng(0x9e37_79b9_7f4a_7c15);
     p.extend((0..300).map(|_| (r.any(), r.any())));
+    p.retain(|&(_, b)| b != 0);
     p
 }
 
@@ -74,40 +77,17 @@ struct Table {
     cases: Vec<(i128, i128, i128)>,
 }
 
-/// What each routine gives for a zero divisor today: the bit loop runs
-/// on, finding every quotient bit set. LLVM leaves it undefined, so the
-/// host cannot say.
-fn by_zero(op: &str, a: u64) -> u64 {
-    match op {
-        "udiv" => u64::MAX,
-        "urem" | "srem" => a,
-        _ => {
-            if (a as i64) < 0 {
-                1
-            } else {
-                u64::MAX
-            }
-        }
-    }
-}
-
 fn table64(name: &'static str, op: &'static str, f: fn(u64, u64) -> u64) -> Table {
     let cases = pairs()
         .into_iter()
-        .map(|(a, b)| {
-            let r = if b == 0 { by_zero(op, a) } else { f(a, b) };
-            (a as i64 as i128, b as i64 as i128, r as i64 as i128)
-        })
+        .map(|(a, b)| (a as i64 as i128, b as i64 as i128, f(a, b) as i64 as i128))
         .collect();
     Table { name, ty: "i64", op, cases }
 }
 
 /// The same operands as 128-bit integers, the bit loop alone.
 fn table128() -> Table {
-    let cases = pairs()
-        .into_iter()
-        .map(|(a, b)| (a as i128, b as i128, a.checked_div(b).map_or(-1, |q| q as i128)))
-        .collect();
+    let cases = pairs().into_iter().map(|(a, b)| (a as i128, b as i128, (a / b) as i128)).collect();
     Table { name: "udiv128", ty: "i128", op: "udiv", cases }
 }
 

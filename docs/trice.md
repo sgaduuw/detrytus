@@ -77,7 +77,10 @@ There are no unsigned types, no `long` or `short`, and no floats yet.
 **Arithmetic is done on words and wraps.** A `trit`, `bool` or `tryte`
 operand becomes an `int` of the same value; the result of `+ - * / %`
 is an `int`, reduced into the word range as the ISA's `wrap` does, so
-overflow is defined. Assigning an `int` to a `tryte` keeps its low 9
+overflow is defined. `/` and `%` are the machine's `div` and `rem`, so
+dividing by zero traps (cause +10, isa.md 7.1), as `divr` and `remr`
+do, even when nothing reads the quotient.
+Assigning an `int` to a `tryte` keeps its low 9
 trits. Because balanced values need no sign or zero extension, nothing
 else happens on the way.
 

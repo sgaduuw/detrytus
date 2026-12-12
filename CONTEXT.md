@@ -2748,7 +2748,8 @@ ternary words, so `detrytus ll` gains the builtins it needs, each one
 instruction in place: `wadd`, `wsub`, `wmul`, `wmulh`, `wdiv`, `wrem`,
 `wcmp`, `wmin`, `wmax`, `tmin`, `tmax` and `wsh` (docs/rust.md, Words and
 the machine). A result wraps as the machine's does, and `wdiv` and `wrem`
-by zero give what the instruction gives instead of trapping, because
+by zero give what the instruction gives instead of trapping (until
+0.16, #134, made the instruction trap), because
 they are the instruction and nothing more. `wcmp` returns its −1, 0 or
 +1 as a canonical `i32` limb (−1 as 2^32 − 1), which costs a `band`
 after the `cmp`; every other `i32` holds that form, so it stays.
@@ -3577,3 +3578,46 @@ floats held as words: `fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fma`,
   exponent 0's bottom significand rounds to exponent −1's largest.
 
 `trynum::Float` in trylobite is the next step, once this is pinned.
+
+### 2026-12-12 · Integer division by zero traps (#134)
+
+`div`, `rem`, `divr` and `remr` by zero gave quotient 0 and remainder
+`rs1`, the RISC-V choice, which leaves the check to software: a missing
+one yielded a plausible number. They now trap with a new exception
+cause, +10 (ISA 0.16).
+
+- **`tval` is the instruction word**, as for an illegal instruction.
+  `tpc` already gives the address, so `tval` carrying it again would
+  add nothing, and the dividend is in a register the handler can read
+  (`rd` is untouched, so every operand is still there). No
+  compressed form divides, so a bundle slot never traps this way.
+- **`rd` is not written**, as with every other trap.
+- **`edeleg` delegates it like any cause**, so a kernel takes its
+  programs' divisions by zero (trylobite will map them to `SIGFPE`).
+- **The core decides; the JIT defers.** `alu::div_trunc` and
+  `div_round` return `None` for a zero divisor and the hart raises the
+  trap. Compiled `div` and `rem` leave the instruction to the
+  interpreter when the divisor is zero, one compare and branch before
+  the host division; `divr` and `remr` already ran on the core.
+- **Every translator path traps.** Word division, narrow types and the
+  `wdiv`/`wrem` builtins are the instruction. The limb helpers sent a
+  zero divisor to the bit loop (so `sdiv i64` by zero gave -1, or 1 for
+  a negative dividend, ending #120's noted difference): `ll$udiv64` now
+  checks for zero off its fast path, which already excluded it, and
+  calls `detrytus.wdiv`; `ll$udiv128` checks before its loop. `urem`,
+  `sdiv` and `srem` reach these through `udiv`. Inline wide division is
+  by constants from 1 to 2^25 only.
+- **Rust programs are unaffected**: rustc checks for a zero divisor
+  before it divides, so translated Rust never reaches the instruction
+  with zero. The trap is the backstop for assembly, Trice and languages
+  without that check.
+- **An unused quotient still traps.** The allocator keeps every `div`,
+  `rem`, `divr` and `remr` even when nothing reads its result, as it
+  keeps loads, so Trice's `x / 0` traps whether or not its value is
+  used. Measured on trylobite (origin/main at the time): the allocator
+  had dropped 35 divisions in the whole build, all by nonzero constants
+  (`rem` by 10 and the like); keeping them changes neither boot
+  (821,723 steps) nor the benchmark (173,309,186).
+- Programs that divided by zero and relied on the old result changed:
+  conformance/devices/block.toml ran into its page list and executed
+  `.word 5`, a `div zero, zero, zero`, so it now jumps over it.

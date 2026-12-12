@@ -1,6 +1,7 @@
 //! The word builtins (docs/rust.md, Words and the machine): each is one
 //! native instruction, so the results below are the machine's own
-//! (wrapping at 27 trits; wdiv by zero gives 0, wrem the dividend).
+//! (wrapping at 27 trits). wdiv and wrem by zero trap, which ll.rs
+//! checks on its own.
 //! Exits with the number of checks that failed, naming each.
 #![no_std]
 
@@ -71,8 +72,6 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
 
         check(b"wdiv truncates", wdiv(-7, 2), -3);
         check(b"wrem dividend sign", wrem(-7, 2), -1);
-        check(b"wdiv by zero", wdiv(5, 0), 0);
-        check(b"wrem by zero", wrem(5, 0), 5);
 
         check(b"wcmp lt", wcmp(-1, 1) as i64, -1);
         check(b"wcmp eq", wcmp(4, 4) as i64, 0);

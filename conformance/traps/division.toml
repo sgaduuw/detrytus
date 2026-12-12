@@ -1,0 +1,99 @@
+# Integer division by zero (docs/isa.md 7.1, 8.5): div, rem, divr and
+# remr trap with cause +10, tpc and tval naming the instruction, and rd
+# keeps its value. No compressed form divides (6.1), so no slot can.
+# The handler exits with the cause; a2 is tpc's offset from `fault` and
+# t1 is tval less the word at `fault`, both 0.
+
+[defaults]
+prelude = '''
+        la    t0, handler
+        csrw  mtvec, t0
+        li    a3, 77                # rd: must stay 77
+        li    a4, -5
+        li    a5, 0
+'''
+postlude = '''
+        li    a3, 0                 # not reached
+handler:
+        csrr  a1, mtcause
+        csrr  a2, mtpc
+        la    s1, fault
+        sub   a2, a2, s1
+        csrr  t1, mtval
+        lw    t2, 0(s1)
+        sub   t1, t1, t2
+        li    t6, -39366
+        sw    a1, 0(t6)
+'''
+
+[[case]]
+name = "div by zero traps"
+program = "fault:  div   a3, a4, a5"
+expect.exit_code = 10
+expect.registers = { a2 = 0, t1 = 0, a3 = 77 }
+
+[[case]]
+name = "rem by zero traps"
+program = "fault:  rem   a3, a4, a5"
+expect.exit_code = 10
+expect.registers = { a2 = 0, t1 = 0, a3 = 77 }
+
+[[case]]
+name = "divr by zero traps"
+program = "fault:  divr  a3, a4, zero"
+expect.exit_code = 10
+expect.registers = { a2 = 0, t1 = 0, a3 = 77 }
+
+[[case]]
+name = "remr by zero traps"
+program = "fault:  remr  a3, a4, zero"
+expect.exit_code = 10
+expect.registers = { a2 = 0, t1 = 0, a3 = 77 }
+
+[[case]]
+name = "an unhandled division by zero stops the machine"
+prelude = "li a1, 3"
+program = "fault:  div   a1, a1, zero"
+postlude = ""
+expect.unhandled_cause = 10
+expect.registers = { a1 = 3 }
+
+[[case]]
+name = "a division by zero in the user ring can be delegated to ring 0"
+# Firmware delegates cause +10 (edeleg trit 10) and drops to ring -1.
+prelude = ""
+program = '''
+        la    t0, mhandler
+        csrw  mtvec, t0
+        la    t0, shandler
+        csrw  stvec, t0
+        li    t0, 0t+0000000000     # trit 10: cause +10 to ring 0
+        csrw  edeleg, t0
+        la    t0, user
+        csrw  mtpc, t0
+        li    t0, -1                # tstatus.PR = -1: tret to ring -1
+        csrw  mtstatus, t0
+        tret
+user:   li    a3, 77
+        li    a4, 8
+fault:  remr  a3, a4, zero
+mhandler:
+        li    a0, 1
+        li    t6, -39366
+        sw    a0, 0(t6)
+shandler:
+        csrr  a1, stcause
+        csrr  a2, stpc
+        la    s1, fault
+        sub   a2, a2, s1
+        csrr  t1, stval
+        lw    t2, 0(s1)
+        sub   t1, t1, t2
+        li    t6, -39366
+        sw    a1, 0(t6)
+'''
+postlude = ""
+expect.exit_code = 10
+expect.ring = 0
+expect.registers = { a2 = 0, t1 = 0, a3 = 77 }
+expect.csrs = { stcause = 10, mtcause = 0 }

@@ -136,9 +136,9 @@ pub(super) fn join_inputs(op: &Op) -> Option<Vec<&Val>> {
 
 /// The operands of an `i64` `sdiv` or `srem` (#120), whose result is a
 /// word when both are: the quotient and the remainder are no larger in
-/// magnitude than the dividend (and a zero divisor gives the machine's
-/// 0 or the dividend, isa.md), so it is a join for `in_word` and, unlike
-/// `join_inputs`, not for `unsigned`: a remainder can be negative.
+/// magnitude than the dividend (and a zero divisor traps, isa.md 7.1),
+/// so it is a join for `in_word` and, unlike `join_inputs`, not for
+/// `unsigned`: a remainder can be negative.
 pub(super) fn division_inputs(op: &Op) -> Option<Vec<&Val>> {
     match op {
         Op::Bin { op, ty, a, b, .. } if *ty == Ty::Int(64) && (op == "sdiv" || op == "srem") => {

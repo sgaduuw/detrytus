@@ -10,27 +10,31 @@ start:
 }
 
 ; Division on the machine's own div when both values are in a word,
-; 1 to 3812798742493 (3^27 - 1 over 2) for the divisor, which also keeps
-; a zero divisor on the loop below. Beyond a word, long division a bit
-; at a time. The remainder's top bit, shifted out, means it is past any
-; divisor.
+; 1 to 3812798742493 (3^27 - 1 over 2) for the divisor. A zero divisor
+; goes there too, off the fast path, so that it traps (isa.md 7.1).
+; Beyond a word, long division a bit at a time. The remainder's top
+; bit, shifted out, means it is past any divisor.
 define i64 @"ll$udiv64"(i64 %n, i64 %d) {
 start:
   %dm = sub i64 %d, 1
   %dok = icmp ult i64 %dm, 3812798742493
   %nok = icmp ule i64 %n, 3812798742493
   %fast = and i1 %dok, %nok
-  br i1 %fast, label %native, label %loop
+  br i1 %fast, label %native, label %wide
 
 native:
   %w = call i64 @"detrytus.wdiv"(i64 %n, i64 %d)
   ret i64 %w
 
+wide:
+  %zero = icmp eq i64 %d, 0
+  br i1 %zero, label %native, label %loop
+
 loop:
-  %i = phi i32 [ 64, %start ], [ %i1, %loop ]
-  %q = phi i64 [ 0, %start ], [ %q1, %loop ]
-  %r = phi i64 [ 0, %start ], [ %r2, %loop ]
-  %m = phi i64 [ %n, %start ], [ %m1, %loop ]
+  %i = phi i32 [ 64, %wide ], [ %i1, %loop ]
+  %q = phi i64 [ 0, %wide ], [ %q1, %loop ]
+  %r = phi i64 [ 0, %wide ], [ %r2, %loop ]
+  %m = phi i64 [ %n, %wide ], [ %m1, %loop ]
   %out = lshr i64 %r, 63
   %top = lshr i64 %m, 63
   %rs = shl i64 %r, 1
@@ -186,10 +190,18 @@ start:
 }
 
 ; Long division a bit at a time. The remainder's top bit, shifted out,
-; means it is past any divisor.
+; means it is past any divisor. A zero divisor goes to the machine's
+; div, which traps (isa.md 7.1).
 define i128 @"ll$udiv128"(i128 %n, i128 %d) {
 start:
-  br label %loop
+  %zero = icmp eq i128 %d, 0
+  br i1 %zero, label %native, label %loop
+
+native:
+  %d64 = trunc i128 %d to i64
+  %w = call i64 @"detrytus.wdiv"(i64 1, i64 %d64)
+  %wz = zext i64 %w to i128
+  ret i128 %wz
 
 loop:
   %i = phi i32 [ 128, %start ], [ %i1, %loop ]

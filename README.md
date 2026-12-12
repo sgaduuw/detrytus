@@ -290,7 +290,7 @@ the way down, and running Linux or existing C software is not a goal
 
 ## Status
 
-The instruction set is a draft, version 0.15, in
+The instruction set is a draft, version 0.16, in
 [`docs/isa.md`](docs/isa.md). It will keep changing until the emulator
 and trylobite have settled. Implemented in the emulator:
 
@@ -304,9 +304,7 @@ and trylobite have settled. Implemented in the emulator:
 - a console, a disk backed by a file, a real-time clock, a random
   source, and an Ethernet device
 
-Debug triggers and the 0.15 additions (block operations, network-order
-and multiple loads and stores) are specified but not
-implemented yet. A conformance
+Debug triggers are specified but not implemented yet. A conformance
 suite ([`conformance/`](conformance/README.md)) describes the machine's
 behaviour as data, so another implementation can check itself against
 it.

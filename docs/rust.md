@@ -169,7 +169,9 @@ limbs:
 
 64-bit unsigned division of values within a word uses the machine's own
 `div`, and the 64-bit remainder and signed division reach it through
-that routine.
+that routine. A zero divisor, 64-bit or 128-bit, goes to `div` as well,
+off that fast path, so that it traps (isa.md 7.1) rather than run the
+bit loop: dividing by zero traps whichever way the translator divides.
 
 Widths in between (33 to 63 bits, 65 to 127, up to 256) get the
 operations done on the limbs, not the helpers. Core formats a `u128`
@@ -307,15 +309,12 @@ takes the dividend's sign, as LLVM's `sdiv` and `srem` do (docs/isa.md,
 `div` and `rem`), and the quotient's magnitude is at most the dividend's, so it
 is a word; `INT_MIN / -1` cannot arise from words. Division by zero is
 undefined in LLVM, and rustc checks for a zero divisor before it
-divides, so only undefined behaviour reaches it. What it gives depends
-on the path: a word `div` gives the machine's quotient 0 and a `rem` the
-dividend; a narrow type gives the same; the limb helper `ll$sdiv64`
-gives -1 (1 for a negative dividend) and `ll$srem64` the dividend. #134
-would make every path trap, which would end the difference. An `sdiv` or
-`srem` with an operand held as limbs still calls `ll$sdiv64` or
-`ll$srem64`, and `udiv` and `urem` always do (or divide inline by a small
-constant): they need both operands known not to be negative, a state the
-analysis does not have.
+divides, so only undefined behaviour reaches it, and it traps on every
+path: a word `div` or `rem`, a narrow type, and the limb helpers. An
+`sdiv` or `srem` with an operand held as limbs still calls `ll$sdiv64`
+or `ll$srem64`, and `udiv` and `urem` always do (or divide inline by a
+small constant): they need both operands known not to be negative, a
+state the analysis does not have.
 
 ### Words across calls to local functions
 
@@ -636,7 +635,7 @@ words.
 
 The arithmetic builtins give what the instruction gives: a result
 wraps at 27 trits as the ISA does (nothing is checked here), and
-`wdiv` by zero gives 0 and `wrem` by zero gives the dividend; neither traps.
+`wdiv` and `wrem` by zero trap with cause +10, as the instructions do.
 Negation needs no builtin: `wsub(0, x)` negates trit by trit in balanced ternary.
 
 A float builtin works on ternary floats (isa.md 7.11), not on `f32` or

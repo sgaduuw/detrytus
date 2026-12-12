@@ -656,18 +656,15 @@ impl Jit {
                         g.set(regs, d.rd, v);
                     }
                     Kind::Div | Kind::Rem => {
-                        // C-style, and by zero (0, a): alu::div_trunc.
+                        // C-style, as alu::div_trunc. A zero divisor is
+                        // left to the interpreter, which decides it.
                         let (a, c) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
-                        let one = g.b.ins().iconst(types::I64, 1);
                         let zero = g.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
-                        let safe = g.b.ins().select(zero, one, c);
+                        g.exit_if(zero, 0, pc);
                         let v = if d.op.kind == Kind::Div {
-                            let q = g.b.ins().sdiv(a, safe);
-                            let none = g.b.ins().iconst(types::I64, 0);
-                            g.b.ins().select(zero, none, q)
+                            g.b.ins().sdiv(a, c)
                         } else {
-                            let r = g.b.ins().srem(a, safe);
-                            g.b.ins().select(zero, a, r)
+                            g.b.ins().srem(a, c)
                         };
                         g.set(regs, d.rd, v);
                     }

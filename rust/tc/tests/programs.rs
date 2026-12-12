@@ -42,6 +42,23 @@ fn run(src: &str) -> (i64, String) {
 }
 
 fn run_with(src: &str, start: &str) -> (i64, String) {
+    let (mut machine, assembly) = load_with(src, start);
+    match machine.run(2_000_000) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}\n{assembly}"),
+    }
+}
+
+/// What a run of `src` stops on, the same with and without a global
+/// pointer.
+fn stop(src: &str) -> Outcome {
+    let plain = load_with(src, "bare.s").0.run(2_000_000);
+    assert_eq!(load_with(src, "bare_gp.s").0.run(2_000_000), plain, "with .gp");
+    plain
+}
+
+/// A machine with `src` compiled into memory, and the assembly.
+fn load_with(src: &str, start: &str) -> (Machine, String) {
     let path = write_with(src, start);
     let out = detrytus_tc::compile(&path, path.parent().unwrap())
         .unwrap_or_else(|e| panic!("does not compile: {e}"));
@@ -52,10 +69,7 @@ fn run_with(src: &str, start: &str) -> (i64, String) {
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }
-    match machine.run(2_000_000) {
-        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
-        other => panic!("{other:?}\n{}", out.assembly),
-    }
+    (machine, out.assembly)
 }
 
 fn exit(src: &str) -> i64 {
@@ -79,7 +93,6 @@ fn main_returns_an_exit_code() {
 fn arithmetic_is_on_words_and_wraps() {
     assert_eq!(exit("int main() { return 2 + 3 * 4 - 20 / 3; }"), 8);
     assert_eq!(exit("int main() { int a = -7; return a % 3; }"), -1);
-    assert_eq!(exit("int main() { int a = 5; int b = 0; return a / b; }"), 0);
     // H27 + 1 wraps to -H27.
     assert_eq!(
         exit(
@@ -87,6 +100,20 @@ fn arithmetic_is_on_words_and_wraps() {
         ),
         1
     );
+}
+
+#[test]
+fn division_by_zero_traps() {
+    // The machine's div, rem, divr and remr (isa.md 7.1).
+    for e in ["a / b", "a % b", "divr(a, b)", "remr(a, b)"] {
+        let src = format!("int main() {{ int a = 5; int b = 0; return {e}; }}");
+        let stopped = stop(&src);
+        assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "{e}: {stopped:?}");
+        // Also when nothing reads the quotient: the division stays.
+        let src = format!("int main() {{ int a = 5; int b = 0; int q = {e}; return 7; }}");
+        let stopped = stop(&src);
+        assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "unused {e}: {stopped:?}");
+    }
 }
 
 #[test]

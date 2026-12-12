@@ -102,10 +102,6 @@ fill:   sw    t1, 0(t0)
         rem   t5, t3, t2
         add   a0, a0, t4
         add   a0, a0, t5
-        div   t4, t3, r0         # by zero: 0
-        rem   t5, t3, r0         # by zero: the dividend
-        add   a0, a0, t4
-        sub   a0, a0, t5
         band  t4, t3, t1
         bor   t5, t3, t2
         add   a0, a0, t4
@@ -123,6 +119,43 @@ fill:   sw    t1, 0(t0)
         bne   t2, r0, fill
         li    t6, 59049
         lw    t4, -2(t6)         # misaligned: left to the interpreter
+"#;
+
+/// Division in a hot loop whose divisor is zero every third pass: div,
+/// rem, divr and remr each trap there (cause +10) with rd untouched, and
+/// the handler counts the trap and resumes after it. Then, with no
+/// handler, a last division by zero stops the machine.
+const DIVISION: &str = r#"
+        la    t0, handler
+        csrw  mtvec, t0
+        li    s1, 0              # the sum
+        li    s2, 0              # traps taken
+        li    s3, 90
+again:  li    t1, 3
+        rem   t2, s3, t1         # the divisor: 0 every third pass
+        li    t3, 77
+        div   t3, s3, t2
+        add   s1, s1, t3
+        li    t3, 77
+        rem   t3, s3, t2
+        add   s1, s1, t3
+        li    t3, 77
+        divr  t3, s3, t2
+        add   s1, s1, t3
+        li    t3, 77
+        remr  t3, s3, t2
+        add   s1, s1, t3
+        addi  s3, s3, -1
+        bne   s3, r0, again
+        li    t0, 0
+        csrw  mtvec, t0
+        div   t3, s1, r0
+handler:
+        addi  s2, s2, 1
+        csrr  t4, mtpc
+        addi  t4, t4, 3
+        csrw  mtpc, t4
+        tret
 "#;
 
 /// The kernel's kind of code: CSR reads of the clock and counters,
@@ -225,6 +258,20 @@ fn memory_and_arithmetic_match_the_interpreter() {
         let (o, _, r) = run(MEMORY, "", false);
         (o, r)
     });
+}
+
+#[test]
+fn division_by_zero_traps_as_in_the_interpreter() {
+    let before = COMPILED.with(|c| c.get());
+    let (compiled, _, regs) = run(DIVISION, "", true);
+    let ran = COMPILED.with(|c| c.get()) - before;
+    assert!(matches!(compiled, Outcome::Unhandled { cause: 10, .. }), "{compiled:?}");
+    // regs() runs from r-13 to r13.
+    let s2 = (detrytus_core::isa::reg_number("s2").unwrap() + 13) as usize;
+    assert_eq!(regs[s2], 120, "four traps on each of 30 passes");
+    assert!(ran > 1000, "the loop ran compiled ({ran} instructions)");
+    let (plain, _, plain_regs) = run(DIVISION, "", false);
+    assert_eq!((compiled, regs), (plain, plain_regs));
 }
 
 /// Binary loads and stores (isa.md 7.8) in a hot loop: every residue
