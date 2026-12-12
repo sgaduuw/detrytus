@@ -125,7 +125,12 @@ slice is two: pointer and length).
 
 A shift left first drops the bits that would go past the type,
 `(x mod 2^(N − k)) << k`, since a word holds only about 42 bits and
-`bsh` would otherwise wrap in ternary.
+`bsh` would otherwise wrap in ternary (up to 20 bits it shifts and
+wraps after). For a count known only at run time the `mod` is a `band`
+with `(2ᴺ − 1) >> k`, which is 0 once `k` reaches the width, not a
+remainder: such a shift is poison, not undefined behaviour, so rustc
+may run it and discard the result, and a remainder by 0 would trap
+(#151).
 
 ### Wide integers
 

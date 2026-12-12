@@ -1136,12 +1136,16 @@ impl<'m> Lower<'m> {
                     self.wrap(d, bits);
                     d
                 }
+                // The mask shifted down is 2^(bits - k) - 1, and 0 once
+                // k reaches the width. That count is legal IR (the shift
+                // is poison, often selected away after), so no division
+                // here: a remainder by 2^(bits - k) traps there (#151).
                 _ => {
-                    let w = self.li(bits as i128);
-                    let room = self.op3("sub", w, rb);
-                    let one = self.li(1);
-                    let unit = self.op3("bsh", one, room);
-                    let low = self.op3("rem", ra, unit);
+                    let m = self.li(mask(bits));
+                    let down = self.vreg();
+                    self.emit(format!("neg   {down}, {rb}"));
+                    let keep = self.op3("bsh", m, down);
+                    let low = self.op3("band", ra, keep);
                     self.op3("bsh", low, rb)
                 }
             },
