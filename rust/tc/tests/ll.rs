@@ -269,6 +269,157 @@ const CHAIN: &str = "declare i64 @detrytus.wadd(i64, i64)\n\
                      \x20 %y = call i64 @detrytus.wadd(i64 %x, i64 %c)\n\
                      \x20 ret i64 %y\n}\n";
 
+/// IR for #142: `@m(x, y) = zext x * zext y` and `@m1(x, y) = zext x *
+/// y`, both 64-bit multiplies of variables (so the module takes the
+/// `ll$mul64` helper for the rest), and `@f(x, y) = x * y`, a full one
+/// (called with -1 and -4, so neither parameter is taken to fit 32 bits).
+const NARROW_MULS: &str = "define i64 @m(i32 %x, i32 %y) noinline {\n\
+                           start:\n\
+                           \x20 %a = zext i32 %x to i64\n\
+                           \x20 %b = zext i32 %y to i64\n\
+                           \x20 %p = mul i64 %a, %b\n\
+                           \x20 ret i64 %p\n}\n\
+                           define i64 @m1(i32 %x, i64 %y) noinline {\n\
+                           start:\n\
+                           \x20 %a = zext i32 %x to i64\n\
+                           \x20 %p = mul i64 %a, %y\n\
+                           \x20 ret i64 %p\n}\n\
+                           define i64 @f(i64 %x, i64 %y) noinline {\n\
+                           start:\n\
+                           \x20 %p = mul i64 %x, %y\n\
+                           \x20 ret i64 %p\n}\n";
+
+#[test]
+fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
+    let src = format!(
+        "{NARROW_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i64 @m(i32 3, i32 4)\n\
+         \x20 %b = call i64 @m1(i32 3, i64 4)\n\
+         \x20 %c = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %s = add i64 %a, %b\n\
+         \x20 %t = add i64 %s, %c\n\
+         \x20 %r = trunc i64 %t to i32\n\
+         \x20 ret i32 %r\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    for (name, helper) in [("m", false), ("m1", false), ("f", true)] {
+        let body = function_asm(&out.assembly, name);
+        let calls = body.iter().any(|l| l.contains("ll$mul64"));
+        assert_eq!(calls, helper, "{name}:\n{}", body.join("\n"));
+    }
+    let products = function_asm(&out.assembly, "m")
+        .iter()
+        .filter(|l| l.trim_start().starts_with("mul "))
+        .count();
+    assert_eq!(products, 4, "two 32-bit values: four piece products");
+    // 12 + 12 + (-1 * -4)
+    assert_eq!(run_text(&src).0, 28);
+}
+
+#[test]
+fn a_multiply_of_32_bit_values_matches_the_host() {
+    // Edges of 32 and 64 bits and some spread values; each product is
+    // checked in IR, and main returns how many were wrong.
+    let small: [u64; 10] =
+        [0, 1, 2, 3, 0xFFFF, 0x1_0000, 0x1_0001, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF];
+    let mut spread = 0x9e37_79b9u64;
+    let mut xs = small.to_vec();
+    for _ in 0..6 {
+        spread = spread.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        xs.push(spread >> 32);
+    }
+    let wide: [u64; 6] = [0, 1, 0xFFFF_FFFF, 0x1_0000_0000, 1 << 63, u64::MAX];
+    let mut body = String::new();
+    let mut n = 0;
+    let mut check = |call: String, want: u64| {
+        body += &format!(
+            "  %p{n} = {call}\n  %e{n} = icmp ne i64 %p{n}, {}\n  %z{n} = zext i1 %e{n} to i32\n  \
+             %c{} = add i32 %c{n}, %z{n}\n",
+            want as i64,
+            n + 1
+        );
+        n += 1;
+    };
+    for &x in &xs {
+        for &y in &xs {
+            check(format!("call i64 @m(i32 {}, i32 {})", x as u32 as i32, y as u32 as i32), x * y);
+        }
+        for &y in &wide {
+            check(
+                format!("call i64 @m1(i32 {}, i64 {})", x as u32 as i32, y as i64),
+                x.wrapping_mul(y),
+            );
+        }
+    }
+    let src = format!(
+        "{NARROW_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c0 = add i32 0, 0\n{body}\
+         \x20 ret i32 %c{n}\n}}\n"
+    );
+    assert_eq!(run_text(&src).0, 0);
+}
+
+/// IR for #142: 32-bit values that are limbs with a zero high limb, not
+/// a zext: `@msk(x, y) = (x & (2^32 - 1)) * y` and `@shr(x, y) = (x >> 32)
+/// * y`, beside the full `@f` so the module has the helper.
+const MASKED_MULS: &str = "define i64 @msk(i64 %x, i64 %y) noinline {\n\
+                           start:\n\
+                           \x20 %a = and i64 %x, 4294967295\n\
+                           \x20 %p = mul i64 %y, %a\n\
+                           \x20 ret i64 %p\n}\n\
+                           define i64 @shr(i64 %x, i64 %y) noinline {\n\
+                           start:\n\
+                           \x20 %a = lshr i64 %x, 32\n\
+                           \x20 %p = mul i64 %a, %y\n\
+                           \x20 ret i64 %p\n}\n\
+                           define i64 @f(i64 %x, i64 %y) noinline {\n\
+                           start:\n\
+                           \x20 %p = mul i64 %x, %y\n\
+                           \x20 ret i64 %p\n}\n";
+
+#[test]
+fn a_multiply_of_a_masked_or_shifted_value_is_done_in_line() {
+    let wide: [u64; 5] = [0, 1, 0x1_0000_0000, 0x1234_5678_9ABC_DEF1, u64::MAX];
+    let lows: [u64; 4] = [1, 0xFFFF, 0x8000_0000, 0xFFFF_FFFF];
+    let mut body = String::new();
+    let mut n = 0;
+    for &x in &lows {
+        for &y in &wide {
+            for (call, want) in [
+                (format!("@msk(i64 {}, i64 {})", (x | (0xABCD << 32)) as i64, y as i64), x),
+                (format!("@shr(i64 {}, i64 {})", ((x << 32) | 0x1357) as i64, y as i64), x),
+            ] {
+                body += &format!(
+                    "  %p{n} = call i64 {call}\n  %e{n} = icmp ne i64 %p{n}, {}\n  \
+                     %z{n} = zext i1 %e{n} to i32\n  %c{} = add i32 %c{n}, %z{n}\n",
+                    want.wrapping_mul(y) as i64,
+                    n + 1
+                );
+                n += 1;
+            }
+        }
+    }
+    let src = format!(
+        "{MASKED_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %c0 = add i32 0, 0\n{body}\
+         \x20 %q = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %r = trunc i64 %q to i32\n\
+         \x20 %s = add i32 %c{n}, %r\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    for (name, helper) in [("msk", false), ("shr", false), ("f", true)] {
+        let body = function_asm(&out.assembly, name);
+        let calls = body.iter().any(|l| l.contains("ll$mul64"));
+        assert_eq!(calls, helper, "{name}:\n{}", body.join("\n"));
+    }
+    // No wrong products, and -1 * -4 from @f.
+    assert_eq!(run_text(&src).0, 4);
+}
+
 #[test]
 fn a_word_passed_from_builtin_to_builtin_stays_one_word() {
     // Splitting a word into limbs takes two bands and a bsh; joining

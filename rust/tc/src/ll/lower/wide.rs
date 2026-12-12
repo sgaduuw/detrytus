@@ -246,6 +246,18 @@ impl Lower<'_> {
         }
     }
 
+    /// Whether the 64-bit value `v` is known to fit 32 bits: its high
+    /// limb is the zero register (a `zext`), or it is a word the word
+    /// analysis bounds to 0..2^32 (`unsigned`, word.rs).
+    fn high_zero(&self, v: &Val) -> bool {
+        let Val::Local(n) = v else { return false };
+        match self.env.get(n) {
+            Some(V::Regs(r)) => r.len() == 2 && r[1] == "zero",
+            Some(V::Word(_)) => self.unsigned.contains(n),
+            _ => false,
+        }
+    }
+
     pub(super) fn wide_bin(
         &mut self,
         op: &str,
@@ -256,8 +268,12 @@ impl Lower<'_> {
     ) -> R<Vec<&'static str>> {
         let ka = self.wide_const(a, bits);
         let kb = self.wide_const(b, bits);
-        // What is too big to repeat goes to a helper function.
-        if let Some(h) = self.wide_helper(op, bits, ka, kb) {
+        // What is too big to repeat goes to a helper function, but for
+        // a 64-bit multiply with an operand known to fit 32 bits (#142):
+        // inline, its zero pieces drop out (4 piece products for two
+        // such, 7 for one, against the helper's 10 and its call).
+        let narrow = op == "mul" && bits == 64 && (self.high_zero(a) || self.high_zero(b));
+        if !narrow && let Some(h) = self.wide_helper(op, bits, ka, kb) {
             self.wide_calls.insert(h);
             let args = [(t.clone(), a.clone()), (t.clone(), b.clone())];
             return self.call_named(h, &args, t);
