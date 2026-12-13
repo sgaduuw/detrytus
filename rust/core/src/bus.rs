@@ -185,6 +185,13 @@ pub struct Bus {
     pub(crate) code_pages: u64,
 }
 
+/// The round before a device's command finishes at `done_at`, if one is
+/// in flight, and no earlier than `now`: when an idle machine must look
+/// again.
+fn wake_before(done_at: Option<i64>, now: i64) -> Option<i64> {
+    done_at.map(|t| (t - 1).max(now))
+}
+
 /// Words in a page, and so bits in a page's code map.
 const PAGE_WORDS: usize = PAGE as usize / 3;
 
@@ -331,13 +338,13 @@ impl Bus {
     /// The round before the block command in flight finishes, if one is,
     /// and no earlier than `now`: the device's own work, as a send's.
     pub fn block_wake(&self, now: i64) -> Option<i64> {
-        self.block.done_at().map(|t| (t - 1).max(now))
+        wake_before(self.block.done_at(), now)
     }
 
     /// The round before the send in flight finishes, if one is: the
     /// device's own work, which a paced machine need not wait for.
     pub fn send_wake(&self, now: i64) -> Option<i64> {
-        self.net.done_at().map(|t| (t - 1).max(now))
+        wake_before(self.net.done_at(), now)
     }
 
     /// Move frames: finish the send in flight onto the link, take what
