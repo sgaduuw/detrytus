@@ -2502,7 +2502,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
