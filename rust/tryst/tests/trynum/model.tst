@@ -5,13 +5,15 @@
 // The model works on trit digit lists, as docs/isa.md defines the
 // operations (wrap = keep the low trits, comparison lexicographic on
 // trits, right shift = drop the low trits, tmin and tmax trit by trit),
-// and never uses the operation it checks on a whole number: a number's
-// trits come from builtin::remr and builtin::divr (division by 3
-// rounded to nearest, whose remainder is the balanced trit), and sums,
-// products and comparisons are worked a trit at a time on values from
-// -54 to 54. Inputs are the edges plus pseudo-random values, fewer than
-// trynum's 25,000 per type, since each runs on the emulated machine
-// (rust/tryst/tests/trynum.rs says how many and why).
+// and works sums, products and comparisons a trit at a time on values
+// from -54 to 54. A word's trits come from builtin::remr and
+// builtin::divr (division by 3 rounded to nearest, whose remainder is
+// the balanced trit). A DWord's come from its two words, read with
+// `as Word` and `>> 27`, which the narrowing checks also test, so
+// dword_halves_are_its_trits pins that reading to literals. Inputs are
+// the edges plus pseudo-random values, fewer than trynum's 25,000 per
+// type, since each runs on the emulated machine (the counts below say
+// why).
 
 extern fn putc(c: Word);
 
@@ -750,4 +752,29 @@ fn the_plans_examples() {
     expect(spelled_hept(-H27, "MMMMMMMMM"), "-WORD_MAX", 0, 0, 0);
     expect(spelled_hept(1, "1"), "1", 0, 0, 0);
     expect(spelled_hept(-1, "Z"), "-1", 0, 0, 0);
+}
+
+// DWord's bounds, signs and wrap on every pair of edges, so they do not
+// rest on which values the generator happens to pick. 3^27 + 1 is a wide
+// divisor whose low word is 1: 1 over it is 0, which a division by the
+// low word alone would get wrong.
+static DWORD_EDGES: [DWord; 8] = [H54, -H54, H54 - 1, -H54 + 1, 0, 1, -1, P27 + 1];
+
+#[test]
+fn dword_edges_match_the_trit_model() {
+    for i in 0..DWORD_EDGES.len() {
+        for j in 0..DWORD_EDGES.len() {
+            let a = DWORD_EDGES[i];
+            let b = DWORD_EDGES[j];
+            let ta = of_dword(a);
+            let tb = of_dword(b);
+            expect_dword(same(of_dword(a + b), low(add(ta, tb), DWORD_TRITS)), "+", i, a, b);
+            expect_dword(same(of_dword(a - b), low(add(ta, neg(tb)), DWORD_TRITS)), "-", i, a, b);
+            expect_dword(same(of_dword(a * b), low(mul(ta, tb), DWORD_TRITS)), "*", i, a, b);
+            if b != 0 {
+                expect_dword(divides(of_dword(a / b), of_dword(a % b), ta, tb), "/ %", i, a, b);
+            }
+            expect_dword((a < b) == (cmp(ta, tb) == Trit::Neg), "<", i, a, b);
+        }
+    }
 }

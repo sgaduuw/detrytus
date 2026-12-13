@@ -26,27 +26,41 @@ const SHIMS: &str = include_str!("trynum/floats.s");
 /// needs more fails on the limit rather than passing.
 const MAX_STEPS: u64 = 400_000_000;
 
-/// Each operation, the Tryst expression of its answer from the case's
-/// operands `a`, `b` and `c` (floats.tst's names in scope), and how
-/// many operands it takes. `show` is apart: its answer is text.
-const OPERATIONS: &[(&str, usize, &str)] = &[
-    ("sqrt", 1, "bits(sqrt(float(a)))"),
-    ("class", 1, "class(float(a))"),
-    ("fromw", 1, "bits(a as Float)"),
-    ("tow", 1, "float(a) as Word"),
-    ("towr", 1, "to_word_round(float(a))"),
-    ("add", 2, "bits(float(a) + float(b))"),
-    ("sub", 2, "bits(float(a) - float(b))"),
-    ("mul", 2, "bits(float(a) * float(b))"),
-    ("div", 2, "bits(float(a) / float(b))"),
-    ("min", 2, "bits(min(float(a), float(b)))"),
-    ("max", 2, "bits(max(float(a), float(b)))"),
-    ("cmp", 2, "(float(a) <=> float(b)) as Word"),
-    ("eq", 2, "eq(float(a), float(b))"),
-    ("lt", 2, "lt(float(a), float(b))"),
-    ("le", 2, "le(float(a), float(b))"),
-    ("fma", 3, "bits(mul_add(float(a), float(b), float(c)))"),
-];
+/// Each operation, how many operands it takes, and the Tryst
+/// expression of its answer from the case's operands `a`, `b` and `c`
+/// (floats.tst's names in scope); `show` is apart, its answer text. The
+/// one list makes both `OPERATIONS` and a Rust test per operation, so an
+/// operation cannot be listed and left untested, or tested and unlisted.
+macro_rules! operations {
+    ($(($op:ident, $arity:expr, $answer:expr)),* $(,)?) => {
+        const OPERATIONS: &[(&str, usize, &str)] = &[$((stringify!($op), $arity, $answer)),*];
+        $(
+            #[test]
+            fn $op() {
+                operation(stringify!($op));
+            }
+        )*
+    };
+}
+
+operations! {
+    (sqrt, 1, "bits(sqrt(float(a)))"),
+    (class, 1, "class(float(a))"),
+    (fromw, 1, "bits(a as Float)"),
+    (tow, 1, "float(a) as Word"),
+    (towr, 1, "to_word_round(float(a))"),
+    (add, 2, "bits(float(a) + float(b))"),
+    (sub, 2, "bits(float(a) - float(b))"),
+    (mul, 2, "bits(float(a) * float(b))"),
+    (div, 2, "bits(float(a) / float(b))"),
+    (min, 2, "bits(min(float(a), float(b)))"),
+    (max, 2, "bits(max(float(a), float(b)))"),
+    (cmp, 2, "(float(a) <=> float(b)) as Word"),
+    (eq, 2, "eq(float(a), float(b))"),
+    (lt, 2, "lt(float(a), float(b))"),
+    (le, 2, "le(float(a), float(b))"),
+    (fma, 3, "bits(mul_add(float(a), float(b), float(c)))"),
+}
 
 /// More checks on some operations' cases: the operators themselves,
 /// where the answer above goes through trynum's partial_cmp. `want` is
@@ -69,7 +83,7 @@ fn extra_checks(op: &str) -> &'static str {
 const OPERANDS: [&str; 3] = ["a", "b", "c"];
 
 /// What the operations' answers name from floats.tst.
-const FLOATS_ITEMS: [&str; 12] = [
+const FLOATS_ITEMS: [&str; 14] = [
     "float",
     "bits",
     "sqrt",
@@ -82,6 +96,8 @@ const FLOATS_ITEMS: [&str; 12] = [
     "lt",
     "le",
     "check",
+    "print",
+    "print_word",
 ];
 
 /// `use module::item;` for each item, a line each: a Tryst `use` names
@@ -130,11 +146,15 @@ fn operation_source(op: &str, arity: usize, answer: &str) -> String {
         "];\n\
          #[test]\n\
          fn {op}_cases() {{\n\
+         \x20   let mut checked = 0;\n\
          \x20   for i in 0..CASES.len() {{\n\
          \x20       {reads}let want = CASES[i].want;\n\
          \x20       check(i, {answer}, want);\n\
          \x20       {}\n\
+         \x20       checked += 1;\n\
          \x20   }}\n\
+         \x20   print_word(checked);\n\
+         \x20   print(\" cases \");\n\
          }}\n",
         extra_checks(op)
     );
@@ -195,6 +215,7 @@ fn show_source(k: usize) -> String {
          static TEXT: [Tryte; {}] = [{}];\n\
          #[test]\n\
          fn show_cases() {{\n\
+         \x20   let mut checked = 0;\n\
          \x20   for i in 0..CASES.len() {{\n\
          \x20       let mut buf: [Tryte; LONGEST] = [0; LONGEST];\n\
          \x20       let n = write_float(float(CASES[i].x), inout buf);\n\
@@ -202,9 +223,12 @@ fn show_source(k: usize) -> String {
          \x20       for j in 0..n {{\n\
          \x20           check(CASES[i].index, buf[j] as Word, TEXT[CASES[i].start + j] as Word);\n\
          \x20       }}\n\
+         \x20       checked += 1;\n\
          \x20   }}\n\
+         \x20   print_word(checked);\n\
+         \x20   print(\" cases \");\n\
          }}\n",
-        uses("floats", &["float", "check"]),
+        uses("floats", &["float", "check", "print", "print_word"]),
         uses("decimal", &["write_float", "LONGEST"]),
         part.len(),
         text.len(),
@@ -213,8 +237,9 @@ fn show_source(k: usize) -> String {
 }
 
 /// Runs `root` with floats.tst and decimal.tst beside it and the shims,
-/// and expects `name`'s test to pass. A failure names the case's line.
-fn run_floats(root: &str, name: &str, line_of: impl Fn(usize) -> String) {
+/// and expects `name`'s test to pass having checked `count` cases, as
+/// it prints. A failure names the case's line.
+fn run_floats(root: &str, name: &str, count: usize, line_of: impl Fn(usize) -> String) {
     let files = [("main.tst", root), ("floats.tst", FLOATS_TST), ("decimal.tst", DECIMAL_TST)];
     let (code, text, steps) = run_tests_with(&files, SHIMS, MAX_STEPS);
     eprintln!("{name}: {steps} steps");
@@ -228,32 +253,24 @@ fn run_floats(root: &str, name: &str, line_of: impl Fn(usize) -> String) {
             .unwrap_or_default();
         panic!("{name}: exit {code}\n{text}\n{case}");
     }
-    assert_eq!(text, format!("test {name}_cases ... ok\n"));
+    assert_eq!(text, format!("test {name}_cases ... {count} cases ok\n"));
 }
 
 fn operation(op: &str) {
     let &(_, arity, answer) = OPERATIONS.iter().find(|o| o.0 == op).expect("an operation");
     let root = operation_source(op, arity, answer);
     let cases = cases(op);
-    run_floats(&root, op, |i| format!("floats.txt: {op} {}", cases[i].join(" ")));
+    run_floats(&root, op, cases.len(), |i| format!("floats.txt: {op} {}", cases[i].join(" ")));
 }
 
 fn show(k: usize) {
     assert_eq!(show_parts().len(), SHOW_PARTS, "one test per part");
+    let count = show_parts()[k].len();
     let cases = cases("show");
-    run_floats(&show_source(k), "show", |i| format!("floats.txt: show {}", cases[i].join(" ")));
+    run_floats(&show_source(k), "show", count, |i| {
+        format!("floats.txt: show {}", cases[i].join(" "))
+    });
 }
-
-macro_rules! operation_tests {
-    ($($op:ident)*) => {$(
-        #[test]
-        fn $op() {
-            operation(stringify!($op));
-        }
-    )*};
-}
-
-operation_tests!(sqrt class fromw tow towr add sub mul div min max cmp eq lt le fma);
 
 #[test]
 fn show_0() {

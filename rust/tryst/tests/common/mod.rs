@@ -111,6 +111,8 @@ pub fn run_tests_with(files: &[(&str, &str)], extra: &str, max_steps: u64) -> (i
     }
     match machine.run(max_steps) {
         Outcome::Exit { code, steps } => (code, machine.bus.console.text(), steps),
-        other => panic!("{other:?}\n{assembly}"),
+        // The console names the test that was running; the assembly
+        // (over 100 KB for trynum's model) would bury it.
+        other => panic!("{other:?}\nconsole:\n{}", machine.bus.console.text()),
     }
 }
