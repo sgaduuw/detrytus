@@ -260,6 +260,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "detrytus-tryst"
+version = "0.1.0"
+dependencies = [
+ "detrytus-asm",
+ "detrytus-core",
+ "detrytus-tc",
+]
+
+[[package]]
 name = "detrytus-wasm"
 version = "0.1.0"
 dependencies = [
