@@ -4852,3 +4852,59 @@ one codegen unit (slower to build and less of a gain; why was not
 investigated). Also rejected: hunting helpers that need `#[inline]` one
 by one. That is fragile, and it has to be redone whenever a helper is
 added.
+
+### 2026-12-13 · Tryst, a native ternary-first language
+
+Rust on detrytus pays a tax on every feature: rustc and LLVM think in
+binary, so values arrive as `i64` limbs, `u8` strings and `usize`
+fences, and `detrytus ll` spends its effort keeping them faithful. The
+owner wants a language of the project's own instead: roughly Rust's
+feature set and safety, balanced ternary as its ground, compiled
+straight to detrytus, in which trylobite is in time written, its
+compiler included. The design is
+`docs/superpowers/specs/2026-12-13-native-language-design.md`. The
+owner settled:
+
+- **The name is Tryst.**
+- **Safety comes from its own checker,** not from host rustc, which
+  cannot read the language. Staying valid Rust would have kept rustc as
+  the checker, but brought `bool`, `u8` and `usize` semantics back.
+- **References cannot be stored,** as in Hylo: parameters are `let`,
+  `inout` or `sink`, and a borrow lives at most to the end of the block
+  that made it, never in a field or a return, except as a projection a
+  function returns of its own parameter. There are no lifetimes. The
+  check is about exclusivity and stays local to a function. Rust's
+  lifetimes would have ported mechanically but need the largest
+  checker; trylobite has 16 structs that carry one.
+- **`bool` has two values and `Trit` three.** `if` takes a `bool`; a
+  `match` on a `Trit` covers all three cases in one `br3`. Trice's
+  three-valued `bool` lets an `if` treat "unknown" as false silently.
+- **Strings are trytes:** a non-negative tryte is a code point up to
+  9,841, a negative one leads a sequence of two or three for the rest
+  of Unicode.
+- **No binary in the language.** Binary types are library types over
+  builtins, so the binary instructions can leave the ISA without
+  changing the language ("Binary in the core", above).
+- **A new front end on Trice's back end,** in `rust/tryst/`. Growing
+  Trice into it would break the leaves written in Trice; generating
+  Tryst from Rust is kept only as a porting aid.
+
+### 2026-12-13 · Tryst reads in words, not sigils
+
+The owner finds signatures such as Rust's `get<Q>(&self, k: &Q) ->
+Option<&V>` hard to read: five ideas in one line, three of them spelt
+`&`, and `<` `>` doubling as comparisons. Tryst takes one rule, words
+over sigils and one meaning per symbol (`docs/tryst.md` 12.1), and the
+owner adopted its four consequences:
+
+- No `&` in types or signatures: a parameter is a borrow by default,
+  `inout` and `sink` name the other modes, and `&` is only `tmin`.
+- Generics take square brackets, `Option[V]`, so `<` and `>` are only
+  comparisons.
+- A function that returns a borrow names its source, `-> Option[V]
+  from self`, which tells the reader where the result lives and gives
+  the checker the same fact without lifetimes.
+- An `inout` argument is written `inout x` at the call, not `&mut x`.
+
+The same signature reads `fn get[Q](self, key: Q) -> Option[V] from
+self`.
