@@ -70,7 +70,8 @@ and hides a failure.
 | `rust/core/src/privileged.rs` | traps, interrupts, CSRs, `tret`, `wfi` |
 | `rust/core/src/mmu.rs` | paged virtual memory: the walk, permission checks, the TLB |
 | `rust/core/src/memory.rs` | the `Memory` trait, how a hart reaches physical memory and the devices (rounds mode's is the bus), and the `Context` each hart's accesses carry |
-| `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory` |
+| `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory`, generic over its RAM layout |
+| `rust/core/src/ram.rs` | the `Ram` trait, how the bus reaches the boot page and RAM (harts' accesses, device DMA, loaders), and `TryteRam`, rounds mode's layout: one `i16` per tryte, the reservation table, the decoded-code map |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
 | `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs in rounds, `realistic` or `none`; one setting both modes will read (parallel mode is planned) |

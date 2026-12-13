@@ -30,6 +30,7 @@ pub mod memory;
 pub mod mmu;
 pub mod net;
 mod privileged;
+pub mod ram;
 pub mod trits;
 
 pub use machine::{Hotplug, Machine, Outcome};

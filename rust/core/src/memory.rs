@@ -5,10 +5,12 @@
 //! The hart, its page walk and its block operations are written against
 //! the trait and compiled for each implementation, so rounds mode keeps
 //! its own code paths. Rounds mode's implementation is the bus
-//! (`bus.rs`): one `i16` per tryte, reservations in a table. Parallel
-//! mode (#114) is to add a second, shared between host threads, with
-//! each word packed in one host atomic; the operations below that must
-//! be one access there (an AMO, `lr`, `sc`) are one call here.
+//! (`bus.rs`) on its default RAM, `TryteRam` (`ram.rs`): one `i16` per
+//! tryte, reservations in a table. The bus is generic over its RAM
+//! layout (`Ram`), and parallel mode (#114) is to add a second layout,
+//! shared between host threads, with each word packed in one host
+//! atomic; the operations below that must be one access there (an AMO,
+//! `lr`, `sc`) are one call here.
 //!
 //! The trait's contract is the ISA's and platform.md's (Rounds and
 //! parallel mode), which every implementation keeps. Where the bus gives

@@ -8,13 +8,12 @@
 //! the block device at page −14, the binary floating point
 //! coprocessor at page −15 and the network device at page −16.
 //!
-//! The bus also keeps each hart's `lr` reservation, so that a store by
-//! one hart breaks another's. Which hart an access is for comes with
-//! it, in the hart's [`Context`].
+//! The boot page and RAM are the bus's [`Ram`], a type parameter: rounds
+//! mode's [`TryteRam`] by default (ram.rs). It also keeps each hart's
+//! `lr` reservation, so that a store by one hart breaks another's.
+//! Which hart an access is for comes with it, in the hart's [`Context`].
 
 use std::collections::VecDeque;
-
-use crate::fastmap::FastMap as HashMap;
 
 use crate::block::{BLOCK_PAGE, BLOCK_READ, BLOCK_TRYTES, BlockDevice, Request, Transfer};
 use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS};
@@ -26,11 +25,12 @@ use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
-use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low, split_high};
+use crate::ram::{Ram, TryteRam};
+use crate::trits::split_high;
 
 pub const PAGE_TRITS: u32 = 9;
 pub const PAGE: i64 = 19683;
-const HALF_PAGE: i64 = PAGE / 2;
+pub(crate) const HALF_PAGE: i64 = PAGE / 2;
 
 pub const CONSOLE_PAGE: i64 = -1;
 pub const POWER_PAGE: i64 = -2;
@@ -152,11 +152,11 @@ pub fn page_of(addr: i64) -> i64 {
     split_high(addr, PAGE_TRITS)
 }
 
-/// Tryte-addressed physical memory. Pages are allocated on first write,
-/// so a large RAM costs nothing until it is touched.
-pub struct Bus {
+/// Tryte-addressed physical memory: the memory map, the devices, and
+/// the boot page and RAM as `R` lays them out.
+pub struct Bus<R: Ram = TryteRam> {
     pub ram_pages: i64,
-    pages: HashMap<i64, Box<[i16]>>,
+    ram: R,
     pub console: Console,
     pub harts: HartController,
     pub irq: InterruptController,
@@ -171,18 +171,6 @@ pub struct Bus {
     pub now: i64,
     /// What the devices that take time cost in rounds.
     pub latency: DeviceLatency,
-    /// Each hart's reserved word, by physical address.
-    reservations: HashMap<i64, i64>,
-    /// Words some hart has decoded and cached, by page: one bit per
-    /// word. A store to one of them bumps `code_writes`, and every hart
-    /// drops its decoded code before its next fetch.
-    code: HashMap<i64, Box<[u64]>>,
-    /// How many stores have hit a decoded word.
-    pub(crate) code_writes: u64,
-    /// How many times a page first had a word decoded in it: compiled
-    /// code that stores straight to pages without decoded code
-    /// (`Hart::jit_page`) must look again when it moves.
-    pub(crate) code_pages: u64,
 }
 
 /// The round before a device's command finishes at `done_at`, if one is
@@ -190,15 +178,6 @@ pub struct Bus {
 /// again.
 fn wake_before(done_at: Option<i64>, now: i64) -> Option<i64> {
     done_at.map(|t| (t - 1).max(now))
-}
-
-/// Words in a page, and so bits in a page's code map.
-const PAGE_WORDS: usize = PAGE as usize / 3;
-
-/// A word's index in its page, from the address of its middle tryte.
-fn word_index(addr: i64) -> (i64, usize) {
-    let page = page_of(addr);
-    (page, ((addr - page * PAGE + HALF_PAGE) / 3) as usize)
 }
 
 impl Bus {
@@ -209,9 +188,56 @@ impl Bus {
 
     /// A bus whose hart controller has the harts in `present`.
     pub fn with_harts(ram_pages: i64, present: &[i64]) -> Self {
+        Self::with_ram(ram_pages, present)
+    }
+
+    /// Reserve the word at a physical address for hart h.
+    pub fn reserve(&mut self, h: i64, addr: i64) {
+        self.ram.reserve(h, addr);
+    }
+
+    /// Every non-zero tryte of memory, in address order.
+    pub fn trytes(&self) -> Vec<(i64, i64)> {
+        self.ram.trytes()
+    }
+
+    /// Where a RAM page's trytes live in host memory, for compiled code
+    /// to load and store directly: a pointer to the tryte at the page's
+    /// centre, so tryte `addr` is at `addr - page * PAGE` from it. The
+    /// page is allocated if it was not yet; pages are never freed, so
+    /// the pointer stays valid as long as the bus.
+    ///
+    /// For a store, by hart `store_by`, None where the page holds decoded
+    /// code or another hart holds a reservation, as such a store must do
+    /// more than write (`write`).
+    ///
+    /// Only this layout has such pointers, so only a machine on it can
+    /// be given the JIT (accel.rs).
+    pub(crate) fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
+        if !(1..=self.ram_pages).contains(&page) {
+            return None;
+        }
+        self.ram.page_ptr(page, store_by)
+    }
+
+    /// Whether a hart other than hart h holds a reservation.
+    pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
+        self.ram.reserved_by_others(h)
+    }
+
+    /// How many times a page first had a word decoded in it.
+    pub(crate) fn code_pages(&self) -> u64 {
+        self.ram.code_pages()
+    }
+}
+
+impl<R: Ram> Bus<R> {
+    /// A bus whose hart controller has the harts in `present`, on RAM
+    /// laid out as `R`.
+    pub fn with_ram(ram_pages: i64, present: &[i64]) -> Self {
         Bus {
             ram_pages,
-            pages: HashMap::default(),
+            ram: R::new(ram_pages),
             console: Console::default(),
             harts: HartController::new(present),
             irq: InterruptController::default(),
@@ -221,10 +247,6 @@ impl Bus {
             clock: Clock::default(),
             now: 0,
             latency: DeviceLatency::default(),
-            reservations: HashMap::default(),
-            code: HashMap::default(),
-            code_writes: 0,
-            code_pages: 0,
         }
     }
 
@@ -267,24 +289,8 @@ impl Bus {
             return None;
         }
         (0..count)
-            .map(|i| Some(self.word(list + 3 * i)).filter(|p| (1..=self.ram_pages).contains(p)))
+            .map(|i| Some(self.ram.word(list + 3 * i)).filter(|p| (1..=self.ram_pages).contains(p)))
             .collect()
-    }
-
-    fn word(&self, addr: i64) -> i64 {
-        let page = page_of(addr);
-        let i = addr - page * PAGE + HALF_PAGE;
-        if (1..PAGE - 1).contains(&i) {
-            // All three trytes in one page: one lookup, not three. An
-            // aligned word always is (PAGE and HALF_PAGE + 1 are
-            // multiples of 3).
-            let Some(mem) = self.pages.get(&page) else { return 0 };
-            let i = i as usize;
-            return mem[i - 1] as i64
-                + mem[i] as i64 * TRYTE_MOD
-                + mem[i + 1] as i64 * TRYTE_MOD * TRYTE_MOD;
-        }
-        self.get(addr - 1) + self.get(addr) * TRYTE_MOD + self.get(addr + 1) * TRYTE_MOD * TRYTE_MOD
     }
 
     /// Whether `len` trytes from `addr` are all RAM. RAM is one run of
@@ -299,7 +305,7 @@ impl Bus {
     fn start_send(&mut self, addr: i64, len: i64) {
         let fits = (FRAME_MIN as i64..=FRAME_MAX as i64).contains(&len);
         let frame = if self.net.link.is_some() && fits && self.in_ram(addr, len) {
-            (0..len).map(|i| u8::try_from(self.get(addr + i)).ok()).collect()
+            (0..len).map(|i| u8::try_from(self.ram.get(addr + i)).ok()).collect()
         } else {
             None
         };
@@ -367,11 +373,7 @@ impl Bus {
             }
         }
         if let Some((buffer, frame)) = self.net.next_delivery() {
-            for (i, &octet) in frame.iter().enumerate() {
-                self.poke(buffer.addr + i as i64, octet as i64);
-            }
-            let (lo, hi) = (buffer.addr, buffer.addr + frame.len() as i64 - 1);
-            self.reservations.retain(|_, r| *r + 1 < lo || *r - 1 > hi);
+            self.ram.dma_in(buffer.addr, frame.iter().map(|&octet| octet as i64));
         }
     }
 
@@ -410,52 +412,16 @@ impl Bus {
         if t.command == BLOCK_READ {
             let data = disk.read(t.first, count);
             for (&page, block) in t.pages.iter().zip(data.chunks(BLOCK_TRYTES)) {
-                let mem = self
-                    .pages
-                    .entry(page)
-                    .or_insert_with(|| vec![0; PAGE as usize].into_boxed_slice());
-                mem.copy_from_slice(block);
-            }
-            for &page in &t.pages {
-                if self.code.contains_key(&page) {
-                    self.code_writes += 1;
-                    self.code.clear();
-                    break;
-                }
-            }
-            let lo = t.pages.iter().map(|p| p * PAGE - HALF_PAGE);
-            for start in lo.collect::<Vec<_>>() {
-                self.reservations.retain(|_, r| *r + 1 < start || *r - 1 > start + PAGE - 1);
+                self.ram.dma_page_in(page, block);
             }
         } else {
             let mut data = Vec::with_capacity(t.pages.len() * BLOCK_TRYTES);
-            for page in &t.pages {
-                match self.pages.get(page) {
-                    Some(mem) => data.extend_from_slice(mem),
-                    None => data.extend(std::iter::repeat_n(0, BLOCK_TRYTES)),
-                }
+            for &page in &t.pages {
+                self.ram.dma_page_out(page, &mut data);
             }
             disk.write(t.first, &data);
         }
         self.block.end();
-    }
-
-    /// Reserve the word at a physical address for hart h.
-    pub fn reserve(&mut self, h: i64, addr: i64) {
-        self.reservations.insert(h, addr);
-    }
-
-    /// Break other harts' reservations on any word a store by
-    /// `ctx.hart` touches, counting the store in `ctx.broken` if it
-    /// broke one.
-    fn break_reservations(&mut self, ctx: &mut Context, addr: i64, width: u32) {
-        let (lo, hi) = if width == 3 { (addr - 1, addr + 1) } else { (addr, addr) };
-        let current = ctx.hart;
-        let held = self.reservations.len();
-        self.reservations.retain(|&h, &mut r| h == current || r + 1 < lo || r - 1 > hi);
-        if self.reservations.len() != held {
-            ctx.broken += 1;
-        }
     }
 
     fn region(&self, addr: i64, access: Access) -> Result<Region, BusError> {
@@ -476,46 +442,13 @@ impl Bus {
         }
     }
 
-    /// Where a RAM page's trytes live in host memory, for compiled code
-    /// to load and store directly: a pointer to the tryte at the page's
-    /// centre, so tryte `addr` is at `addr - page * PAGE` from it. The
-    /// page is allocated if it was not yet; pages are never freed, so
-    /// the pointer stays valid as long as the bus.
-    ///
-    /// For a store, by hart `store_by`, None where the page holds decoded
-    /// code or another hart holds a reservation, as such a store must do
-    /// more than write (`write`).
-    pub(crate) fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
-        if !(1..=self.ram_pages).contains(&page) {
-            return None;
-        }
-        if let Some(h) = store_by
-            && (self.code.contains_key(&page) || self.reserved_by_others(h))
-        {
-            return None;
-        }
-        let (mem, _) = self.page_mut(page * PAGE);
-        // SAFETY: HALF_PAGE is within the page.
-        Some(unsafe { mem.as_mut_ptr().add(HALF_PAGE as usize) })
-    }
-
     /// The check for `lr`, `sc` and the AMOs (isa.md 7.9): their word
     /// must be RAM. A device page or the boot page is an access fault,
     /// raised before anything is read or written, so a device sees
-    /// nothing. The one place the rule lives; a `sc` that fails never
-    /// gets here.
+    /// nothing. The one place the rule lives; `store_conditional` faults
+    /// on it only when the reservation held.
     fn atomic_word(&self, addr: i64) -> Result<(), BusError> {
         if self.is_ram(addr) { Ok(()) } else { Err(BusError::Fault(addr)) }
-    }
-
-    /// Whether a hart other than hart h holds a reservation.
-    pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
-        self.reservations.keys().any(|&r| r != h)
-    }
-
-    fn get(&self, addr: i64) -> i64 {
-        let page = page_of(addr);
-        self.pages.get(&page).map_or(0, |p| p[(addr - page * PAGE + HALF_PAGE) as usize] as i64)
     }
 
     /// Memory for a debugger: None for devices, whose reads can have side
@@ -524,68 +457,13 @@ impl Bus {
         self.walk_read(addr, width).ok()
     }
 
-    /// Every non-zero tryte of memory, in address order.
-    pub fn trytes(&self) -> Vec<(i64, i64)> {
-        let mut out: Vec<(i64, i64)> = self
-            .pages
-            .iter()
-            .flat_map(|(&page, mem)| {
-                mem.iter()
-                    .enumerate()
-                    .filter(|(_, t)| **t != 0)
-                    .map(move |(i, &t)| (page * PAGE + i as i64 - HALF_PAGE, t as i64))
-            })
-            .collect();
-        out.sort_unstable();
-        out
-    }
-
-    /// A store or copy is about to change trytes lo..=hi: if any is
-    /// part of a decoded word, count a code write and forget the words
-    /// (every hart drops all its decoded code on seeing the count move).
-    fn code_store(&mut self, lo: i64, hi: i64) {
-        if self.code.is_empty() {
-            return;
-        }
-        // Each tryte belongs to the aligned word centred within one of it.
-        let mut hit = false;
-        let mut centre = lo - (lo + 1).rem_euclid(3) + 1;
-        while centre - 1 <= hi {
-            let (page, i) = word_index(centre);
-            if let Some(bits) = self.code.get_mut(&page)
-                && bits[i / 64] & 1 << (i % 64) != 0
-            {
-                hit = true;
-                break;
-            }
-            centre += 3;
-        }
-        if hit {
-            self.code_writes += 1;
-            self.code.clear();
-        }
-    }
-
     /// Write a tryte without access checks: for loaders, not the CPU.
     pub fn poke(&mut self, addr: i64, tryte: i64) {
-        self.code_store(addr, addr);
-        let page = page_of(addr);
-        let mem =
-            self.pages.entry(page).or_insert_with(|| vec![0; PAGE as usize].into_boxed_slice());
-        mem[(addr - page * PAGE + HALF_PAGE) as usize] = low(tryte, TRYTE_TRITS) as i16;
-    }
-
-    /// The page holding addr, allocated if it was not yet, and addr's
-    /// index in it.
-    fn page_mut(&mut self, addr: i64) -> (&mut [i16], usize) {
-        let page = page_of(addr);
-        let mem =
-            self.pages.entry(page).or_insert_with(|| vec![0; PAGE as usize].into_boxed_slice());
-        (mem, (addr - page * PAGE + HALF_PAGE) as usize)
+        self.ram.poke(addr, tryte);
     }
 }
 
-impl Memory for Bus {
+impl<R: Ram> Memory for Bus<R> {
     fn read(
         &mut self,
         ctx: &mut Context,
@@ -614,8 +492,8 @@ impl Memory for Bus {
             Region::Power if addr == MONO => Ok(self.clock.mono_seconds(h, self.now)),
             Region::Power if addr == MONO_NANOS => Ok(self.clock.nanos_latched(h)),
             Region::Console | Region::Power => Ok(0),
-            Region::Boot | Region::Ram if width == 1 => Ok(self.get(addr)),
-            Region::Boot | Region::Ram => Ok(self.word(addr)),
+            Region::Boot | Region::Ram if width == 1 => Ok(self.ram.get(addr)),
+            Region::Boot | Region::Ram => Ok(self.ram.word(addr)),
         }
     }
 
@@ -651,38 +529,15 @@ impl Memory for Bus {
                 net::Request::Nothing => {}
             },
             Region::Power | Region::Boot => {}
-            Region::Ram if width == 1 => {
-                self.break_reservations(ctx, addr, 1);
-                self.poke(addr, value);
-            }
-            Region::Ram => {
-                self.break_reservations(ctx, addr, 3);
-                let lo = low(value, TRYTE_TRITS);
-                let rest = (value - lo) / TRYTE_MOD;
-                let mid = low(rest, TRYTE_TRITS);
-                let hi = low((rest - mid) / TRYTE_MOD, TRYTE_TRITS);
-                self.code_store(addr - 1, addr + 1);
-                match self.page_mut(addr) {
-                    (mem, i) if (1..mem.len() - 1).contains(&i) => {
-                        mem[i - 1] = lo as i16;
-                        mem[i] = mid as i16;
-                        mem[i + 1] = hi as i16;
-                    }
-                    _ => {
-                        self.poke(addr - 1, lo);
-                        self.poke(addr, mid);
-                        self.poke(addr + 1, hi);
-                    }
-                }
-            }
+            Region::Ram => self.ram.store(ctx, addr, width, value),
         }
         Ok(())
     }
 
     fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError> {
         match self.region(addr, Access::Walk)? {
-            Region::Boot | Region::Ram if width == 1 => Ok(self.get(addr)),
-            Region::Boot | Region::Ram => Ok(self.word(addr)),
+            Region::Boot | Region::Ram if width == 1 => Ok(self.ram.get(addr)),
+            Region::Boot | Region::Ram => Ok(self.ram.word(addr)),
             // `region` gives a walk no device page.
             _ => Err(BusError::Fault(addr)),
         }
@@ -695,10 +550,7 @@ impl Memory for Bus {
         f: impl Fn(i64) -> i64,
     ) -> Result<i64, BusError> {
         self.atomic_word(addr)?;
-        // One hart runs at a time, so a read and a write are one access.
-        let old = self.read(ctx, addr, 3, Access::Load)?;
-        self.write(ctx, addr, 3, f(old))?;
-        Ok(old)
+        Ok(self.ram.update(ctx, addr, f))
     }
 
     #[inline]
@@ -717,60 +569,32 @@ impl Memory for Bus {
         (if store { 1 } else { 0 }..=self.ram_pages).contains(&page) || page == FPU_PAGE
     }
 
+    // A run's bounds within its page are the RAM's to keep; whether its
+    // page is RAM is the bus's.
+
+    #[inline]
     fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
-        // The bounds are the bus's to keep, not the caller's: a run that
-        // is empty or leaves its page is refused.
-        if !in_page(from, k, down) || !in_page(to, k, down) {
-            return false;
-        }
-        let Some(s) = self.ram_page(page_of(from), None) else { return false };
-        let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
-        // SAFETY: both runs of k trytes, at least one, lie within their
-        // pages (`in_page`, above), which live as long as the bus.
-        unsafe { copy(s.offset(from_centre(from)), t.offset(from_centre(to)), k as usize, down) };
-        true
+        self.is_ram(from) && self.is_ram(to) && self.ram.copy_trytes(ctx, from, to, k, down)
     }
 
+    #[inline]
     fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
-        if !in_page(to, k, false) {
-            return false;
-        }
-        let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
-        // SAFETY: the run lies within the page (`in_page`, above), which
-        // lives as long as the bus.
-        unsafe {
-            let t = t.offset(from_centre(to));
-            std::slice::from_raw_parts_mut(t, k as usize).fill(tryte as i16);
-        }
-        true
+        self.is_ram(to) && self.ram.fill_trytes(ctx, to, k, tryte)
     }
 
+    #[inline]
     fn read_trytes<const N: usize>(
         &mut self,
         first: i64,
         chunks: i64,
-        mut each: impl FnMut(&[i16; N]),
+        each: impl FnMut(&[i16; N]),
     ) -> bool {
-        if !in_page(first, N as i64 * chunks, false) {
-            return false;
-        }
-        let Some(p) = self.ram_page(page_of(first), None) else { return false };
-        // SAFETY: the run lies within the page (`in_page`, above), which
-        // lives as long as the bus.
-        let run = unsafe {
-            std::slice::from_raw_parts(p.offset(from_centre(first)), N * chunks as usize)
-        };
-        for chunk in run.as_chunks::<N>().0 {
-            each(chunk);
-        }
-        true
+        self.is_ram(first) && self.ram.read_trytes(first, chunks, each)
     }
 
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError> {
         self.atomic_word(addr)?;
-        let value = self.read(ctx, addr, 3, Access::Load)?;
-        self.reserve(ctx.hart, addr);
-        Ok(value)
+        Ok(self.ram.load_reserved(ctx, addr))
     }
 
     fn store_conditional(
@@ -779,78 +603,38 @@ impl Memory for Bus {
         addr: i64,
         value: i64,
     ) -> Result<bool, BusError> {
-        let held = self.take_reservation(ctx);
-        if held {
-            self.atomic_word(addr)?;
-            self.write(ctx, addr, 3, value)?;
+        match self.atomic_word(addr) {
+            Ok(()) => Ok(self.ram.store_conditional(ctx, addr, value)),
+            // Not RAM: an `sc` whose reservation holds faults, and one
+            // that fails never does. Either way it is used up.
+            Err(fault) => {
+                if self.ram.take_reservation(ctx) {
+                    Err(fault)
+                } else {
+                    Ok(false)
+                }
+            }
         }
-        Ok(held)
     }
 
     #[inline]
     fn holds_reservation(&self, ctx: &Context) -> bool {
-        self.reservations.contains_key(&ctx.hart)
+        self.ram.holds_reservation(ctx)
     }
 
     #[inline]
     fn take_reservation(&mut self, ctx: &mut Context) -> bool {
-        self.reservations.remove(&ctx.hart).is_some()
+        self.ram.take_reservation(ctx)
     }
 
+    #[inline]
     fn mark_code(&mut self, addr: i64) {
-        let (page, i) = word_index(addr);
-        let bits = self.code.entry(page).or_insert_with(|| {
-            self.code_pages += 1;
-            vec![0; PAGE_WORDS.div_ceil(64)].into()
-        });
-        bits[i / 64] |= 1 << (i % 64);
+        self.ram.mark_code(addr);
     }
 
     #[inline]
     fn code_writes(&self) -> u64 {
-        self.code_writes
-    }
-}
-
-/// Whether a run of k trytes, at least one, from addr up (or down,
-/// `down`) lies within addr's page: what the block runs' raw pointers
-/// rest on.
-fn in_page(addr: i64, k: i64, down: bool) -> bool {
-    let at = from_centre(addr) as i64;
-    k >= 1 && if down { at - (k - 1) >= -HALF_PAGE } else { at + (k - 1) <= HALF_PAGE }
-}
-
-/// Where a physical address is from its page's centre, which is where
-/// `Bus::ram_page` points.
-fn from_centre(physical: i64) -> isize {
-    (physical - page_of(physical) * PAGE) as isize
-}
-
-/// Copy k trytes from s to t, upward from each, or downward (`down`,
-/// s and t then the highest), one at a time in that order where the
-/// two overlap in host memory, as they do when two virtual pages map
-/// to one physical page; so the copy is exactly the one a tryte at a
-/// time would make.
-///
-/// # Safety
-///
-/// k must be at least 1, and both runs must lie within live memory.
-unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
-    unsafe {
-        let (s0, t0) = if down { (s.sub(k - 1), t.sub(k - 1)) } else { (s, t) };
-        let (a, b) = (s0 as usize, t0 as usize);
-        let bytes = 2 * k;
-        if a + bytes <= b || b + bytes <= a {
-            std::ptr::copy_nonoverlapping(s0, t0, k);
-        } else if down {
-            for j in 0..k {
-                *t.sub(j) = *s.sub(j);
-            }
-        } else {
-            for j in 0..k {
-                *t.add(j) = *s.add(j);
-            }
-        }
+        self.ram.code_writes()
     }
 }
 
@@ -1002,12 +786,12 @@ mod tests {
         bus.poke(PAGE + 5, 3);
         bus.poke(PAGE + 6, 0);
         bus.poke(PAGE + 7, 0);
-        assert_eq!(bus.word(PAGE + 6), 3);
+        assert_eq!(bus.ram.word(PAGE + 6), 3);
         assert_eq!(bus.page_list(PAGE + 6, 1), Some(vec![3]));
         bus.poke(PAGE + 1, 4);
         bus.poke(PAGE + 2, 0);
         bus.poke(PAGE + 3, 0);
-        assert_eq!(bus.word(PAGE + 2), 4);
+        assert_eq!(bus.ram.word(PAGE + 2), 4);
         assert_eq!(bus.page_list(PAGE + 2, 1), None);
     }
 
