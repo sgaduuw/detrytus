@@ -1127,4 +1127,17 @@ mod tests {
         bus.poke(PAGE, 7);
         assert_eq!((bus.peek(0, 1), bus.peek(PAGE, 1)), (Some(5), Some(7)));
     }
+
+    /// A poke lands up to the very edges of the boot page and RAM: the
+    /// lowest tryte of the boot page and the highest of RAM hold what is
+    /// poked there, and the trytes just past them are dropped.
+    #[test]
+    fn a_poke_lands_up_to_the_edges_of_the_boot_page_and_ram() {
+        let mut bus = OnlyItsOwn::bus(5);
+        let (low, high) = (-HALF_PAGE, 5 * PAGE + HALF_PAGE);
+        for addr in [low - 1, low, high, high + 1] {
+            bus.poke(addr, 4);
+        }
+        assert_eq!((bus.peek(low, 1), bus.peek(high, 1)), (Some(4), Some(4)));
+    }
 }
