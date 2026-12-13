@@ -4719,7 +4719,7 @@ the tryte's value type, not a binary unit (TRACED: ram.rs, bus.rs).
 
 **Evidence.** Each commit passes `cargo test --workspace` (524 tests at
 c63e27a; 528 at 73c92ba, with the two DMA tests below and two
-doctests; 531 after review, with three more in bus.rs), clippy with
+doctests; 532 after review, with four more in bus.rs), clippy with
 `--all-targets -D warnings` and fmt; the WebAssembly build passes
 (MEASURED). Conformance and the goldens are unchanged (in the
 workspace tests). Every example examples.toml gives, JIT on and off,
