@@ -879,7 +879,7 @@ mod tests {
     fn a_received_frame_lands_breaks_reservations_and_hits_decoded_code() {
         let mut bus = Bus::new(5);
         let addr = 2 * PAGE; // 14 octets: 2 * PAGE to 2 * PAGE + 13
-        bus.reserve(1, addr + 12); // its last word, partly the frame's
+        bus.reserve(1, addr + 12); // its last whole word: addr + 11 to addr + 13
         bus.reserve(2, addr + 15); // the first word past it
         bus.mark_code(addr + 3);
         bus.net.arm(net::Buffer { addr, size: 14 });
@@ -892,6 +892,30 @@ mod tests {
         assert!(!bus.holds_reservation(&Context::new(1)), "a word the frame touched");
         assert!(bus.holds_reservation(&Context::new(2)), "a word past the frame");
         assert_eq!(bus.code_writes(), 1, "over a decoded word");
+    }
+
+    /// A received frame breaks every reservation on a word it touches,
+    /// a word it shares only one tryte with at either end included, and
+    /// no other; a decoded word it shares one tryte with is a code write.
+    #[test]
+    fn a_received_frame_breaks_reservations_on_words_it_only_clips() {
+        let mut bus = Bus::new(5);
+        let c = 2 * PAGE; // a word's centre
+        let addr = c + 1; // 14 octets: c + 1 to c + 14
+        bus.reserve(1, c - 3); // c - 4 to c - 2: below the frame
+        bus.reserve(2, c); // c - 1 to c + 1: its top tryte is the frame's first
+        bus.reserve(3, c + 15); // c + 14 to c + 16: its low tryte is the frame's last
+        bus.reserve(4, c + 18); // c + 17 to c + 19: above the frame
+        bus.mark_code(c + 15);
+        bus.net.arm(net::Buffer { addr, size: 14 });
+        bus.net.arrive((0..14).map(|i| 200 + i).collect());
+        bus.advance();
+        let held = |h| bus.holds_reservation(&Context::new(h));
+        assert!(held(1), "a word below the frame");
+        assert!(!held(2), "a word whose top tryte is the frame's first");
+        assert!(!held(3), "a word whose low tryte is the frame's last");
+        assert!(held(4), "a word above the frame");
+        assert_eq!(bus.code_writes(), 1, "a decoded word the frame clips");
     }
 
     #[test]
