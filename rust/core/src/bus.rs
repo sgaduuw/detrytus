@@ -285,15 +285,27 @@ impl<R: Ram> Bus<R> {
     }
 
     /// The `count` words at physical address `list`, if it is aligned and
-    /// each word names a RAM page. Memory with nothing behind it, devices
-    /// included, reads as 0, which names no RAM page.
+    /// each word is on the boot page or in RAM and names a RAM page. A
+    /// word anywhere else, on a device page or with nothing behind it,
+    /// fails the command, as it names no RAM page.
     fn page_list(&self, list: i64, count: i64) -> Option<Vec<i64>> {
         if list.rem_euclid(3) != 0 {
             return None;
         }
         (0..count)
-            .map(|i| Some(self.ram.word(list + 3 * i)).filter(|p| (1..=self.ram_pages).contains(p)))
+            .map(|i| {
+                let at = list + 3 * i;
+                self.backed(at)
+                    .then(|| self.ram.word(at))
+                    .filter(|p| (1..=self.ram_pages).contains(p))
+            })
             .collect()
+    }
+
+    /// Whether `addr` is on the boot page or in RAM: the only addresses
+    /// the bus hands its `Ram` (ram.rs).
+    fn backed(&self, addr: i64) -> bool {
+        (0..=self.ram_pages).contains(&page_of(addr))
     }
 
     /// Whether `len` trytes from `addr` are all RAM. RAM is one run of
@@ -460,9 +472,14 @@ impl<R: Ram> Bus<R> {
         self.walk_read(addr, width).ok()
     }
 
-    /// Write a tryte without access checks: for loaders, not the CPU.
+    /// Write a tryte without access checks: for loaders, not the CPU. A
+    /// tryte off the boot page and RAM has nothing to hold it, and is
+    /// dropped: no read could see it (`peek` and every access check the
+    /// region first).
     pub fn poke(&mut self, addr: i64, tryte: i64) {
-        self.ram.poke(addr, tryte);
+        if self.backed(addr) {
+            self.ram.poke(addr, tryte);
+        }
     }
 }
 
@@ -944,5 +961,141 @@ mod tests {
         assert_eq!(moved(&mut bus, zero, PAGE + 1, 1), 0, "nothing left there to break");
         assert_eq!(moved(&mut bus, zero, PAGE + 11, 3), 1, "a word overlapping hart 2's");
         assert!(!bus.holds_reservation(&Context::new(2)));
+    }
+
+    /// A `Ram` that refuses any address the bus promised never to hand
+    /// it (ram.rs: "a `Ram` is handed only addresses on the boot page or
+    /// in RAM"), so a test on it shows where the bus breaks that promise.
+    struct OnlyItsOwn {
+        ram: TryteRam,
+        pages: i64,
+    }
+
+    impl OnlyItsOwn {
+        fn check(&self, addr: i64) {
+            let page = page_of(addr);
+            assert!((0..=self.pages).contains(&page), "the bus handed its RAM {addr}, page {page}");
+        }
+    }
+
+    impl Ram for OnlyItsOwn {
+        fn new(ram_pages: i64) -> Self {
+            OnlyItsOwn { ram: TryteRam::new(ram_pages), pages: ram_pages }
+        }
+        fn get(&self, addr: i64) -> i64 {
+            self.check(addr);
+            self.ram.get(addr)
+        }
+        fn word(&self, addr: i64) -> i64 {
+            self.check(addr);
+            self.ram.word(addr)
+        }
+        fn store(&mut self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
+            self.check(addr);
+            self.ram.store(ctx, addr, width, value)
+        }
+        fn update(&mut self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
+            self.check(addr);
+            self.ram.update(ctx, addr, f)
+        }
+        fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> i64 {
+            self.check(addr);
+            self.ram.load_reserved(ctx, addr)
+        }
+        fn store_conditional(&mut self, ctx: &mut Context, addr: i64, value: i64) -> bool {
+            self.check(addr);
+            self.ram.store_conditional(ctx, addr, value)
+        }
+        fn holds_reservation(&self, ctx: &Context) -> bool {
+            self.ram.holds_reservation(ctx)
+        }
+        fn take_reservation(&mut self, ctx: &mut Context) -> bool {
+            self.ram.take_reservation(ctx)
+        }
+        fn copy_trytes(
+            &mut self,
+            ctx: &mut Context,
+            from: i64,
+            to: i64,
+            k: i64,
+            down: bool,
+        ) -> bool {
+            self.check(from);
+            self.check(to);
+            self.ram.copy_trytes(ctx, from, to, k, down)
+        }
+        fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
+            self.check(to);
+            self.ram.fill_trytes(ctx, to, k, tryte)
+        }
+        fn read_trytes<const N: usize>(
+            &mut self,
+            first: i64,
+            chunks: i64,
+            each: impl FnMut(&[i16; N]),
+        ) -> bool {
+            self.check(first);
+            self.ram.read_trytes(first, chunks, each)
+        }
+        fn poke(&mut self, addr: i64, tryte: i64) {
+            self.check(addr);
+            self.ram.poke(addr, tryte)
+        }
+        fn dma_page_in(&mut self, page: i64, trytes: &[i16]) {
+            self.check(page * PAGE);
+            self.ram.dma_page_in(page, trytes)
+        }
+        fn dma_page_out(&self, page: i64, out: &mut Vec<i16>) {
+            self.check(page * PAGE);
+            self.ram.dma_page_out(page, out)
+        }
+        fn dma_in(&mut self, addr: i64, trytes: impl ExactSizeIterator<Item = i64>) {
+            self.check(addr);
+            self.check(addr + trytes.len() as i64 - 1);
+            self.ram.dma_in(addr, trytes)
+        }
+        fn mark_code(&mut self, addr: i64) {
+            self.check(addr);
+            self.ram.mark_code(addr)
+        }
+        fn code_writes(&self) -> u64 {
+            self.ram.code_writes()
+        }
+        fn step(
+            hart: &mut crate::hart::Hart,
+            bus: &mut Bus<Self>,
+        ) -> Result<(), crate::hart::Stop> {
+            hart.step(bus)
+        }
+    }
+
+    /// A block command whose list is not in RAM or on the boot page
+    /// fails at once, as before, without the bus asking its RAM about
+    /// the list's address.
+    #[test]
+    fn a_block_list_off_ram_is_not_looked_up_in_the_ram() {
+        use crate::block::{MemoryDisk, block_addr};
+        for list in [CONSOLE_PAGE * PAGE, 6 * PAGE] {
+            let mut bus = Bus::<OnlyItsOwn>::with_ram(5, &[0]);
+            let ctx = &mut Context::new(0);
+            bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
+            bus.write(ctx, block_addr(0), 3, list).unwrap(); // LIST
+            bus.write(ctx, block_addr(-3), 3, 1).unwrap(); // COUNT
+            bus.write(ctx, block_addr(3), 3, BLOCK_READ).unwrap(); // COMMAND
+            assert!(bus.block.finished && bus.block.done_at().is_none(), "failed at once");
+        }
+    }
+
+    /// A loader's write off the boot page and RAM has nothing behind it:
+    /// the bus drops it rather than hand the address to its RAM.
+    #[test]
+    fn a_poke_off_ram_is_dropped() {
+        let mut bus = Bus::<OnlyItsOwn>::with_ram(5, &[0]);
+        for addr in [CONSOLE_PAGE * PAGE, 6 * PAGE, -40 * PAGE] {
+            bus.poke(addr, 1);
+        }
+        bus.poke(0, 5);
+        bus.poke(PAGE, 7);
+        assert_eq!((bus.peek(0, 1), bus.peek(PAGE, 1)), (Some(5), Some(7)));
     }
 }
