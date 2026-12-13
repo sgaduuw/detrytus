@@ -84,6 +84,9 @@ struct Leaf {
     flags: [i64; 9],
 }
 
+// Inline, as `bus::page_of`: called on every translation, also from
+// code compiled outside the core.
+#[inline]
 pub fn page_number(addr: i64) -> i64 {
     split_high(addr, PAGE_TRITS)
 }
