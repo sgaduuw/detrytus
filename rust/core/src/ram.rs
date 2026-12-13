@@ -123,7 +123,8 @@ pub trait Ram {
     fn code_writes(&self) -> u64;
 
     /// Step `hart` on a bus of this layout: `hart.step(bus)`, and every
-    /// layout implements it as just that. Not about RAM, but where the
+    /// layout rounds mode runs on implements it as just that (a handle
+    /// that threads share, `Arc<PackedRam>`, refuses it). Not about RAM, but where the
     /// interpreter is compiled. `Machine<R>` is generic, so its code is
     /// compiled in the crate that runs it (the CLI); calling `Hart::step`
     /// there would compile the whole interpreter there too, where the
