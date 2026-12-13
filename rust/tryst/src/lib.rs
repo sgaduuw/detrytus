@@ -11,6 +11,7 @@ pub mod parse;
 pub mod resolve;
 pub mod syntax;
 pub mod types;
+pub mod walk;
 
 pub use error::Error;
 pub use load::load;

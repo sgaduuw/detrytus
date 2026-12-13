@@ -303,7 +303,8 @@ fn bump(inout s: Point) {
 
 A `match` must be exhaustive: `bool` needs both values, `Trit` all
 three, an enum every variant (with what each carries covered in turn),
-and an integer needs `_`, since its values cannot be listed. A missing
+and an integer needs `_`, a binding, or ranges that together cover
+every value of its type, since its values cannot be listed. A missing
 case is an error naming it (`Trit::Zero not covered`); an arm no value
 can reach is a warning. Arms are tried in order. A `match` on a `Trit`
 with its three arms compiles to one `br3`.

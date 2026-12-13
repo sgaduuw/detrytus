@@ -1,7 +1,8 @@
 //! Match exhaustiveness (docs/tryst.md section 5): every `match` must
 //! cover every value of what it matches, and an arm no value can reach
-//! is a warning. The algorithm is in `usefulness`; this file finds the
-//! matches, turns patterns into its form and words the answers.
+//! is a warning. The algorithm is in `usefulness`, the walk over bodies
+//! in `crate::walk`; this file turns patterns into the algorithm's form
+//! and words its answers.
 
 mod usefulness;
 
@@ -13,6 +14,7 @@ use crate::consts::TRUE;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Ty, name};
+use crate::walk::walk_body;
 
 /// Checks every `match` in the program. The first one that misses a case
 /// is an error naming the case; the warnings, one per arm that can never
@@ -40,19 +42,11 @@ struct Matches<'a> {
 }
 
 impl Matches<'_> {
-    /// Walks a body with an explicit stack: expression depth is capped,
-    /// but a body's statements and an `else if` chain are as long as the
-    /// source makes them.
     fn block(&mut self, body: &Block) -> Result<(), Error> {
-        let mut work: Vec<&Expr> = Vec::new();
-        push_block(&mut work, body);
-        while let Some(e) = work.pop() {
-            if let ExprKind::Match { scrutinee, arms } = &e.kind {
-                self.one(e, scrutinee, arms)?;
-            }
-            children(e, &mut work);
-        }
-        Ok(())
+        walk_body(body, &mut |e| match &e.kind {
+            ExprKind::Match { scrutinee, arms } => self.one(e, scrutinee, arms),
+            _ => Ok(()),
+        })
     }
 
     fn one(&mut self, m: &Expr, scrutinee: &Expr, arms: &[Arm]) -> Result<(), Error> {
@@ -73,9 +67,17 @@ impl Matches<'_> {
         let Some(mut w) = space.useful(rows, vec![Pat::Wild], tys) else {
             return Ok(());
         };
-        let w = w.pop().expect("a witness for the one column");
+        let mut w = w.pop().expect("a witness for the one column");
+        // A match with no arms misses everything: name a first case.
+        if matches!(w, Pat::Wild)
+            && let Some(n) = space.variant_count(ty)
+            && n > 0
+        {
+            let arity = space.fields(ty, Ctor::Variant(0)).len();
+            w = Pat::Ctor(Ctor::Variant(0), vec![Pat::Wild; arity]);
+        }
         let message = match (&w, ty.is_int()) {
-            (Pat::Ctor(Ctor::Range(..), _), true) => {
+            (Pat::Wild | Pat::Ctor(Ctor::Range(..), _), true) => {
                 format!("{} values not covered: add `_`", name(ty, &self.t.program))
             }
             _ => format!("{} not covered", self.show(&w, ty)),
@@ -162,16 +164,22 @@ impl Matches<'_> {
 
     /// A missing value as the programmer would write the pattern.
     fn show(&self, w: &Pat, ty: &Ty) -> String {
-        let Pat::Ctor(Ctor::Variant(i), subs) = w else { return "_".into() };
+        let (i, subs) = match w {
+            Pat::Ctor(Ctor::Variant(i), subs) => (*i, subs),
+            // A piece of an integer's values.
+            Pat::Ctor(Ctor::Range(lo, hi), _) if lo == hi => return lo.to_string(),
+            Pat::Ctor(Ctor::Range(lo, hi), _) => return format!("{lo}..={hi}"),
+            _ => return "_".into(),
+        };
         match ty {
-            Ty::Bool => (if *i == 1 { "true" } else { "false" }).into(),
-            Ty::Trit => ["Trit::Neg", "Trit::Zero", "Trit::Pos"][*i].into(),
+            Ty::Bool => (if i == 1 { "true" } else { "false" }).into(),
+            Ty::Trit => ["Trit::Neg", "Trit::Zero", "Trit::Pos"][i].into(),
             Ty::Enum(id) => {
                 let Item::Enum(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("an enum")
                 };
-                let v = &def.variants[*i];
-                let fields = &self.t.adts.enums[id][*i];
+                let v = &def.variants[i];
+                let fields = &self.t.adts.enums[id][i];
                 let named = matches!(v.kind, VariantKind::Struct(_));
                 format!("{}::{}{}", def.name, v.name, self.fields(subs, fields, named))
             }
@@ -214,94 +222,4 @@ impl Matches<'_> {
             }
         }
     }
-}
-
-// --- finding the matches ---------------------------------------------------
-
-/// Pushes a block's expressions so they pop in source order.
-fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block) {
-    if let Some(t) = &b.tail {
-        work.push(t);
-    }
-    for s in b.stmts.iter().rev() {
-        match s {
-            Stmt::Let { init: Some(e), .. } => work.push(e),
-            Stmt::Let { .. } => {}
-            Stmt::Expr { expr, .. } => work.push(expr),
-        }
-    }
-}
-
-/// Pushes an expression's sub-expressions so they pop in source order.
-fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
-    let mut kids: Vec<&'a Expr> = Vec::new();
-    match &e.kind {
-        ExprKind::Unit
-        | ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::Char(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Path(_)
-        | ExprKind::Break
-        | ExprKind::Continue => {}
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::Field { expr, .. } => kids.push(expr),
-        ExprKind::Binary { lhs, rhs, .. } => kids.extend([&**lhs, &**rhs]),
-        ExprKind::Assign { target, value, .. } => kids.extend([&**target, &**value]),
-        ExprKind::Call { callee, args } => {
-            kids.push(callee);
-            kids.extend(args.iter().map(|a| &a.expr));
-        }
-        ExprKind::MethodCall { recv, args, .. } => {
-            kids.push(recv);
-            kids.extend(args.iter().map(|a| &a.expr));
-        }
-        ExprKind::Index { expr, index } => kids.extend([&**expr, &**index]),
-        ExprKind::Range { lo, hi } => kids.extend(lo.iter().chain(hi).map(|x| &**x)),
-        ExprKind::StructLit { fields, .. } => kids.extend(fields.iter().map(|f| &f.value)),
-        ExprKind::Array(items) => kids.extend(items),
-        ExprKind::Repeat { elem, count } => kids.extend([&**elem, &**count]),
-        ExprKind::Return(v) => kids.extend(v.iter().map(|x| &**x)),
-        ExprKind::Match { scrutinee, arms } => {
-            kids.push(scrutinee);
-            kids.extend(arms.iter().map(|a| &a.body));
-        }
-        ExprKind::If { links, otherwise } => {
-            // Blocks are walked in place: a block's expressions go onto
-            // a scratch stack, then are put back in source order.
-            let mut parts: Vec<&'a Expr> = Vec::new();
-            for l in links {
-                parts.push(&l.cond);
-                let mut inner = Vec::new();
-                push_block(&mut inner, &l.then);
-                parts.extend(inner.into_iter().rev());
-            }
-            if let Some(b) = otherwise {
-                let mut inner = Vec::new();
-                push_block(&mut inner, b);
-                parts.extend(inner.into_iter().rev());
-            }
-            kids = parts;
-        }
-        ExprKind::While { cond, body } => {
-            kids.push(cond);
-            let mut inner = Vec::new();
-            push_block(&mut inner, body);
-            kids.extend(inner.into_iter().rev());
-        }
-        ExprKind::For { iter, body, .. } => {
-            kids.push(iter);
-            let mut inner = Vec::new();
-            push_block(&mut inner, body);
-            kids.extend(inner.into_iter().rev());
-        }
-        ExprKind::Loop { body } | ExprKind::Block(body) | ExprKind::Unsafe(body) => {
-            let mut inner = Vec::new();
-            push_block(&mut inner, body);
-            kids.extend(inner.into_iter().rev());
-        }
-    }
-    work.extend(kids.into_iter().rev());
 }

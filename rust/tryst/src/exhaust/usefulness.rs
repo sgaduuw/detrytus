@@ -95,18 +95,22 @@ impl Space<'_> {
             }
             skipped += 1;
         }
-        let mut w = self.step(rows, q, tys)?;
+        // Dropping columns can bring an alternative to the head.
+        let mut w = self.step(expand(rows), q, tys)?;
         w.extend(wilds(skipped));
         Some(w)
     }
 
     fn step(&self, rows: Vec<Row>, mut q: Row, mut tys: Vec<Ty>) -> Option<Row> {
         let Some(head) = q.pop() else {
+            // No columns left: useful exactly when no row matched.
             return rows.is_empty().then(Vec::new);
         };
         let ty = tys.pop().expect("a type for each column");
-        if rows.is_empty() {
-            return Some(self.uncovered(head, &ty, q));
+        // An empty enum has no value to miss, so it falls through to the
+        // constructor loop, which finds none.
+        if rows.is_empty() && self.variant_count(&ty) != Some(0) {
+            return Some(Self::uncovered(head, q));
         }
         match head {
             Pat::Or(alts) => alts.into_iter().find_map(|alt| {
@@ -206,23 +210,10 @@ impl Space<'_> {
     }
 
     /// With no rows nothing is covered: the witness is the question
-    /// itself, its first column named by a constructor where the type
-    /// has some.
-    fn uncovered(&self, head: Pat, ty: &Ty, rest: Row) -> Row {
+    /// itself, open (`_`) wherever it does not name a constructor.
+    fn uncovered(head: Pat, rest: Row) -> Row {
         let mut w: Row = rest.into_iter().map(witness_of).collect();
-        w.push(match head {
-            Pat::Wild => match self.variant_count(ty) {
-                Some(n) if n > 0 => {
-                    let arity = self.fields(ty, Ctor::Variant(0)).len();
-                    Pat::Ctor(Ctor::Variant(0), wilds(arity))
-                }
-                _ => match Self::domain(ty) {
-                    Some((lo, hi)) => Pat::Ctor(Ctor::Range(lo, hi), Vec::new()),
-                    None => Pat::Wild,
-                },
-            },
-            p => witness_of(p),
-        });
+        w.push(witness_of(head));
         w
     }
 }

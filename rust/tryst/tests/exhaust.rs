@@ -150,7 +150,7 @@ fn integer_needs_wildcard() {
     // Under an enum the hole is named with `_`.
     refused(
         "enum E { A(Word), B }\nfn f(e: E) -> Word { match e { E::A(1) => 1, E::B => 2 } }",
-        "E::A(_) not covered",
+        "E::A(-3812798742493..=0) not covered",
     );
 }
 
@@ -266,4 +266,49 @@ fn long_else_if_chain_and_wide_struct() {
         n - 1
     );
     ok(&src);
+}
+
+#[test]
+fn or_pattern_behind_a_wildcard_column() {
+    // Columns nobody looks at are dropped; the alternatives behind them
+    // must still count.
+    ok(
+        "enum E { M(bool, Trit) }\nfn f(p: E) -> Word { match p { E::M(_, Trit::Neg | Trit::Zero) => 0, E::M(_, Trit::Pos) => 1 } }",
+    );
+    ok("enum E { M(Word, bool) }\nfn f(p: E) -> Word { match p { E::M(n, true | false) => n } }");
+    ok(
+        "struct P { a: bool, b: Trit }\nfn f(p: P) -> Word { match p { P { a: _, b: Trit::Neg | Trit::Zero } => 0, P { b: Trit::Pos, .. } => 1 } }",
+    );
+    warns(
+        "enum E { M(bool, Trit) }\nfn f(p: E) -> Word { match p { E::M(_, Trit::Neg | Trit::Zero) => 0, E::M(_, Trit::Pos) => 1, E::M(_, Trit::Neg) => 2 } }",
+        "main.tst:2: warning: this arm is unreachable",
+    );
+}
+
+#[test]
+fn witnesses_keep_irrelevant_fields_open() {
+    // `b` plays no part in what is missing.
+    refused(
+        "struct P { a: Word, b: bool }\nfn f(p: P) -> Word { match p { P { a: 0, b } => 0 } }",
+        "P { a: -3812798742493..=-1, .. } not covered",
+    );
+    // A match with no arms names a first case at the top only.
+    refused("fn f(t: Trit) -> Word { match t {} }", "Trit::Neg not covered");
+}
+
+#[test]
+fn empty_enum_match_is_exhaustive() {
+    ok("enum N {}\nfn f(n: N) -> Word { match n {} }");
+}
+
+#[test]
+fn partly_covered_integer_shows_its_range() {
+    refused(
+        "enum E { A(Word), B }\nfn f(e: E) -> Word { match e { E::A(1) => 1, E::B => 2 } }",
+        "E::A(-3812798742493..=0) not covered",
+    );
+    refused(
+        "enum E { A(Tryte), B }\nfn f(e: E) -> Word { match e { E::A(-9841..=9840) => 1, E::B => 2 } }",
+        "E::A(9841) not covered",
+    );
 }
