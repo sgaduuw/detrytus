@@ -478,8 +478,8 @@ half is planned (#114).
   hart never reads BUSY: its first STATUS read already says done. Only a
   hart later in the same round's order can. A driver that registers its
   waiter after issuing the command, or asserts BUSY, works under
-  `realistic` because the command takes at least 100 rounds, and fails
-  under `none`; so `none` also exposes that mistake.
+  `realistic` because the command takes at least 100 rounds, and can
+  fail under `none`; so `none` also exposes that mistake.
 - **Not for `--live`.** `none` does not speed up a `--live` run, which
   already skips device waits without pacing (Time, above); it changes
   only what the guest sees.
