@@ -1249,9 +1249,12 @@ impl Hart {
             // for a slot (8.4).
             Kind::Sys => Err(trap(isa::SYSCALL, self.next_pc)),
             Kind::Brk => Err(trap(isa::BREAKPOINT, self.pc)),
-            // Harts run one instruction at a time with no caches, so these
-            // hold already: nothing is reordered, and the decode cache is
-            // keyed by word value.
+            // Harts take turns one instruction at a time, with no data
+            // caches, so these hold already: nothing is reordered, and
+            // decoded code, kept by physical page and offset, is dropped by
+            // every hart once a store hits a decoded word (`code_writes`),
+            // so `fence.i` finds nothing stale. Parallel mode will need
+            // host barriers here (platform.md, Fences).
             Kind::Fence | Kind::FenceI | Kind::Cclean | Kind::Cflush => Ok(()),
             Kind::Cinval => self.privileged(),
             Kind::Tret => self.tret(d),
