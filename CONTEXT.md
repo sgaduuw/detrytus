@@ -3850,12 +3850,31 @@ called `ll$mul64` for the full one.
   shift down or a word the analysis bounds leave a zero high limb. The
   old count read the IR and could not see those, so any predicate
   there would drift from the one `wide_bin` uses. The module is lowered
-  with the helper on; if exactly one full multiply came up, it is
-  lowered again with it off (translate_module). Modules with none or
-  two or more are lowered once.
+  with the helper on; if exactly one full multiply came up, that one
+  function is lowered again with it off and its code replaces the
+  first (translate_module). Modules with none or two or more are
+  lowered once.
+- **Module-level state.** `lower_function` keeps what a function adds to
+  the module (the load and store helpers it calls, its `wide_calls`,
+  its count of full multiplies) apart from the others, and
+  `translate_module` joins them after the replacement. So the first
+  lowering leaves nothing behind, `ll$mul64` included, and no helper is
+  defined twice. Symbols, virtual registers and constants are only
+  names and caches, which a second lowering of a function does not
+  disturb. A test has the one full multiply in a function that also
+  calls `ll$ld2` and `ll$udiv64`: each is defined once, `ll$mul64` not
+  at all.
+- **Cost** (MEASURED, release CLI, median of 9 interleaved runs of
+  `detrytus ll` on trylobite 9a1d1df's inputs): rsort 159.4 ms at
+  9f3eb89, 228.5 ms with the whole module lowered again, 174.0 ms with
+  the one function; kernel 227.7 / 228.3 / 233.9 and fsd 343.4 / 337.9
+  / 337.3 (no module there has exactly one full multiply, so these move
+  only by noise). The output is byte for byte the same as the
+  whole-module shape's: the kernel, both servers and all 64 programs.
 - **Rejected:** a second, IR-only predicate for the count (drifts, as
-  above); always lowering twice (the second pass is only different when
-  the count is one).
+  above); lowering the whole module again (the first shape of this
+  change: it costs a second lowering of every function in a module
+  with one full multiply, rsort's included, for one function's code).
 
 **#150: a multiply by a constant 3^k is `shi`.** `li` and `mul` became
 `shi rd, rs, k`: isa.md 7.3 defines a left shift by k as `wrap(rs *
@@ -3867,10 +3886,17 @@ called `ll$mul64` for the full one.
   instruction (`mul_in_word`, the condition the plain `mul` already
   had), and a `getelementptr` stride of 3^k uses it. The wrap to the
   type's width that follows stays. No `li` is made for the constant.
-- **Left alone:** -3^k (`shi` then `neg` is still two instructions); a
-  product past a word (the 16-bit halves need the real `mul`, where
-  `shi` would drop the high part: i32 by 729 and up); 64-bit multiplies
-  (`wide_bin`, `wide_mul` by a constant is its own path).
+- **Left alone:** -3^k (`shi` then `neg` is still two instructions);
+  64-bit multiplies (`wide_bin`, `wide_mul` by a constant is its own
+  path); and a multiply `mul_in_word` sends to the 16-bit halves. That
+  guard is conservative, the constant below 2^(41 - bits), and
+  `shi_max_k` in the tests mirrors it: i32 by 3^6 = 729 and i24 by 3^11
+  would fit a word (the largest i32 product, (2^32 - 1) * 729, is about
+  3.13e12, under the word's 3,812,798,742,493) but keep `li` and
+  `mul`. The exact bound would gain them, and would also let a plain
+  `mul` take a constant of 512 to 887 on i32. Trylobite has no such
+  multiply (MEASURED by Granny's review), so the gain is small and no
+  issue was opened.
 - **Tests** (ll.rs): a multiply by 3 either way round and a stride of 3
   are one `shi`, no `mul`, no `li`; strides 1 to 19683 get `shi` by
   their exponent or none; `x * 3^k` on i8, i16, i24 and i32 equals a
@@ -3880,7 +3906,7 @@ called `ll$mul64` for the full one.
   the stride, the wrap dropped, 3^0 accepted, the word guard removed).
   The new tests failed at the parent. i20 is left out: an i20 loaded
   from a global keeps the bits above 20 its initializer wrote
-  (MEASURED at 9f3eb89, unrelated to either change).
+  (MEASURED at 9f3eb89, unrelated to either change; detrytus#156).
 
 MEASURED on trylobite 9a1d1df, release builds of detrytus at 9f3eb89,
 at #147 and at both, each built then run before the next (`make clean
