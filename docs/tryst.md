@@ -34,23 +34,23 @@ fn count(inout t: Tally, r: Reading, limit: Word) {
 
 fn main() -> Word {
     let mut t = Tally { below: 0, equal: 0, above: 0 };
-    count(&mut t, Reading::Value(7), 5);
+    count(inout t, Reading::Value(7), 5);
     t.above
 }
 
 #[test]
 fn counts_each_side() {
     let mut t = Tally { below: 0, equal: 0, above: 0 };
-    count(&mut t, Reading::Value(3), 5);
-    count(&mut t, Reading::Missing, 5);
-    count(&mut t, Reading::Value(5), 5);
+    count(inout t, Reading::Value(3), 5);
+    count(inout t, Reading::Missing, 5);
+    count(inout t, Reading::Value(5), 5);
     assert_eq(t.below, 1);
     assert_eq(t.equal, 1);
 }
 ```
 
 `count` takes the tally `inout`, so it may change the caller's, and the
-call says so with `&mut`. The reading is passed `let`, read only. The
+call says so with `inout`. The reading is passed `let`, read only. The
 `match` on the `Trit` that `<=>` gives covers all three values and is
 one `br3`.
 
@@ -79,7 +79,7 @@ runs the tests instead and prints `test counts_each_side ... ok`.
 - Keywords: `as break const continue else enum extern false fn for if
   impl in inout let loop match mod mut pub return self sink static
   struct true unsafe use while`.
-- Reserved: `async await dyn trait type where`. They name features
+- Reserved: `async await dyn from trait type where`. They name features
   stage 1 does not have (section 12); a program that uses one is
   refused with an error naming the feature.
 - Attributes: `#[test]` before a function (section 11), and no other.
@@ -231,7 +231,7 @@ A binding lives to the end of its block. Reading a binding before it is
 surely assigned is an error (section 8).
 
 **Mutable places.** Only a mutable place is assigned to (`=`, `+=` and
-the rest) or passed `&mut`. A mutable place is a `let mut` local, an
+the rest) or passed `inout`. A mutable place is a `let mut` local, an
 `inout` parameter, a `sink mut` parameter, any binding made by
 matching an `inout` place (section 5), or a field or element of one;
 in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A `let`
@@ -371,7 +371,7 @@ A parameter says how the callee holds its argument:
 | Mode | Written | The callee | The call writes |
 |------|---------|------------|-----------------|
 | `let` | `name: T` | reads it; a shared borrow | `f(x)` |
-| `inout` | `inout name: T` | reads and changes it; an exclusive borrow | `f(&mut x)` |
+| `inout` | `inout name: T` | reads and changes it; an exclusive borrow | `f(inout x)` |
 | `sink` | `sink name: T` | owns it; the argument moves in | `f(x)` |
 
 A `let` argument of a `Copy` primitive or raw pointer (section 8) is
@@ -379,7 +379,7 @@ simply passed by value. A `let` or `inout` argument of any other type,
 a `Copy` array included, is a borrow of the
 caller's place: between Tryst functions the callee works on it where
 it is, given its address, and the borrow ends when the call returns.
-(An `extern fn` gets abi.md's copy instead, section 6.) `&mut place`
+(An `extern fn` gets abi.md's copy instead, section 6.) `inout place`
 is written only as an argument for an `inout` parameter, and the place
 must be a mutable place (section 5). A `sink` parameter belongs to the
 callee; written `sink mut name: T`, the callee may also change it.
@@ -407,7 +407,7 @@ A projection is block-local: it lives at most to the end of the block
 struct, enum or array, or assigned to a binding declared outside its
 block. The error says `a borrow cannot outlive its block`. Passing
 `a[i..j]` straight to a call borrows it for that call, `let` or
-`&mut`, as passing a field does. A field bound by `let`, `let f =
+`inout`, as passing a field does. A field bound by `let`, `let f =
 s.inner;`, is not a projection: it is copied or moved (section 8).
 Functions that return a projection come with a later stage.
 
@@ -417,21 +417,21 @@ to, and a projection from where it is made to its last use in its
 block. So these are errors:
 
 ```rust
-swap(&mut a, &mut a);           // the same place twice
-f(&mut s, s.x);                 // s.x is part of s, borrowed exclusively
+swap(inout a, inout a);           // the same place twice
+f(inout s, s.x);                 // s.x is part of s, borrowed exclusively
 let v = a[0..3];
-g(&mut a);                      // v still reads a below
+g(inout a);                      // v still reads a below
 h(v);
 ```
 
 and these are fine:
 
 ```rust
-swap(&mut a[0], &mut a[1]);     // constant indices that differ
-f(&mut s.x, s.y);               // different fields
+swap(inout a[0], inout a[1]);     // constant indices that differ
+f(inout s.x, s.y);               // different fields
 let v = a[0..3];
 h(v);
-g(&mut a);                      // v is no longer used
+g(inout a);                      // v is no longer used
 ```
 
 Two places overlap when they start from the same binding and neither
@@ -594,3 +594,25 @@ approximated:
 
 Some are not planned at all: lifetimes, `dyn`, `async` and `await`,
 unions and procedural macros. The design says why.
+
+### 12.1 Syntax already fixed for later stages
+
+Tryst prefers words to sigils and gives each symbol one meaning (the
+owner, 2026-12-13). So, for what later stages bring:
+
+- **No `&` in types or signatures.** A parameter is a borrow by
+  default; `inout` and `sink` say the other modes. `&` is only `tmin`.
+- **Generics take square brackets:** `Option[V]`, `fn get[Q](...)`,
+  `struct Map[K, V]`. `<` and `>` are only comparisons. Indexing keeps
+  `a[i]`; a generic's brackets follow a type or a function's name.
+- **A function that returns a projection says which parameter it
+  borrows from,** with `from`, in place of lifetimes:
+
+  ```
+  fn get[Q](self, key: Q) -> Option[V] from self
+  ```
+
+  The result is a block-local borrow of `self` (section 7): shared if
+  `self` is `let`, exclusive if `inout`.
+- **An `inout` argument is written `inout x`** at the call, as stage 1
+  already does.

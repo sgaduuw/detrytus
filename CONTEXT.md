@@ -4626,3 +4626,23 @@ owner settled:
 - **A new front end on Trice's back end,** in `rust/tryst/`. Growing
   Trice into it would break the leaves written in Trice; generating
   Tryst from Rust is kept only as a porting aid.
+
+### 2026-12-13 · Tryst reads in words, not sigils
+
+The owner finds signatures such as Rust's `get<Q>(&self, k: &Q) ->
+Option<&V>` hard to read: five ideas in one line, three of them spelt
+`&`, and `<` `>` doubling as comparisons. Tryst takes one rule, words
+over sigils and one meaning per symbol (`docs/tryst.md` 12.1), and the
+owner adopted its four consequences:
+
+- No `&` in types or signatures: a parameter is a borrow by default,
+  `inout` and `sink` name the other modes, and `&` is only `tmin`.
+- Generics take square brackets, `Option[V]`, so `<` and `>` are only
+  comparisons.
+- A function that returns a borrow names its source, `-> Option[V]
+  from self`, which tells the reader where the result lives and gives
+  the checker the same fact without lifetimes.
+- An `inout` argument is written `inout x` at the call, not `&mut x`.
+
+The same signature reads `fn get[Q](self, key: Q) -> Option[V] from
+self`.
