@@ -221,15 +221,15 @@ impl Moves<'_> {
                     place.show(self.t)
                 ),
             );
-        } else if let Some((_, at)) = st.may_moved.iter().find(|((r, s), _)| {
+        } else if let Some(((_, steps), at)) = st.may_moved.iter().find(|((r, s), _)| {
             *r == l && place.steps.starts_with(s) && s.len() < place.steps.len()
         }) {
-            let n = self.name(l);
+            let gone = Place { root: l, steps: steps.clone() }.show(self.t);
             self.err(
                 out,
                 line,
                 format!(
-                    "`{n}` was moved on line {at}, so `{}` cannot be assigned: assign `{n}` whole",
+                    "`{gone}` was moved on line {at}, so `{}` cannot be assigned: assign `{gone}` whole",
                     place.show(self.t)
                 ),
             );
@@ -250,7 +250,13 @@ impl Moves<'_> {
                 } else {
                     format!("`{}` cannot be moved out of it", place.show(self.t))
                 };
-                format!("`{n}` is borrowed, so {what}: take the parameter `sink`, or match on it")
+                // A slice is never a `sink` parameter (R18).
+                let hint = if matches!(local.ty, Ty::Slice(_)) {
+                    "match on it, or pass it to a `let` parameter"
+                } else {
+                    "take the parameter `sink`, or match on it"
+                };
+                format!("`{n}` is borrowed, so {what}: {hint}")
             }
             _ if !is_projection(&local.kind, &local.ty) => return,
             _ if site.escapes() => {

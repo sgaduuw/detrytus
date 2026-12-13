@@ -24,6 +24,7 @@ pub(super) fn lower(t: &Typed, file: &str, f: &FnDef) -> R<Cfg> {
         scopes: Vec::new(),
         loops: Vec::new(),
         calls: Vec::new(),
+        assign_into: 0,
     };
     let ids =
         f.receiver.iter().map(|r| (r.id, r.line)).chain(f.params.iter().map(|p| (p.id, p.line)));
@@ -82,6 +83,9 @@ struct Lower<'t> {
     loops: Vec<Loop>,
     /// The argument borrows of each call being lowered, innermost last.
     calls: Vec<Vec<usize>>,
+    /// While an assignment's value is lowered: the scope depth of the
+    /// binding it assigns, to tell a borrow moved out of its block.
+    assign_into: usize,
 }
 
 impl Lower<'_> {
@@ -164,9 +168,10 @@ impl Lower<'_> {
         place: Place,
         kind: ProjKind,
         local: Option<LocalId>,
+        cut: bool,
         line: usize,
     ) -> usize {
-        self.projs.push(Proj { place: place.clone(), kind, local, line });
+        self.projs.push(Proj { place: place.clone(), kind, local, cut, line });
         let n = self.projs.len() - 1;
         self.emit(Event::Use { place, how: Use::Borrow(n), line });
         n
@@ -215,7 +220,7 @@ impl Lower<'_> {
             None => None,
         };
         if let Some(place) = view {
-            self.project(place, ProjKind::Shared, Some(local), line);
+            self.project(place, ProjKind::Shared, Some(local), false, line);
         }
         self.declare(local);
         if init.is_some() {
@@ -331,6 +336,10 @@ impl Lower<'_> {
                 self.emit(Event::Use { place, how: Use::Read, line: e.line });
             }
             (Usage::Value(site), Root::Local(place)) => {
+                let site = match site {
+                    Site::Assign if self.depth_of(place.root) > self.assign_into => Site::AssignOut,
+                    s => s,
+                };
                 self.emit(Event::Use { place, how: Use::Move(site), line: e.line });
             }
             (Usage::Value(_), Root::Static(name)) if !copy => {
@@ -360,7 +369,7 @@ impl Lower<'_> {
     }
 
     fn arg_borrow(&mut self, place: Place, kind: ProjKind, line: usize) {
-        let n = self.project(place, kind, None, line);
+        let n = self.project(place, kind, None, false, line);
         self.calls.last_mut().expect("arguments belong to a call").push(n);
     }
 
@@ -384,7 +393,7 @@ impl Lower<'_> {
                         for end in [lo, hi].into_iter().flatten() {
                             self.value(end, Site::Temp)?;
                         }
-                        Step::Index(None)
+                        Step::Slice
                     }
                     _ => {
                         self.value(index, Site::Temp)?;
@@ -439,12 +448,34 @@ impl Lower<'_> {
     }
 
     fn assign(&mut self, compound: bool, target: &Expr, value: &Expr, line: usize) -> R<()> {
-        self.value(value, if compound { Site::Temp } else { Site::Assign })?;
+        let saved = self.assign_into;
+        self.assign_into = self.target_depth(target);
+        let r = self.value(value, if compound { Site::Temp } else { Site::Assign });
+        self.assign_into = saved;
+        r?;
         if let Root::Local(place) = self.root(target)? {
             let how = if compound { Set::Compound } else { Set::Assign };
             self.emit(Event::Set { place, how, line });
         }
         Ok(())
+    }
+
+    /// The scope depth of the open scope that declares `l`.
+    fn depth_of(&self, l: LocalId) -> usize {
+        self.scopes.iter().rposition(|s| s.contains(&l)).unwrap_or(0)
+    }
+
+    /// The depth of the binding an assignment writes; a static's or a
+    /// pointer's target counts as outside every block.
+    fn target_depth(&self, target: &Expr) -> usize {
+        match &target.kind {
+            ExprKind::Path(_) => match self.t.program.uses.get(&target.id) {
+                Some(Def::Local(l)) => self.depth_of(*l),
+                _ => 0,
+            },
+            ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => self.target_depth(expr),
+            _ => 0,
+        }
     }
 
     // --- calls -----------------------------------------------------------------
@@ -585,12 +616,12 @@ impl Lower<'_> {
             self.scopes.push(Vec::new());
             let mut found = Vec::new();
             bindings(self.t, &arm.pat, Vec::new(), &mut found);
-            for (l, steps, line) in &found {
-                self.take_part(&root, *l, steps, *line);
+            for b in &found {
+                self.take_part(&root, b);
             }
-            for (l, _, line) in found {
-                self.declare(l);
-                self.bind(l, line);
+            for b in found {
+                self.declare(b.local);
+                self.bind(b.local, b.line);
             }
             self.value(&arm.body, site)?;
             self.close_scope();
@@ -602,10 +633,11 @@ impl Lower<'_> {
 
     /// What binding `l` gets of the matched place (section 5): an owned
     /// part moves or copies into it; a borrowed one is projected.
-    fn take_part(&mut self, root: &Root, l: LocalId, steps: &[Step], line: usize) {
+    fn take_part(&mut self, root: &Root, b: &Bound) {
         let Root::Local(p) = root else { return };
+        let (l, line) = (b.local, b.line);
         let mut place = p.clone();
-        place.steps.extend(steps.iter().cloned());
+        place.steps.extend(b.steps.iter().cloned());
         let local = &self.t.locals[l.0 as usize];
         let copy = is_copy(&local.ty);
         let hold = match local.kind {
@@ -618,11 +650,11 @@ impl Lower<'_> {
                 self.emit(Event::Use { place, how, line });
             }
             Hold::Exclusive => {
-                self.project(place, ProjKind::Exclusive, Some(l), line);
+                self.project(place, ProjKind::Exclusive, Some(l), b.cut, line);
             }
             Hold::Shared if copy => self.emit(Event::Use { place, how: Use::Read, line }),
             Hold::Shared => {
-                self.project(place, ProjKind::Shared, Some(l), line);
+                self.project(place, ProjKind::Shared, Some(l), b.cut, line);
             }
         }
     }
@@ -641,19 +673,33 @@ fn is_place(t: &Typed, e: &Expr) -> bool {
     }
 }
 
+/// A name a pattern binds.
+struct Bound {
+    local: LocalId,
+    /// The path from the matched value to its part.
+    steps: Vec<Step>,
+    /// Bound in alternatives at different parts: `steps` is their common
+    /// part, which holds the binding's part without being it.
+    cut: bool,
+    line: usize,
+}
+
 /// The names pattern `p` binds, each with the path from the matched value
 /// to its part. A name bound in each alternative of `a | b` gets the part
 /// common to all of them.
-fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<(LocalId, Vec<Step>, usize)>) {
+fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
     match &p.kind {
         PatKind::Bind(_) => {
             let Some(&l) = t.program.bindings.get(&p.id) else { return };
-            match out.iter_mut().find(|(m, ..)| *m == l) {
-                Some((_, steps, _)) => {
-                    let common = steps.iter().zip(&path).take_while(|(a, b)| a == b).count();
-                    steps.truncate(common);
+            match out.iter_mut().find(|b| b.local == l) {
+                Some(b) => {
+                    if b.steps != path {
+                        let common = b.steps.iter().zip(&path).take_while(|(x, y)| x == y).count();
+                        b.steps.truncate(common);
+                        b.cut = true;
+                    }
                 }
-                None => out.push((l, path, p.line)),
+                None => out.push(Bound { local: l, steps: path, cut: false, line: p.line }),
             }
         }
         PatKind::Tuple { pats, .. } => {

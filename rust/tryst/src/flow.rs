@@ -20,8 +20,13 @@ pub enum Step {
     /// A field of an enum's variant, by the variant's index.
     Variant(usize, String),
     /// An element, at a constant index or (`None`) one known only at run
-    /// time; a slice `a[i..j]` is `None` too.
+    /// time.
     Index(Option<i128>),
+    /// A slice `a[i..j]`: some of the elements at this level, so it
+    /// overlaps every element and slice of it. Indexing the slice stays
+    /// at this level (`v[k]` on `v = a[i..j]` is an element of `a`), so
+    /// the exclusivity check folds that index into this step.
+    Slice,
 }
 
 /// A place rooted at a local: `s`, `s.inner.v`, `a[3]`. Places rooted
@@ -58,7 +63,8 @@ impl Place {
                 // pattern: the enum is named.
                 Step::Variant(..) => {}
                 Step::Index(Some(i)) => s.push_str(&format!("[{i}]")),
-                Step::Index(None) => s.push_str("[..]"),
+                Step::Index(None) => s.push_str("[_]"),
+                Step::Slice => s.push_str("[..]"),
             }
         }
         s
@@ -86,7 +92,10 @@ pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
 pub enum Site {
     Let,
     Sink,
+    /// `y = x`, `y` declared in `x`'s block or one inside it.
     Assign,
+    /// `y = x`, `y` declared outside `x`'s block (or a static, or `*p`).
+    AssignOut,
     Return,
     /// A field or element of a literal, or a variant's value.
     Literal,
@@ -99,7 +108,7 @@ pub enum Site {
 impl Site {
     /// Whether a value moved here outlives the block it was made in.
     pub fn escapes(self) -> bool {
-        matches!(self, Site::Return | Site::Literal | Site::Assign)
+        matches!(self, Site::Return | Site::Literal | Site::AssignOut)
     }
 }
 
@@ -144,6 +153,10 @@ pub struct Proj {
     pub kind: ProjKind,
     /// The local that holds it; `None` for a call's argument.
     pub local: Option<LocalId>,
+    /// Its place is only a part that holds it, not the part itself: a
+    /// name an or-pattern binds in several parts gets their common part.
+    /// A place reached through it is then taken to be all of that part.
+    pub cut: bool,
     pub line: usize,
 }
 
@@ -250,6 +263,8 @@ mod tests {
         assert!(!steps_overlap(&[Step::Index(Some(0))], &[Step::Index(Some(1))]));
         assert!(steps_overlap(&[Step::Index(Some(0))], &[Step::Index(None)]));
         assert!(steps_overlap(&[Step::Index(None)], &[Step::Index(None)]));
+        assert!(steps_overlap(&[Step::Slice], &[Step::Index(Some(4))]));
+        assert!(steps_overlap(&[Step::Slice, f("x")], &[Step::Slice, f("x")]));
         // Two variants share their room: they overlap.
         assert!(steps_overlap(&[Step::Variant(0, "0".into())], &[Step::Variant(1, "0".into())]));
         assert!(!steps_overlap(&[Step::Variant(0, "0".into())], &[Step::Variant(0, "1".into())]));

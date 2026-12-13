@@ -1087,6 +1087,9 @@ impl Checker<'_> {
                     if !semi {
                         self.coerce(&t, &Ty::Unit, expr.line)?;
                     }
+                    // An expression statement moves its value, as Rust's
+                    // does, so `a[0];` would move an element (R33 M1).
+                    self.no_move_by_index(expr)?;
                     t
                 }
             };

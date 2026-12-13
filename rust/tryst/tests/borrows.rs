@@ -12,7 +12,8 @@ use detrytus_tryst::moves::check_moves;
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
-fn typed(src: &str) -> Typed {
+/// The checked program, or the type check's refusal as printed.
+fn typed(src: &str) -> Result<Typed, String> {
     let dir = std::env::temp_dir().join(format!(
         "detrytus-tryst-borrows-{}-{}",
         std::process::id(),
@@ -23,13 +24,13 @@ fn typed(src: &str) -> Typed {
     let loaded = load(&dir.join("main.tst"));
     std::fs::remove_dir_all(&dir).unwrap();
     let p = loaded.unwrap_or_else(|e| panic!("not resolved: {e}\n{src}"));
-    check(p).unwrap_or_else(|e| panic!("not checked: {e}\n{src}"))
+    check(p).map_err(|e| e.to_string())
 }
 
 /// Both checks' verdict: the names of the locals that may be moved, or
-/// the first error as printed.
+/// the first error as printed (the type check's included).
 fn run(src: &str) -> Result<HashSet<String>, String> {
-    let t = typed(src);
+    let t = typed(src)?;
     let info = check_moves(&t).map_err(|e| e.to_string())?;
     check_exclusive(&t).map_err(|e| e.to_string())?;
     Ok(info.maybe_moved.iter().map(|l| t.program.locals[l.0 as usize].name.clone()).collect())
@@ -450,4 +451,117 @@ fn deep_nesting_does_not_overflow() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+// --- review fixes (Task 7 review 1) --------------------------------------------
+
+/// C1: `v[k]` on a slice `v = a[i..j]` names an element at the slice's
+/// own level of `a`, not one level further in: a write anywhere in what
+/// a live slice views is refused.
+#[test]
+fn indexing_a_slice_stays_at_its_level() {
+    let h = "fn h(v: [Word]) {}\n";
+    // w is a[1][0..3]; a[1][1] is inside it.
+    refused(
+        &format!(
+            "{h}fn f() {{\n let mut a = [[0; 3]; 4];\n let v = a[1..3];\n let w = v[0][0..3];\n a[1][1] = 5;\n h(w);\n}}"
+        ),
+        6,
+        "cannot assign to `a[1][1]`",
+    );
+    // The same through an `inout` slice parameter.
+    refused(
+        &format!(
+            "{h}fn f(inout a: [[Word; 3]]) {{\n let v = a[0..2];\n let w = v[1][0..3];\n a[1][2] = 7;\n h(w);\n}}"
+        ),
+        5,
+        "cannot assign to `a[1][2]`",
+    );
+    // A binding made by matching a slice's element: x is a[0].x.
+    refused(
+        "struct In { p: Word, q: Word }\nstruct S { x: In, y: In }\nfn h(i: In) {}\nfn f() {\n \
+         let mut a = [S { x: In { p: 0, q: 0 }, y: In { p: 0, q: 0 } }];\n let v = a[0..1];\n \
+         match v[0] {\n S { x, .. } => {\n a[0].x.q = 5;\n h(x);\n }\n }\n}",
+        9,
+        "cannot assign to `a[0].x.q`",
+    );
+    // A slice of a slice stays at its level too.
+    refused(
+        &format!(
+            "{h}fn f() {{\n let mut a = [1, 2, 3, 4];\n let v = a[1..4];\n let w = v[0..2];\n a[3] = 5;\n h(w);\n}}"
+        ),
+        6,
+        "cannot assign to `a[3]`",
+    );
+}
+
+/// C1, the same care for a binding an or-pattern cuts short: a place
+/// reached through it is taken to be all of it.
+#[test]
+fn a_binding_cut_short_stays_whole() {
+    let src = "struct In { p: Word, q: Word }\nenum E { A(In), B(In) }\nstruct W { e: E, k: Word }\n\
+               fn h(i: In) {}\nfn f(inout w: W) {\n match w {\n W { e: E::A(x) | E::B(x), .. } => {\n \
+               w.k = 1;\n h(x);\n }\n }\n}";
+    // x is somewhere in w.e: w.k is apart from it, w.e is not.
+    ok(src);
+    refused(
+        &src.replace("w.k = 1;", "w.e = E::A(In { p: 0, q: 0 });"),
+        8,
+        "cannot assign to `w.e`",
+    );
+}
+
+/// I1: nothing moves out of an element by index (section 8), an
+/// expression statement included (Rust's E0508).
+#[test]
+fn an_element_does_not_move_in_a_statement() {
+    refused(
+        "struct S { v: Word }\nfn f() {\n let a = [S { v: 1 }];\n a[0];\n}",
+        4,
+        "cannot be moved out of an array or slice by index",
+    );
+}
+
+/// M1, M2: a conflict names each place as written, and a run-time index
+/// is not slice syntax.
+#[test]
+fn conflicts_name_places_as_written() {
+    refused(
+        &format!(
+            "{SWAP}struct P {{ x: Word }}\nfn f(inout s: P) {{\n match s {{ P {{ x }} => swap(inout x, inout s.x) }}\n}}"
+        ),
+        4,
+        "cannot pass `s.x` `inout`: `x` is already passed `inout` to this call",
+    );
+    refused(
+        &format!(
+            "{SWAP}fn f(i: Word) {{\n let mut a = [1, 2];\n swap(inout a[i], inout a[0]);\n}}"
+        ),
+        4,
+        "cannot pass `a[0]` `inout`: `a[_]` is already passed `inout` to this call",
+    );
+}
+
+/// M3: assigning a part of a moved part names the part that moved.
+#[test]
+fn assigning_into_a_moved_part_names_it() {
+    refused(
+        &with_s("fn f() {\n let mut s = make();\n eat_in(s.inner);\n s.inner.v = 3;\n}"),
+        10,
+        "`s.inner` was moved on line 9, so `s.inner.v` cannot be assigned: assign `s.inner` whole",
+    );
+}
+
+/// M4: moving a borrow into a binding of its own block is refused as a
+/// move, not as an escape.
+#[test]
+fn a_borrow_assigned_within_its_block() {
+    let t = "struct In { v: Word }\nstruct S { inner: In }\n";
+    refused(
+        &format!(
+            "{t}fn f(s: S) {{\n match s {{ S {{ inner }} => {{\n let mut y = In {{ v: 0 }};\n y = inner;\n }} }}\n}}"
+        ),
+        6,
+        "`inner` is a borrow, so it cannot be moved",
+    );
 }

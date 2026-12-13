@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
-use crate::flow::{Cfg, Event, Place, ProjKind, Set, Use, graphs};
+use crate::flow::{Cfg, Event, Place, ProjKind, Set, Step, Use, graphs};
 use crate::resolve::LocalId;
 
 pub fn check_exclusive(t: &Typed) -> Result<(), Error> {
@@ -58,15 +58,27 @@ impl<'a> Exclusive<'a> {
         x
     }
 
+    /// `place` as a place of a local that is not a projection: a place
+    /// written from a projection continues from that projection's place.
     fn resolve(&self, place: &Place) -> Place {
-        match self.of_local.get(&place.root) {
-            Some(&q) => {
-                let mut r = self.resolved[q].clone();
-                r.steps.extend(place.steps.iter().cloned());
-                r
-            }
-            None => place.clone(),
+        let Some(&q) = self.of_local.get(&place.root) else { return place.clone() };
+        let mut r = self.resolved[q].clone();
+        // A binding cut short by an or-pattern stands for a part of its
+        // place it does not name: whatever is reached through it is taken
+        // to be all of that place.
+        if self.g.projs[q].cut {
+            return r;
         }
+        let mut rest = place.steps.as_slice();
+        // `v[k]` and `v[i..j]` on a slice `v = a[..]` stay at the slice's
+        // level of `a`: the slice step already covers them.
+        if r.steps.last() == Some(&Step::Slice)
+            && let Some(Step::Index(_) | Step::Slice) = rest.first()
+        {
+            rest = &rest[1..];
+        }
+        r.steps.extend(rest.iter().cloned());
+        r
     }
 
     /// The projections a place written from `root` reaches through:
@@ -213,7 +225,7 @@ impl<'a> Exclusive<'a> {
                     format!(
                         "cannot pass `{}` to this call: `{}` is this call's `inout self`",
                         self.g.projs[u].place.show(self.t),
-                        self.resolved[r].show(self.t)
+                        self.g.projs[r].place.show(self.t)
                     ),
                 ));
             }
@@ -248,7 +260,7 @@ impl<'a> Exclusive<'a> {
             Access::Bind => format!("bind `{w}` exclusively"),
         };
         let proj = &self.g.projs[p];
-        let held = self.resolved[p].show(self.t);
+        let held = proj.place.show(self.t);
         let why = match (proj.local, proj.kind) {
             (Some(l), _) => format!(
                 "`{}` (line {}) borrows `{held}` and is used later",
