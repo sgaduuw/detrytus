@@ -108,7 +108,7 @@ pub trait Memory {
     // up (`sc`, `take_reservation`), takes another, or a store breaks it:
     // a hart's (`write`, the block runs) or a device's into RAM (a block
     // read, a received frame), which comes through the devices, not this
-    // trait. A trap ends it at the hart; the hart then never asks for it
+    // trait. A trap ends it at the hart; the hart then never relies on it
     // again. Which physical word it was on is the implementation's to
     // keep.
 

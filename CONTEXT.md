@@ -4169,7 +4169,8 @@ compare-and-swap of the reserved word, as parallel mode plans, fails
 that `sc`: the new word never had the epoch. isa.md 7.9 fails an `sc`
 when the hart holds no reservation "on its word". Read as the physical
 word, rounds mode does not conform here; read as the virtual address,
-both do. So the question is which reading 7.9 means. Saying that an
+parallel mode's failing `sc` does not, since 7.9 stores whenever the
+reservation holds. So the question is which reading 7.9 means. Saying that an
 `sc` fails, or may fail, when it reaches a physical word other than the
 one its `lr` reserved would make both conform; rounds mode could then
 keep its behaviour as a "may". The behaviour predates stage 1. The
