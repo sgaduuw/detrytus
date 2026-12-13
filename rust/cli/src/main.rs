@@ -29,6 +29,7 @@ mod nat;
 mod net;
 mod program;
 mod tc;
+mod tryst;
 
 use disk::DiskSpec;
 
@@ -47,6 +48,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]";
 
@@ -678,6 +680,7 @@ fn main() -> ExitCode {
         Some("run") => parse_run(args).and_then(run),
         Some("debug") => cmd_debug(args),
         Some("tc") => tc::cmd_tc(args),
+        Some("tryst") => tryst::cmd_tryst(args),
         Some("ll") => ll::cmd_ll(args),
         Some("--version") => {
             println!("detrytus {}", env!("CARGO_PKG_VERSION"));

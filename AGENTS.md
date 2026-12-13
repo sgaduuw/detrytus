@@ -16,8 +16,10 @@ system expects from a core. The repository holds:
   source of truth for what the machine does.
 - **The `detrytus` tools in Rust**: a core (`rust/core/`), an assembler
   and linker (`rust/asm/`), the Trice compiler (`rust/tc/`, [`docs/trice.md`](docs/trice.md)),
-  which also translates rustc's LLVM IR ([`docs/rust.md`](docs/rust.md)), and a command
-  line with `asm`, `link`, `run`, `debug`, `tc` and `ll` (`rust/cli/`).
+  which also translates rustc's LLVM IR ([`docs/rust.md`](docs/rust.md)), the Tryst
+  compiler (`rust/tryst/`, [`docs/tryst.md`](docs/tryst.md)), a native ternary-first
+  language, and a command line with `asm`, `link`, `run`, `debug`, `tc`, `tryst` and
+  `ll` (`rust/cli/`).
 - **The conformance suite** ([`conformance/`](conformance/README.md)),
   machine and assembler behaviour as data, and **examples**.
 
@@ -58,6 +60,7 @@ and hides a failure.
 | `docs/debugger.md` | the debugger's commands |
 | `docs/abi.md` | the ABI: data layout and the calling convention for compiled code |
 | `docs/trice.md` | the Trice language |
+| `docs/tryst.md` | the Tryst language: stage 1, what its compiler builds and checks |
 | `docs/rust.md` | Rust programs: rustc's LLVM IR translated by `detrytus ll` |
 | `docs/wasm.md` | the WebAssembly module: building it, its exports, how a page drives it |
 | `docs/rust-plan.md` | how the Rust tools replaced the Python ones (history) |
@@ -86,9 +89,11 @@ and hides a failure.
 | `rust/asm/src/` | the assembler: `expr`, `source`, `gp` (`.gp`), `operands`, `pseudo`, `slots` (`c.` mnemonics), `assembler`, `disasm`; `error`, `text` and `pyrepr` keep messages and splitting as the Python assembler had them; `object` (the object format) and `link` (the linker) |
 | `rust/tc/src/` | the Trice compiler: `lex`, `parse` (into `ast`), `codegen` (types are checked as code is made, on virtual registers), `alloc` (the back end: registers, redundancy, inlining, frames); `lib.rs` loads imports, reading `.equ` constants from imported assembly, whole or for one file on its own (`tc -c`); `ll/` reads LLVM IR (`ir.rs`) and lowers it to the same back end (`lower.rs`) |
 | `rust/tc/tests/` | Trice programs compiled and run on the bare machine (`bare.s`), and refused ones; `ll/` holds Rust programs, their pruned IR (rebuild with `ll/regenerate.sh`) and a bare-machine runtime (with `harts.s`, a second hart for tests between harts), which `ll.rs` translates and runs; `float_lib.rs` checks `lower/float.ll`'s functions against the host |
+| `rust/tryst/src/` | the Tryst compiler: `lex`, `parse` (into `syntax`), `load` (files and `mod`s), `resolve` (names), `types` (types and layouts), `check/` (types of expressions, `item`, `pattern`, `place`), `consts`, `exhaust` (match coverage, `usefulness`), `flow` and `flow/lower` (the control-flow graph that `moves` and `exclusive`, the move and exclusivity checkers, read), `walk` (the shared expression walk), `lower/` (to the Trice back end: `expr`, `call`, `matching`, `place`, `aggregate`, `dword`), `emit` and `emit/statics` (assembly text, static data, the test runner), `error`; `start.s` is the bare-machine start code (`_start`, `putc`, `tryst_panic`) that `compile` and the command link in |
+| `rust/tryst/tests/` | Tryst programs compiled and run on the bare machine, and refused ones (`run`, `check`, `borrows`, `exhaust`, `aggregates`, `resolve`, `parse_review`, `test_runner`); `trynum.rs` and `trynum/` prove stage 1 on trynum's behaviour: its model tests, `floats.txt` and `decimal` in Tryst, with `common/` running images |
 | `rust/core/src/accel.rs` | what a JIT plugs into: the `Accelerator` trait, and the narrow access compiled code has to a hart |
 | `rust/jit/` | the JIT: hot code within a page compiled to host code with Cranelift; `tests/same.rs` checks it against the interpreter |
-| `rust/cli/src/` | the `detrytus` command: `main.rs`, `program.rs` (loading files, linking objects, the boot ROM), `boot.s` (the boot ROM's source), `link.rs` (`link`), `disk.rs` (`--disk`), `net.rs` (`--net`, the UDP link), `mix.rs` (`--mix`), `tc.rs` (`tc`), `ll.rs` (`ll`), `debug/` (engine and shell) |
+| `rust/cli/src/` | the `detrytus` command: `main.rs`, `program.rs` (loading files, linking objects, the boot ROM), `boot.s` (the boot ROM's source), `link.rs` (`link`), `disk.rs` (`--disk`), `net.rs` (`--net`, the UDP link), `mix.rs` (`--mix`), `tc.rs` (`tc`), `tryst.rs` (`tryst`), `ll.rs` (`ll`), `debug/` (engine and shell) |
 | `rust/wasm/src/` | the machine as a WebAssembly module for a web page (`docs/wasm.md`); boots `rust/cli/src/boot.s` |
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does, on both RAM layouts |

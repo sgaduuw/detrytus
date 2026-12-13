@@ -175,6 +175,17 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
+            } else if op == "tmove" || op == "tfill" {
+                // A block operation (isa.md 7.14) moves its addresses on
+                // and counts its count down: it reads and writes all
+                // three, but for the tryte `tfill` only reads.
+                for (i, a) in args.iter().enumerate() {
+                    e.uses.extend(reg(a));
+                    if !(op == "tfill" && i == 1) {
+                        e.defs.extend(reg(a));
+                    }
+                }
+                e.keep = true;
             } else if op == "li" || op == "la" {
                 e.defs.extend(reg(arg(0)));
             } else if op == "lw" || op == "lt" || op == "bld" || op == "blds" {
@@ -682,7 +693,7 @@ fn reuse(lines: &mut [Line]) {
             held.forget(d);
         }
         if let Line::Op { op, args } = &line
-            && (op == "sw" || op == "st" || op == "bst")
+            && ["sw", "st", "bst", "tmove", "tfill"].contains(&op.as_str())
         {
             held.forget_loads();
             // A word stored to a global is what loading it gives.
@@ -1581,9 +1592,11 @@ pub fn inline_cost(body: &[String], slots: i128, stack_params: bool) -> Option<u
     Some(cost)
 }
 
-/// `line` with each register or label name passed through `f`.
+/// `line` with each register or label name passed through `f`. A name
+/// takes the characters the assembler's do, `.` included, so a dotted
+/// symbol (Tryst's `num.add`, its label `num.add$3`) is one name.
 fn retoken(line: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
-    let token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '%';
+    let token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '%' | '.');
     let mut s = String::new();
     let mut word = String::new();
     let mut flush = |word: &mut String, s: &mut String| {
@@ -1712,6 +1725,34 @@ pub fn inline(
 mod tests {
     use super::*;
 
+    /// A callee whose symbol has dots keeps its labels its own when it is
+    /// copied in: `num.abs$1` becomes `num.abs$1_1`, and the other
+    /// copy's `_2`, so the two copies' labels never meet.
+    #[test]
+    fn inlining_renames_dotted_labels_whole() {
+        let callee = Inline {
+            body: vec![
+                format!("        mv    {}, a0", vreg(1)),
+                format!("        bgez  {}, num.abs$1", vreg(1)),
+                format!("        neg   {}, {}", vreg(1), vreg(1)),
+                "num.abs$1:".to_string(),
+                format!("        mv    a0, {}", vreg(1)),
+            ],
+        };
+        let callees = BTreeMap::from([("num.abs".to_string(), callee)]);
+        let body =
+            vec!["        call  num.abs, 1".to_string(), "        call  num.abs, 1".to_string()];
+        let (mut count, mut n) = (0, 100);
+        let out = inline(body, &callees, &mut count, &mut || {
+            n += 1;
+            vreg(n)
+        });
+        let labels: Vec<&String> = out.iter().filter(|l| l.ends_with(':')).collect();
+        assert_eq!(labels, ["num.abs$1_1:", "num.abs$ret_1:", "num.abs$1_2:", "num.abs$ret_2:"]);
+        assert!(out.iter().any(|l| l.ends_with("num.abs$1_2")), "{out:#?}");
+        assert!(!out.iter().any(|l| l.contains("call")), "{out:#?}");
+    }
+
     /// core's `fmt_inner` for u128 as `detrytus ll` lowered it inside one
     /// trylobite program (its first line: results, slots, stack_params).
     /// Its virtual registers' numbers depend on the rest of the program,
@@ -1788,6 +1829,65 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
     }
 
+    /// A block operation (isa.md 7.14) moves its address registers on and
+    /// counts its count down, so it reads and writes all three: a copy
+    /// of an address that is read again after it gets a register of its
+    /// own, and the count's `li` stays.
+    #[test]
+    fn a_block_move_changes_its_registers() {
+        let body = [
+            "mv    %from, a0",
+            "mv    %to, a1",
+            "li    %n, 9",
+            "mv    %s, %from",
+            "mv    %d, %to",
+            "tmove %d, %s, %n",
+            "lw    a0, 0(%from)",
+        ]
+        .map(|l| format!("        {l}"))
+        .to_vec();
+        let out =
+            finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body }).unwrap();
+        let tmove = out.iter().find(|l| l.contains("tmove")).expect("the tmove stays");
+        let regs: Vec<&str> =
+            tmove.trim().trim_start_matches("tmove").split(',').map(str::trim).collect();
+        let load = out.iter().find(|l| l.contains("lw")).unwrap();
+        let base = load.split('(').nth(1).unwrap().trim_end_matches(')');
+        assert!(!regs.contains(&base), "the address read after is one tmove moves: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
+    }
+
+    /// `tfill` moves its address on and counts its count down, but only
+    /// reads its tryte (isa.md 7.14): an address read after it gets a
+    /// register of its own, while a copy of the tryte may share the
+    /// original's register.
+    #[test]
+    fn a_block_fill_reads_its_tryte() {
+        let body = [
+            "mv    %v, a0",
+            "mv    %to, a1",
+            "li    %n, 9",
+            "mv    %c, %v",
+            "mv    %d, %to",
+            "tfill %d, %c, %n",
+            "add   a0, %v, %to",
+        ]
+        .map(|l| format!("        {l}"))
+        .to_vec();
+        let out =
+            finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body }).unwrap();
+        let operands = |op: &str| -> Vec<String> {
+            let line =
+                out.iter().find(|l| l.trim_start().starts_with(&format!("{op} "))).expect(op);
+            line.trim().trim_start_matches(op).split(',').map(|a| a.trim().to_string()).collect()
+        };
+        let (fill, add) = (operands("tfill"), operands("add"));
+        assert_ne!(fill[0], add[2], "the address read after is the one tfill moves: {out:#?}");
+        assert_ne!(fill[2], add[2], "the count shares the address's register: {out:#?}");
+        assert_eq!(fill[1], add[1], "the tryte was copied to another register: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
+    }
+
     /// Coalescing keeps each class's count of busy neighbours as merges
     /// go, rather than counting for every Briggs test. Random graphs,
     /// with few colours so classes cross the busy line often, merged at
@@ -1862,7 +1962,15 @@ mod tests {
         }
         let load = ("lw %5, G", "lw %6, G");
         assert_eq!(third(load.0, "li %7, 1", load.1), "mv    %6, %5");
-        for changes in ["sw %7, H", "st %7, 0(%8)", "bst %7, H", "li %5, 9"] {
+        // A block operation writes memory too (isa.md 7.14).
+        for changes in [
+            "sw %7, H",
+            "st %7, 0(%8)",
+            "bst %7, H",
+            "li %5, 9",
+            "tmove %7, %8, %9",
+            "tfill %7, %8, %9",
+        ] {
             assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
         }
         assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");

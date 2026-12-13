@@ -454,7 +454,12 @@ Calls follow abi.md: each scalar argument takes one of `a0`..`a5`, a
 slice or a 64-bit integer two, and words after the sixth go on the
 stack, the seventh at `0(sp)` (abi.md 2.2): core's formatting calls
 `pad_integral` with eight. A result of one or two scalars comes back in
-`a0` and `a1`. (An `i64` that is a word, passed to or returned from a
+`a0` and `a1`: rustc's IR has already split a small struct or tuple into
+those scalars, so they follow abi.md 2.3's rules for scalars, and its
+rule for aggregate results, which returns them in memory, does not
+apply. A larger Rust result comes back through the pointer rustc passes
+as an ordinary first argument (`sret`), which ll does not hand back in
+`a0`. (An `i64` that is a word, passed to or returned from a
 function only called directly, takes one register, or a trunc-only
 parameter its low limb alone: Words across calls to local functions.) A call through a function pointer (a trait object's vtable, a
 `fn` value) is `jalr ra`. An `alloca` gets room in the frame, below

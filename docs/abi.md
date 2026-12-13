@@ -148,6 +148,21 @@ its length in `a1`. A larger result is written to memory the caller
 provides: its address is passed as a hidden first argument in `a0`,
 which moves the visible arguments along by one, and comes back in `a0`.
 
+A struct, enum or array result, whatever its size, is returned the
+same way, in memory the caller provides, never in registers: the
+one-word and two-word rules are for scalars, double words and slices.
+So an aggregate has one form wherever it goes, the layout of section 1
+in memory, as it does as an argument (2.2), and neither side packs its
+trytes into a register or unpacks them. A Tryst method's receiver is a
+visible argument: the hidden address comes before it.
+
+This rule is for an aggregate the function returns as one. A compiler
+that has already split a value into scalars returns those scalars by
+the rules above: rustc's IR gives a small Rust struct or tuple back as
+one or two scalars, which `detrytus ll` returns in `a0` and `a1`
+([`rust.md`](rust.md), Calls and frames). Those are scalars, not
+aggregates.
+
 A function that can fail and otherwise returns a value that is never
 negative reports failure as a negative result, compared by sign or by a
 named constant, never by a bare −1.
