@@ -62,6 +62,11 @@ pub trait Memory {
     fn is_memory(&self, addr: i64, store: bool) -> bool;
 
     // --- block operations (isa.md 7.14) -------------------------------
+    //
+    // A run is at least one tryte and lies within one page. These are
+    // safe methods, so an implementation checks that itself and refuses
+    // (does nothing, says false) a run that is empty or leaves its page;
+    // the caller then goes a unit at a time.
 
     /// Copy k trytes from `from` to `to`, both in RAM and each run within
     /// its page, upward from each, or downward (`down`, both then the

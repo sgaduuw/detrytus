@@ -679,18 +679,26 @@ impl Memory for Bus {
     }
 
     fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool {
+        // The bounds are the bus's to keep, not the caller's: a run that
+        // is empty or leaves its page is refused.
+        if !in_page(from, k, down) || !in_page(to, k, down) {
+            return false;
+        }
         let Some(s) = self.ram_page(page_of(from), None) else { return false };
         let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
-        // SAFETY: both runs of k trytes lie within their pages, which
-        // live as long as the bus.
+        // SAFETY: both runs of k trytes, at least one, lie within their
+        // pages (`in_page`, above), which live as long as the bus.
         unsafe { copy(s.offset(from_centre(from)), t.offset(from_centre(to)), k as usize, down) };
         true
     }
 
     fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool {
+        if !in_page(to, k, false) {
+            return false;
+        }
         let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
-        // SAFETY: the run lies within the page, which lives as long as
-        // the bus.
+        // SAFETY: the run lies within the page (`in_page`, above), which
+        // lives as long as the bus.
         unsafe {
             let t = t.offset(from_centre(to));
             std::slice::from_raw_parts_mut(t, k as usize).fill(tryte as i16);
@@ -704,9 +712,12 @@ impl Memory for Bus {
         chunks: i64,
         mut each: impl FnMut(&[i16; N]),
     ) -> bool {
+        if !in_page(first, N as i64 * chunks, false) {
+            return false;
+        }
         let Some(p) = self.ram_page(page_of(first), None) else { return false };
-        // SAFETY: the run lies within the page, which lives as long as
-        // the bus.
+        // SAFETY: the run lies within the page (`in_page`, above), which
+        // lives as long as the bus.
         let run = unsafe {
             std::slice::from_raw_parts(p.offset(from_centre(first)), N * chunks as usize)
         };
@@ -757,6 +768,14 @@ impl Memory for Bus {
     }
 }
 
+/// Whether a run of k trytes, at least one, from addr up (or down,
+/// `down`) lies within addr's page: what the block runs' raw pointers
+/// rest on.
+fn in_page(addr: i64, k: i64, down: bool) -> bool {
+    let at = from_centre(addr) as i64;
+    k >= 1 && if down { at - (k - 1) >= -HALF_PAGE } else { at + (k - 1) <= HALF_PAGE }
+}
+
 /// Where a physical address is from its page's centre, which is where
 /// `Bus::ram_page` points.
 fn from_centre(physical: i64) -> isize {
@@ -771,7 +790,7 @@ fn from_centre(physical: i64) -> isize {
 ///
 /// # Safety
 ///
-/// Both runs must lie within live memory.
+/// k must be at least 1, and both runs must lie within live memory.
 unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
     unsafe {
         let (s0, t0) = if down { (s.sub(k - 1), t.sub(k - 1)) } else { (s, t) };
@@ -790,6 +809,7 @@ unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
