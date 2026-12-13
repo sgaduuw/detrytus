@@ -93,16 +93,24 @@ pub const PUTC: &str = "extern fn putc(c: Word);\nfn put(c: Word) { unsafe { put
 /// The exit status and console output of running the tests of `files`
 /// (the first the root), built as `detrytus tryst --test` builds them.
 pub fn run_tests(files: &[(&str, &str)]) -> (i64, String) {
+    let (code, text, _) = run_tests_with(files, "", STEPS);
+    (code, text)
+}
+
+/// The same with `extra` assembly after the program's (for `extern
+/// fn`s) and up to `max_steps`, with the steps the run took.
+pub fn run_tests_with(files: &[(&str, &str)], extra: &str, max_steps: u64) -> (i64, String, u64) {
     let output = with_files(files, |p| detrytus_tryst::compile_tests(p))
         .unwrap_or_else(|e| panic!("does not compile: {e}"));
-    let image = detrytus_asm::assemble(&output.assembly, Some("main.s"))
-        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", output.assembly));
+    let assembly = format!("{}\n{extra}\n", output.assembly);
+    let image = detrytus_asm::assemble(&assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
     let mut machine = Machine::with_harts(10, 1, 1);
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }
-    match machine.run(STEPS) {
-        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
-        other => panic!("{other:?}\n{}", output.assembly),
+    match machine.run(max_steps) {
+        Outcome::Exit { code, steps } => (code, machine.bus.console.text(), steps),
+        other => panic!("{other:?}\n{assembly}"),
     }
 }
