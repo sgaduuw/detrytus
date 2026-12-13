@@ -1,0 +1,272 @@
+//! How a hart's thread reaches memory and the devices in parallel mode:
+//! its [`Port`], the `Memory` its interpreter runs on (memory.rs).
+//!
+//! A port holds a bus of its own over the shared `PackedRam`. Its RAM is
+//! everyone's; its devices are dead but for the binary floating point
+//! coprocessor, which computes only for the hart using it, so it is this
+//! hart's own and needs no lock. Everything a hart's access can reach
+//! without a machine device (RAM, the boot page for a load, the
+//! coprocessor: `Memory::is_memory`, which is also the JIT's notion of
+//! "not a device") goes to that bus, lock-free; every other access takes
+//! the one lock on the machine's bus and its devices. Reusing a whole
+//! `Bus` keeps one memory map and one place for the checks that atomics
+//! and `sc` make (`Bus::atomic_word`), which the conformance suite holds.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
+use std::sync::atomic::fence;
+
+use super::{Devices, Ended, Shared};
+use crate::bus::{Access, Bus, BusError};
+use crate::fpu::Fpu;
+use crate::harts::RUNNING;
+use crate::memory::{Context, Memory};
+use crate::packed::PackedRam;
+use crate::ram::Ram;
+use crate::trits::field;
+
+/// One hart thread's way to memory and the devices.
+pub(crate) struct Port {
+    local: Bus<Arc<PackedRam>>,
+    shared: Arc<Shared>,
+    /// Set by the access that stopped the hart, under the devices' lock.
+    stopped: bool,
+}
+
+/// `fence`'s sets (isa.md 7.12): one trit each, `+` to include.
+const READS: u32 = 0;
+const WRITES: u32 = 1;
+const INPUT: u32 = 2;
+const OUTPUT: u32 = 3;
+
+/// Whether set `s` includes any of `trits`.
+fn includes(s: i64, trits: &[u32]) -> bool {
+    trits.iter().any(|&t| field(s, t, 1) == 1)
+}
+
+impl Port {
+    /// A port for a hart whose coprocessor holds `fpu`, as its last life
+    /// left it.
+    pub(crate) fn new(shared: Arc<Shared>, fpu: Fpu) -> Self {
+        let ram = Arc::clone(&shared.ram);
+        let pages = ram.ram_pages().expect("a PackedRam knows its pages");
+        let mut local = Bus::with_ram(pages, &[], ram);
+        local.fpu = fpu;
+        Port { local, shared, stopped: false }
+    }
+
+    /// Whether the hart stopped itself (a write to its own CONTROL): its
+    /// thread ends after the step.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// After a store, an AMO or a block run: wake any hart sleeping in
+    /// `wrs` if it cleared an epoch (`ctx.broken` moved), as the epoch may
+    /// have been that hart's.
+    #[inline]
+    fn after_store(&self, ctx: &Context, broken: u64) {
+        if ctx.broken != broken {
+            self.shared.signals.cleared();
+        }
+    }
+
+    /// An access to a machine device, under the lock: the devices move on
+    /// to now first, and afterwards the machine catches up with what the
+    /// access did. Once the machine has halted, any access acts as
+    /// power-off, so nothing observable happens after it.
+    fn device<T>(
+        &mut self,
+        ctx: &mut Context,
+        access: impl FnOnce(&mut Bus<Arc<PackedRam>>, &mut Context) -> Result<T, BusError>,
+    ) -> Result<T, BusError> {
+        let shared = &self.shared;
+        let mut guard = shared.lock();
+        let d: &mut Devices = &mut guard;
+        if d.ended.is_some() {
+            return Err(BusError::Halt(0));
+        }
+        d.advance(shared.now());
+        let result = access(&mut d.bus, ctx);
+        if let Err(BusError::Halt(code)) = result {
+            shared.record(d, Ended::Exit(code));
+            return result;
+        }
+        let h = ctx.hart;
+        if !self.stopped && d.bus.harts.state(h) != RUNNING {
+            // It stopped itself. Its count of epochs is kept here, under
+            // the lock that the stop was made under, so a start of the
+            // same number, which takes the lock, cannot begin from an
+            // older count and revive a reservation a store broke (#114).
+            d.epochs[super::slot(h)] = ctx.epochs;
+            self.local.take_reservation(ctx);
+            d.fpus.insert(h, std::mem::take(&mut self.local.fpu));
+            self.stopped = true;
+        }
+        for start in d.bus.harts.take_starts() {
+            shared.start(d, start);
+        }
+        shared.publish(d);
+        if d.bus.harts.running().is_empty() {
+            shared.record(d, Ended::AllStopped);
+        }
+        result
+    }
+}
+
+impl Memory for Port {
+    #[inline]
+    fn read(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        access: Access,
+    ) -> Result<i64, BusError> {
+        if self.local.is_memory(addr, false) {
+            return self.local.read(ctx, addr, width, access);
+        }
+        self.device(ctx, |bus, ctx| bus.read(ctx, addr, width, access))
+    }
+
+    #[inline]
+    fn write(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        value: i64,
+    ) -> Result<(), BusError> {
+        if self.local.is_memory(addr, true) {
+            let broken = ctx.broken;
+            let done = self.local.write(ctx, addr, width, value);
+            self.after_store(ctx, broken);
+            return done;
+        }
+        self.device(ctx, |bus, ctx| bus.write(ctx, addr, width, value))
+    }
+
+    /// A page table entry's load: Acquire (`PackedRam::walk_load`).
+    fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError> {
+        self.local.check(addr, Access::Walk)?;
+        Ok(self.shared.ram.walk_load(addr, width))
+    }
+
+    fn update(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        f: impl Fn(i64) -> i64,
+    ) -> Result<i64, BusError> {
+        let broken = ctx.broken;
+        let old = self.local.update(ctx, addr, f);
+        self.after_store(ctx, broken);
+        old
+    }
+
+    #[inline]
+    fn check(&self, addr: i64, access: Access) -> Result<(), BusError> {
+        self.local.check(addr, access)
+    }
+
+    #[inline]
+    fn is_ram(&self, addr: i64) -> bool {
+        self.local.is_ram(addr)
+    }
+
+    #[inline]
+    fn is_memory(&self, addr: i64, store: bool) -> bool {
+        self.local.is_memory(addr, store)
+    }
+
+    fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
+        let broken = ctx.broken;
+        let done = self.local.copy_trytes(ctx, from, to, k, down);
+        self.after_store(ctx, broken);
+        done
+    }
+
+    fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
+        let broken = ctx.broken;
+        let done = self.local.fill_trytes(ctx, to, k, tryte);
+        self.after_store(ctx, broken);
+        done
+    }
+
+    fn read_trytes<const N: usize>(
+        &mut self,
+        first: i64,
+        chunks: i64,
+        each: impl FnMut(&[i16; N]),
+    ) -> bool {
+        self.local.read_trytes(first, chunks, each)
+    }
+
+    fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError> {
+        self.local.load_reserved(ctx, addr)
+    }
+
+    fn store_conditional(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        value: i64,
+    ) -> Result<bool, BusError> {
+        let broken = ctx.broken;
+        let stored = self.local.store_conditional(ctx, addr, value);
+        self.after_store(ctx, broken);
+        stored
+    }
+
+    #[inline]
+    fn holds_reservation(&self, ctx: &Context) -> bool {
+        self.local.holds_reservation(ctx)
+    }
+
+    #[inline]
+    fn take_reservation(&mut self, ctx: &mut Context) -> bool {
+        self.local.take_reservation(ctx)
+    }
+
+    fn mark_code(&mut self, addr: i64) {
+        self.local.mark_code(addr);
+    }
+
+    #[inline]
+    fn code_writes(&self) -> u64 {
+        self.local.code_writes()
+    }
+
+    /// The host barrier `fence pred, succ` needs (platform.md, Fences):
+    /// a store or output before a load or input needs a full barrier;
+    /// otherwise, before stores and output only, Release; before loads
+    /// and input, Acquire. A set left empty orders nothing.
+    fn fence(&mut self, pred: i64, succ: i64) {
+        const ANY: [u32; 4] = [READS, WRITES, INPUT, OUTPUT];
+        if !includes(pred, &ANY) || !includes(succ, &ANY) {
+            return;
+        }
+        if includes(pred, &[WRITES, OUTPUT]) && includes(succ, &[READS, INPUT]) {
+            fence(SeqCst);
+        } else if !includes(succ, &[READS, INPUT]) {
+            fence(Release);
+        } else {
+            fence(Acquire);
+        }
+    }
+
+    /// Decoded code may be stale here (platform.md, Code written at run
+    /// time), so the hart drops it. Acquire: a store another hart made
+    /// before the hand-over its own earlier load saw is then seen by the
+    /// fetches after (isa.md 7.12).
+    fn fence_i(&mut self) -> bool {
+        fence(Acquire);
+        true
+    }
+
+    /// The host clock, read now: so two harts' reads of `time` keep the
+    /// order of real time (isa.md 5.6).
+    fn time(&self, _cached: i64) -> i64 {
+        self.shared.now()
+    }
+}

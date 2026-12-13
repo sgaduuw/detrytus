@@ -313,6 +313,26 @@ impl PackedRam {
         let (_, w, l) = at(addr);
         lane(pg.words[w].load(Relaxed), l)
     }
+
+    /// A tryte (width 1) or a word as the page walk reads it in parallel
+    /// mode (`Port::walk_read`): each host word loaded with Acquire, so a
+    /// walk that finds an entry another hart stored with Release (`rl`,
+    /// or after a fence) also sees the stores made before it, such as the
+    /// table the entry points to.
+    pub(crate) fn walk_load(&self, addr: i64, width: u32) -> i64 {
+        let host = |a: i64| {
+            let (page, w, _) = at(a);
+            self.page(page).map_or(0, |pg| pg.words[w].load(Acquire))
+        };
+        let tryte = |a: i64| lane(host(a), at(a).2);
+        if width == 1 {
+            tryte(addr)
+        } else if aligned(addr) {
+            value(host(addr))
+        } else {
+            tryte(addr - 1) + tryte(addr) * TRYTE_MOD + tryte(addr + 1) * TRYTE_MOD * TRYTE_MOD
+        }
+    }
 }
 
 impl Drop for PackedRam {

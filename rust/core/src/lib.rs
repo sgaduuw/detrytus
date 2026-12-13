@@ -30,6 +30,7 @@ pub mod memory;
 pub mod mmu;
 pub mod net;
 pub mod packed;
+pub mod parallel;
 mod privileged;
 pub mod ram;
 pub mod trits;
