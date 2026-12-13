@@ -4041,6 +4041,108 @@ No runtime test can fail on today's sequentially consistent rounds;
 the litmus suite is #114's acceptance test, each case seen to fail
 against a deliberately broken parallel build.
 
+### 2026-12-13 · Multiplies: full ones counted alone, powers of 3 as `shi` (#147, #150)
+
+Two small changes to how `detrytus ll` makes a multiply, found while
+measuring #142.
+
+**#147: only a full 64-bit multiply counts toward `ll$mul64`.** #142 did
+a 64-bit multiply of an operand known to fit 32 bits in line, but the
+count that decides whether a module gets the helper (two or more) still
+included those, so a module with one full multiply and two narrow ones
+called `ll$mul64` for the full one.
+
+- **One predicate.** `full_mul64` (lower/wide.rs): no constant operand,
+  and neither operand known to fit 32 bits (`high_zero`). `wide_bin`
+  counts the multiplies it meets with it and uses it to choose the
+  helper, so the count and the use are one decision.
+- **Why the count moved into lowering.** Whether an operand fits is
+  known only once the operand is lowered: a `zext`, but also a mask, a
+  shift down or a word the analysis bounds leave a zero high limb. The
+  old count read the IR and could not see those, so any predicate
+  there would drift from the one `wide_bin` uses. The module is lowered
+  with the helper on; if exactly one full multiply came up, that one
+  function is lowered again with it off and its code replaces the
+  first (translate_module). Modules with none or two or more are
+  lowered once.
+- **Module-level state.** `lower_function` keeps what a function adds to
+  the module (the load and store helpers it calls, its `wide_calls`,
+  its count of full multiplies) apart from the others, and
+  `translate_module` joins them after the replacement. So the first
+  lowering leaves nothing behind, `ll$mul64` included, and no helper is
+  defined twice. Symbols, virtual registers and constants are only
+  names and caches, which a second lowering of a function does not
+  disturb. A test has the one full multiply (operands loaded from
+  globals, so nothing bounds them; a constant argument would) in a
+  function that also calls `ll$ld2` and `ll$udiv64`: the multiply is
+  ten products in line, each helper is defined once and `ll$mul64` not
+  at all. It fails with the swap disabled and with the first pass's
+  `wide_calls` kept. `lower_function` asserts the module state is empty
+  on entry, since anything added before it would be lost to the join.
+- **Cost** (MEASURED, release CLI, median of 9 interleaved runs of
+  `detrytus ll` on trylobite 9a1d1df's inputs): rsort 159.4 ms at
+  9f3eb89, 228.5 ms with the whole module lowered again, 174.0 ms with
+  the one function; kernel 227.7 / 228.3 / 233.9 and fsd 343.4 / 337.9
+  / 337.3 (no module there has exactly one full multiply, so these move
+  only by noise). The output is byte for byte the same as the
+  whole-module shape's: the kernel, both servers and all 64 programs.
+- **Rejected:** a second, IR-only predicate for the count (drifts, as
+  above); lowering the whole module again (the first shape of this
+  change: it costs a second lowering of every function in a module
+  with one full multiply, rsort's included, for one function's code).
+
+**#150: a multiply by a constant 3^k is `shi`.** `li` and `mul` became
+`shi rd, rs, k`: isa.md 7.3 defines a left shift by k as `wrap(rs *
+3^k)`, the low word `mul` gives, for any sign.
+
+- **Where.** `pow3_exponent(c)` gives k for 3^k with k from 1 to 26 (k 0
+  needs no instruction, and 3^27 no longer fits a word). `mul` uses it
+  when either operand is such a constant and the multiply is one word
+  instruction (`mul_in_word`, the condition the plain `mul` already
+  had), and a `getelementptr` stride of 3^k uses it. The wrap to the
+  type's width that follows stays. No `li` is made for the constant.
+- **Left alone:** -3^k (`shi` then `neg` is still two instructions);
+  64-bit multiplies (`wide_bin`, `wide_mul` by a constant is its own
+  path); and a multiply `mul_in_word` sends to the 16-bit halves. That
+  guard is conservative, the constant below 2^(41 - bits), and
+  `shi_max_k` in the tests mirrors it: i32 by 3^6 = 729 and i24 by 3^11
+  would fit a word (the largest i32 product, (2^32 - 1) * 729, is about
+  3.13e12, under the word's 3,812,798,742,493) but keep `li` and
+  `mul`. The exact bound would gain them, and would also let a plain
+  `mul` take a constant of 512 to 887 on i32. Trylobite has no such
+  multiply (MEASURED by Granny's review), so the gain is small and no
+  issue was opened.
+- **Tests** (ll.rs): a multiply by 3 either way round and a stride of 3
+  are one `shi`, no `mul`, no `li`; strides 1 to 19683 get `shi` by
+  their exponent or none; `x * 3^k` on i8, i16, i24 and i32 equals a
+  plain multiply by the same constant loaded from a global and the
+  host's product, for k up to what the width holds, 1, 0 and -3 beside
+  them. Five mutants fail them (k off by one in `mul`, k off by one in
+  the stride, the wrap dropped, 3^0 accepted, the word guard removed).
+  The new tests failed at the parent. i20 is left out: an i20 loaded
+  from a global keeps the bits above 20 its initializer wrote
+  (MEASURED at 9f3eb89, unrelated to either change; detrytus#156).
+
+MEASURED on trylobite 9a1d1df, release builds of detrytus at 9f3eb89,
+at #147 and at both, each built then run before the next (`make clean
+clean-rust` between, its own program cache):
+
+| | 9f3eb89 | #147 | #147 and #150 |
+|---|---|---|---|
+| `make benchmark` steps | 162,696,091 | 162,695,601 | 162,241,403 (-0.28%) |
+| boot (`--no-jit --stats --clock 1767225600 --seed 1958`, stdin /dev/null) | 787,452 | 787,452 | 783,875 (-0.45%) |
+| `mul` / `shi` in trykern.s | 348 / 0 | 348 / 0 | 272 / 76 |
+| in fsd-rust.s | 617 / 0 | 617 / 0 | 559 / 58 |
+| in ipd-rust.s | 134 / 0 | 134 / 0 | 133 / 1 |
+| in the 64 programs | 11,240 / 0 | 11,240 / 0 | 11,141 / 99 |
+
+#147 changes one assembly file in trylobite, rsort's (the benchmark's
+sort), by 490 steps; the kernel, both servers and the other 63 programs
+are byte for byte the same. #150 changes the kernel, both servers and
+45 programs. The benchmark gain is close to the 0.26% the issue
+estimated as the most it could save (REASONED: the rest of the 0.30% is
+a `mul` whose constant was not within four instructions of its `li`).
+
 ### 2026-12-13 · The hart reaches memory through a trait (#114, stage 1)
 
 Stage 1 of parallel harts: a refactor with no change in behaviour, so

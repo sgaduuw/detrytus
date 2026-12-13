@@ -289,8 +289,17 @@ const NARROW_MULS: &str = "define i64 @m(i32 %x, i32 %y) noinline {\n\
                            \x20 %p = mul i64 %x, %y\n\
                            \x20 ret i64 %p\n}\n";
 
+/// A second full multiply, `@g(x, y) = x * y`: with `@f`, the two a
+/// module needs before it takes the `ll$mul64` helper (#147).
+const SECOND_FULL_MUL: &str = "define i64 @g(i64 %x, i64 %y) noinline {\n\
+                               start:\n\
+                               \x20 %p = mul i64 %x, %y\n\
+                               \x20 ret i64 %p\n}\n";
+
 #[test]
-fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
+fn one_full_multiply_among_narrow_ones_is_done_in_line() {
+    // #147: the two narrow multiplies used to count, so the one full
+    // multiply of the module went to ll$mul64.
     let src = format!(
         "{NARROW_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
@@ -300,6 +309,66 @@ fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
          \x20 %s = add i64 %a, %b\n\
          \x20 %t = add i64 %s, %c\n\
          \x20 %r = trunc i64 %t to i32\n\
+         \x20 ret i32 %r\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!out.assembly.contains("ll$mul64"), "no helper in the module");
+    let products = function_asm(&out.assembly, "f")
+        .iter()
+        .filter(|l| l.trim_start().starts_with("mul "))
+        .count();
+    assert_eq!(products, 10, "the full multiply: ten piece products, in line");
+    // 12 + 12 + (-1 * -4)
+    assert_eq!(run_text(&src).0, 28);
+}
+
+#[test]
+fn the_function_lowered_again_leaves_nothing_of_the_first_lowering() {
+    // #147: the module's one full multiply is lowered with the helper on,
+    // then its function again with it off. That function also calls the
+    // load helper ll$ld2 and ll$udiv64: each is defined once, ll$mul64
+    // not at all, and the function still computes
+    // 100 / 7 * 7 + the i16 at @g (1 + 2 * 256). x and y come from
+    // globals, so the multiply is full: with a constant argument the
+    // analysis bounds y, and the module has no full multiply to swap.
+    let src = "@g = global [2 x i8] c\"\\01\\02\"\n\
+               @x = global i64 100\n@y = global i64 7\n\
+               define i64 @f(ptr %p, i64 %x, i64 %y) noinline {\nstart:\n\
+               \x20 %h = load i16, ptr %p\n\
+               \x20 %z = zext i16 %h to i64\n\
+               \x20 %q = udiv i64 %x, %y\n\
+               \x20 %m = mul i64 %q, %y\n\
+               \x20 %r = add i64 %m, %z\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 %x = load i64, ptr @x\n\
+               \x20 %y = load i64, ptr @y\n\
+               \x20 %a = call i64 @f(ptr @g, i64 %x, i64 %y)\n\
+               \x20 %r = trunc i64 %a to i32\n\
+               \x20 ret i32 %r\n}\n";
+    let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let products = count_ops(&function_asm(&out.assembly, "f"), &["mul"]);
+    assert_eq!(products, 10, "the full multiply is in line");
+    let defined = |label: &str| out.assembly.lines().filter(|l| *l == label).count();
+    assert_eq!(defined("ll$ld2:"), 1);
+    assert_eq!(defined("ll$udiv64:"), 1);
+    assert!(!out.assembly.contains("ll$mul64"), "no ll$mul64");
+    assert_eq!(run_text(src).0, 611);
+}
+
+#[test]
+fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
+    let src = format!(
+        "{NARROW_MULS}{SECOND_FULL_MUL}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i64 @m(i32 3, i32 4)\n\
+         \x20 %b = call i64 @m1(i32 3, i64 4)\n\
+         \x20 %c = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %g = call i64 @g(i64 -1, i64 -4)\n\
+         \x20 %s = add i64 %a, %b\n\
+         \x20 %t = add i64 %s, %c\n\
+         \x20 %u = add i64 %t, %g\n\
+         \x20 %r = trunc i64 %u to i32\n\
          \x20 ret i32 %r\n}}\n"
     );
     let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
@@ -313,8 +382,8 @@ fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
         .filter(|l| l.trim_start().starts_with("mul "))
         .count();
     assert_eq!(products, 4, "two 32-bit values: four piece products");
-    // 12 + 12 + (-1 * -4)
-    assert_eq!(run_text(&src).0, 28);
+    // 12 + 12 + 4 + 4
+    assert_eq!(run_text(&src).0, 32);
 }
 
 #[test]
@@ -402,10 +471,12 @@ fn a_multiply_of_a_masked_or_shifted_value_is_done_in_line() {
         }
     }
     let src = format!(
-        "{MASKED_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
+        "{MASKED_MULS}{SECOND_FULL_MUL}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
          \x20 %c0 = add i32 0, 0\n{body}\
-         \x20 %q = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %q0 = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %q1 = call i64 @g(i64 -1, i64 -4)\n\
+         \x20 %q = add i64 %q0, %q1\n\
          \x20 %r = trunc i64 %q to i32\n\
          \x20 %s = add i32 %c{n}, %r\n\
          \x20 ret i32 %s\n}}\n"
@@ -416,8 +487,8 @@ fn a_multiply_of_a_masked_or_shifted_value_is_done_in_line() {
         let calls = body.iter().any(|l| l.contains("ll$mul64"));
         assert_eq!(calls, helper, "{name}:\n{}", body.join("\n"));
     }
-    // No wrong products, and -1 * -4 from @f.
-    assert_eq!(run_text(&src).0, 4);
+    // No wrong products, and -1 * -4 from @f and from @g.
+    assert_eq!(run_text(&src).0, 8);
 }
 
 #[test]
@@ -3741,4 +3812,224 @@ fn a_function_is_the_same_wherever_it_is_in_the_module() {
     for before in [1, 5, 11, 45, 200, 400] {
         assert!(code(before) == first, "{before} loads before it");
     }
+}
+
+/// `@times3`, `@times3_rev` and `@at3` for #150: a multiply by 3 with
+/// the constant on either side, and an index into an array of three
+/// bytes, a stride of 3.
+const BY_THREE: &str = "define i32 @times3(i32 %x) noinline {\n\
+                        start:\n\
+                        \x20 %p = mul i32 %x, 3\n\
+                        \x20 ret i32 %p\n}\n\
+                        define i32 @times3_rev(i32 %x) noinline {\n\
+                        start:\n\
+                        \x20 %p = mul i32 3, %x\n\
+                        \x20 ret i32 %p\n}\n\
+                        define ptr @at3(ptr %b, i32 %i) noinline {\n\
+                        start:\n\
+                        \x20 %p = getelementptr [3 x i8], ptr %b, i32 %i\n\
+                        \x20 ret ptr %p\n}\n";
+
+#[test]
+fn a_multiply_by_3_and_a_stride_of_3_are_a_shift() {
+    // #150: `shi rd, rs, 1`, with no `li` for the 3 and no `mul`. The
+    // wrap of the i32 stays, and so does the index's sign extension.
+    let src = format!(
+        "{BY_THREE}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i32 @times3(i32 %argc)\n\
+         \x20 %b = call i32 @times3_rev(i32 %argc)\n\
+         \x20 %p = call ptr @at3(ptr %argv, i32 %argc)\n\
+         \x20 %q = ptrtoint ptr %p to i32\n\
+         \x20 %r = add i32 %a, %b\n\
+         \x20 %s = add i32 %r, %q\n\
+         \x20 ret i32 %s\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    for name in ["times3", "times3_rev", "at3"] {
+        let body = function_asm(&out.assembly, name);
+        let text = body.join("\n");
+        assert_eq!(count_ops(&body, &["shi"]), 1, "{name}:\n{text}");
+        assert_eq!(count_ops(&body, &["mul"]), 0, "{name}:\n{text}");
+        assert!(body.iter().all(|l| !l.trim_start().starts_with("li    ") || !l.ends_with(", 3")));
+    }
+    let body = function_asm(&out.assembly, "times3");
+    assert!(body.iter().any(|l| l.trim() == "shi   a0, a0, 1"), "{}", body.join("\n"));
+    let wrap = body.iter().any(|l| l.trim_start().starts_with("band"));
+    assert!(wrap, "the i32 wrap is kept:\n{}", body.join("\n"));
+}
+
+/// The largest `k` for which `x * 3^k` on `bits` bits is one word
+/// multiply (lower.rs `mul_in_word`): any constant up to 20 bits, and
+/// one below 2^(41 - bits) after.
+fn shi_max_k(bits: u32) -> u32 {
+    let below = if bits <= 20 { 1u128 << bits } else { 1 << (41 - bits.min(41)) };
+    (1..).take_while(|&k| 3u128.pow(k) < below).last().unwrap_or(0)
+}
+
+/// The literal of `v` in `bits` bits as IR writes it, signed.
+fn int_lit(v: i128, bits: u32) -> i128 {
+    let m = v.rem_euclid(1 << bits);
+    if m >= 1 << (bits - 1) { m - (1 << bits) } else { m }
+}
+
+#[test]
+fn a_multiply_by_a_power_of_3_matches_a_plain_multiply() {
+    // For each width: x * 3^k with the constant in the IR, against the
+    // same multiply with 3^k loaded from a global (a plain `mul`) and
+    // against the host's product wrapped to the width. x comes from a
+    // global too, so nothing folds. k runs from 1 to the largest one
+    // that is a shift and then past it up to what the width holds (the
+    // halves of lower.rs `mul` there), both ways round; a constant of
+    // 1, 0 and -3 beside them, which are not shifts. i8 and i16 are
+    // the narrow path, i24 and i32 the ones where a product can pass a
+    // word. Not i20: an i20 loaded from memory keeps the bits above
+    // 20 that its global was written with, with or without #150.
+    let mut fns = String::new();
+    let mut body = String::new();
+    let mut shifts = Vec::new();
+    let mut n = 0;
+    for bits in [8u32, 16, 24, 32] {
+        let t = format!("i{bits}");
+        let held = (1..).take_while(|&k| 3u128.pow(k) < 1 << bits).last().unwrap();
+        let kmax = shi_max_k(bits);
+        assert!(kmax >= 5 && kmax <= held, "i{bits}: {kmax} of {held}");
+        let mut consts: Vec<(String, i128)> =
+            (1..=held).map(|k| (format!("p{k}"), 3i128.pow(k))).collect();
+        consts.extend([("one".into(), 1), ("zero".into(), 0), ("m3".into(), -3)]);
+        let xs: Vec<i128> = {
+            let top = (1i128 << (bits - 1)) - 1;
+            vec![0, 1, -1, 2, -2, 7, -7, 100, top, -top - 1, top / 3, 0xABCDEF % top]
+        };
+        let xlits: Vec<String> = xs.iter().map(|&x| format!("{t} {}", int_lit(x, bits))).collect();
+        let clits: Vec<String> =
+            consts.iter().map(|(_, c)| format!("{t} {}", int_lit(*c, bits))).collect();
+        fns += &format!(
+            "@xs{bits} = global [{} x {t}] [{}]\n@cs{bits} = global [{} x {t}] [{}]\n\
+             define {t} @plain{bits}({t} %x, {t} %y) noinline {{\nstart:\n\
+             \x20 %p = mul {t} %x, %y\n  ret {t} %p\n}}\n",
+            xs.len(),
+            xlits.join(", "),
+            consts.len(),
+            clits.join(", ")
+        );
+        for (j, (name, c)) in consts.iter().enumerate() {
+            let lit = int_lit(*c, bits);
+            for (side, ops) in [("l", format!("%x, {lit}")), ("r", format!("{lit}, %x"))] {
+                fns += &format!(
+                    "define {t} @{name}{side}{bits}({t} %x) noinline {{\nstart:\n\
+                     \x20 %p = mul {t} {ops}\n  ret {t} %p\n}}\n"
+                );
+            }
+            let is_shift = (1..=kmax).any(|k| 3i128.pow(k) == *c);
+            shifts.push((format!("{name}l{bits}"), is_shift));
+            shifts.push((format!("{name}r{bits}"), is_shift));
+            for (i, &x) in xs.iter().enumerate() {
+                let want = int_lit(x.wrapping_mul(*c), bits);
+                body += &format!(
+                    "  %xp{n} = getelementptr {t}, ptr @xs{bits}, i32 {i}\n  \
+                     %x{n} = load {t}, ptr %xp{n}\n  \
+                     %cp{n} = getelementptr {t}, ptr @cs{bits}, i32 {j}\n  \
+                     %y{n} = load {t}, ptr %cp{n}\n  \
+                     %pl{n} = call {t} @plain{bits}({t} %x{n}, {t} %y{n})\n"
+                );
+                for side in ["l", "r"] {
+                    body += &format!(
+                        "  %s{side}{n} = call {t} @{name}{side}{bits}({t} %x{n})\n  \
+                         %a{side}{n} = icmp ne {t} %s{side}{n}, %pl{n}\n  \
+                         %b{side}{n} = icmp ne {t} %s{side}{n}, {want}\n  \
+                         %o{side}{n} = or i1 %a{side}{n}, %b{side}{n}\n  \
+                         %z{side}{n} = zext i1 %o{side}{n} to i32\n"
+                    );
+                }
+                body += &format!(
+                    "  %cl{n} = add i32 %c{n}, %zl{n}\n  %c{} = add i32 %cl{n}, %zr{n}\n",
+                    n + 1
+                );
+                n += 1;
+            }
+        }
+    }
+    let src = format!(
+        "{fns}define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n  %c0 = add i32 0, 0\n{body}\
+         \x20 ret i32 %c{n}\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    // The precondition: the powers up to the width's limit are shifts,
+    // and 1, 0, -3 and the powers above it are not.
+    for (name, is_shift) in &shifts {
+        let body = function_asm(&out.assembly, name);
+        let shi = count_ops(&body, &["shi"]);
+        assert_eq!(shi, usize::from(*is_shift), "{name}:\n{}", body.join("\n"));
+    }
+    assert!(shifts.iter().filter(|(_, s)| *s).count() == 2 * (5 + 10 + 10 + 5));
+    assert_eq!(run_text(&src).0, 0, "products that differ from a plain multiply");
+}
+
+#[test]
+fn an_index_with_a_stride_of_a_power_of_3_is_a_shift_by_its_exponent() {
+    // #150: the offset of element i of an array of s bytes is i * s,
+    // for s a power of 3 `shi` by its exponent, and anything else
+    // (1, 4, 6, 12) as it was. Indexes come from a global, negative
+    // ones too, so the address is made at run time.
+    let strides: [(u32, Option<u32>); 11] = [
+        (1, None),
+        (3, Some(1)),
+        (4, None),
+        (6, None),
+        (9, Some(2)),
+        (12, None),
+        (27, Some(3)),
+        (81, Some(4)),
+        (729, Some(6)),
+        (6561, Some(8)),
+        (19683, Some(9)),
+    ];
+    let idx: [i64; 9] = [0, 1, -1, 2, -5, 100, -100, 1000, -1000];
+    let lits: Vec<String> = idx.iter().map(|i| format!("i32 {i}")).collect();
+    let mut src = format!(
+        "@buf = global [4 x i8] zeroinitializer\n@idx = global [{} x i32] [{}]\n",
+        idx.len(),
+        lits.join(", ")
+    );
+    let mut body = String::new();
+    let mut n = 0;
+    for (s, _) in strides {
+        src += &format!(
+            "define ptr @g{s}(ptr %b, i32 %i) noinline {{\nstart:\n\
+             \x20 %p = getelementptr [{s} x i8], ptr %b, i32 %i\n  ret ptr %p\n}}\n"
+        );
+        for (j, i) in idx.iter().enumerate() {
+            body += &format!(
+                "  %ip{n} = getelementptr i32, ptr @idx, i32 {j}\n  %i{n} = load i32, ptr %ip{n}\n  \
+                 %q{n} = call ptr @g{s}(ptr @buf, i32 %i{n})\n  \
+                 %qi{n} = ptrtoint ptr %q{n} to i32\n  %bi{n} = ptrtoint ptr @buf to i32\n  \
+                 %d{n} = sub i32 %qi{n}, %bi{n}\n  %e{n} = icmp ne i32 %d{n}, {}\n  \
+                 %z{n} = zext i1 %e{n} to i32\n  %c{} = add i32 %c{n}, %z{n}\n",
+                i * s as i64,
+                n + 1
+            );
+            n += 1;
+        }
+    }
+    src += &format!(
+        "define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n  %c0 = add i32 0, 0\n{body}\
+         \x20 ret i32 %c{n}\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    for (s, k) in strides {
+        let body = function_asm(&out.assembly, &format!("g{s}"));
+        let text = body.join("\n");
+        let shifts: Vec<&&str> =
+            body.iter().filter(|l| l.trim_start().starts_with("shi ")).collect();
+        match k {
+            Some(k) => {
+                assert_eq!(shifts.len(), 1, "stride {s}:\n{text}");
+                assert!(shifts[0].trim_end().ends_with(&format!(", {k}")), "stride {s}:\n{text}");
+                assert_eq!(count_ops(&body, &["mul"]), 0, "stride {s}:\n{text}");
+            }
+            None => assert!(shifts.is_empty(), "stride {s}:\n{text}"),
+        }
+    }
+    assert_eq!(run_text(&src).0, 0, "offsets that are not index times stride");
 }

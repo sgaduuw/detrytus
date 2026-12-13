@@ -65,6 +65,15 @@ enum V {
     Word(&'static str),
 }
 
+/// One function lowered: its code, the helpers it calls, and how many
+/// full 64-bit multiplies it has.
+pub struct Lowered {
+    pub body: Vec<String>,
+    pub helpers: BTreeSet<&'static str>,
+    pub wide_calls: BTreeSet<&'static str>,
+    pub full_muls: usize,
+}
+
 pub struct Lower<'m> {
     m: &'m Module,
     syms: HashMap<String, String>,
@@ -115,9 +124,13 @@ pub struct Lower<'m> {
     split: HashSet<String>,
     /// The limbs of each value in `split`, made once where it is defined.
     limbs: HashMap<String, Vec<&'static str>>,
-    /// Whether a 64-bit multiply goes to the helper: when the program
-    /// has more than one, so that the helper costs less than copies.
+    /// Whether a full 64-bit multiply goes to the helper: when the
+    /// program has more than one, so that the helper costs less than
+    /// copies. `translate_module` lowers with it on, and the one function
+    /// with the one full multiply again with it off.
     pub mul_helper: bool,
+    /// The full 64-bit multiplies lowered in the function (`full_mul64`).
+    pub full_muls: usize,
     /// Pointers are signed (docs/rust.md, Pointers): `--signed-pointers`.
     pub signed_ptrs: bool,
     /// How an `i64` parameter or return of each local function travels,
@@ -188,6 +201,15 @@ fn float_bits(double: u64, f: &str) -> R<(i128, u32)> {
 
 fn mask(bits: u32) -> i128 {
     (1i128 << bits) - 1
+}
+
+/// The `k` of a constant `3^k` that `shi rd, rs, k` multiplies by
+/// (#150): isa.md 7.3 defines a left shift by `k` as `wrap(rs * 3^k)`,
+/// which is the low word `mul` gives, for any sign. Not 1 (`k` = 0
+/// needs no instruction) and not past 26, where the constant no longer
+/// fits a word and a shift gives 0.
+fn pow3_exponent(c: i128) -> Option<u32> {
+    (1..=26).find(|&k| 3i128.pow(k) == c)
 }
 
 const REGISTERS: [&str; 33] = [
@@ -364,6 +386,7 @@ impl<'m> Lower<'m> {
             wide_calls: BTreeSet::new(),
             inline_wide: false,
             mul_helper: false,
+            full_muls: 0,
             signed_ptrs: false,
             abi: WordAbi::default(),
             konst: HashMap::new(),
@@ -679,6 +702,13 @@ impl<'m> Lower<'m> {
             return self.li(Self::as_signed(v, 32));
         }
         self.signed(r, 32)
+    }
+
+    /// `r * 3^k` as `shi`.
+    fn shi(&mut self, r: &str, k: u32) -> &'static str {
+        let d = self.vreg();
+        self.emit(format!("shi   {d}, {r}, {k}"));
+        d
     }
 
     fn op3(&mut self, op: &str, a: &str, b: &str) -> &'static str {
@@ -1101,6 +1131,12 @@ impl<'m> Lower<'m> {
     fn bin(&mut self, op: &str, flags: &[String], t: &Ty, a: &Val, b: &Val) -> R<&'static str> {
         let bits = self.bits(t)?;
         let nuw = flags.iter().any(|f| f == "nuw");
+        // Before the operands are made: a constant 3^k is not.
+        if op == "mul"
+            && let Some(d) = self.mul_by_pow3(t, bits, nuw, a, b)?
+        {
+            return Ok(d);
+        }
         let ra = self.scalar(a, t)?;
         let rb = self.scalar(b, t)?;
         let d = match op {
@@ -1178,6 +1214,51 @@ impl<'m> Lower<'m> {
         Ok(d)
     }
 
+    /// The values of `a` and `b` of a multiply, if they are constants.
+    fn mul_consts(&self, t: &Ty, a: &Val, b: &Val) -> R<(Option<i128>, Option<i128>)> {
+        let k = |v: &Val| match v {
+            Val::Const(c) => self.const_int(c, t),
+            _ => Ok(None),
+        };
+        Ok((k(a)?, k(b)?))
+    }
+
+    /// Whether a multiply is one word instruction and a wrap: the
+    /// product fits a word (about 2^41.8).
+    fn mul_in_word(bits: u32, nuw: bool, ka: Option<i128>, kb: Option<i128>) -> bool {
+        let small = |v: Option<i128>| v.is_some_and(|v| v < 1 << (41 - bits.min(41)));
+        nuw || bits <= 20 || small(ka) || small(kb)
+    }
+
+    /// A multiply by a constant 3^k as `shi` (#150), with no `li` and no
+    /// `mul`, if it is one word instruction (`mul_in_word`; past a word
+    /// the halves below are needed, and `shi` would drop what they
+    /// keep). The wrap that follows stays.
+    fn mul_by_pow3(
+        &mut self,
+        t: &Ty,
+        bits: u32,
+        nuw: bool,
+        a: &Val,
+        b: &Val,
+    ) -> R<Option<&'static str>> {
+        let (ka, kb) = self.mul_consts(t, a, b)?;
+        if !Self::mul_in_word(bits, nuw, ka, kb) {
+            return Ok(None);
+        }
+        let (x, k) = match (ka.and_then(pow3_exponent), kb.and_then(pow3_exponent)) {
+            (_, Some(k)) => (a, k),
+            (Some(k), _) => (b, k),
+            _ => return Ok(None),
+        };
+        let rx = self.scalar(x, t)?;
+        let d = self.shi(rx, k);
+        if !nuw {
+            self.wrap(d, bits);
+        }
+        Ok(Some(d))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mul(
         &mut self,
@@ -1189,17 +1270,8 @@ impl<'m> Lower<'m> {
         ra: &'static str,
         rb: &'static str,
     ) -> R<&'static str> {
-        // A product that fits a word (about 2^41.8) wraps afterwards.
-        let small = |v: Option<i128>| v.is_some_and(|v| v < 1 << (41 - bits.min(41)));
-        let ka = match a {
-            Val::Const(c) => self.const_int(c, t)?,
-            _ => None,
-        };
-        let kb = match b {
-            Val::Const(c) => self.const_int(c, t)?,
-            _ => None,
-        };
-        if nuw || bits <= 20 || small(ka) || small(kb) {
+        let (ka, kb) = self.mul_consts(t, a, b)?;
+        if Self::mul_in_word(bits, nuw, ka, kb) {
             let d = self.op3("mul", ra, rb);
             if !nuw {
                 self.wrap(d, bits);
@@ -2332,8 +2404,13 @@ impl<'m> Lower<'m> {
                     let term = if s == 1 {
                         r
                     } else {
-                        let k = self.li(s as i128);
-                        self.op3("mul", r, k)
+                        match pow3_exponent(s as i128) {
+                            Some(k) => self.shi(r, k),
+                            None => {
+                                let k = self.li(s as i128);
+                                self.op3("mul", r, k)
+                            }
+                        }
                     };
                     acc = self.op3("add", acc, term);
                 }
@@ -2467,6 +2544,26 @@ impl<'m> Lower<'m> {
             self.aligned.insert(r, (base, off as i128));
         }
         Ok(())
+    }
+
+    /// `function`, with the module-level state it made kept apart: the
+    /// helpers it calls and its full 64-bit multiplies. Lowering it again
+    /// gives a contribution that replaces the first whole, with nothing
+    /// of the first left behind. Each call takes the state at its end,
+    /// so it starts empty; the assert is for a caller that adds to it in
+    /// between, whose additions would otherwise be lost to the join.
+    pub fn lower_function(&mut self, f: &Function) -> Result<Lowered, Error> {
+        debug_assert!(
+            self.helpers.is_empty() && self.wide_calls.is_empty() && self.full_muls == 0,
+            "module state set outside lower_function would be dropped"
+        );
+        let body = self.function(f)?;
+        Ok(Lowered {
+            body,
+            helpers: std::mem::take(&mut self.helpers),
+            wide_calls: std::mem::take(&mut self.wide_calls),
+            full_muls: std::mem::take(&mut self.full_muls),
+        })
     }
 
     pub fn function(&mut self, f: &Function) -> Result<Vec<String>, Error> {
