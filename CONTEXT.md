@@ -5251,5 +5251,33 @@ spread. Steps are the same in every run (MEASURED). The battery ran flat
 mid-session (load average 34): every timing above was taken again after
 it.
 
-**Open: Miri** (survey item 6). Not run: no nightly toolchain is
-installed, and installing one waits on Eelco.
+**Miri** (survey item 6; not in CI). Eelco approved installing nightly
+with Miri into ~/.rustup (`rustup toolchain install nightly --profile
+minimal --component miri`, then `rust-src`, which Miri needs); the
+default toolchain stays stable. Toolchain: rustc and Miri
+1.102.0-nightly (fb83c26bd, 2026-12-12), with Miri's default checks
+(Stacked Borrows, preemption, weak-memory emulation). Each run had a hard limit of 20
+minutes. MEASURED:
+
+- `cargo miri test -p detrytus-core packed -- --skip
+  epochs_are_never_zero --skip copies_and_fills_match_tryte_ram`: 20
+  of packed.rs's 22 unit tests pass, in 239 s, with no undefined
+  behaviour, the directory's allocation and installs included.
+- `cargo miri test -p detrytus-core --test packed_threads`: all seven
+  thread tests pass, in 53 s. Under `cfg(miri)` each count is cut to
+  the tens (`miri_or`); the thread structure and every assertion are
+  as on a normal build.
+- Skipped: the packed.rs unit test
+  `epochs_are_never_zero_never_another_harts_and_come_round_after_719`:
+  729 x 719 inserts into a `HashSet`, arithmetic Miri adds nothing to.
+  Its first run sat three hours and was killed.
+- Skipped, and open: `copies_and_fills_match_tryte_ram` finds undefined
+  behaviour in `TryteRam`, not in `PackedRam`. `TryteRam::copy_trytes`
+  (ram.rs) takes the source page's pointer from `page_ptr`, then calls
+  `page_ptr` again for the target; on the same page its `page_mut`
+  makes a new `&mut` to the page, and the source pointer, read after
+  it, is no longer valid. Stacked Borrows reports the read in
+  `copy_nonoverlapping` (ram.rs:501), Tree Borrows the one in the
+  overlapping loop (ram.rs:508). The same code was in bus.rs from the
+  ISA 0.15 block operations (df9e71b, 2026-12-05) until PR 1 moved it
+  (TRACED); this PR does not touch it. Reported, not fixed here.
