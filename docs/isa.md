@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.17, **draft**. Everything here may change until the emulator
+Version 0.18, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -710,6 +710,18 @@ them, which covers what RISC-V spreads across `amoand`, `amoor` and
 unsigned variants. `cas` reads its expected value from `rd` (as x86's
 `cmpxchg` does) so that it fits a three-register format.
 
+**Atomics are RAM-only.** `lr`, `sc` and every AMO, `cas` included,
+work on RAM. On the boot page or a device page (MMIO) each raises an
+access fault (cause +3, the one cause a load or a store access fault
+has there), before anything is read or written, so a device sees
+nothing. `wrs` reads and writes no memory and cannot fault. An `sc`
+that fails, for want of a reservation, never faults; one whose
+reservation holds but whose word is not RAM does. Until 0.18 these were
+left unsaid. A word on a device page has no place to keep a
+reservation, and a device changes its registers without any store this
+rule could see; detrytus's parallel mode (planned) keeps a reservation
+stamp beside each RAM word, which MMIO lacks.
+
 **When an `sc` fails.** An `sc` fails when the hart holds no
 reservation on its word (it took none, a later `lr` replaced it, or a
 trap ended it: taking a trap ends the hart's reservation), and whenever
@@ -717,13 +729,17 @@ another hart's or a device's store to the reserved word falls between
 the `lr` and the `sc` (the atomicity axiom, 5.5). It may also fail
 when the reserving hart's own store to that word falls between them, so
 code between an `lr` and its `sc` should not store to the reserved
-word: a loop that does may never succeed. A failed `cas` may act as a
+word: a loop that does may never succeed. An `sc` may also fail when
+it reaches a physical word other than the one its `lr` reserved, for
+example after a page table change that moves the virtual address: the
+hart compares virtual addresses only. A failed `cas` may act as a
 store of the value it read, breaking reservations on that word. Until
-0.17 these were left unsaid. detrytus's rounds mode keeps the
-reservation across the hart's own stores; its parallel mode
-(planned) will not, because there an `sc` is one host compare-and-swap
-that any store to the word defeats (with one known shortfall,
-platform.md Reservations).
+0.17 these were left unsaid, the physical-word rule until 0.18.
+detrytus's rounds mode keeps the reservation across the hart's own
+stores, and stores to the new word in the moved-address case; its
+parallel mode (planned) will do neither, because there an `sc` is one
+host compare-and-swap of the reserved word that any store to it
+defeats (with one known shortfall, platform.md Reservations).
 
 **Waiting on a reservation.** `wrs rs1, rs2` (format S with `imm` zero,
 `rs2` in the `rd` slot as a store's, no ordering trits) lets a hart

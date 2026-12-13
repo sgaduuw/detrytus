@@ -55,7 +55,8 @@ pub trait Memory {
     fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError>;
 
     /// Read a word and write `f` of it back, as one access: an AMO. The
-    /// old value. `f` may be called more than once.
+    /// old value. `f` may be called more than once. RAM only: anywhere
+    /// else is an access fault before anything is read (isa.md 7.9).
     fn update(
         &mut self,
         ctx: &mut Context,
@@ -113,7 +114,8 @@ pub trait Memory {
     // keep.
 
     /// `lr`: read the word and reserve it for `ctx`'s hart, as one access,
-    /// in place of any reservation the hart held.
+    /// in place of any reservation the hart held. RAM only: anywhere
+    /// else is an access fault, reserving nothing (isa.md 7.9).
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError>;
 
     /// `sc`: store the word at `addr` if `ctx`'s hart still holds its
@@ -122,15 +124,16 @@ pub trait Memory {
     ///
     /// `addr` is where the `sc` translated to, which the hart has not
     /// compared with the word its `lr` reserved; it compares only the
-    /// virtual addresses. Rounds mode does not compare them either: after
-    /// `lr` of x, a change of page table that moves x, and `sc` of x, it
-    /// stores to the new physical word. An implementation by one
-    /// compare-and-swap of the reserved word (parallel mode, platform.md
-    /// Reservations) fails that `sc` instead, as the new word never had
-    /// the reservation. isa.md 7.9 fails an `sc` when the hart holds no
-    /// reservation "on its word"; read as the physical word, rounds mode
-    /// is the one out of line here. Which reading is meant is open
-    /// (CONTEXT.md, #114 stage 1).
+    /// virtual addresses. isa.md 7.9 lets an `sc` fail when it reaches
+    /// a physical word other than the reserved one: after `lr` of x, a
+    /// change of page table that moves x, and `sc` of x. Rounds mode
+    /// does not compare them and stores to the new word, which that
+    /// "may" allows; parallel mode (platform.md Reservations) fails it,
+    /// as one compare-and-swap of the reserved word.
+    ///
+    /// Like `lr` and the AMOs, an `sc` on anything but RAM is an access
+    /// fault (isa.md 7.9), if its reservation holds, and before any
+    /// store. One that fails never faults.
     fn store_conditional(
         &mut self,
         ctx: &mut Context,

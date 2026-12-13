@@ -356,6 +356,15 @@ and a plain store pays nothing extra for it. Rounds mode keeps a
 reservation across the hart's own stores, which do not break it there;
 code must not depend on that.
 
+`lr`, `sc` and the AMOs work on RAM only (isa.md 7.9): on the boot page
+or a device page they raise an access fault in both modes, before the
+device sees anything. A device page has no epoch lane, and a device
+changes its registers without any store to compare against. An `sc` is
+also one compare-and-swap of the word its `lr` reserved, so in parallel
+mode it fails when it reaches another physical word (a page table
+change moved the address in between); rounds mode stores to the new
+word, which isa.md 7.9 allows.
+
 An epoch is not reused anywhere on the machine until the epoch space
 wraps: an implementation that keeps a counter per hart folds the hart's
 number into each epoch. The width is not settled (16 bits in the planned
