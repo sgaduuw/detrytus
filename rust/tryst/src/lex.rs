@@ -1,4 +1,7 @@
 //! Tryst tokens (docs/tryst.md section 2).
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
 pub use detrytus_tc::lex::{TRYTE_MAX, WORD_MAX};

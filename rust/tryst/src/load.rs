@@ -1,5 +1,8 @@
 //! Loading a program's files: the root, and a file for each `mod name;`
 //! (docs/tryst.md section 6).
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};

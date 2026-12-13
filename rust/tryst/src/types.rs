@@ -1,5 +1,8 @@
 //! Tryst's types (docs/tryst.md section 3) and their layout in memory
 //! (abi.md section 1).
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::HashMap;
 

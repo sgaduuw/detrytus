@@ -5,6 +5,9 @@
 //! loop's next round counts), or a call's argument, live until the call.
 //! An exclusive borrow forbids any other access to its place; a shared
 //! one forbids writes, moves and exclusive borrows.
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::{BTreeSet, HashMap};
 

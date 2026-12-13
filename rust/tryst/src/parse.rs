@@ -1,6 +1,9 @@
 //! The Tryst parser (docs/tryst.md sections 3 to 7): recursive descent
 //! over the lexer's tokens, with a precedence ladder for expressions.
 //! Features a later stage brings are refused by name (section 12).
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
 use crate::lex::{Tok, Token};

@@ -3,6 +3,9 @@
 //! is a warning. The algorithm is in `usefulness`, the walk over bodies
 //! in `crate::walk`; this file turns patterns into the algorithm's form
 //! and words its answers.
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 mod usefulness;
 

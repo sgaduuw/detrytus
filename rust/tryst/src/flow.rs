@@ -198,16 +198,6 @@ pub struct Cfg {
 }
 
 impl Cfg {
-    pub fn preds(&self) -> Vec<Vec<usize>> {
-        let mut preds = vec![Vec::new(); self.nodes.len()];
-        for (n, node) in self.nodes.iter().enumerate() {
-            for &s in &node.succs {
-                preds[s].push(n);
-            }
-        }
-        preds
-    }
-
     /// The nodes some path from the entry reaches. Code after a `return`
     /// or a `panic` is not.
     pub fn reachable(&self) -> BTreeSet<usize> {

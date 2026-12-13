@@ -3,6 +3,9 @@
 //! and which parts of them, may be or surely are assigned and moved. A
 //! use of what may be moved or unassigned is an error, as is moving out
 //! of a borrow and assigning a `let` without `mut` twice (R33).
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 

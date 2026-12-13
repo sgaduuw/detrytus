@@ -1,5 +1,8 @@
 //! Name resolution (docs/tryst.md sections 2 and 6): what every name in
 //! every expression, type and pattern stands for.
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::HashMap;
 

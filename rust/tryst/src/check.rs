@@ -4,6 +4,9 @@
 //! is a `Word`. Mutable places, `unsafe` and constants are checked here
 //! too. Exhaustiveness (Task 6) and moves and exclusivity (Task 7) are
 //! not.
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 use std::collections::{HashMap, HashSet};
 

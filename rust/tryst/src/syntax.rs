@@ -3,6 +3,9 @@
 //! nothing is checked here. Every node carries a line: where it began,
 //! except an operator node (binary, assignment, cast, call, index, field,
 //! method call), which carries its operator's line.
+//!
+//! Public only for the crate's integration tests (tests/), which test it
+//! directly; not a stable interface. `compile` is the entry.
 
 /// A source file: its items in order.
 #[derive(Debug, Clone, PartialEq)]

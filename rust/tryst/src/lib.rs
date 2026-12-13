@@ -1,13 +1,18 @@
 //! The Tryst compiler (docs/tryst.md): Tryst source to detrytus
 //! assembly that follows docs/abi.md.
+//!
+//! `compile` and `compile_tests` are the interface, and run every pass
+//! on a stack large enough for the deepest expression. The public
+//! modules are public only so the integration tests (tests/) can run a
+//! pass on its own; they are internal and may change.
 
 pub mod check;
-pub mod consts;
+pub(crate) mod consts;
 mod emit;
 mod error;
 pub mod exclusive;
 pub mod exhaust;
-pub mod flow;
+pub(crate) mod flow;
 pub mod lex;
 pub mod load;
 mod lower;
@@ -16,7 +21,7 @@ pub mod parse;
 pub mod resolve;
 pub mod syntax;
 pub mod types;
-pub mod walk;
+pub(crate) mod walk;
 
 use std::path::Path;
 
