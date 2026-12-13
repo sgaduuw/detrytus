@@ -513,8 +513,7 @@ impl Machine {
         // is never paced, nor are the link's poll rounds on the way. A live
         // console paces only what the program asked to wait for, and the
         // outside world when nothing else is in flight.
-        let disk = self.bus.block.done_at().map(|t| t - 1).filter(|&t| t > now);
-        let own = disk.into_iter().chain(self.bus.send_wake(now)).min();
+        let own = self.bus.block_wake(now).into_iter().chain(self.bus.send_wake(now)).min();
         let asked = timers.chain(deadlines).chain(plugs).min();
         if let Some(t) = own.map(|t| net.map_or(t, |n| t.min(n)))
             && asked.is_none_or(|p| t <= p)

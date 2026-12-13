@@ -2501,10 +2501,12 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
-                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS] [FILE...]
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
-                    [--disk FILE [--disk-blocks N]] [--clock SECONDS] [FILE...]
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
@@ -2553,6 +2555,40 @@ stdout = '''
 stopped: powered off with exit code 0
 => 0  [ring +1]  addi s1, zero, -275562
 stopped: powered off with exit code 42
+'''
+stderr = ""
+
+[[case]]
+name = "debug takes --device-latency none, and a restart keeps it"
+args = ["debug", "--device-latency", "none", "--disk", "{tmp}/disk.img", "--disk-blocks", "1", "{here}/programs/disk.s", "-x", "{tmp}/script.txt", "--batch"]
+script = '''
+step 7
+print $t0
+restart
+step 7
+print $t0
+'''
+status = 0
+stdout = '''
+=> 21 <.L1.0+3>  [ring +1]  bgt t0, zero, 18
+0  0t000000000000000000000000000
+=> 0  [ring +1]  addi s1, zero, -275562
+=> 21 <.L1.0+3>  [ring +1]  bgt t0, zero, 18
+0  0t000000000000000000000000000
+'''
+stderr = ""
+
+[[case]]
+name = "debug reads the disk busy right after the command by default"
+args = ["debug", "--disk", "{tmp}/disk.img", "--disk-blocks", "1", "{here}/programs/disk.s", "-x", "{tmp}/script.txt", "--batch"]
+script = '''
+step 7
+print $t0
+'''
+status = 0
+stdout = '''
+=> 21 <.L1.0+3>  [ring +1]  bgt t0, zero, 18
+1  0t00000000000000000000000000+
 '''
 stderr = ""
 

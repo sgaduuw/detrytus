@@ -69,6 +69,7 @@ expect.registers = { a1 = 7, a2 = -3 }
 | `console_open` | `true` leaves the console open once `input` is read, as the debugger does: reads give `CONSOLE_EMPTY` (−1) rather than `CONSOLE_CLOSED` (−2); default false, as `run` |
 | `disk_blocks` | attach a block device with this many blocks, all zeros, held in memory; default 0, no disk |
 | `net_loopback` | `true` attaches the network device to a loopback link, which hands every frame sent straight back; default false, no link |
+| `device_latency` | `realistic` (the default) or `none`: `none` drops the block device's and the network device's stated rounds, so a command finishes in the next round (the link's 1,000-round look is not one of them) |
 | `harts` | harts present at reset, numbered outward from 0; default 1 |
 | `hotplug` | a list of `{ time = T, add = H }` or `{ time = T, remove = H }` |
 

@@ -14,6 +14,7 @@ use detrytus_asm::link::Input;
 use detrytus_asm::{AsmError, assemble, assemble_object};
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::image;
+use detrytus_core::latency::DeviceLatency;
 use detrytus_core::memory::Memory;
 use detrytus_core::net::Loopback;
 use detrytus_core::{Hotplug, Machine, Outcome};
@@ -57,6 +58,7 @@ struct Case {
     console_open: bool,
     disk_blocks: Option<i64>,
     net_loopback: bool,
+    device_latency: DeviceLatency,
     harts: i64,
     hotplug: Vec<(i64, Hotplug)>,
     expect: Table,
@@ -71,7 +73,7 @@ fn text_of(raw: &Table, defaults: &Table, key: &str) -> String {
     setting(raw, defaults, key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-const CASE_KEYS: [&str; 15] = [
+const CASE_KEYS: [&str; 16] = [
     "name",
     "program",
     "objects",
@@ -85,6 +87,7 @@ const CASE_KEYS: [&str; 15] = [
     "console_open",
     "disk_blocks",
     "net_loopback",
+    "device_latency",
     "harts",
     "hotplug",
 ];
@@ -146,11 +149,22 @@ fn check_format(path: &str, data: &Table) -> Result<(), String> {
         if expect.contains_key("unhandled_hart") && !expect.contains_key("unhandled_cause") {
             return Err(format!("{where_}: unhandled_hart needs unhandled_cause"));
         }
+        if let Some(word) = setting(raw, defaults, "device_latency") {
+            device_latency(word).map_err(|e| format!("{where_}: {e}"))?;
+        }
         if let Some(plugs) = setting(raw, defaults, "hotplug") {
             hotplug(plugs).map_err(|e| format!("{where_}: {e}"))?;
         }
     }
     Ok(())
+}
+
+/// `device_latency = "realistic"` or `"none"`, as `run` takes it.
+fn device_latency(value: &Value) -> Result<DeviceLatency, String> {
+    value
+        .as_str()
+        .and_then(|word| word.parse().ok())
+        .ok_or_else(|| "device_latency is realistic or none".to_string())
 }
 
 /// `hotplug = [{ time = 5, add = 1 }, { time = 9, remove = 1 }]`
@@ -228,6 +242,8 @@ fn load(file: &Path) -> Vec<Case> {
                 console_open: setting("console_open").is_some_and(|v| v.as_bool().unwrap()),
                 disk_blocks: setting("disk_blocks").map(|v| v.as_integer().unwrap()),
                 net_loopback: setting("net_loopback").is_some_and(|v| v.as_bool().unwrap()),
+                device_latency: setting("device_latency")
+                    .map_or(DeviceLatency::default(), |v| device_latency(v).unwrap()),
                 harts: setting("harts").map_or(1, |v| v.as_integer().unwrap()),
                 hotplug: setting("hotplug").map_or_else(Vec::new, |v| hotplug(v).unwrap()),
                 expect: raw.get("expect").and_then(Value::as_table).cloned().unwrap_or_default(),
@@ -384,6 +400,7 @@ fn run(case: &Case) -> Vec<String> {
     for (addr, tryte) in trytes {
         machine.bus.poke(addr, tryte);
     }
+    machine.bus.latency = case.device_latency;
     machine.bus.console.feed(&case.input);
     machine.bus.console.closed = !case.console_open;
     if let Some(blocks) = case.disk_blocks.filter(|&b| b > 0) {
@@ -439,6 +456,10 @@ fn a_well_formed_case_passes_the_format_check() {
     assert_eq!(format_problem(&format!("{GOOD}expect.exit_code = 0\n")), None);
     let asm = "[[case]]\nname = \"x\"\nprogram = \"frob\"\nexpect.asm_error = \"e\"\nexpect.asm_error_line = 1\n";
     assert_eq!(format_problem(asm), None);
+    for words in ["realistic", "none"] {
+        let case = format!("{GOOD}expect.exit_code = 0\ndevice_latency = \"{words}\"\n");
+        assert_eq!(format_problem(&case), None, "{words}");
+    }
 }
 
 #[test]
@@ -476,6 +497,14 @@ fn malformed_case_files_are_refused() {
         (
             format!("{GOOD}expect.exit_code = 0\nhotplug = [{{ time = 1, plug = 1 }}]\n"),
             "unknown keys [\"plug\"]",
+        ),
+        (
+            format!("{GOOD}expect.exit_code = 0\ndevice_latency = \"fast\"\n"),
+            "device_latency is realistic or none",
+        ),
+        (
+            format!("{GOOD}expect.exit_code = 0\ndevice_latency = 0\n"),
+            "device_latency is realistic or none",
         ),
     ];
     for (text, message) in cases {

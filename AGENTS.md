@@ -73,6 +73,7 @@ and hides a failure.
 | `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory` |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
+| `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs in rounds, `realistic` or `none`; one setting both modes will read (parallel mode is planned) |
 | `rust/core/src/net.rs` | the network device: its registers, the frame in flight, frames waiting for a buffer, and the `Link` trait with the loopback link |
 | `rust/core/src/clock.rs` | the real-time clock: Unix time from the host, from a fixed start a microsecond a tick, or as the host last told it (WebAssembly) |
 | `rust/core/src/harts.rs` | the hart controller: hart states, mailboxes, group sends, hot-plug events |

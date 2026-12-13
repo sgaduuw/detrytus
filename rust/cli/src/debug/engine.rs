@@ -17,6 +17,7 @@ use detrytus_asm::disasm::{disassemble, disassemble_slot};
 use detrytus_asm::expr::{Symbols, evaluate};
 use detrytus_core::clock::Source;
 use detrytus_core::hart::{AccessKind, Event, Hart};
+use detrytus_core::latency::DeviceLatency;
 use detrytus_core::trits::low;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use detrytus_core::{compressed, isa};
@@ -89,10 +90,18 @@ pub struct Debugger {
     pub catch: Option<BTreeSet<i64>>,
     ids: u64,
     pub halted: Option<i64>,
-    /// Where the real-time clock's time comes from (`--clock`).
-    clock: Source,
+    /// What time means to the machine, kept across a restart.
+    timing: Timing,
     pub trace: bool,
     printed: usize,
+}
+
+/// The run's choices about time: where the real-time clock's time comes
+/// from (`--clock`) and what the devices' commands cost (`--device-latency`).
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub clock: Source,
+    pub latency: DeviceLatency,
 }
 
 impl Debugger {
@@ -103,7 +112,7 @@ impl Debugger {
         hotplug: Vec<(i64, Hotplug)>,
         input: String,
         disk: Option<DiskSpec>,
-        clock: Source,
+        timing: Timing,
     ) -> Self {
         let symbols: Symbols = program.symbols.iter().cloned().collect::<HashMap<_, _>>();
         let mut dbg = Debugger {
@@ -114,7 +123,7 @@ impl Debugger {
             hotplug,
             input,
             disk,
-            clock,
+            timing,
             focus: 0,
             machine: Machine::new(ram_pages, 1),
             breakpoints: BTreeMap::new(),
@@ -136,7 +145,8 @@ impl Debugger {
     /// with `input` does not.
     pub fn restart(&mut self) {
         self.machine = Machine::with_harts(self.ram_pages, 1, self.harts);
-        self.machine.bus.clock.source = self.clock;
+        self.machine.bus.clock.source = self.timing.clock;
+        self.machine.bus.latency = self.timing.latency;
         for &(time, change) in &self.hotplug {
             self.machine.schedule(time, change).expect("checked when it was given");
         }

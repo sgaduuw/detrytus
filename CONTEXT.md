@@ -4388,3 +4388,106 @@ global i20 -1`, loaded and zero-extended, gave 16,777,215, not
   5ea1122 differ in their metadata blocks, and inline programs (spin,
   fail) live in B-tree leaves. Benchmark and boot step counts were not
   run, since no assembly changed.
+
+### 2026-12-13 · `--device-latency`, rounds mode (#114)
+
+The rounds half of "Parallel harts: the contract before the code",
+item 5: `run --device-latency realistic|none`, and `debug` takes it too.
+Parallel mode's half waits for its own stages. Labels as above:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **One enum, one decision.** `DeviceLatency { Realistic, Dropped }`
+   in rust/core/src/latency.rs, default `Realistic`, parsed from the
+   words `realistic` and `none`. `DeviceLatency::rounds(realistic)`
+   returns the stated rounds or 1, and both delay sites use it: the
+   block command's `done_at` and the send's (TRACED: bus.rs
+   `start_transfer`, `start_send`). The variant is `Dropped`, not
+   `None`, so a glob import cannot shadow `Option::None`. Its own
+   module, not bus.rs, because parallel mode's memory will read it too
+   and bus.rs is rounds mode's `Memory`.
+2. **A field, set as `--clock` is.** `Bus.latency`, `Realistic` in
+   `Bus::with_harts`, so every constructor (the tests, the conformance
+   runner, the WebAssembly module) keeps the default with no signature
+   change; `run` sets it after building the machine. `debug` takes the
+   flag and `restart` re-applies it, as it does `clock`; the two now
+   travel as one `Timing` pair because `Debugger::new` would otherwise
+   pass clippy's argument limit. The flag needs no `--disk` or `--net`
+   (accepted and unused, as `--clock` is without a reader); a bad or
+   missing value is a usage error.
+3. **The link poll is not device latency.** `POLL_ROUNDS` stays 1,000
+   (the owner's decision): `none` covers a command and a send, so a
+   loopback round trip still waits for the next look at the link, and
+   "shows only the machine's own cost" is true of a disk, not of
+   loopback traffic (TRACED: bus.rs `advance_net`). platform.md says so.
+4. **Why #103's rejection does not apply.** #103 refused instant devices
+   *for live runs*: a live run would then behave unlike an `--input` one
+   and lose the overlap a kernel is built around ("Device latency stays
+   as specified", above). `none` is opt-in and the default is
+   unchanged, so a live run is exactly what it was unless someone asks;
+   `none` is a switch for tests and benchmarks, like `--clock`
+   (REASONED). It also does not speed up `--live`: #103 already skips a
+   device wait without pacing, so `none` changes only what the guest
+   sees, not host time (TRACED: machine.rs `skip_idle_time`).
+5. **A command finishes in the next round, so the issuing hart never
+   sees BUSY.** `done_at` is the round after the store; `advance` runs
+   before any hart's step in a round, so the same hart's next STATUS
+   read already says done. Only a hart later in that round's order can
+   read BUSY. MEASURED: conformance/devices/block.toml and net.toml, the
+   `none` cases, read DONE straight after the COMMAND store and the
+   rounds around a command are the 4 instructions between two reads of
+   `time`, against 1,104 and 124 at the stated latency. The consequence
+   is a use: a driver that registers its waiter after issuing the
+   command, or asserts BUSY, is hidden by the 100 rounds or more of
+   `realistic` and found by `none` (REASONED; platform.md says so).
+   trylobite's block and net drivers are the thing to check before it
+   runs `none`; nothing in trylobite changes at the default.
+6. **The idle skip lost a command finishing in the next round
+   (found here, fixed).** `skip_idle_time` kept the disk's wake only if
+   `done_at - 1 > now`, where the send's `send_wake` is clamped to
+   `now`. A machine whose every hart began to wait in the round just
+   before the command finishes, with a later timer due, found no wake
+   of its own, skipped to the timer, and the command finished there.
+   MEASURED: a counted loop that puts `wfi` in that round (pad 1 of a
+   sweep) ran the interrupt handler at round 5,013 instead of 1,123,
+   and the same program with the fix runs it at the due round
+   (rust/cli/tests/idle_skip.rs; red, then green). It was reachable at
+   the default latency, not only under `none`. `Bus::block_wake` is now
+   the send's clamp, so the two devices decide it one way. Under `none`
+   it is not reachable: the issuing hart runs a store in the round
+   before the finish, so not every hart can be waiting (REASONED; the
+   second test in the file runs the same program under `none` and pins
+   only that the interrupt comes at due + 1, before the loop).
+   The same root cause had two more effects, both gone now (Granny's
+   review, TRACED): with only a link attached, the skip went to the
+   next poll, which also finished the command late; with nothing asked
+   for and no link, it woke every hart and set `stalled`, so `--live`
+   waited up to `LIVE_WAIT`. And a `wfi` poller with no interrupt
+   enabled now wakes one round later (`done_at` + 1) than it did.
+7. **Determinism.** `done_at = now + 1` is a function of the round
+   count, like the stated formulas. The lockstep harness runs the DMA
+   program under `none`, batched against single rounds, interpreted and
+   compiled, and they agree. It passed on its first run, so I checked
+   what it can see: with `fast_rounds` ignoring `Bus::next_event` the
+   realistic DMA test fails and the `none` one does not (MEASURED). In
+   DMA the instruction before each COMMAND store is never a device
+   access, so the batch runs up to the store and the next round
+   (where the command finishes) is a single one. When the instruction
+   before is a device access, only `next_event` keeps the batch from
+   spanning the completion: a second test stores LIST again right
+   before each COMMAND, and it fails with `next_event` ignored and
+   passes at head (MEASURED).
+8. **Goldens.** `disk.s` under `none` takes 24 steps, against 2,224 at
+   `realistic` (MEASURED). The flag is in the usage text, which
+   rewrites the usage block in the 18 golden transcripts (15 in run.toml,
+   2 in tc.toml, 1 in debug.toml): an exact two-line replacement, no
+   other line of an existing case changed.
+9. **The default is unchanged.** With `realistic`, every existing
+   conformance case, golden and test passes untouched apart from the
+   usage text (MEASURED: cargo test across the workspace). At trylobite
+   9a1d1df (a scratch clone, since removed), with release builds of
+   origin/main 8a665da and of this branch after merging #159:
+   `make benchmark` counts 162,241,403 steps on the branch, the
+   recorded figure, and boot to the prompt (`detrytus run --disk
+   disk.img --no-jit --stats --clock 1767225600 --seed 1958 <
+   /dev/null`) counts 783,875 steps on both, the recorded figure
+   (MEASURED). So the idle-skip fix moved no step there.

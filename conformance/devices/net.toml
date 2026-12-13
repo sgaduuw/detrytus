@@ -1,6 +1,7 @@
 # The network device (docs/platform.md, The network device). It is page
 # -16, centred on NET. A frame is octets, one per tryte; a send reads
-# TX_LEN trytes from TX_ADDR and takes 100 + TX_LEN rounds; a receive
+# TX_LEN trytes from TX_ADDR and takes 100 + TX_LEN rounds (one with
+# `device_latency = "none"`); a receive
 # buffer (RX_ADDR, RX_SIZE) is filled by the next frame. The link is looked
 # at every 1,000 rounds. `net_loopback` attaches a link that hands every
 # frame sent straight back. RAM page p is centred on p*19683.
@@ -113,6 +114,30 @@ wait2:  lw    t0, RX_STATUS(s1)
 expect.exit_code = 0
 # s4: 120 rounds for 20 octets, plus the instructions around it
 expect.registers = { s2 = 1, s3 = 1, s4 = 124, s5 = 1, s6 = 20, s7 = 133, s8 = 7, a3 = 0 }
+
+[[case]]
+name = "with device_latency none a send is done the next round, and the issuing hart never sees it busy"
+device_latency = "none"
+net_loopback = true
+program = '''
+        li    s1, NET
+        li    a1, PAGE
+        sw    a1, TX_ADDR(s1)
+        li    t0, 20
+        sw    t0, TX_LEN(s1)
+        csrr  s4, time
+        li    t0, NET_SEND
+        sw    t0, TX_COMMAND(s1)
+        lw    s5, TX_STATUS(s1)   # done already: not busy
+        csrr  t0, time
+        sub   s4, t0, s4          # the rounds around the send
+        sw    zero, TX_ACK(s1)
+        li    a0, 0
+'''
+expect.exit_code = 0
+# s4: 124 with the stated 120 rounds (the case above); here only the
+# instructions between the two reads of time
+expect.registers = { s4 = 4, s5 = 0 }
 
 [[case]]
 name = "a send fails at once for a bad length, octet or buffer, and so does a receive"
