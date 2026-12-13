@@ -1,20 +1,21 @@
-//! `match` on a scalar (docs/tryst.md section 5). A `Trit` goes to its
-//! arm with one `br3` and a `bool` with one branch, each value's arm
-//! known at compile time; other values try the arms in order. Matching
-//! an enum or a struct is Task 9's.
+//! `match` (docs/tryst.md section 5). A `Trit` goes to its arm with one
+//! `br3` and a `bool` with one branch, each value's arm known at compile
+//! time; other scalars try the arms in order. An enum or a struct is
+//! matched where it lies in memory, arm by arm, an enum by its tag first,
+//! then each part a pattern names.
 
-use super::{Loc, Lower, R, Reg, width};
+use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::{Hold, LocalKind};
 use crate::consts::{FALSE, TRUE};
-use crate::resolve::Def;
+use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
-use crate::types::Ty;
+use crate::types::{Field, Ty};
 
 impl Lower<'_, '_> {
     pub(super) fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
         if width(&ty).is_none() {
-            return self.aggregate(scrutinee.line, format!("matching a `{}`", self.show(&ty)));
+            return self.match_memory(e, scrutinee, arms);
         }
         // Bindings from an `inout` place are projections that write
         // through (section 5, R22): they get the place itself. The others
@@ -22,13 +23,12 @@ impl Lower<'_, '_> {
         let exclusive = arms.iter().any(|a| self.binds_exclusive(&a.pat));
         let (v, bound) = if exclusive {
             let loc = self.place(scrutinee)?;
-            (self.read(&loc, &ty, scrutinee.line)?, loc)
+            (self.read(&loc, &ty), loc)
         } else {
             let v = self.value_as(scrutinee, &ty)?;
             (v.clone(), Loc::Regs(v))
         };
-        let n = self.width_of(&self.ty(e), e.line)?;
-        let out = self.vregs(n);
+        let out = self.vregs(words(&self.ty(e)));
         if ty == Ty::Never {
             return Ok(out);
         }
@@ -185,6 +185,138 @@ impl Lower<'_, '_> {
             }),
             PatKind::Or(alts) => alts.iter().any(|a| self.binds_exclusive(a)),
             _ => false,
+        }
+    }
+}
+
+impl Lower<'_, '_> {
+    /// A `match` on an enum or a struct, in its memory: the place
+    /// matched, or a temporary holding the value.
+    fn match_memory(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
+        let ty = self.ty(scrutinee);
+        let (b, o) = self.memory(scrutinee)?;
+        let out = self.vregs(words(&self.ty(e)));
+        let end = self.new_label();
+        for arm in arms {
+            let next = self.new_label();
+            self.test_at(&arm.pat, &ty, b, o, &next);
+            let v = self.value(&arm.body)?;
+            self.copy_into(&out, &v);
+            self.emit(format!("j     {end}"));
+            self.label(&next);
+        }
+        self.label(&end);
+        Ok(out)
+    }
+
+    /// Jumps to `fail` unless pattern `p` matches the value of `ty` at
+    /// `b + o`, binding its names on the way. A name bound before a later
+    /// part fails is never read: its arm is not taken.
+    fn test_at(&mut self, p: &Pattern, ty: &Ty, b: Reg, o: i128, fail: &str) {
+        match &p.kind {
+            PatKind::Wild => {}
+            PatKind::Bind(_) if self.t.program.bindings.contains_key(&p.id) => {
+                self.bind_at(p, ty, b, o);
+            }
+            PatKind::Or(alts) => {
+                // Each alternative binds the same names, wherever its
+                // parts lie.
+                let ok = self.new_label();
+                let (last, rest) = alts.split_last().expect("an or-pattern has alternatives");
+                for alt in rest {
+                    let next = self.new_label();
+                    self.test_at(alt, ty, b, o, &next);
+                    self.emit(format!("j     {ok}"));
+                    self.label(&next);
+                }
+                self.test_at(last, ty, b, o, fail);
+                self.label(&ok);
+            }
+            _ if width(ty).is_some() => {
+                let v = self.read(&Loc::Mem(b, o), ty);
+                self.test(p, ty, &v, fail);
+            }
+            PatKind::Bind(_) | PatKind::Path(_) => {
+                let Def::Variant(t, i) = self.t.program.uses[&p.id] else {
+                    unreachable!("an enum's unit variant")
+                };
+                self.tag_is(b, o, t, i, fail);
+            }
+            PatKind::Tuple { pats, .. } => {
+                let Def::Variant(t, i) = self.t.program.uses[&p.id] else {
+                    unreachable!("a variant")
+                };
+                self.tag_is(b, o, t, i, fail);
+                let fields = self.t.adts.enums[&t][i].clone();
+                let offsets = self.t.adts.enum_layout(t).payloads.swap_remove(i);
+                for ((q, f), at) in pats.iter().zip(&fields).zip(offsets) {
+                    self.test_at(q, &f.ty, b, o + i128::from(at), fail);
+                }
+            }
+            PatKind::Struct { fields, .. } => {
+                let (defs, offsets): (Vec<Field>, Vec<i64>) = match self.t.program.uses[&p.id] {
+                    Def::Struct(s) => {
+                        (self.t.adts.structs[&s].clone(), self.t.adts.struct_layout(s).0)
+                    }
+                    Def::Variant(t, i) => {
+                        self.tag_is(b, o, t, i, fail);
+                        let offsets = self.t.adts.enum_layout(t).payloads.swap_remove(i);
+                        (self.t.adts.enums[&t][i].clone(), offsets)
+                    }
+                    other => unreachable!("a struct or variant, not {other:?}"),
+                };
+                for fp in fields {
+                    let k = defs.iter().position(|f| f.name == fp.name).expect("a checked field");
+                    self.test_at(&fp.pat, &defs[k].ty, b, o + i128::from(offsets[k]), fail);
+                }
+            }
+            PatKind::Bool(_) | PatKind::Int(_) | PatKind::Range { .. } => {
+                unreachable!("a scalar pattern on an aggregate")
+            }
+        }
+    }
+
+    /// Jumps to `fail` unless the enum `t` at `b + o` holds variant `i`.
+    fn tag_is(&mut self, b: Reg, o: i128, t: ItemId, i: usize, fail: &str) {
+        let tag = self.tag(b, o, t);
+        let k = self.int(i as i128);
+        self.emit(format!("bne   {tag}, {k}, {fail}"));
+    }
+
+    /// Binds the name `p` to the part of type `ty` at `b + o` (section 5,
+    /// R13, R22): an exclusive binding, and a shared one of an aggregate,
+    /// reach the part where it is; a `Copy` scalar is copied into
+    /// registers; an owned aggregate is moved into memory of its own, so
+    /// a later write to the matched place does not reach it.
+    fn bind_at(&mut self, p: &Pattern, ty: &Ty, b: Reg, o: i128) {
+        let l = self.t.program.bindings[&p.id];
+        let LocalKind::Pattern(hold) = self.t.locals[l.0 as usize].kind else {
+            unreachable!("a pattern's binding")
+        };
+        // Alternatives of `a | b` share the binding, so it is given its
+        // home once and each alternative fills it.
+        let home = match self.locals.get(&l) {
+            Some(home) => home.clone(),
+            None => {
+                let home = match (hold, width(ty)) {
+                    (Hold::Exclusive, _) | (Hold::Shared, None) => Loc::Mem(self.vreg(), 0),
+                    (_, Some(n)) => Loc::Regs(self.vregs(n)),
+                    (Hold::Owned, None) => self.allocate(ty),
+                };
+                self.locals.insert(l, home.clone());
+                home
+            }
+        };
+        let part = Loc::Mem(b, o);
+        match (&home, hold, width(ty)) {
+            (Loc::Mem(ptr, 0), Hold::Exclusive, _) | (Loc::Mem(ptr, 0), Hold::Shared, None) => {
+                self.emit(format!("addi  {ptr}, {b}, {o}"));
+            }
+            (Loc::Regs(regs), _, Some(_)) => {
+                let v = self.read(&part, ty);
+                self.copy_into(regs, &v);
+            }
+            _ => self.copy(&home, &part, ty),
         }
     }
 }

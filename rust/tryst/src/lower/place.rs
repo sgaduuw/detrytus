@@ -4,6 +4,7 @@
 //! `index out of bounds`.
 
 use super::{Loc, Lower, R, Reg, width};
+use crate::check::Typed;
 use crate::emit::symbol;
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -11,7 +12,7 @@ use crate::types::Ty;
 
 /// A place expression: a local or static, an element or field of a
 /// place or temporary, or `*p` (as `crate::flow` has it).
-pub(super) fn is_place(t: &crate::check::Typed, e: &Expr) -> bool {
+pub(super) fn is_place(t: &Typed, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path(_) => {
             matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
@@ -40,7 +41,11 @@ impl Lower<'_, '_> {
                 let p = self.value_as(expr, &self.ty(expr))?[0];
                 Ok(Loc::Mem(p, 0))
             }
-            ExprKind::Field { .. } => self.aggregate(e.line, "a field"),
+            ExprKind::Field { expr, name } => {
+                let (b, o) = self.memory(expr)?;
+                let Ty::Struct(s) = self.ty(expr) else { unreachable!("only structs have fields") };
+                Ok(Loc::Mem(b, o + i128::from(field_offset(self.t, s, name))))
+            }
             ExprKind::Index { expr, index } => self.index(expr, index),
             _ => unreachable!("only a place has a place"),
         }
@@ -57,10 +62,10 @@ impl Lower<'_, '_> {
         Ok(r)
     }
 
-    /// Reads a value of `ty` from `loc`: a copy, so a later write to the
-    /// place does not change it.
-    pub(super) fn read(&mut self, loc: &Loc, ty: &Ty, line: usize) -> R<Vec<Reg>> {
-        let n = self.width_of(ty, line)?;
+    /// Reads a value of `ty`, a scalar, from `loc`: a copy, so a later
+    /// write to the place does not change it.
+    pub(super) fn read(&mut self, loc: &Loc, ty: &Ty) -> Vec<Reg> {
+        let n = width(ty).expect("an aggregate is copied, not read into registers");
         let out = self.vregs(n);
         match loc {
             Loc::Regs(rs) => {
@@ -75,7 +80,7 @@ impl Lower<'_, '_> {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// Writes `v`, a value of `ty`, to `loc`. A value in a register is
@@ -105,8 +110,9 @@ impl Lower<'_, '_> {
         self.oob.clone().expect("set above")
     }
 
-    /// An array's memory: its place, or a temporary filled from `e`.
-    pub(super) fn array_base(&mut self, e: &Expr) -> R<(Reg, i128)> {
+    /// The memory of `e`, an aggregate: its place, or a temporary
+    /// filled from it.
+    pub(super) fn memory(&mut self, e: &Expr) -> R<(Reg, i128)> {
         let loc = if is_place(self.t, e) {
             self.place(e)?
         } else {
@@ -117,7 +123,7 @@ impl Lower<'_, '_> {
         };
         match loc {
             Loc::Mem(b, o) => Ok((b, o)),
-            Loc::Regs(_) => unreachable!("an array lives in memory"),
+            Loc::Regs(_) => unreachable!("an aggregate lives in memory"),
         }
     }
 
@@ -125,7 +131,7 @@ impl Lower<'_, '_> {
     /// registers.
     fn index(&mut self, base: &Expr, index: &Expr) -> R<Loc> {
         let (elem, (b, o), len) = match self.ty(base) {
-            Ty::Array(elem, n) => (*elem, self.array_base(base)?, Len::Const(i128::from(n))),
+            Ty::Array(elem, n) => (*elem, self.memory(base)?, Len::Const(i128::from(n))),
             Ty::Slice(elem) => {
                 let s = self.value(base)?;
                 (*elem, (s[0], 0), Len::Reg(s[1]))
@@ -222,56 +228,12 @@ impl Lower<'_, '_> {
             _ => None,
         }
     }
+}
 
-    /// Fills the memory at `loc` with `e`, a value of `ty`: an array
-    /// literal element by element, a repeat with one value, a scalar.
-    pub(super) fn init_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
-        let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
-        match (&e.kind, ty) {
-            (ExprKind::Array(elems), Ty::Array(et, _)) => {
-                let size = i128::from(self.t.adts.layout(et).size);
-                for (k, x) in elems.iter().enumerate() {
-                    self.init_at(&Loc::Mem(base, off + k as i128 * size), et, x)?;
-                }
-                Ok(())
-            }
-            (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => {
-                if width(et).is_none() {
-                    return self.aggregate(e.line, "repeating an array or other aggregate");
-                }
-                let v = self.value_as(elem, et)?;
-                self.fill(base, off, et, &v, *n);
-                Ok(())
-            }
-            _ if width(ty).is_some() => {
-                let v = self.value_as(e, ty)?;
-                self.write(loc, ty, &v);
-                Ok(())
-            }
-            _ => self.aggregate(e.line, format!("copying a `{}`", self.show(ty))),
-        }
-    }
-
-    /// `n` copies of `v`, a value of `ty`, from `base + off` up.
-    fn fill(&mut self, base: Reg, off: i128, ty: &Ty, v: &[Reg], n: i64) {
-        let size = i128::from(self.t.adts.layout(ty).size);
-        // A few stores beat a loop's overhead.
-        const UNROLL: i64 = 8;
-        if n <= UNROLL {
-            for k in 0..n {
-                self.write(&Loc::Mem(base, off + i128::from(k) * size), ty, v);
-            }
-            return;
-        }
-        let (p, count, head) = (self.vreg(), self.vreg(), self.new_label());
-        self.emit(format!("addi  {p}, {base}, {off}"));
-        self.emit(format!("li    {count}, {n}"));
-        self.label(&head);
-        self.write(&Loc::Mem(p, 0), ty, v);
-        self.emit(format!("addi  {p}, {p}, {size}"));
-        self.emit(format!("addi  {count}, {count}, -1"));
-        self.emit(format!("bgtz  {count}, {head}"));
-    }
+/// The offset of struct `s`'s field `name` from its address.
+pub(super) fn field_offset(t: &Typed, s: crate::resolve::ItemId, name: &str) -> i64 {
+    let i = t.adts.structs[&s].iter().position(|f| f.name == name).expect("the checker's field");
+    t.adts.struct_layout(s).0[i]
 }
 
 /// Held in one tryte (abi.md 1.1): loaded with `lt`, stored with `st`.

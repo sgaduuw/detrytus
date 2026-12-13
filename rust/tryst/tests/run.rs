@@ -430,14 +430,6 @@ fn warnings_come_out() {
 }
 
 #[test]
-fn aggregates_fail_loudly() {
-    let e = refused("struct P { x: Word } fn main() -> Word { let p = P { x: 1 }; 0 }");
-    assert!(e.contains("aggregates are not lowered yet"), "{e}");
-    let e = refused("fn main() -> Word { let a = [1, 2]; let b = a; b[0] }");
-    assert!(e.contains("aggregates are not lowered yet"), "{e}");
-}
-
-#[test]
 fn a_program_needs_main() {
     // A file-level error has line 0, which shows as `file: message`, as
     // tc's do.

@@ -4,7 +4,7 @@
 //! is +1 or -1 (abi.md 1.1). A `DWord` is two words, low first (R19).
 
 use super::place::is_place;
-use super::{Lower, R, Reg, width};
+use super::{Loc, Lower, R, Reg, width, words};
 use crate::consts::{FALSE, TRUE, pow3, wrap};
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -12,14 +12,25 @@ use crate::types::{TRYTE_TRITS, Ty, WORD_TRITS};
 
 impl Lower<'_, '_> {
     /// `e`'s value in registers: none for `()` and for what never
-    /// finishes, one for a scalar, two for a `DWord` or a slice.
+    /// finishes, one for a scalar, two for a `DWord` or a slice, and for
+    /// an aggregate the address of a temporary of its own.
     pub(super) fn value(&mut self, e: &Expr) -> R<Vec<Reg>> {
         let ty = self.ty(e);
+        if width(&ty).is_none()
+            && !matches!(
+                e.kind,
+                ExprKind::If { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Unsafe(_)
+            )
+        {
+            return self.temporary(e);
+        }
         if is_place(self.t, e) {
             let loc = self.place(e)?;
-            return self.read(&loc, &ty, e.line);
+            return Ok(self.read(&loc, &ty));
         }
-        let line = e.line;
         Ok(match &e.kind {
             ExprKind::Unit => Vec::new(),
             ExprKind::Int(v) => self.literal(*v, &ty),
@@ -32,7 +43,7 @@ impl Lower<'_, '_> {
                 self.emit(format!("la    {addr}, {label}"));
                 vec![addr, len]
             }
-            ExprKind::Path(p) => match self.t.program.uses[&e.id] {
+            ExprKind::Path(_) => match self.t.program.uses[&e.id] {
                 Def::Const(c) => match self.t.consts.get(&c) {
                     Some(v) => self.literal(*v, &ty),
                     None => vec![self.float_const(c)],
@@ -40,9 +51,6 @@ impl Lower<'_, '_> {
                 Def::Builtin("Trit::Neg") => vec![self.int(-1)],
                 Def::Builtin("Trit::Zero") => vec![self.int(0)],
                 Def::Builtin("Trit::Pos") => vec![self.int(1)],
-                Def::Variant(..) => {
-                    return self.aggregate(line, format!("the enum value `{}`", p.join("::")));
-                }
                 other => unreachable!("the checker gives a value, not {other:?}"),
             },
             ExprKind::Unary { op: UnOp::Neg, expr } => {
@@ -56,23 +64,21 @@ impl Lower<'_, '_> {
             ExprKind::Unary { op: UnOp::Deref, .. } => unreachable!("a place"),
             ExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs)?,
             ExprKind::Assign { op, target, value } => {
-                self.assign(*op, target, value, line)?;
+                self.assign(*op, target, value)?;
                 Vec::new()
             }
-            ExprKind::Cast { expr, .. } => self.cast(expr, &ty, line)?,
-            ExprKind::Call { callee, args } => self.call(e, callee, args)?,
-            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args)?,
+            ExprKind::Cast { expr, .. } => self.cast(expr, &ty)?,
+            ExprKind::Call { callee, args } => self.call(e, callee, args, None)?,
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None)?,
             ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                // Their base is a temporary: an element of an array value.
+                // Their base is a temporary: a field or element of an
+                // aggregate value.
                 let loc = self.place(e)?;
-                self.read(&loc, &ty, line)?
+                self.read(&loc, &ty)
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
-            ExprKind::StructLit { path, .. } => {
-                return self.aggregate(line, format!("the literal `{} {{ .. }}`", path.join("::")));
-            }
-            ExprKind::Array(_) | ExprKind::Repeat { .. } => {
-                return self.aggregate(line, "an array value outside a `let` or an argument");
+            ExprKind::StructLit { .. } | ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+                unreachable!("an aggregate, built in a temporary above")
             }
             ExprKind::If { links, otherwise } => self.if_chain(e, links, otherwise.as_ref())?,
             ExprKind::While { cond, body } => {
@@ -108,8 +114,7 @@ impl Lower<'_, '_> {
     /// so the code after it, which never runs, has operands.
     pub(super) fn value_as(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
         let mut v = self.value(e)?;
-        let n = self.width_of(ty, e.line)?;
-        while v.len() < n {
+        while v.len() < words(ty) {
             v.push(self.int(0));
         }
         Ok(v)
@@ -292,11 +297,11 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn cast(&mut self, x: &Expr, to: &Ty, line: usize) -> R<Vec<Reg>> {
+    fn cast(&mut self, x: &Expr, to: &Ty) -> R<Vec<Reg>> {
         let from = self.ty(x);
         let v = self.value_as(x, &from)?;
         if from == Ty::Never {
-            return self.value_as_never(to, line);
+            return Ok((0..words(to)).map(|_| self.int(0)).collect());
         }
         Ok(match (&from, to) {
             (Ty::Word, Ty::Float) => vec![self.op2("fcvt.f.i", v[0])],
@@ -312,16 +317,17 @@ impl Lower<'_, '_> {
         })
     }
 
-    /// Registers for a value of `ty` that is never computed.
-    fn value_as_never(&mut self, ty: &Ty, line: usize) -> R<Vec<Reg>> {
-        let n = self.width_of(ty, line)?;
-        Ok((0..n).map(|_| self.int(0)).collect())
-    }
-
-    fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr, line: usize) -> R<()> {
+    fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
         let ty = self.ty(target);
         if width(&ty).is_none() {
-            return self.aggregate(line, format!("assigning a whole `{}`", self.show(&ty)));
+            // The whole value first, in a temporary, since it may read
+            // the target (R37 M6).
+            let v = self.value(value)?;
+            let loc = self.place(target)?;
+            if let Some(&addr) = v.first() {
+                self.copy(&loc, &Loc::Mem(addr, 0), &ty);
+            }
+            return Ok(());
         }
         // The value first, then the target's place (R37 M6).
         let vty = match op {
@@ -333,7 +339,7 @@ impl Lower<'_, '_> {
         let v = match op {
             None => v,
             Some(op) => {
-                let cur = self.read(&loc, &ty, line)?;
+                let cur = self.read(&loc, &ty);
                 self.arith(op, &ty, &cur, &v)
             }
         };

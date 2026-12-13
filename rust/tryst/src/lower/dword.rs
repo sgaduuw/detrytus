@@ -272,6 +272,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<Str
         loops: Vec::new(),
         ret: Ty::DWord,
         unit_main: false,
+        ret_slot: None,
         oob: None,
     };
     l.dword_divide(sym == REM);

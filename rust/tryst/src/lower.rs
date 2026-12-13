@@ -3,8 +3,9 @@
 //! (`detrytus_tc::alloc`) gives registers and a frame. This file holds a
 //! function's entry, its statements and its control flow; `expr` the
 //! operators and conversions, `call` calls, builtins and panics,
-//! `place` where values live and how memory is reached, `matching` the
-//! `match` expression.
+//! `place` where values live and how memory is reached, `aggregate`
+//! structs, enums and arrays in memory, `matching` the `match`
+//! expression.
 //!
 //! Values are evaluated in the order `crate::flow` lowers them (R37 M6):
 //! operands and arguments left to right, the right side of an assignment
@@ -12,10 +13,14 @@
 //! and arms are iterated; only expression depth recurses, which the
 //! parser caps and `compile` gives a big stack (R30, R36, detrytus #164).
 //!
-//! Stage 1's aggregates (structs, enums, arrays by value) are Task 9's:
-//! a construct that needs one is refused here, by name, never
-//! approximated.
+//! An aggregate (a struct, an enum, an array) lives in memory. Where an
+//! expression gives one as a value, the value is the address of memory
+//! of its own, a temporary in the frame that nothing else reaches: so a
+//! later write to a place never changes a value already taken from it.
+//! Where the memory to fill is known (a `let`, a field, a result), the
+//! aggregate is built there directly (`aggregate`).
 
+mod aggregate;
 mod call;
 mod dword;
 mod expr;
@@ -34,7 +39,7 @@ use crate::check::{Sig, Typed};
 use crate::emit::Data;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
-use crate::types::{Ty, name};
+use crate::types::Ty;
 use crate::walk::walk_body;
 
 /// A register: virtual (`%...`), or a fixed one (`a0`, `s0`, `zero`).
@@ -55,7 +60,7 @@ pub(crate) enum Loc {
 }
 
 /// The registers a value of `ty` takes, or `None` for an aggregate,
-/// which lives in memory.
+/// which lives in memory and is handled by its address.
 pub(crate) fn width(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::Float | Ty::Ptr(..) => Some(1),
@@ -63,6 +68,12 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
         Ty::Unit | Ty::Never => Some(0),
         Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => None,
     }
+}
+
+/// The registers a value of `ty` is handled in: an aggregate's one,
+/// its address.
+pub(crate) fn words(ty: &Ty) -> usize {
+    width(ty).unwrap_or(1)
 }
 
 /// Whether an argument for a parameter of mode `mode` and type `ty`
@@ -151,6 +162,9 @@ pub(crate) struct Lower<'a, 'm> {
     ret: Ty,
     /// `main` giving `()`, which exits with 0.
     unit_main: bool,
+    /// Where an aggregate result goes: the address the caller passed as
+    /// a hidden first argument (abi.md 2.3).
+    ret_slot: Option<Reg>,
     /// The label of the bounds-check panic, made on first use.
     oob: Option<String>,
 }
@@ -180,17 +194,22 @@ pub(crate) fn function(
         loops: Vec::new(),
         ret: sig.ret.clone(),
         unit_main: main && sig.ret == Ty::Unit,
+        ret_slot: None,
         oob: None,
     };
-    let results = match width(&sig.ret) {
-        _ if l.unit_main => 1,
-        Some(n) => n,
-        None => {
-            return l.aggregate(f.line, format!("returning a `{}`", name(&sig.ret, &l.t.program)));
-        }
-    };
+    let results = if l.unit_main { 1 } else { words(&sig.ret) };
     let stack_params = l.params(f, sig, recv)?;
-    let v = l.block(&f.body)?;
+    let v = match l.ret_slot {
+        // Built where the caller wants it.
+        Some(slot) => {
+            l.stmts(&f.body)?;
+            if let Some(tail) = &f.body.tail {
+                l.init_at(&Loc::Mem(slot, 0), &sig.ret, tail)?;
+            }
+            Vec::new()
+        }
+        None => l.block(&f.body)?,
+    };
     l.set_results(&v);
     if let Some(oob) = l.oob.clone() {
         l.emit(format!("j     {}$ret", l.sym));
@@ -271,26 +290,8 @@ impl<'a> Lower<'a, '_> {
         Err(Error::new(&self.file, line, message.into()))
     }
 
-    /// Refuses a construct that needs an aggregate in registers or
-    /// memory, which Task 9 lowers.
-    fn aggregate<T>(&self, line: usize, what: impl std::fmt::Display) -> R<T> {
-        self.err(line, format!("aggregates are not lowered yet: {what}"))
-    }
-
     fn ty(&self, e: &Expr) -> Ty {
         self.t.types[&e.id].clone()
-    }
-
-    fn show(&self, ty: &Ty) -> String {
-        name(ty, &self.t.program)
-    }
-
-    /// The registers of `ty`, or the refusal of an aggregate.
-    fn width_of(&self, ty: &Ty, line: usize) -> R<usize> {
-        match width(ty) {
-            Some(n) => Ok(n),
-            None => self.aggregate(line, format!("a `{}` value", self.show(ty))),
-        }
     }
 
     /// Frame room for a value of `ty`: its place, from `s0` (abi.md 2.4:
@@ -317,9 +318,11 @@ impl<'a> Lower<'a, '_> {
 
     // --- the function ----------------------------------------------------------
 
-    /// Binds the receiver and parameters from where the caller put them;
-    /// whether any came on the stack.
+    /// Binds the receiver and parameters from where the caller put them,
+    /// after the hidden address of an aggregate result; whether any came
+    /// on the stack.
     fn params(&mut self, f: &FnDef, sig: &Sig, recv: Option<Ty>) -> R<bool> {
+        let hidden = usize::from(width(&sig.ret).is_none());
         let mut params: Vec<(ExprId, Mode, Ty, usize)> = Vec::new();
         if let (Some(r), Some(ty)) = (&f.receiver, recv) {
             params.push((r.id, r.mode, ty, r.line));
@@ -327,15 +330,18 @@ impl<'a> Lower<'a, '_> {
         for (p, pt) in f.params.iter().zip(&sig.params) {
             params.push((p.id, p.mode, pt.ty.clone(), p.line));
         }
-        let widths: Vec<usize> = params
-            .iter()
-            .map(
-                |(_, mode, ty, _)| {
-                    if by_address(*mode, ty) { 1 } else { width(ty).expect("by value: a scalar") }
-                },
-            )
+        let widths: Vec<usize> = std::iter::repeat_n(1, hidden)
+            .chain(params.iter().map(|(_, mode, ty, _)| {
+                if by_address(*mode, ty) { 1 } else { width(ty).expect("by value: a scalar") }
+            }))
             .collect();
-        let slots = arg_slots(&widths);
+        let mut slots = arg_slots(&widths);
+        if hidden == 1 {
+            let slot = self.vreg();
+            self.emit(format!("mv    {slot}, a0"));
+            self.ret_slot = Some(slot);
+            slots.remove(0);
+        }
         let mut stack = false;
         for ((id, mode, ty, _), places) in params.into_iter().zip(slots) {
             let regs = self.vregs(places.len());
@@ -366,10 +372,15 @@ impl<'a> Lower<'a, '_> {
     }
 
     /// Leaves a function's result in `a0` (and `a1`); `main` giving `()`
-    /// exits with 0.
+    /// exits with 0. An aggregate is already in the caller's memory,
+    /// whose address goes back in `a0` (abi.md 2.3).
     fn set_results(&mut self, v: &[Reg]) {
         if self.unit_main {
             self.emit("li    a0, 0");
+            return;
+        }
+        if let Some(slot) = self.ret_slot {
+            self.emit(format!("mv    a0, {slot}"));
             return;
         }
         if width(&self.ret) == Some(v.len()) {
@@ -383,28 +394,31 @@ impl<'a> Lower<'a, '_> {
 
     /// A block's value: its tail's, or nothing.
     fn block(&mut self, b: &Block) -> R<Vec<Reg>> {
-        for s in &b.stmts {
-            match s {
-                Stmt::Let { id, init, line, .. } => self.let_stmt(*id, init.as_ref(), *line)?,
-                Stmt::Expr { expr, .. } => {
-                    self.value(expr)?;
-                }
-            }
-        }
+        self.stmts(b)?;
         match &b.tail {
             Some(e) => self.value(e),
             None => Ok(Vec::new()),
         }
     }
 
-    fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>, line: usize) -> R<()> {
+    /// A block's statements, its tail left out.
+    fn stmts(&mut self, b: &Block) -> R<()> {
+        for s in &b.stmts {
+            match s {
+                Stmt::Let { id, init, .. } => self.let_stmt(*id, init.as_ref())?,
+                Stmt::Expr { expr, .. } => {
+                    self.value(expr)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>) -> R<()> {
         let local = self.t.program.bindings[&id];
         let ty = self.t.locals[local.0 as usize].ty.clone();
         let loc = match width(&ty) {
             None => {
-                if !matches!(ty, Ty::Array(..)) {
-                    return self.aggregate(line, format!("a `{}` local", self.show(&ty)));
-                }
                 let loc = self.allocate(&ty);
                 if let Some(e) = init {
                     self.init_at(&loc, &ty, e)?;
@@ -431,8 +445,7 @@ impl<'a> Lower<'a, '_> {
     // --- control flow ----------------------------------------------------------
 
     fn if_chain(&mut self, e: &Expr, links: &[IfLink], otherwise: Option<&Block>) -> R<Vec<Reg>> {
-        let n = self.width_of(&self.ty(e), e.line)?;
-        let out = self.vregs(n);
+        let out = self.vregs(words(&self.ty(e)));
         let end = self.new_label();
         for link in links {
             let next = self.new_label();
@@ -492,9 +505,14 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn return_expr(&mut self, v: Option<&Expr>) -> R<()> {
-        let vals = match v {
-            Some(x) => self.value_as(x, &self.ret.clone())?,
-            None => Vec::new(),
+        let ret = self.ret.clone();
+        let vals = match (v, self.ret_slot) {
+            (Some(x), Some(slot)) => {
+                self.init_at(&Loc::Mem(slot, 0), &ret, x)?;
+                Vec::new()
+            }
+            (Some(x), None) => self.value_as(x, &ret)?,
+            (None, _) => Vec::new(),
         };
         self.set_results(&vals);
         self.emit(format!("j     {}$ret", self.sym));

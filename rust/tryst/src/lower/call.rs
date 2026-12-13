@@ -4,7 +4,7 @@
 //! and the stack just before the call.
 
 use super::place::is_place;
-use super::{ARGS, ArgSlot, Lower, R, Reg, arg_slots, by_address};
+use super::{ARGS, ArgSlot, Lower, R, Reg, arg_slots, by_address, width, words};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
@@ -15,37 +15,55 @@ use crate::types::{TRYTE_TRITS, Ty, WORD_TRITS};
 const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
 impl Lower<'_, '_> {
-    pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &[Arg]) -> R<Vec<Reg>> {
+    /// A call; `dest` is where an aggregate result goes, which is passed
+    /// as a hidden first argument (abi.md 2.3).
+    pub(super) fn call(
+        &mut self,
+        e: &Expr,
+        callee: &Expr,
+        args: &[Arg],
+        dest: Option<Reg>,
+    ) -> R<Vec<Reg>> {
         let def = self.t.program.uses[&callee.id];
         match def {
             Def::Fn(_) | Def::Method(..) => {
                 let sig = self.t.sigs[&def].clone();
-                let mut words = Vec::with_capacity(args.len());
+                let mut words = Vec::with_capacity(args.len() + 1);
+                words.extend(dest.map(|d| vec![d]));
                 for (p, a) in sig.params.iter().zip(args) {
                     words.push(self.arg(p.mode, &p.ty, &a.expr, sig.external)?);
                 }
-                let n = self.width_of(&sig.ret, e.line)?;
-                Ok(self.emit_call(&symbol(self.t, def), &words, n))
-            }
-            Def::Variant(..) => {
-                let ExprKind::Path(p) = &callee.kind else { unreachable!("a path") };
-                self.aggregate(e.line, format!("the enum value `{}(..)`", p.join("::")))
+                Ok(self.finish_call(def, &sig.ret, &words, dest))
             }
             Def::Builtin(b) => self.builtin(b, callee, args, e.line),
             other => unreachable!("the checker calls functions, not {other:?}"),
         }
     }
 
-    pub(super) fn method_call(&mut self, e: &Expr, recv: &Expr, args: &[Arg]) -> R<Vec<Reg>> {
-        if self.t.methods.contains_key(&e.id) {
-            return self.aggregate(e.line, "a method call");
+    pub(super) fn method_call(
+        &mut self,
+        e: &Expr,
+        recv: &Expr,
+        args: &[Arg],
+        dest: Option<Reg>,
+    ) -> R<Vec<Reg>> {
+        if let Some(&def) = self.t.methods.get(&e.id) {
+            let sig = self.t.sigs[&def].clone();
+            let (mode, _) = sig.receiver.expect("a method has a receiver");
+            let mut words = Vec::with_capacity(args.len() + 2);
+            words.extend(dest.map(|d| vec![d]));
+            words.push(self.arg(mode, &self.ty(recv), recv, false)?);
+            for (p, a) in sig.params.iter().zip(args) {
+                words.push(self.arg(p.mode, &p.ty, &a.expr, false)?);
+            }
+            return Ok(self.finish_call(def, &sig.ret, &words, dest));
         }
         // `len`, of an array or a slice. The receiver is still evaluated,
         // for an index inside it and its bounds check.
         debug_assert!(args.is_empty());
         match self.ty(recv) {
             Ty::Array(_, n) => {
-                self.array_base(recv)?;
+                self.memory(recv)?;
                 Ok(vec![self.int(i128::from(n))])
             }
             Ty::Slice(_) => Ok(vec![self.value(recv)?[1]]),
@@ -53,32 +71,38 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// Calls `def` with `args` (the hidden result address first, if
+    /// any) and gives its result: the result address for an aggregate.
+    fn finish_call(
+        &mut self,
+        def: Def,
+        ret: &Ty,
+        args: &[Vec<Reg>],
+        dest: Option<Reg>,
+    ) -> Vec<Reg> {
+        debug_assert_eq!(dest.is_some(), width(ret).is_none(), "a result address for an aggregate");
+        let results = if dest.is_some() { 0 } else { words(ret) };
+        let out = self.emit_call(&symbol(self.t, def), args, results);
+        dest.map_or(out, |d| vec![d])
+    }
+
     /// An argument's words for a parameter of mode `mode` and type `ty`
     /// (docs/tryst.md 7, R17): a scalar's value, a slice's address and
-    /// length, or an address: an `inout` place's, or a borrowed array's,
-    /// put in a temporary first when it is not a place.
+    /// length, or an address: an `inout` place's, a `let` aggregate's
+    /// place, or a temporary's. A `sink` parameter, and any aggregate an
+    /// `extern fn` takes, gets a copy the callee may change (abi.md 2.2):
+    /// a value that is not a place is already a temporary of its own.
     fn arg(&mut self, mode: Mode, ty: &Ty, e: &Expr, external: bool) -> R<Vec<Reg>> {
-        if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
-            return self.aggregate(e.line, format!("passing a `{}`", self.show(ty)));
-        }
         if !by_address(mode, ty) {
             return self.value_as(e, ty);
         }
         if mode == Mode::Inout {
             return Ok(vec![self.address(e)?]);
         }
-        // An array, `let` or `sink`. An `extern fn` and a `sink` parameter
-        // get a copy (abi.md 2.2), which is Task 9's.
-        if external || mode == Mode::Sink {
-            return self.aggregate(e.line, format!("passing a copy of a `{}`", self.show(ty)));
-        }
-        if is_place(self.t, e) {
+        if is_place(self.t, e) && !(external || mode == Mode::Sink) {
             return Ok(vec![self.address(e)?]);
         }
-        let (base, off) = self.array_base(e)?;
-        let r = self.vreg();
-        self.emit(format!("addi  {r}, {base}, {off}"));
-        Ok(vec![r])
+        self.value_as(e, ty)
     }
 
     /// Calls `sym` with `args`, each argument's words in order, and gives
