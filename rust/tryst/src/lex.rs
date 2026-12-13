@@ -20,7 +20,7 @@ pub enum Tok {
     Punct(&'static str),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
     pub tok: Tok,
     pub line: usize,
@@ -57,7 +57,7 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
         if c == '\n' {
             line += 1;
             i += 1;
-        } else if c.is_whitespace() {
+        } else if c.is_ascii_whitespace() {
             i += 1;
         } else if c == '/' && chars.get(i + 1) == Some(&'/') {
             while i < chars.len() && chars[i] != '\n' {
@@ -99,7 +99,7 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
         } else if c.is_ascii_digit() {
             let (tok, next) = number(&chars, i).map_err(|m| err(line, m))?;
             if let Tok::Int(v) = tok
-                && v > WORD_MAX
+                && v.abs() > WORD_MAX
             {
                 return Err(err(line, "literal does not fit a word".into()));
             }
@@ -108,6 +108,9 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
         } else if c == '\'' {
             if chars.get(i + 1) == Some(&'\'') {
                 return Err(err(line, "empty character literal".into()));
+            }
+            if chars.get(i + 1) == Some(&'\n') {
+                return Err(err(line, "character literal not closed".into()));
             }
             let (cp, next) = escaped(&chars, i + 1).map_err(|m| err(line, m))?;
             if chars.get(next) != Some(&'\'') {
@@ -121,6 +124,9 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
             loop {
                 match chars.get(i) {
                     None | Some('\n') => return Err(err(line, "string not closed".into())),
+                    Some('\\') if chars.get(i + 1).is_none() => {
+                        return Err(err(line, "string not closed".into()));
+                    }
                     Some('"') => break,
                     _ => {
                         let (cp, next) = escaped(&chars, i).map_err(|m| err(line, m))?;
@@ -176,7 +182,10 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
             '-' => Some(-1),
             _ => None,
         }) {
-            v = v.checked_mul(3).and_then(|v| v.checked_add(d)).ok_or("literal too large")?;
+            v = v
+                .checked_mul(3)
+                .and_then(|v| v.checked_add(d))
+                .ok_or("literal does not fit a word")?;
             i += 1;
         }
         if i == digits {
@@ -190,7 +199,10 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
             i += 1;
         }
         let text: String = chars[digits..i].iter().collect();
-        Tok::Int(i128::from_str_radix(&text, 16).map_err(|_| "bad hexadecimal literal")?)
+        if text.is_empty() {
+            return Err("bad hexadecimal literal".into());
+        }
+        Tok::Int(i128::from_str_radix(&text, 16).map_err(|_| "literal does not fit a word")?)
     } else {
         i = digits_from(start);
         // A point makes a float only before a digit: `0..5` and `1.x`
@@ -234,7 +246,7 @@ fn escaped(chars: &[char], i: usize) -> Result<(i64, usize), String> {
                 Some('\\') => '\\',
                 Some('\'') => '\'',
                 Some('"') => '"',
-                Some(other) => return Err(format!("unknown escape \\{other}")),
+                Some(other) => return Err(format!("unknown escape \\{}", other.escape_debug())),
                 None => return Err("literal not closed".into()),
             };
             Ok((v as i64, i + 2))
@@ -289,6 +301,57 @@ mod tests {
         assert_eq!(e.line, 2);
         assert_eq!(e.message, "literal does not fit a word");
         assert_eq!(toks("3812798742493"), vec![Tok::Int(3_812_798_742_493)]);
+    }
+
+    #[test]
+    fn negative_ternary_must_fit_word() {
+        let past = format!("0t-{}", "0".repeat(27));
+        assert_eq!(err(&past).message, "literal does not fit a word");
+        let edge = format!("0t{}", "-".repeat(27));
+        assert_eq!(toks(&edge), vec![Tok::Int(-WORD_MAX)]);
+        let plus_edge = format!("0t{}", "+".repeat(27));
+        assert_eq!(toks(&plus_edge), vec![Tok::Int(WORD_MAX)]);
+        let plus_past = format!("0t+{}", "0".repeat(27));
+        assert_eq!(err(&plus_past).message, "literal does not fit a word");
+        // Past i128 the message is the same.
+        let huge = format!("0t{}", "+".repeat(100));
+        assert_eq!(err(&huge).message, "literal does not fit a word");
+        assert_eq!(
+            err("0xfffffffffffffffffffffffffffffffff").message,
+            "literal does not fit a word"
+        );
+        assert_eq!(
+            err("999999999999999999999999999999999999999999").message,
+            "literal does not fit a word"
+        );
+        assert_eq!(err("0x").message, "bad hexadecimal literal");
+    }
+
+    #[test]
+    fn word_edges() {
+        assert_eq!(err("3812798742494").message, "literal does not fit a word");
+        assert_eq!(toks("3812798742493"), vec![Tok::Int(3_812_798_742_493)]);
+        assert_eq!(toks(&format!("0t{}", "-".repeat(27))), vec![Tok::Int(-3_812_798_742_493)]);
+        assert_eq!(err(&format!("0t-{}", "0".repeat(27))).line, 1);
+    }
+
+    #[test]
+    fn whitespace_is_ascii() {
+        assert_eq!(toks("a \t\r\n b").len(), 2);
+        assert_eq!(err("a\u{a0}b").message, "unexpected character '\\u{a0}'");
+        assert_eq!(err("a\u{2028}b").message, "unexpected character '\\u{2028}'");
+    }
+
+    #[test]
+    fn literal_edge_cases() {
+        // A raw newline is not a character; lines stay right after it.
+        let e = err("'\n' x");
+        assert_eq!(e.message, "character literal not closed");
+        assert_eq!(err("\"\\").message, "string not closed");
+        assert_eq!(err("'\\").message, "literal not closed");
+        let e = err("\"\\\nx\"");
+        assert!(!e.message.contains('\n'));
+        assert_eq!(e.message, "unknown escape \\\\n");
     }
 
     #[test]
