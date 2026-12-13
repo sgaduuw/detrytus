@@ -277,7 +277,7 @@ impl Machine {
         order.extend_from_slice(self.bus.harts.running());
         let mut done = 0;
         hart.context.touched_device = false;
-        let broken = hart.reservations_broken();
+        let broken = hart.context.broken;
         // Instructions to interpret before asking the accelerator again,
         // after it declined.
         let mut declined = 0;
@@ -295,7 +295,7 @@ impl Machine {
                         hart.time = self.time;
                         hart.retire(ran);
                         done += ran;
-                        if hart.context.touched_device || hart.reservations_broken() != broken {
+                        if hart.context.touched_device || hart.context.broken != broken {
                             break;
                         }
                         continue;
@@ -313,7 +313,7 @@ impl Machine {
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
             }
-            if hart.context.touched_device || hart.reservations_broken() != broken || hart.waiting {
+            if hart.context.touched_device || hart.context.broken != broken || hart.waiting {
                 break;
             }
         }

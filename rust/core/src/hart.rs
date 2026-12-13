@@ -228,14 +228,10 @@ impl Hart {
         }
     }
 
-    /// The hart's number (`hartid`).
-    pub fn hartid(&self) -> i64 {
-        self.context.hart
-    }
-
     /// How many of this hart's stores have broken another hart's
     /// reservation: one may end a `wrs`, so compiled code ends its run
-    /// after one.
+    /// after one. (For the JIT, outside this crate; the machine reads
+    /// the context.)
     pub fn reservations_broken(&self) -> u64 {
         self.context.broken
     }
