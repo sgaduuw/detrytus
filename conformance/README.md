@@ -12,7 +12,9 @@ cargo test -p detrytus-conformance
 ```
 
 The runner, [`rust/conformance/tests/conformance.rs`](../rust/conformance/tests/conformance.rs),
-checks each file's format, assembles each case and runs it on the core.
+checks each file's format, assembles each case and runs it on the core,
+twice: on rounds mode's RAM layout and on parallel mode's (`PackedRam`,
+docs/platform.md), which must pass alike and end alike.
 
 ## Layout
 

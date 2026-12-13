@@ -15,8 +15,10 @@ use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
 use detrytus_core::latency::DeviceLatency;
 use detrytus_core::machine::hart_numbers;
-use detrytus_core::memory::{Context, Memory};
+use detrytus_core::memory::Memory;
 use detrytus_core::net::Loopback;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::{Ram, TryteRam};
 use detrytus_core::{Hotplug, Machine, Outcome};
 use detrytus_jit::Jit;
 
@@ -274,8 +276,8 @@ park:   wfi
 /// ran. Declining leaves everything to the interpreter.
 struct Offered(Rc<Cell<u64>>);
 
-impl Accelerator for Offered {
-    fn run(&mut self, _: &mut Hart, _: &mut Bus, _: u64) -> u64 {
+impl<R: Ram> Accelerator<R> for Offered {
+    fn run(&mut self, _: &mut Hart, _: &mut Bus<R>, _: u64) -> u64 {
         self.0.set(self.0.get() + 1);
         0
     }
@@ -292,8 +294,30 @@ impl Accelerator for Counting {
     }
 }
 
-fn machine(program: &str, setup: fn(&mut Machine)) -> Machine {
-    let mut m = Machine::with_harts(9, 1, 3);
+/// A RAM layout the tests run on, fresh for a machine of 9 pages.
+trait Layout: Ram + Sized {
+    fn fresh() -> Self;
+}
+
+impl Layout for TryteRam {
+    fn fresh() -> Self {
+        TryteRam::default()
+    }
+}
+
+impl Layout for PackedRam {
+    fn fresh() -> Self {
+        PackedRam::new(9)
+    }
+}
+
+/// A machine's setup on each layout: one generic fn, given twice, so
+/// each is the instance its layout needs.
+#[derive(Clone, Copy)]
+struct Setup(fn(&mut Machine), fn(&mut Machine<PackedRam>));
+
+fn machine<R: Layout>(program: &str, setup: fn(&mut Machine<R>)) -> Machine<R> {
+    let mut m = Machine::with_ram(9, 1, 3, R::fresh());
     for (addr, tryte) in assemble(&format!("{PRELUDE}{program}"), None).unwrap().trytes {
         m.bus.poke(addr, tryte);
     }
@@ -332,10 +356,10 @@ struct Snapshot {
     data: Vec<Option<i64>>,
 }
 
-fn snapshot(m: &mut Machine) -> Snapshot {
+fn snapshot<R: Ram>(m: &mut Machine<R>) -> Snapshot {
     let numbers: Vec<i64> = m.harts().map(|(h, _)| h).collect();
     let held: Vec<bool> =
-        numbers.iter().map(|&h| m.bus.holds_reservation(&Context::new(h))).collect();
+        m.harts().map(|(_, hart)| m.bus.holds_reservation(hart.context())).collect();
     let ips: Vec<(Option<i64>, Option<i64>)> = numbers
         .iter()
         .map(|&h| {
@@ -388,7 +412,7 @@ fn differences(a: &Snapshot, b: &Snapshot) -> String {
 }
 
 /// Up to `n` single rounds, with the outcome as `run` would give it.
-fn step_up_to(m: &mut Machine, n: u64) -> Outcome {
+fn step_up_to<R: Ram>(m: &mut Machine<R>, n: u64) -> Outcome {
     for i in 1..=n {
         match m.step() {
             None => {}
@@ -402,12 +426,12 @@ fn step_up_to(m: &mut Machine, n: u64) -> Outcome {
 /// Run `program` in chunks of `chunk` steps with `accel` attached, and a
 /// copy one round at a time beside it, checking they agree after each
 /// chunk; the run's machine at the end.
-fn lockstep(
+fn lockstep<R: Layout>(
     program: &str,
-    setup: fn(&mut Machine),
-    accel: Box<dyn Accelerator>,
+    setup: fn(&mut Machine<R>),
+    accel: Box<dyn Accelerator<R>>,
     chunk: u64,
-) -> Machine {
+) -> Machine<R> {
     let mut ran = machine(program, setup);
     ran.set_accelerator(Some(accel));
     let mut stepped = machine(program, setup);
@@ -434,14 +458,21 @@ fn outcome_steps(outcome: &Outcome) -> u64 {
 }
 
 /// Check `program` in lock step, interpreted and compiled, stopping at
-/// odd points and running through: the machine from each.
-fn check(program: &str, setup: fn(&mut Machine)) -> Vec<Machine> {
+/// odd points and running through: the machine from each. Interpreted,
+/// on `PackedRam` too, which must end where `TryteRam` does (the JIT runs
+/// on `TryteRam` only).
+fn check(program: &str, setup: Setup) -> Vec<Machine> {
     let mut out = Vec::new();
     for chunk in [997, 10_000_000] {
         let offers = Box::new(Offered(Rc::new(Cell::new(0))));
-        out.push(lockstep(program, setup, offers, chunk));
+        let mut tryte = lockstep(program, setup.0, offers, chunk);
+        let offers = Box::new(Offered(Rc::new(Cell::new(0))));
+        let mut packed = lockstep(program, setup.1, offers, chunk);
+        let (a, b) = (snapshot(&mut tryte), snapshot(&mut packed));
+        assert!(a == b, "in chunks of {chunk}, TryteRam vs PackedRam:\n{}", differences(&a, &b));
+        out.push(tryte);
         let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
-        out.push(lockstep(program, setup, compiled, chunk));
+        out.push(lockstep(program, setup.0, compiled, chunk));
     }
     out
 }
@@ -460,15 +491,15 @@ fn assert_batched(program: &str, setup: fn(&mut Machine)) {
     assert!(offers.get() * 20 > steps, "{} offers in {steps} rounds", offers.get());
 }
 
-fn reg(m: &Machine, h: i64, name: &str) -> i64 {
+fn reg<R: Ram>(m: &Machine<R>, h: i64, name: &str) -> i64 {
     m.hart(h).unwrap().reg(name).unwrap()
 }
 
-fn nothing(_: &mut Machine) {}
+fn nothing<R: Ram>(_: &mut Machine<R>) {}
 
 #[test]
 fn a_doorbell_wakes_a_waiting_hart_in_the_round_it_rings() {
-    for m in &check(DOORBELL, nothing) {
+    for m in &check(DOORBELL, Setup(nothing, nothing)) {
         assert_eq!((reg(m, 1, "s5"), reg(m, -1, "s5")), (20, 20), "every message seen");
     }
     assert_batched(DOORBELL, nothing);
@@ -476,7 +507,7 @@ fn a_doorbell_wakes_a_waiting_hart_in_the_round_it_rings() {
 
 #[test]
 fn a_waiting_harts_timer_ends_a_batch() {
-    for m in &check(TIMER, nothing) {
+    for m in &check(TIMER, Setup(nothing, nothing)) {
         assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
     }
     assert_batched(TIMER, nothing);
@@ -525,14 +556,14 @@ tick:   li    t0, 0t+0            # the timer ends wfi
 ";
 
 /// A clock 20,000 ticks short of +H27, so a run crosses it.
-fn near_the_end_of_a_word(m: &mut Machine) {
+fn near_the_end_of_a_word<R: Ram>(m: &mut Machine<R>) {
     m.time = detrytus_core::trits::WORD_MAX - 20_000;
     m.bus.now = m.time;
 }
 
 #[test]
 fn waiting_harts_keep_their_timers_across_plus_h27() {
-    for m in &check(TIMER_WIDE, near_the_end_of_a_word) {
+    for m in &check(TIMER_WIDE, Setup(near_the_end_of_a_word, near_the_end_of_a_word)) {
         assert!(m.time > detrytus_core::trits::WORD_MAX, "the run crossed +H27");
         assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
     }
@@ -543,18 +574,18 @@ fn waiting_harts_keep_their_timers_across_plus_h27() {
 /// batch short at a poll round; batched runs stay what single rounds give.
 #[test]
 fn an_idle_loopback_link_leaves_batches_and_single_rounds_the_same() {
-    fn loopback(m: &mut Machine) {
+    fn loopback<R: Ram>(m: &mut Machine<R>) {
         m.bus.net.link = Some(Box::new(Loopback::default()));
     }
     for program in [DOORBELL, TIMER] {
-        check(program, loopback);
+        check(program, Setup(loopback, loopback));
         assert_batched(program, loopback);
     }
 }
 
 #[test]
 fn a_store_to_a_watched_word_wakes_its_watcher_in_the_round_it_lands() {
-    for m in &check(&wrs(), nothing) {
+    for m in &check(&wrs(), Setup(nothing, nothing)) {
         assert!(reg(m, 1, "s5") >= 29, "hart 0's stores woke hart +1");
         assert!(reg(m, -1, "s5") > 5, "the deadline woke hart -1");
     }
@@ -563,7 +594,7 @@ fn a_store_to_a_watched_word_wakes_its_watcher_in_the_round_it_lands() {
 
 #[test]
 fn harts_started_and_stopped_by_the_running_hart_agree() {
-    for m in &check(START_STOP, nothing) {
+    for m in &check(START_STOP, Setup(nothing, nothing)) {
         assert_eq!(reg(m, -1, "s5"), 12, "hart -1 saw every turn");
         assert_eq!(reg(m, 0, "s6"), 0, "every turn ran");
     }
@@ -572,11 +603,11 @@ fn harts_started_and_stopped_by_the_running_hart_agree() {
 
 #[test]
 fn a_hot_plug_event_ends_a_batch() {
-    fn plug(m: &mut Machine) {
+    fn plug<R: Ram>(m: &mut Machine<R>) {
         m.schedule(4000, Hotplug::Add(2)).unwrap();
         m.schedule(9000, Hotplug::Add(-2)).unwrap();
     }
-    for m in &check(HOTPLUG, plug) {
+    for m in &check(HOTPLUG, Setup(plug, plug)) {
         assert_eq!(reg(m, 0, "s6"), 0, "hart 0 saw both events");
     }
     assert_batched(HOTPLUG, plug);
@@ -643,7 +674,9 @@ idle:   li    t0, 0t+000
 fn stopping_at_any_round_agrees() {
     for chunk in 2..=24 {
         let offers = Box::new(Offered(Rc::new(Cell::new(0))));
-        lockstep(RING_OFTEN, nothing, offers, chunk);
+        lockstep::<TryteRam>(RING_OFTEN, nothing, offers, chunk);
+        let offers = Box::new(Offered(Rc::new(Cell::new(0))));
+        lockstep::<PackedRam>(RING_OFTEN, nothing, offers, chunk);
         let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
         let m = lockstep(RING_OFTEN, nothing, compiled, chunk);
         assert_eq!((reg(&m, 1, "s5"), reg(&m, -1, "s5")), (6, 6), "every message seen");
@@ -699,7 +732,7 @@ hold:   li    t0, 0t+000          # the doorbell ends wfi (tstatus.IE = 0: no tr
 
 #[test]
 fn a_compiled_store_breaks_a_waiting_harts_reservation() {
-    for m in &check(LR_WFI, nothing) {
+    for m in &check(LR_WFI, Setup(nothing, nothing)) {
         assert_eq!(reg(m, 1, "s5"), 10, "every ring seen");
         assert_eq!(reg(m, 1, "s4"), 10, "every sc failed");
     }
@@ -710,7 +743,7 @@ fn a_compiled_store_breaks_a_waiting_harts_reservation() {
 #[test]
 fn a_store_wakes_a_watcher_before_the_runner_in_the_next_round() {
     let program = watched(3, 0, "sw    s3, 0(s0)");
-    for m in &check(&program, nothing) {
+    for m in &check(&program, Setup(nothing, nothing)) {
         assert!(reg(m, -1, "s5") >= 29, "hart 0's stores woke hart -1");
         assert!(reg(m, 1, "s5") > 5, "the deadline woke hart +1");
     }
@@ -722,7 +755,7 @@ fn a_store_wakes_a_watcher_before_the_runner_in_the_next_round() {
 #[test]
 fn one_store_wakes_watchers_on_both_sides_of_the_runner() {
     let program = watched(0, 0, "sw    s3, 0(s0)");
-    for m in &check(&program, nothing) {
+    for m in &check(&program, Setup(nothing, nothing)) {
         assert!(reg(m, 1, "s5") >= 29 && reg(m, -1, "s5") >= 29, "both woke to every store");
     }
     assert_batched(&program, nothing);
@@ -742,7 +775,7 @@ fn an_atomic_on_a_watched_word_wakes_its_watchers() {
     ];
     for breaker in breakers {
         let program = watched(0, 0, breaker);
-        for m in &check(&program, nothing) {
+        for m in &check(&program, Setup(nothing, nothing)) {
             assert!(reg(m, 1, "s5") >= 29 && reg(m, -1, "s5") >= 29, "{breaker}: both woke");
             assert_eq!(reg(m, 0, "s6"), 0, "{breaker}: every sc succeeded");
         }
@@ -810,7 +843,7 @@ take:   lr    t0, (s0)
 
 #[test]
 fn harts_contending_for_a_lock_agree() {
-    for m in &mut check(LOCK, nothing) {
+    for m in &mut check(LOCK, Setup(nothing, nothing)) {
         assert_eq!(m.bus.peek(19683 + 3, 3), Some(120), "every turn counted");
         let waits: i64 = [0, 1, -1].iter().map(|&h| reg(m, h, "s5")).sum();
         assert!(waits > 40, "the harts waited for the lock ({waits} waits)");
@@ -831,7 +864,7 @@ fn a_tryte_store_inside_a_watched_word_wakes_its_watcher() {
         st    s3, 1(s0)           # hart +1's word, r + 1
         st    s3, 2(s0)           # hart -1's word, r - 1",
     );
-    for m in &check(&program, nothing) {
+    for m in &check(&program, Setup(nothing, nothing)) {
         assert!(reg(m, 1, "s5") >= 29 && reg(m, -1, "s5") >= 29, "both woke to every store");
     }
     assert_batched(&program, nothing);
@@ -883,10 +916,10 @@ park:   wfi
 
 #[test]
 fn a_block_read_onto_a_watched_word_wakes_its_watcher() {
-    fn disk(m: &mut Machine) {
+    fn disk<R: Ram>(m: &mut Machine<R>) {
         m.bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
     }
-    for m in &check(DMA, disk) {
+    for m in &check(DMA, Setup(disk, disk)) {
         assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
     }
     assert_batched(DMA, disk);
@@ -897,11 +930,11 @@ fn a_block_read_onto_a_watched_word_wakes_its_watcher() {
 /// hart +1 is still woken by every read.
 #[test]
 fn a_block_read_with_no_device_latency_wakes_its_watcher_the_same_batched_or_not() {
-    fn quick_disk(m: &mut Machine) {
+    fn quick_disk<R: Ram>(m: &mut Machine<R>) {
         m.bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
         m.bus.latency = DeviceLatency::Dropped;
     }
-    for m in &check(DMA, quick_disk) {
+    for m in &check(DMA, Setup(quick_disk, quick_disk)) {
         assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
     }
     assert_batched(DMA, quick_disk);
@@ -913,7 +946,7 @@ fn a_block_read_with_no_device_latency_wakes_its_watcher_the_same_batched_or_not
 /// round the command finishes in.
 #[test]
 fn a_command_stored_in_a_single_round_with_no_device_latency_agrees_batched() {
-    fn quick_disk(m: &mut Machine) {
+    fn quick_disk<R: Ram>(m: &mut Machine<R>) {
         m.bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
         m.bus.latency = DeviceLatency::Dropped;
     }
@@ -922,7 +955,7 @@ fn a_command_stored_in_a_single_round_with_no_device_latency_agrees_batched() {
         "read:   sw    s0, BLK_LIST(s6)\n        sw    s2, BLK_COMMAND(s6)",
     );
     assert_ne!(program, DMA);
-    for m in &check(&program, quick_disk) {
+    for m in &check(&program, Setup(quick_disk, quick_disk)) {
         assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
     }
     assert_batched(&program, quick_disk);
@@ -971,7 +1004,7 @@ watch:  li    s0, DATA
 fn a_watchers_deadline_bounds_a_batch() {
     for ticks in [-5, 0, 1, 2, 3, 4, 5, 9, 50] {
         let program = deadline(ticks);
-        for m in &check(&program, nothing) {
+        for m in &check(&program, Setup(nothing, nothing)) {
             assert!(reg(m, 1, "s5") > 10 && reg(m, -1, "s5") > 10, "{ticks}: deadlines woke them");
         }
     }
@@ -1017,7 +1050,7 @@ tick:   li    t0, 0t+0            # the timer ends wrs
 
 #[test]
 fn a_watchers_timer_ends_a_batch() {
-    for m in &check(WRS_TIMER, nothing) {
+    for m in &check(WRS_TIMER, Setup(nothing, nothing)) {
         assert!(reg(m, 1, "s5") > 50 && reg(m, -1, "s5") > 50, "the timers woke them");
     }
     assert_batched(WRS_TIMER, nothing);
@@ -1070,7 +1103,9 @@ watch:  li    s0, DATA            # a0: which word, from DATA
 fn stopping_at_any_round_with_watchers_agrees() {
     for chunk in 2..=24 {
         let offers = Box::new(Offered(Rc::new(Cell::new(0))));
-        lockstep(WRS_OFTEN, nothing, offers, chunk);
+        lockstep::<TryteRam>(WRS_OFTEN, nothing, offers, chunk);
+        let offers = Box::new(Offered(Rc::new(Cell::new(0))));
+        lockstep::<PackedRam>(WRS_OFTEN, nothing, offers, chunk);
         let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
         let m = lockstep(WRS_OFTEN, nothing, compiled, chunk);
         assert_eq!((reg(&m, 1, "s5"), reg(&m, -1, "s5")), (6, 6), "every store seen");

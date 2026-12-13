@@ -7,6 +7,8 @@
 use detrytus_asm::assemble;
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::latency::DeviceLatency;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::{Ram, TryteRam};
 use detrytus_core::{Machine, Outcome};
 
 /// Starts a one-block read, spends `PAD` nops and a counted loop, then
@@ -61,9 +63,17 @@ list:   .word 1
     )
 }
 
-/// The round the handler first ran in, and the round before the command.
+/// The round the handler first ran in, and the round before the command:
+/// the same on both RAM layouts.
 fn run(latency: DeviceLatency, pad: usize, loop_count: i64) -> (i64, i64) {
-    let mut m = Machine::new(729, 1);
+    let tryte = run_on(TryteRam::default(), latency, pad, loop_count);
+    let packed = run_on(PackedRam::new(729), latency, pad, loop_count);
+    assert_eq!(tryte, packed, "TryteRam vs PackedRam");
+    tryte
+}
+
+fn run_on<R: Ram>(ram: R, latency: DeviceLatency, pad: usize, loop_count: i64) -> (i64, i64) {
+    let mut m = Machine::with_ram(729, 1, 1, ram);
     for (addr, tryte) in assemble(&program(pad, loop_count), None).unwrap().trytes {
         m.bus.poke(addr, tryte);
     }

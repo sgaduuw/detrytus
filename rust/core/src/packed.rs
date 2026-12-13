@@ -1,0 +1,938 @@
+//! Parallel mode's RAM layout (#114): each word in one host `AtomicU64`,
+//! its three trytes in 15-bit lanes and a reservation epoch in the 19
+//! bits above them, so that every access to a word is one host atomic
+//! access and a store clears the epoch in that same access
+//! (platform.md, Reservations).
+//!
+//! Parallel mode is not here yet (stage 3). Until then this layout runs
+//! in rounds mode as a diagnostic (`run --ram packed`, platform.md), which
+//! must give what `TryteRam` gives: the same output, steps and exit
+//! status. It may differ only where isa.md 7.9 lets an `sc` fail: after
+//! the reserving hart's own store to the word, and on a physical word
+//! other than the one `lr` reserved; rounds' `TryteRam` stores in both.
+//!
+//! Lanes, epochs and host words are this layout's representation, not
+//! the machine's: a tryte is still a value of 9 trits, and nothing here
+//! reaches the ISA.
+//!
+//! The word: bits 0..15 hold tryte `a - 1`, 15..30 tryte `a`, 30..45 tryte
+//! `a + 1` (`a` the word's address, its middle tryte), each in two's
+//! complement; bits 45..64 the epoch, 0 for none. All-zero bits are the
+//! zero word with no epoch, so a page comes from a zeroed allocation.
+//!
+//! `lr` of a word with no epoch puts a fresh one there (one
+//! compare-and-swap); of a word that has one, it takes that one, so two
+//! harts reserving one word share it, and the first `sc` defeats the
+//! other (decision A1, CONTEXT.md). `sc` is one compare-and-swap from the
+//! host word `lr` left (`Context::reserved`) to the new trytes with no
+//! epoch. An epoch is `1 + (h + 364) + 729 n`, hart h's n-th fresh one,
+//! n modulo 719: no two harts make the same one, and a hart's own come
+//! round only after 719 of its `lr`s that put one in (A2, A3). The count
+//! is the hart's (`Context::epochs`) while it runs, and the machine's
+//! between its runs, so a stop, a restart, an unplug and a replug do
+//! not start it over (`Machine::keep_epochs`).
+
+use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
+use std::ptr::null_mut;
+use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, SeqCst};
+use std::sync::atomic::{AtomicPtr, AtomicU64};
+
+use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
+use crate::hart::{Hart, Stop};
+use crate::harts::{HARTS, MAX_HART};
+use crate::memory::Context;
+use crate::ram::{Ram, in_page};
+use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
+
+/// Bits a tryte takes in a host word: 9 trits need 15 (±9,841).
+const LANE: u32 = 15;
+const LANE_MASK: u64 = (1 << LANE) - 1;
+/// Where the epoch starts, above the three lanes.
+const EPOCH_AT: u32 = 3 * LANE;
+/// The trytes of a host word, without its epoch.
+const TRYTE_BITS: u64 = (1 << EPOCH_AT) - 1;
+/// Fresh epochs a hart makes before its own come round: the most that
+/// fit the 19 bits beside 729 hart numbers.
+const EPOCHS: u32 = 719;
+const _: () = assert!((1 + (HARTS as u64 - 1) + HARTS as u64 * (EPOCHS as u64 - 1)) >> 19 == 0);
+
+/// Words in a page: a page is whole words (block_ops.rs, "A page starts
+/// one tryte below a word's centre").
+const PAGE_WORDS: usize = PAGE as usize / 3;
+/// Bits of a page's decoded-code map, one a word, in host words.
+const CODE_WORDS: usize = PAGE_WORDS.div_ceil(64);
+/// Pages a directory chunk points to: 3^9.
+const CHUNK: usize = 19_683;
+
+/// Tryte `l` (0 low, 2 high) of a host word.
+fn lane(w: u64, l: usize) -> i64 {
+    ((w << (64 - LANE * (l as u32 + 1))) as i64) >> (64 - LANE)
+}
+
+/// `w` with tryte `l` set to `t` and no epoch.
+fn set_lane(w: u64, l: usize, t: i64) -> u64 {
+    let at = LANE * l as u32;
+    (w & TRYTE_BITS & !(LANE_MASK << at)) | ((t as u64 & LANE_MASK) << at)
+}
+
+/// The host word holding three trytes, low first, with no epoch.
+fn lanes(lo: i64, mid: i64, hi: i64) -> u64 {
+    set_lane(set_lane(set_lane(0, 0, lo), 1, mid), 2, hi)
+}
+
+/// The host word holding a word's value, with no epoch.
+fn pack(value: i64) -> u64 {
+    let lo = low(value, TRYTE_TRITS);
+    let rest = (value - lo) / TRYTE_MOD;
+    let mid = low(rest, TRYTE_TRITS);
+    lanes(lo, mid, low((rest - mid) / TRYTE_MOD, TRYTE_TRITS))
+}
+
+/// The value of the word a host word holds.
+fn value(w: u64) -> i64 {
+    lane(w, 0) + lane(w, 1) * TRYTE_MOD + lane(w, 2) * TRYTE_MOD * TRYTE_MOD
+}
+
+fn epoch(w: u64) -> u64 {
+    w >> EPOCH_AT
+}
+
+/// Hart `h`'s fresh epoch number `n`: never 0, and no other hart's.
+fn epoch_for(h: i64, n: u32) -> u64 {
+    1 + (h + MAX_HART) as u64 + HARTS as u64 * n as u64
+}
+
+/// Where a tryte is: its page, its word in the page, its lane.
+fn at(addr: i64) -> (i64, usize, usize) {
+    let page = page_of(addr);
+    let i = (addr - page * PAGE + HALF_PAGE) as usize;
+    (page, i / 3, i % 3)
+}
+
+/// Replace the host word in `cell` by `f` of it, as one atomic access
+/// (`order` on success), trying again if another thread wrote it first:
+/// the word replaced. `f` may run more than once.
+fn replace(cell: &AtomicU64, order: Ordering, f: impl Fn(u64) -> u64) -> u64 {
+    let mut old = cell.load(Relaxed);
+    loop {
+        match cell.compare_exchange_weak(old, f(old), order, Relaxed) {
+            Ok(_) => return old,
+            Err(now) => old = now,
+        }
+    }
+}
+
+/// Whether addr is a word's address, its middle tryte.
+fn aligned(addr: i64) -> bool {
+    addr.rem_euclid(3) == 0
+}
+
+/// A page: its words, and which of them some hart has decoded.
+struct Page {
+    words: [AtomicU64; PAGE_WORDS],
+    /// One bit a word, current only while `code_at` equals the RAM's
+    /// `code_writes`: a code write makes every page's marks stale at
+    /// once, as `TryteRam` forgets all its marks.
+    code: [AtomicU64; CODE_WORDS],
+    code_at: AtomicU64,
+}
+
+/// A directory chunk: pointers to `CHUNK` pages, null until first written.
+struct Chunk([AtomicPtr<Page>; CHUNK]);
+
+/// A boxed `T` of all-zero bits, from a zeroed allocation, which the host
+/// commits only as it is touched.
+///
+/// # Safety
+///
+/// All-zero bits must be a valid `T` (atomics, null pointers), and `T`
+/// must not be zero-sized.
+unsafe fn zeroed<T>() -> Box<T> {
+    let layout = Layout::new::<T>();
+    // SAFETY: the layout is not zero-sized, and zero bits are a valid T
+    // (the caller's promise); the pointer comes from the global
+    // allocator with T's layout, as `Box` needs.
+    unsafe {
+        let p = alloc_zeroed(layout).cast::<T>();
+        if p.is_null() {
+            handle_alloc_error(layout)
+        }
+        Box::from_raw(p)
+    }
+}
+
+/// What `slot` points to, put there by `make` if it was null. Two threads
+/// may race to fill it: one wins, the other frees its own.
+fn installed<T>(slot: &AtomicPtr<T>, make: impl FnOnce() -> Box<T>) -> &T {
+    let p = slot.load(Acquire);
+    if !p.is_null() {
+        // SAFETY: a non-null slot points to a live T, freed only when the
+        // RAM is dropped, which outlives this borrow.
+        return unsafe { &*p };
+    }
+    let new = Box::into_raw(make());
+    match slot.compare_exchange(null_mut(), new, AcqRel, Acquire) {
+        // SAFETY: as above; `new` is now the slot's.
+        Ok(_) => unsafe { &*new },
+        Err(theirs) => {
+            // SAFETY: `new` came from `Box::into_raw` and never left here.
+            drop(unsafe { Box::from_raw(new) });
+            // SAFETY: as above.
+            unsafe { &*theirs }
+        }
+    }
+}
+
+/// Parallel mode's RAM, the boot page and `ram_pages` pages: one host
+/// atomic a word, in pages allocated on first write and found through a
+/// two-level directory sized to `ram_pages`. Every method needs only
+/// `&self` but `Ram`'s, so the layout can be shared between threads
+/// (stage 3); it is `Send` and `Sync`.
+pub struct PackedRam {
+    ram_pages: i64,
+    chunks: Box<[AtomicPtr<Chunk>]>,
+    /// How many stores have hit a decoded word.
+    code_writes: AtomicU64,
+}
+
+impl PackedRam {
+    /// The boot page and `ram_pages` pages of RAM, every tryte 0.
+    pub fn new(ram_pages: i64) -> Self {
+        assert!(ram_pages >= 0, "a RAM of {ram_pages} pages");
+        let chunks = (ram_pages as usize + 1).div_ceil(CHUNK);
+        PackedRam {
+            ram_pages,
+            chunks: (0..chunks).map(|_| AtomicPtr::new(null_mut())).collect(),
+            code_writes: AtomicU64::new(0),
+        }
+    }
+
+    /// The directory slot of a page: a page not in this RAM is a bug in
+    /// the caller, and panics rather than reach past the directory.
+    fn slot(&self, page: i64) -> (&AtomicPtr<Chunk>, usize) {
+        assert!(
+            (0..=self.ram_pages).contains(&page),
+            "page {page} is not in a RAM of {} pages",
+            self.ram_pages
+        );
+        let p = page as usize;
+        (&self.chunks[p / CHUNK], p % CHUNK)
+    }
+
+    /// A page, if it was ever written.
+    fn page(&self, page: i64) -> Option<&Page> {
+        let (chunk, i) = self.slot(page);
+        let c = chunk.load(Acquire);
+        if c.is_null() {
+            return None;
+        }
+        // SAFETY: a non-null chunk is live until the RAM is dropped.
+        let p = unsafe { &*c }.0[i].load(Acquire);
+        // SAFETY: likewise a non-null page.
+        (!p.is_null()).then(|| unsafe { &*p })
+    }
+
+    /// A page, allocated (all zero) if it was not yet.
+    fn page_or_new(&self, page: i64) -> &Page {
+        let (chunk, i) = self.slot(page);
+        // SAFETY: zero bits are null pointers and zero atomics.
+        let c = installed(chunk, || unsafe { zeroed::<Chunk>() });
+        // SAFETY: as above.
+        installed(&c.0[i], || unsafe { zeroed::<Page>() })
+    }
+
+    /// Whether word `w` of `pg` is decoded code, as of now.
+    fn is_code(&self, pg: &Page, w: usize) -> bool {
+        pg.code_at.load(Relaxed) == self.code_writes.load(Relaxed)
+            && pg.code[w / 64].load(Relaxed) & 1 << (w % 64) != 0
+    }
+
+    /// A store hit decoded code: every hart drops what it decoded.
+    fn hit_code(&self) {
+        self.code_writes.fetch_add(1, Relaxed);
+    }
+
+    /// Store tryte `t` at addr, clearing its word's epoch in the same
+    /// host access: whether there was one.
+    fn store_tryte(&self, addr: i64, t: i64) -> bool {
+        let (page, w, l) = at(addr);
+        let pg = self.page_or_new(page);
+        let old = replace(&pg.words[w], Relaxed, |old| set_lane(old, l, t));
+        if self.is_code(pg, w) {
+            self.hit_code();
+        }
+        epoch(old) != 0
+    }
+
+    /// Store `k` trytes from `lo` up, all in one page, tryte `lo + j`
+    /// being `tryte(j)`: a word the run covers whole in one host store,
+    /// one it covers in part by compare-and-swap, every epoch cleared.
+    /// Whether one was there.
+    fn store_run(&self, lo: i64, k: i64, tryte: impl Fn(i64) -> i64) -> bool {
+        let hi = lo + k - 1;
+        let (page, first, _) = at(lo);
+        let (_, last, _) = at(hi);
+        let pg = self.page_or_new(page);
+        let (mut broke, mut code) = (false, false);
+        for w in first..=last {
+            let base = page * PAGE - HALF_PAGE + 3 * w as i64;
+            let cell = &pg.words[w];
+            let old = if base >= lo && base + 2 <= hi {
+                let new = lanes(tryte(base - lo), tryte(base + 1 - lo), tryte(base + 2 - lo));
+                let old = cell.load(Relaxed);
+                cell.store(new, Relaxed);
+                old
+            } else {
+                replace(cell, Relaxed, |mut v| {
+                    for l in 0..3 {
+                        let a = base + l as i64;
+                        if (lo..=hi).contains(&a) {
+                            v = set_lane(v, l, tryte(a - lo));
+                        }
+                    }
+                    v
+                })
+            };
+            broke |= epoch(old) != 0;
+            code |= self.is_code(pg, w);
+        }
+        if code {
+            self.hit_code();
+        }
+        broke
+    }
+
+    /// The tryte at addr in a page known to hold it.
+    fn tryte_in(pg: &Page, addr: i64) -> i64 {
+        let (_, w, l) = at(addr);
+        lane(pg.words[w].load(Relaxed), l)
+    }
+}
+
+impl Drop for PackedRam {
+    fn drop(&mut self) {
+        for chunk in self.chunks.iter_mut() {
+            let c = *chunk.get_mut();
+            if c.is_null() {
+                continue;
+            }
+            // SAFETY: the chunk and its pages came from `Box`es installed
+            // by `installed`, and nothing borrows them past `&mut self`.
+            let chunk = unsafe { Box::from_raw(c) };
+            for page in chunk.0.iter() {
+                let p = page.load(Relaxed);
+                if !p.is_null() {
+                    // SAFETY: as above.
+                    drop(unsafe { Box::from_raw(p) });
+                }
+            }
+        }
+    }
+}
+
+impl Ram for PackedRam {
+    fn ram_pages(&self) -> Option<i64> {
+        Some(self.ram_pages)
+    }
+
+    fn get(&self, addr: i64) -> i64 {
+        self.page(page_of(addr)).map_or(0, |pg| Self::tryte_in(pg, addr))
+    }
+
+    fn word(&self, addr: i64) -> i64 {
+        if aligned(addr) {
+            let (page, w, _) = at(addr);
+            return self.page(page).map_or(0, |pg| value(pg.words[w].load(Relaxed)));
+        }
+        self.get(addr - 1) + self.get(addr) * TRYTE_MOD + self.get(addr + 1) * TRYTE_MOD * TRYTE_MOD
+    }
+
+    fn store(&mut self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
+        // An epoch cleared may be any hart's, the storing hart's own
+        // included, or one no hart holds now: `broken` counts more than
+        // `TryteRam` would, which ends a batch of rounds early, never late.
+        let broke = if width == 1 {
+            self.store_tryte(addr, low(value, TRYTE_TRITS))
+        } else if aligned(addr) {
+            let (page, w, _) = at(addr);
+            let pg = self.page_or_new(page);
+            let old = pg.words[w].load(Relaxed);
+            pg.words[w].store(pack(value), Relaxed);
+            if self.is_code(pg, w) {
+                self.hit_code();
+            }
+            epoch(old) != 0
+        } else {
+            let w = pack(value);
+            self.store_tryte(addr - 1, lane(w, 0))
+                | self.store_tryte(addr, lane(w, 1))
+                | self.store_tryte(addr + 1, lane(w, 2))
+        };
+        if broke {
+            ctx.broken += 1;
+        }
+    }
+
+    fn update(&mut self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
+        let (page, w, _) = at(addr);
+        let pg = self.page_or_new(page);
+        let old = replace(&pg.words[w], SeqCst, |old| pack(f(value(old))));
+        if self.is_code(pg, w) {
+            self.hit_code();
+        }
+        if epoch(old) != 0 {
+            ctx.broken += 1;
+        }
+        value(old)
+    }
+
+    fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> i64 {
+        let (page, w, _) = at(addr);
+        let cell = &self.page_or_new(page).words[w];
+        let mut old = cell.load(SeqCst);
+        loop {
+            // A live epoch is shared (A1); otherwise put a fresh one in.
+            if epoch(old) != 0 {
+                ctx.reserved = Some((addr, old));
+                return value(old);
+            }
+            let fresh = old | epoch_for(ctx.hart, ctx.epochs) << EPOCH_AT;
+            match cell.compare_exchange(old, fresh, SeqCst, SeqCst) {
+                Ok(_) => {
+                    ctx.epochs = (ctx.epochs + 1) % EPOCHS;
+                    ctx.reserved = Some((addr, fresh));
+                    return value(old);
+                }
+                Err(now) => old = now,
+            }
+        }
+    }
+
+    fn store_conditional(&mut self, ctx: &mut Context, addr: i64, value: i64) -> bool {
+        // One compare-and-swap of the word `lr` reserved; an `sc` that
+        // reaches another word fails (isa.md 7.9 allows it).
+        let Some((reserved, seen)) = ctx.reserved.take() else { return false };
+        let (page, w, _) = at(addr);
+        let Some(pg) = self.page(page).filter(|_| reserved == addr) else { return false };
+        // Strong, not weak: a spurious failure is not one 7.9 lists.
+        if pg.words[w].compare_exchange(seen, pack(value), SeqCst, SeqCst).is_err() {
+            return false;
+        }
+        if self.is_code(pg, w) {
+            self.hit_code();
+        }
+        // It cleared its epoch, which other harts may share.
+        ctx.broken += 1;
+        true
+    }
+
+    fn holds_reservation(&self, ctx: &Context) -> bool {
+        ctx.reserved.is_some_and(|(addr, seen)| {
+            let (page, w, _) = at(addr);
+            self.page(page).is_some_and(|pg| pg.words[w].load(Relaxed) == seen)
+        })
+    }
+
+    fn take_reservation(&mut self, ctx: &mut Context) -> bool {
+        let held = self.holds_reservation(ctx);
+        ctx.reserved = None;
+        held
+    }
+
+    fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
+        if !in_page(from, k, down) || !in_page(to, k, down) {
+            return false;
+        }
+        let (s, t) = if down { (from - (k - 1), to - (k - 1)) } else { (from, to) };
+        let broke = if page_of(s) == page_of(t) && s < t + k && t < s + k {
+            // Overlapping runs (two virtual pages on one physical page): a
+            // tryte at a time in the run's order, as the copy defines it.
+            let mut broke = false;
+            for j in 0..k {
+                let d = if down { -j } else { j };
+                broke |= self.store_tryte(to + d, self.get(from + d));
+            }
+            broke
+        } else {
+            let source = self.page(page_of(s));
+            self.store_run(t, k, |j| source.map_or(0, |pg| Self::tryte_in(pg, s + j)))
+        };
+        if broke {
+            ctx.broken += 1;
+        }
+        true
+    }
+
+    fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
+        if !in_page(to, k, false) {
+            return false;
+        }
+        let tryte = low(tryte, TRYTE_TRITS);
+        if self.store_run(to, k, |_| tryte) {
+            ctx.broken += 1;
+        }
+        true
+    }
+
+    fn read_trytes<const N: usize>(
+        &mut self,
+        first: i64,
+        chunks: i64,
+        mut each: impl FnMut(&[i16; N]),
+    ) -> bool {
+        if !in_page(first, N as i64 * chunks, false) {
+            return false;
+        }
+        let page = self.page(page_of(first));
+        let mut chunk = [0; N];
+        for c in 0..chunks {
+            for (j, t) in chunk.iter_mut().enumerate() {
+                let addr = first + c * N as i64 + j as i64;
+                *t = page.map_or(0, |pg| Self::tryte_in(pg, addr)) as i16;
+            }
+            each(&chunk);
+        }
+        true
+    }
+
+    fn poke(&mut self, addr: i64, tryte: i64) {
+        self.store_tryte(addr, low(tryte, TRYTE_TRITS));
+    }
+
+    fn dma_page_in(&mut self, page: i64, trytes: &[i16]) {
+        let pg = self.page_or_new(page);
+        let code = pg.code_at.load(Relaxed) == self.code_writes.load(Relaxed)
+            && pg.code.iter().any(|bits| bits.load(Relaxed) != 0);
+        for (cell, &[lo, mid, hi]) in pg.words.iter().zip(trytes.as_chunks::<3>().0) {
+            cell.store(lanes(lo as i64, mid as i64, hi as i64), Relaxed);
+        }
+        if code {
+            self.hit_code();
+        }
+    }
+
+    fn dma_page_out(&self, page: i64, out: &mut Vec<i16>) {
+        match self.page(page) {
+            Some(pg) => {
+                for cell in &pg.words {
+                    let w = cell.load(Relaxed);
+                    out.extend((0..3).map(|l| lane(w, l) as i16));
+                }
+            }
+            None => out.extend(std::iter::repeat_n(0, PAGE as usize)),
+        }
+    }
+
+    fn dma_in(&mut self, addr: i64, trytes: impl ExactSizeIterator<Item = i64>) {
+        for (i, tryte) in trytes.enumerate() {
+            self.store_tryte(addr + i as i64, low(tryte, TRYTE_TRITS));
+        }
+    }
+
+    fn mark_code(&mut self, addr: i64) {
+        let (page, w, _) = at(addr);
+        let pg = self.page_or_new(page);
+        let now = self.code_writes.load(Relaxed);
+        if pg.code_at.load(Relaxed) != now {
+            for bits in &pg.code {
+                bits.store(0, Relaxed);
+            }
+            pg.code_at.store(now, Relaxed);
+        }
+        pg.code[w / 64].fetch_or(1 << (w % 64), Relaxed);
+    }
+
+    fn code_writes(&self) -> u64 {
+        self.code_writes.load(Relaxed)
+    }
+
+    // Not #[inline]: the point is that it is compiled here (`Ram::step`).
+    fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop> {
+        hart.step(bus)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ram::TryteRam;
+    use std::collections::HashSet;
+
+    /// A word's address in RAM, the middle of page 2.
+    const W: i64 = 2 * PAGE;
+
+    fn ram() -> PackedRam {
+        PackedRam::new(5)
+    }
+
+    #[test]
+    fn every_tryte_round_trips_in_every_lane_and_leaves_the_others() {
+        for l in 0..3 {
+            for t in -9841..=9841 {
+                let w = set_lane(u64::MAX, l, t);
+                assert_eq!(lane(w, l), t);
+                assert_eq!(epoch(w), 0, "a tryte stored clears the epoch");
+                for other in (0..3).filter(|&o| o != l) {
+                    assert_eq!(lane(w, other), -1, "lane {other} kept");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_round_trip() {
+        let max = (TRYTE_MOD * TRYTE_MOD * TRYTE_MOD - 1) / 2;
+        for v in [0, 1, -1, max, -max, 9841, -9842, 123_456_789, -987_654_321] {
+            assert_eq!(value(pack(v)), v);
+            assert_eq!(epoch(pack(v)), 0);
+        }
+    }
+
+    /// Words, trytes, unaligned words, one across two pages, and the boot
+    /// page land where `TryteRam` puts them.
+    #[test]
+    fn stores_land_where_tryte_ram_puts_them() {
+        let (mut p, mut t) = (ram(), TryteRam::default());
+        let ctx = &mut Context::new(0);
+        let top = PAGE + HALF_PAGE; // page 1's last tryte
+        // The word at W last, so a store spilling into the next is seen.
+        let stores = [
+            (W + 4, 1, -77),
+            (W + 3, 1, 9841),
+            (W + 8, 3, -55_555),
+            (W, 3, 1_234_567),
+            (top, 3, 987_654_321),
+            (-HALF_PAGE, 1, 5),
+        ];
+        for (addr, width, v) in stores {
+            p.store(ctx, addr, width, v);
+            t.store(ctx, addr, width, v);
+        }
+        for a in (W - 6..W + 12).chain(top - 3..top + 4).chain(-HALF_PAGE + 1..-HALF_PAGE + 4) {
+            assert_eq!((p.get(a), p.word(a)), (t.get(a), t.word(a)), "at {a}");
+        }
+        assert_eq!(p.get(-HALF_PAGE), 5, "the boot page's lowest tryte");
+        assert_eq!(p.get(4 * PAGE), 0, "a page never written");
+    }
+
+    #[test]
+    fn pages_in_the_second_chunk_of_the_directory_hold() {
+        let mut p = PackedRam::new(CHUNK as i64);
+        let ctx = &mut Context::new(0);
+        p.store(ctx, CHUNK as i64 * PAGE, 3, 42);
+        p.store(ctx, 0, 3, 7);
+        assert_eq!(p.word(CHUNK as i64 * PAGE), 42);
+        assert_eq!(p.word(0), 7, "page 0 is its own");
+        assert_eq!(p.word((CHUNK as i64 - 1) * PAGE), 0);
+    }
+
+    #[test]
+    fn it_reports_its_pages() {
+        assert_eq!(ram().ram_pages(), Some(5));
+    }
+
+    #[test]
+    #[should_panic(expected = "page 6 is not in a RAM of 5 pages")]
+    fn a_page_past_the_ram_is_refused() {
+        ram().get(6 * PAGE);
+    }
+
+    #[test]
+    fn it_can_be_shared_between_threads() {
+        fn shared<T: Send + Sync>() {}
+        shared::<PackedRam>();
+    }
+
+    /// `lr` of W by hart 1 over the word 42.
+    fn reserved() -> (PackedRam, Context) {
+        reserved_over(42)
+    }
+
+    /// `lr` of W by hart 1 over the word `v`.
+    fn reserved_over(v: i64) -> (PackedRam, Context) {
+        let mut p = ram();
+        p.store(&mut Context::new(0), W, 3, v);
+        let mut a = Context::new(1);
+        assert_eq!(p.load_reserved(&mut a, W), v);
+        assert!(p.holds_reservation(&a));
+        (p, a)
+    }
+
+    /// Another hart's store, even of the value already there, its tryte
+    /// store, a device's, and the reserving hart's own store each clear
+    /// the epoch, so the `sc` fails.
+    #[test]
+    fn any_store_to_the_word_fails_the_sc_even_of_the_same_value() {
+        for case in 0..4 {
+            let (mut p, mut a) = reserved();
+            let mut b = Context::new(-1);
+            match case {
+                0 => p.store(&mut b, W, 3, 42),
+                1 => p.store(&mut b, W + 1, 1, 0), // its high tryte, 0 already
+                2 => p.dma_in(W - 1, [42].into_iter()), // its low tryte, 42 already
+                _ => p.store(&mut a, W, 3, 42),
+            }
+            assert!(!p.holds_reservation(&a), "case {case}");
+            assert!(!p.store_conditional(&mut a, W, 7), "case {case}");
+            assert_eq!(p.word(W), 42, "case {case}");
+            if case < 2 {
+                assert_eq!(b.broken, 1, "case {case} counted");
+            }
+        }
+    }
+
+    #[test]
+    fn stores_to_the_words_beside_it_keep_the_reservation() {
+        let (mut p, mut a) = reserved();
+        let mut b = Context::new(-1);
+        p.store(&mut b, W + 3, 3, 1);
+        p.store(&mut b, W - 2, 1, 1);
+        p.store(&mut b, W + 2, 1, 1);
+        assert_eq!(b.broken, 0);
+        assert!(p.holds_reservation(&a));
+        assert!(p.store_conditional(&mut a, W, 7));
+        assert_eq!(p.word(W), 7);
+        assert!(!p.holds_reservation(&a), "used up");
+    }
+
+    /// A second `lr` takes the live epoch (A1): it breaks nothing, the
+    /// first `sc` wins, the other fails, whichever comes first.
+    #[test]
+    fn a_second_lr_shares_the_epoch_and_the_first_sc_wins() {
+        for first in [1, 2] {
+            let (mut p, mut a) = reserved();
+            let mut b = Context::new(2);
+            assert_eq!(p.load_reserved(&mut b, W), 42);
+            assert_eq!(a.reserved, b.reserved, "the same epoch");
+            assert_eq!((a.epochs, b.epochs), (1, 0), "only the first put one in");
+            assert!(p.holds_reservation(&a) && p.holds_reservation(&b));
+            let (winner, loser) = if first == 1 { (&mut a, &mut b) } else { (&mut b, &mut a) };
+            assert!(p.store_conditional(winner, W, 5));
+            assert_eq!(winner.broken, 1, "counted: other harts may share the epoch");
+            assert!(!p.holds_reservation(loser));
+            assert!(!p.store_conditional(loser, W, 6));
+            assert_eq!(p.word(W), 5);
+        }
+    }
+
+    #[test]
+    fn an_sc_on_another_word_fails_and_uses_the_reservation_up() {
+        let (mut p, mut a) = reserved();
+        assert!(!p.store_conditional(&mut a, W + 3, 7));
+        assert_eq!(p.word(W + 3), 0);
+        assert!(!p.holds_reservation(&a));
+        assert!(!p.store_conditional(&mut a, W, 7), "nothing left to use");
+    }
+
+    /// A hart's epochs come round: after 719 of them, its `lr` of W can
+    /// leave W the host word an earlier `lr` left in W + 3. The `sc` still
+    /// knows its word by address.
+    #[test]
+    fn an_sc_on_another_word_fails_though_that_word_holds_the_same_bits() {
+        let mut p = ram();
+        let mut a = Context::new(1);
+        p.load_reserved(&mut a, W + 3);
+        let theirs = a.reserved.unwrap().1;
+        for _ in 1..EPOCHS {
+            p.load_reserved(&mut a, W + 6);
+            p.store(&mut a, W + 6, 3, 0);
+        }
+        p.load_reserved(&mut a, W);
+        assert_eq!(a.reserved.unwrap().1, theirs, "the same bits in both words");
+        assert!(!p.store_conditional(&mut a, W + 3, 7));
+        assert_eq!(p.word(W + 3), 0);
+    }
+
+    #[test]
+    fn taking_a_reservation_uses_it_up() {
+        let (mut p, mut a) = reserved();
+        assert!(p.take_reservation(&mut a));
+        assert!(!p.holds_reservation(&a));
+        assert!(!p.take_reservation(&mut a));
+        assert!(!p.store_conditional(&mut a, W, 7));
+    }
+
+    #[test]
+    fn epochs_are_never_zero_never_another_harts_and_come_round_after_719() {
+        let mut seen = HashSet::new();
+        for h in -MAX_HART..=MAX_HART {
+            for n in 0..EPOCHS {
+                let e = epoch_for(h, n);
+                assert!(e != 0 && e >> 19 == 0, "{e}");
+                assert!(seen.insert(e), "{e} twice");
+            }
+        }
+        let mut p = ram();
+        let mut a = Context::new(MAX_HART);
+        let mut epochs = Vec::new();
+        for _ in 0..=EPOCHS {
+            p.load_reserved(&mut a, W);
+            epochs.push(epoch(a.reserved.unwrap().1));
+            p.store(&mut a, W, 3, 0);
+        }
+        let n = EPOCHS as usize;
+        assert_eq!(epochs[n], epochs[0], "round again after {n}");
+        assert_eq!(epochs[..n].iter().collect::<HashSet<_>>().len(), n, "all different before");
+    }
+
+    #[test]
+    fn an_amo_returns_the_old_word_stores_the_new_and_breaks_reservations() {
+        let (mut p, mut a) = reserved();
+        let mut b = Context::new(-1);
+        assert_eq!(p.update(&mut b, W, |x| x + 5), 42);
+        assert_eq!(p.word(W), 47);
+        assert_eq!(b.broken, 1);
+        assert!(!p.store_conditional(&mut a, W, 7));
+        // A `cas` that fails writes the old value back: a store too.
+        let (mut p, mut a) = reserved();
+        assert_eq!(p.update(&mut b, W, |x| x), 42);
+        assert!(!p.store_conditional(&mut a, W, 7));
+    }
+
+    /// Each run or device store over the reserved word breaks it, though
+    /// it writes the trytes already there (zeros), so only the epoch can
+    /// tell; a run beside it does not, and a read never does.
+    #[test]
+    fn runs_and_devices_break_reservations_on_words_they_touch() {
+        type Act = fn(&mut PackedRam, &mut Context);
+        let acts: [(&str, Act, bool); 7] = [
+            (
+                "copy onto its high tryte",
+                |p, c| assert!(p.copy_trytes(c, PAGE, W + 1, 4, false)),
+                true,
+            ),
+            ("fill over the whole word", |p, c| assert!(p.fill_trytes(c, W - 1, 3, 0)), true),
+            ("fill onto its low tryte", |p, c| assert!(p.fill_trytes(c, W - 5, 5, 0)), true),
+            ("fill beside it", |p, c| assert!(p.fill_trytes(c, W + 2, 9, 1)), false),
+            ("block read of its page", |p, _| p.dma_page_in(2, &[0; PAGE as usize]), true),
+            ("block read of another", |p, _| p.dma_page_in(3, &[0; PAGE as usize]), false),
+            ("read of it", |p, _| assert!(p.read_trytes::<3>(W - 1, 1, |_| {})), false),
+        ];
+        for (what, act, breaks) in acts {
+            let (mut p, a) = reserved_over(0);
+            let mut b = Context::new(-1);
+            act(&mut p, &mut b);
+            assert_eq!(p.holds_reservation(&a), !breaks, "{what}");
+            assert_eq!(b.broken, u64::from(breaks && !what.starts_with("block")), "{what} counted");
+        }
+    }
+
+    /// Copies, overlapping or not, up or down, whole words and parts,
+    /// end as `TryteRam`'s do.
+    #[test]
+    fn copies_and_fills_match_tryte_ram() {
+        type Run = (i64, i64, i64, bool);
+        let runs: [Run; 7] = [
+            (W - 20, W + 40, 17, false),
+            (W - 20, W + 40, 17, true),
+            (W, W + 2, 30, false), // overlapping, up
+            (W + 2, W, 30, false),
+            (W, W + 2, 30, true), // overlapping, down
+            (W + 30, W + 31, 31, true),
+            (PAGE, W + 7, 9, false),
+        ];
+        for (from, to, k, down) in runs {
+            let (mut p, mut t) = (ram(), TryteRam::default());
+            let ctx = &mut Context::new(0);
+            for a in (PAGE - 50..PAGE + 50).chain(W - 60..W + 80) {
+                p.store(ctx, a, 1, a % 9000);
+                t.store(ctx, a, 1, a % 9000);
+            }
+            assert!(p.copy_trytes(ctx, from, to, k, down));
+            assert!(t.copy_trytes(ctx, from, to, k, down));
+            assert!(p.fill_trytes(ctx, W + 70, 5, -3));
+            assert!(t.fill_trytes(ctx, W + 70, 5, -3));
+            for a in W - 60..W + 80 {
+                assert_eq!(p.get(a), t.get(a), "{from} to {to}, {k} down {down}: at {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_that_leaves_its_page_or_is_empty_is_refused() {
+        let mut p = ram();
+        let ctx = &mut Context::new(0);
+        let top = W + HALF_PAGE;
+        assert!(!p.copy_trytes(ctx, W, top - 2, 4, false));
+        assert!(!p.fill_trytes(ctx, top - 2, 4, 1));
+        assert!(!p.fill_trytes(ctx, W, 0, 1));
+        assert!(!p.read_trytes::<2>(top - 2, 2, |_| {}));
+        assert_eq!(p.get(top + 1), 0);
+    }
+
+    /// A fill stores the low tryte of what it is handed, as a tryte
+    /// store does (tryte_store_low.rs).
+    #[test]
+    fn a_fill_stores_the_low_tryte() {
+        let mut p = ram();
+        assert!(p.fill_trytes(&mut Context::new(0), W, 4, 19_683 + 5));
+        let got: Vec<i64> = (W..W + 4).map(|a| p.get(a)).collect();
+        assert_eq!(got, [5; 4]);
+    }
+
+    #[test]
+    fn reads_hand_their_runs_in_order() {
+        let mut p = ram();
+        let ctx = &mut Context::new(0);
+        for a in W - 4..W + 8 {
+            p.store(ctx, a, 1, a - W);
+        }
+        let mut got = Vec::new();
+        assert!(p.read_trytes::<2>(W - 3, 4, |&[x, y]| got.push((x, y))));
+        assert_eq!(got, [(-3, -2), (-1, 0), (1, 2), (3, 4)]);
+        let mut zeros = 0;
+        assert!(
+            p.read_trytes::<3>(4 * PAGE - 1, 2, |c| zeros += c.iter().filter(|&&t| t == 0).count())
+        );
+        assert_eq!(zeros, 6, "a page never written reads 0");
+    }
+
+    #[test]
+    fn a_block_read_and_write_round_trip_a_page() {
+        let mut p = ram();
+        let trytes: Vec<i16> = (0..PAGE).map(|i| (i * 7 % 19_683 - 9841) as i16).collect();
+        p.dma_page_in(3, &trytes);
+        let mut out = Vec::new();
+        p.dma_page_out(3, &mut out);
+        p.dma_page_out(4, &mut out);
+        assert_eq!(out[..PAGE as usize], trytes[..]);
+        assert!(out[PAGE as usize..].iter().all(|&t| t == 0), "a page never written");
+        assert_eq!(out.len(), 2 * PAGE as usize);
+    }
+
+    /// As `TryteRam`: the first store to a decoded word counts once and
+    /// makes every mark stale; marks after it count again.
+    #[test]
+    fn a_store_to_decoded_code_is_one_code_write() {
+        let mut p = ram();
+        let ctx = &mut Context::new(0);
+        p.mark_code(W);
+        p.mark_code(W + 3);
+        p.store(ctx, W - 3, 3, 1);
+        assert_eq!(p.code_writes(), 0, "not decoded");
+        p.store(ctx, W + 1, 1, 1);
+        assert_eq!(p.code_writes(), 1, "a tryte of a decoded word");
+        p.store(ctx, W + 3, 3, 1);
+        assert_eq!(p.code_writes(), 1, "its mark went with the first");
+        p.mark_code(W + 6);
+        p.update(ctx, W + 6, |x| x + 1);
+        assert_eq!(p.code_writes(), 2, "an AMO");
+        p.mark_code(W + 9);
+        assert!(p.fill_trytes(ctx, W + 10, 3, 0));
+        assert_eq!(p.code_writes(), 3, "a run");
+        p.mark_code(3 * PAGE);
+        p.dma_page_in(2, &[0; PAGE as usize]);
+        assert_eq!(p.code_writes(), 3, "a block read of a page with no marks");
+        p.dma_page_in(3, &[0; PAGE as usize]);
+        assert_eq!(p.code_writes(), 4, "a block read of a page with one");
+        p.mark_code(W);
+        p.dma_in(W + 1, [5].into_iter());
+        assert_eq!(p.code_writes(), 5, "a received frame");
+        p.mark_code(W);
+        let mut a = Context::new(1);
+        p.load_reserved(&mut a, W);
+        assert_eq!(p.code_writes(), 5, "an lr writes no tryte");
+        assert!(p.store_conditional(&mut a, W, 9));
+        assert_eq!(p.code_writes(), 6, "an sc");
+    }
+}

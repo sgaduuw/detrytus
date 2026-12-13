@@ -4908,3 +4908,208 @@ owner adopted its four consequences:
 
 The same signature reads `fn get[Q](self, key: Q) -> Option[V] from
 self`.
+
+### 2026-12-13 · `PackedRam`, and `run --ram packed` (#114, stage 2, PR 2)
+
+Stage 2's second PR: parallel mode's RAM layout, run in rounds mode as
+a diagnostic. Threads come in stage 3. Eelco approved the design (the
+stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The layout** (rust/core/src/packed.rs). Each word is one host
+   `AtomicU64`. Bits 0..15, 15..30 and 30..45 hold trytes `a - 1`, `a`
+   and `a + 1` in two's complement. Bits 45..64 hold the reservation
+   epoch, 0 for none. All-zero bits are the zero word with no epoch,
+   so a page comes from a zeroed allocation. Pages are allocated on
+   first write. They are found through a two-level directory sized to
+   `ram_pages`: chunks of 3^9 page pointers, each installed by
+   compare-and-swap, and the loser frees its own. A page past
+   `ram_pages` panics before the directory is indexed. The RAM reports
+   its count (`Ram::ram_pages`), and `Bus::with_ram` refuses a RAM
+   built for another count. That is Granny's PR 1 follow-up (d1862e5);
+   `a_ram_of_another_size_is_refused` failed before it (MEASURED). A
+   page is 6,561 words, 52,488 bytes, against `TryteRam`'s 39,366, plus
+   832 bytes of decoded-code marks (REASONED, arithmetic).
+2. **Reservations.**
+   - `lr` of a word with no epoch puts in a fresh one by
+     compare-and-swap. On a word that has one, it takes that one (A1,
+     adopt).
+   - The hart keeps the word's physical address and the host word `lr`
+     left, trytes and epoch, in its `Context` (`reserved`), beside the
+     count of fresh epochs it has made (`epochs`, A3).
+   - `sc` is one strong compare-and-swap from that host word to the new
+     trytes with no epoch. It fails at once if it reaches another
+     physical word.
+   - Every store clears the epoch in the same host access. A tryte
+     store does this by a compare-and-swap loop on its word, and a word
+     store by a plain store. Block runs, block reads and received
+     frames clear epochs the same way.
+   - AMOs and `cas` are compare-and-swap loops on the word.
+   - Hart h's n-th fresh epoch is `1 + (h + 364) + 729 n`, n modulo 719
+     (A2: 19 bits; the largest is 524,151). No two harts make the same
+     epoch, and a hart's own come round after 719 of them. The count is
+     in the hart's `Context` while it runs (A3), and the machine keeps
+     it for the hart's number when the hart stops, which every unplug
+     goes through, and gives it back when the hart starts
+     (`Machine::keep_epochs`), so a
+     restart or a replug does not begin the count again. The ABA case
+     the survey accepted with adoption remains: it needs the installing
+     hart to make 719 fresh epochs inside another hart's `lr`/`sc`
+     window, restarts and replugs included, with the value back as it
+     was (docs/platform.md, Reservations).
+3. **Decoded code.** Each page has a bitmap, one bit a word, tagged
+   with the RAM's count of code writes when it was last cleared. A
+   store to a marked word bumps the count, which makes every page's
+   marks stale at once. With one thread that is `TryteRam`'s "count
+   it, forget every mark" (REASONED). The seeded comparison (item 6)
+   checks the two counts agree after every access (MEASURED).
+4. **Rounds mode on it gives what `TryteRam` gives.** The exceptions
+   are the two places isa.md 7.9 lets an `sc` fail and only
+   `PackedRam` takes the leave: after the reserving hart's own store
+   to the word, and on a word a page table change moved
+   (reservations.rs pins the second). `ctx.broken` counts more on
+   `PackedRam`: any cleared epoch, and every successful `sc`, since
+   another hart may share the epoch. That can only end a batch of
+   rounds sooner, and steps and outcomes are unchanged on every suite
+   and program run (MEASURED, below). A block run `TryteRam` declines
+   (over decoded code, or while another hart holds a reservation)
+   `PackedRam` carries out, as `Memory::copy_trytes` allows.
+5. **`run --ram tryte|packed` (A6), and the JIT.** `--ram packed`
+   without `--no-jit` is a usage error (exit 2). The JIT compiles
+   accesses to `TryteRam`'s pages and cannot run on `PackedRam` (a
+   compile error, PR 1, item 3). Of the two choices, refusing beats
+   turning the JIT off with a note. The diagnostic is meant to compare
+   like with like, and a quiet switch would leave a timing or a
+   transcript that is not what was asked for, with only stderr to say
+   so (REASONED). `run` is generic over the layout (`run_on`). `debug`
+   and the WebAssembly module stay on `TryteRam`.
+6. **Tests.**
+   - The conformance runner runs every case on both layouts. Each run
+     must pass, and the two must end alike: outcome with steps,
+     console, ring and checks.
+   - Lockstep runs interpreted on `PackedRam` too (batched against
+     single rounds) and must end where `TryteRam` does. pace.rs and
+     idle_skip.rs run on both layouts.
+   - rust/core/tests/ram_layouts.rs drives both layouts with the same
+     seeded accesses by seven harts (200 seeds, 2,000 accesses each). It
+     compares every read, `lr`, `sc`, held reservation, code-write
+     count and tryte.
+   - packed.rs has 21 unit tests: the lanes, the epochs, adoption,
+     every kind of store breaking, the directory and the page bound.
+   - Each new test was seen to fail first, against a mutant of
+     packed.rs (MEASURED). So was each two-layout comparison:
+     conformance on a mutant whose `lr` never puts an epoch in,
+     lockstep on one whose `holds_reservation` ignores the epoch,
+     `ram_layouts` on three.
+   - One mutant is equivalent in one thread: an `sc` that checks the
+     epoch and not the trytes, since any store clears the epoch. The
+     address check in `sc` looked equivalent too, as the
+     compare-and-swap fails anyway unless the same bits recur in the
+     other word. A test now builds that case, after 719 epochs.
+   - `Hart::context` is new and public, so a tool can ask either
+     layout whether a hart's reservation holds.
+7. **Left to stage 3** (REASONED).
+   - A word store learns whether it cleared an epoch from a separate
+     load before the store. That is exact in rounds mode, but not
+     under threads. An atomic swap would make it exact, and the plain
+     store is what keeps a store free. Stage 3 decides how a store
+     tells waiters, and with it whether `broken` survives.
+   - Likewise the decoded-code check follows the store, as a separate
+     load.
+   - Orderings are Relaxed for plain accesses and SeqCst for `lr`,
+     `sc` and AMOs. Stage 3 settles them with the fences (platform.md,
+     Fences).
+
+**Binary-free.** Lanes, epochs, host words and the `u64` in
+`Context::reserved` are the host's representation of trytes and
+reservations, not the machine's. No instruction, CSR or register sees
+them, a tryte is still a value of 9 trits, and `--ram` changes no
+result a program can observe beyond what 7.9 already allows (TRACED:
+packed.rs is reached only through `Ram`). platform.md says so.
+
+**A regression this found, and its fix** (4040b32). With a second
+interpreter in the binary, `Machine<PackedRam>` for `--ram packed`,
+LLVM stopped inlining `Hart::take_interrupt`, which every step calls.
+It no longer had a single caller. `TryteRam`'s interpreter then ran
+5.6% more instructions and 8% more cycles with `--no-jit` (MEASURED:
+the commits before the CLI change, and that change with the packed
+branch removed, match or beat 978d9ff; `nm` and `sample` show
+`take_interrupt` out of line at 13% of samples). `#[inline]` did not
+bring it back (MEASURED). `#[inline(always)]` on the whole function did
+for instructions, but cost 2.4% in cycles by itself (MEASURED, against
+the same tree without a packed machine). The fix forces inline only
+the per-step part, whether any ring may have an interrupt pending,
+and moves the rest to a cold function. That is cheaper than 978d9ff,
+which inlined all of it. A new test checks the split against the whole
+computation over enables, pending trits, timers, lines, delegation,
+ring and status; five mutants of the check, two of which the suite had
+let through (a doorbell alone, ring 0 alone), fail it (MEASURED).
+
+**Evidence.** Every commit passes fmt, clippy `--workspace
+--all-targets -D warnings` and `cargo test --workspace` (557 tests at
+4040b32). The WebAssembly build passes with the rustup stable
+toolchain (MEASURED). The eleven example cases give the same output,
+step count and exit status on `--ram tryte --no-jit` and `--ram packed
+--no-jit` (`cmp`; MEASURED). On trylobite 9a1d1df (a scratch worktree,
+since removed), boot gives 783,875 steps and `make benchmark`'s run
+162,241,403 on both layouts, with the same console, in every run below
+(MEASURED). trylobite's disk image differs between two builds with the
+same binary, so images were not compared; every run used one image.
+
+MEASURED on an Apple A18 Pro, LTO against LTO (978d9ff), the method of
+PR 1 (load averages 4 to 5). Wall time: per-pair ratio, first pair
+left out (IQR in brackets).
+
+| workload | pairs | 978d9ff | 4040b32 | per pair | slower |
+|---|---|---|---|---|---|
+| `make benchmark`'s run, JIT | 15 | 3.734 s | 3.742 s | +0.05% (4.8) | 7/14 |
+| the same, `--no-jit` | 10 | 5.843 s | 5.527 s | -5.16% (2.2) | 0/9 |
+| boot, JIT | 20 | 0.0420 s | 0.0408 s | -2.73% (3.6) | 2/19 |
+
+`/usr/bin/time -l`, medians of 5 runs (boot 11), ratio to 978d9ff:
+
+| workload | instructions | cycles |
+|---|---|---|
+| `--no-jit` | 0.9436 | 0.9629 |
+| JIT | 0.9793 | 1.0166 (IQR 15% of the median) |
+| boot | 0.9583 | 0.9717 |
+
+The cost of the layout itself, 4040b32 `--ram packed --no-jit` against
+`--no-jit` on the same binary, per pair: the benchmark +4.28% (3.3),
+slower in 9 of 9 pairs, 5.512 s against 5.718 s; boot +1.96% (3.0),
+slower in 16 of 19. That is a tryte store's compare-and-swap, the
+directory's two loads and the lane shifts, in one thread (REASONED,
+not profiled).
+
+**Review fixes** (Granny, 710554d, 8f103e1, 30b6cca).
+- A restarted hart counted its epochs from 0 again, since
+  `Hart::start` builds a fresh `Context`. It could then put back the
+  host word a sharing hart's `lr` saw, and that hart's `sc` succeeded
+  after another hart's store. Two conformance cases, a restart and an
+  unplug with a replug, failed on `PackedRam` (MEASURED). The count
+  stays in the `Context` while the hart runs (A3). The machine keeps
+  the last count for each hart number when the hart stops, and seeds
+  the `Context` with it when the hart starts. A hart goes absent only
+  by stopping, so that one save covers unplugs too (TRACED); a third
+  case unplugs a hart while it runs, and without the save all three
+  cases fail (MEASURED). A carried count on `start` alone would miss
+  the unplug.
+- An `sc` of the value already there must break a sharer's
+  reservation; only the epoch tells it from no store. The suite let a
+  mutant through whose `sc` kept the epoch. sc_same_value.rs and
+  `ram_layouts`, now with a third of its `sc`s storing the current
+  value, both fail it (MEASURED).
+- `PackedRam` stored a width-1 value or a fill's tryte without
+  reducing it to the low tryte, against `Ram::store`'s contract. It
+  reduces it now. The cost on `--ram packed --no-jit`, `time -l`
+  against the tree before: instructions +0.08% on the benchmark, +0.12%
+  on boot, with cycles within noise (MEASURED).
+- At 30b6cca, `--no-jit` on `TryteRam` runs 0.9998 of 935c9b2's
+  instructions on the benchmark and 1.0002 on boot, medians of 5 and
+  11 runs (MEASURED). trylobite 9a1d1df, in a fresh scratch worktree,
+  gives 787,452 boot steps and 162,696,091 benchmark steps on both
+  layouts and both binaries. The difference is the detrytus that
+  built the image: that one was built by trylobite's pinned detrytus
+  (da5c615, older code generators) instead of the binary under test.
+  Built by 30b6cca it boots in 783,875 steps again, and no binary in
+  this PR changes the count on a given image (MEASURED, review).

@@ -72,6 +72,7 @@ and hides a failure.
 | `rust/core/src/memory.rs` | the `Memory` trait, how a hart reaches physical memory and the devices (rounds mode's is the bus), and the `Context` each hart's accesses carry |
 | `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory`, generic over its RAM layout |
 | `rust/core/src/ram.rs` | the `Ram` trait, how the bus reaches the boot page and RAM (harts' accesses, device DMA, loaders), and `TryteRam`, rounds mode's layout: one `i16` per tryte, the reservation table, the decoded-code map |
+| `rust/core/src/packed.rs` | `PackedRam`, parallel mode's layout: a word to a host atomic, three tryte lanes and a reservation epoch; a diagnostic in rounds mode until stage 3 (`run --ram packed`) |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
 | `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs in rounds, `realistic` or `none`; one setting both modes will read (parallel mode is planned) |
@@ -81,7 +82,7 @@ and hides a failure.
 | `rust/core/src/image.rs` | the `.dti` image format: reading and writing |
 | `rust/core/src/entropy.rs` | the seeded entropy source |
 | `rust/core/src/machine.rs` | the platform wired together, and the harts run in rounds |
-| `rust/core/tests/` | the spec sync test, and `memory_runs.rs`: the bus refuses a block run that is empty or leaves its page |
+| `rust/core/tests/` | the spec sync test, `memory_runs.rs`: the bus refuses a block run that is empty or leaves its page, and `ram_layouts.rs`: seeded runs of accesses agree on `TryteRam` and `PackedRam` |
 | `rust/asm/src/` | the assembler: `expr`, `source`, `gp` (`.gp`), `operands`, `pseudo`, `slots` (`c.` mnemonics), `assembler`, `disasm`; `error`, `text` and `pyrepr` keep messages and splitting as the Python assembler had them; `object` (the object format) and `link` (the linker) |
 | `rust/tc/src/` | the Trice compiler: `lex`, `parse` (into `ast`), `codegen` (types are checked as code is made, on virtual registers), `alloc` (the back end: registers, redundancy, inlining, frames); `lib.rs` loads imports, reading `.equ` constants from imported assembly, whole or for one file on its own (`tc -c`); `ll/` reads LLVM IR (`ir.rs`) and lowers it to the same back end (`lower.rs`) |
 | `rust/tc/tests/` | Trice programs compiled and run on the bare machine (`bare.s`), and refused ones; `ll/` holds Rust programs, their pruned IR (rebuild with `ll/regenerate.sh`) and a bare-machine runtime (with `harts.s`, a second hart for tests between harts), which `ll.rs` translates and runs; `float_lib.rs` checks `lower/float.ll`'s functions against the host |
@@ -90,10 +91,10 @@ and hides a failure.
 | `rust/cli/src/` | the `detrytus` command: `main.rs`, `program.rs` (loading files, linking objects, the boot ROM), `boot.s` (the boot ROM's source), `link.rs` (`link`), `disk.rs` (`--disk`), `net.rs` (`--net`, the UDP link), `mix.rs` (`--mix`), `tc.rs` (`tc`), `ll.rs` (`ll`), `debug/` (engine and shell) |
 | `rust/wasm/src/` | the machine as a WebAssembly module for a web page (`docs/wasm.md`); boots `rust/cli/src/boot.s` |
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
-| `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does |
-| `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds |
-| `rust/cli/tests/reservations.rs` | reservations where isa.md 7.9 leaves a choice, which the conformance suite cannot hold: a failing `sc` never faults |
-| `rust/conformance/` | the conformance runner (tests only) |
+| `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does, on both RAM layouts |
+| `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds; interpreted on `PackedRam` too, against `TryteRam` |
+| `rust/cli/tests/reservations.rs` | reservations where isa.md 7.9 leaves a choice, which the conformance suite cannot hold: a failing `sc` never faults, and where the two RAM layouts part |
+| `rust/conformance/` | the conformance runner (tests only), every case on both RAM layouts |
 | `conformance/` | the conformance suite |
 | `examples/` | runnable assembly programs |
 

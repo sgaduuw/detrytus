@@ -17,6 +17,8 @@ use detrytus_core::image;
 use detrytus_core::latency::DeviceLatency;
 use detrytus_core::memory::Memory;
 use detrytus_core::net::Loopback;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::Ram;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use toml::{Table, Value};
 
@@ -342,7 +344,7 @@ fn assembly_failures(expect: &Table, error: &AsmError) -> Vec<String> {
     failures
 }
 
-fn named_checks(machine: &mut Machine, expect: &Table, failures: &mut Vec<String>) {
+fn named_checks<R: Ram>(machine: &mut Machine<R>, expect: &Table, failures: &mut Vec<String>) {
     let entries = |key: &str| -> Vec<(String, i64)> {
         expect.get(key).and_then(Value::as_table).map_or_else(Vec::new, |t| {
             t.iter().map(|(k, v)| (k.clone(), v.as_integer().unwrap())).collect()
@@ -370,7 +372,9 @@ fn named_checks(machine: &mut Machine, expect: &Table, failures: &mut Vec<String
     }
 }
 
-/// Run a case; the failures, empty if it passed.
+/// Run a case on both RAM layouts; the failures, empty if it passed.
+/// Rounds mode on `PackedRam` must give what it gives on `TryteRam`: the
+/// same outcome (steps included), console, ring and checks.
 fn run(case: &Case) -> Vec<String> {
     let e = &case.expect;
     let trytes = match build(case) {
@@ -391,13 +395,34 @@ fn run(case: &Case) -> Vec<String> {
         }
         Err(Failed::Other(problem)) => return vec![problem],
     };
-    let mut machine = Machine::with_harts(case.ram_pages, 1, case.harts);
+    let (mut failures, tryte) =
+        run_on(case, &trytes, Machine::with_harts(case.ram_pages, 1, case.harts));
+    let ram = PackedRam::new(case.ram_pages);
+    let (packed_failures, packed) =
+        run_on(case, &trytes, Machine::with_ram(case.ram_pages, 1, case.harts, ram));
+    failures.extend(packed_failures.into_iter().map(|f| format!("on PackedRam: {f}")));
+    if tryte != packed {
+        failures.push(format!(
+            "the layouts differ:\n      TryteRam  {tryte}\n      PackedRam {packed}"
+        ));
+    }
+    failures
+}
+
+/// Run a case on `machine`: its failures, and what it left that both
+/// layouts must agree on.
+fn run_on<R: Ram>(
+    case: &Case,
+    trytes: &[(i64, i64)],
+    mut machine: Machine<R>,
+) -> (Vec<String>, String) {
+    let e = &case.expect;
     for &(time, change) in &case.hotplug {
         if let Err(problem) = machine.schedule(time, change) {
-            return vec![problem];
+            return (vec![problem], String::new());
         }
     }
-    for (addr, tryte) in trytes {
+    for &(addr, tryte) in trytes {
         machine.bus.poke(addr, tryte);
     }
     machine.bus.latency = case.device_latency;
@@ -423,7 +448,12 @@ fn run(case: &Case) -> Vec<String> {
         failures.push(format!("ring: wanted {want}, got {}", machine.boot_hart().ring));
     }
     named_checks(&mut machine, e, &mut failures);
-    failures
+    let left = format!(
+        "{outcome:?}, console {:?}, ring {}, failures {failures:?}",
+        machine.bus.console.text(),
+        machine.boot_hart().ring
+    );
+    (failures, left)
 }
 
 #[test]
