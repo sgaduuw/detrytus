@@ -81,18 +81,21 @@ pub trait Memory {
     // A run is at least one tryte and lies within one page. These are
     // safe methods, so an implementation checks that itself and refuses
     // (does nothing, says false) a run that is empty or leaves its page;
-    // the caller then goes a unit at a time.
+    // the caller then goes a unit at a time. A run that breaks another
+    // hart's reservation counts in `ctx.broken`, as a store does: the
+    // bus refuses such a run, but a layout that keeps reservations
+    // beside the words may carry it out.
 
     /// Copy k trytes from `from` to `to`, both in RAM and each run within
     /// its page, upward from each, or downward (`down`, both then the
     /// highest), exactly as one tryte at a time in that order would. Or,
     /// where only single accesses will do (the run's store would do more
     /// than write), do nothing and say false.
-    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool;
+    fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool;
 
     /// Store tryte k times from `to` up, a run in RAM within its page; or
     /// do nothing and say false, as `copy_trytes`.
-    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool;
+    fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool;
 
     /// Hand `each` the trytes from `first` up, `chunks` runs of N, all in
     /// RAM within one page; or do nothing and say false.

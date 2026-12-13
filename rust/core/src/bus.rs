@@ -717,7 +717,7 @@ impl Memory for Bus {
         (if store { 1 } else { 0 }..=self.ram_pages).contains(&page) || page == FPU_PAGE
     }
 
-    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool {
+    fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
         // The bounds are the bus's to keep, not the caller's: a run that
         // is empty or leaves its page is refused.
         if !in_page(from, k, down) || !in_page(to, k, down) {
@@ -731,7 +731,7 @@ impl Memory for Bus {
         true
     }
 
-    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool {
+    fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
         if !in_page(to, k, false) {
             return false;
         }
