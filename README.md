@@ -244,6 +244,7 @@ likely to want:
 | `--net user` | a small private network that reaches the internet through your computer, no root needed |
 | `--net udp:LOCAL,PEER` | connect two machines (or QEMU) over UDP |
 | `--forward HOST:GUEST` | forward a port on your computer to the machine |
+| `--device-latency none` | drop the disk's and network's wait: a block command or a send finishes in the next round (`realistic`, the default, is each device's stated latency) |
 | `--clock SECONDS`, `--seed N` | fix the clock and random numbers, so every run is the same |
 | `--console-size 24x80` | tell the program the terminal's size |
 | `--no-jit` | interpret every instruction instead of compiling hot code |

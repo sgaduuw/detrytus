@@ -462,14 +462,30 @@ its condition comes to hold or the next one (Time, above).
   exactly, and the module runs on a page's one thread.
 - **Rounds stay the default**, and stay deterministic.
 
-`run --device-latency realistic|none` (planned, #114), in either mode,
-sets how long a block command or a network send takes. `realistic`, the
-default, is each device's stated latency: rounds in rounds mode, host
-time in parallel mode. `none` drops it: in rounds mode a command
-finishes in the next round, so a run stays deterministic and shows only
-the machine's own cost; in parallel mode it finishes when the host's
-work is done. Either way a guest still waits for STATUS or the
-interrupt, so a correct driver works under both.
+`run --device-latency realistic|none`, in either mode, sets how long a
+block command or a network send takes. `realistic`, the default, is
+each device's stated latency: rounds in rounds mode, host time in
+parallel mode. `none` drops it: in rounds mode a command finishes in
+the next round, so a run stays deterministic and shows only the
+machine's own cost; in parallel mode it finishes when the host's work
+is done. Either way a guest still waits for STATUS or the interrupt, so
+a correct driver works under both. Rounds mode has it now (`debug`
+takes it too, and `restart` keeps it, as for `--clock`); parallel mode's
+half is planned (#114).
+
+- **No BUSY under `none`.** A command stored in a round finishes at the
+  start of the next, before the issuing hart's next instruction, so that
+  hart never reads BUSY: its first STATUS read already says done. Only a
+  hart later in the same round's order can. A driver that registers its
+  waiter after issuing the command, or asserts BUSY, works under
+  `realistic` because the command takes at least 100 rounds, and fails
+  under `none`; so `none` also exposes that mistake.
+- **Not for `--live`.** `none` does not speed up a `--live` run, which
+  already skips device waits without pacing (Time, above); it changes
+  only what the guest sees.
+- **The link is still looked at every 1,000 rounds.** `none` covers a
+  command and a send, not the look for arriving frames, so a loopback
+  round trip still waits for the next look.
 
 ## Device interrupts and a block device
 
@@ -584,10 +600,11 @@ Page −14 is centred on `D = −275562`.
   command take 1,800 rounds instead of 8,000, much as a seek dominates
   on a real disk, so gathering a large transfer into one command pays,
   while a small one is still a single block. Runs stay deterministic,
-  and a kernel has a real wait to fill with other work. A program that
-  touches the pages while the command is busy sees them change, or has
-  its changes written, only when it finishes; in parallel mode what it
-  sees or writes then is not defined.
+  and a kernel has a real wait to fill with other work. With
+  `--device-latency none` it finishes in the next round instead. A
+  program that touches the pages while the command is busy sees them
+  change, or has its changes written, only when it finishes; in
+  parallel mode what it sees or writes then is not defined.
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
@@ -778,7 +795,8 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   TX_LEN is outside `FRAME_MIN`..`FRAME_MAX`, a tryte of the frame is
   not RAM, or a tryte is not an octet. Otherwise it finishes 100 +
   TX_LEN rounds later in rounds mode with the default `--device-latency
-  realistic`, when the frame leaves on the link.
+  realistic`, when the frame leaves on the link; with `none`, in the next
+  round.
 - **Receiving.** RX_COMMAND checks the buffer: if any of its RX_SIZE
   trytes is not RAM, or RX_SIZE is below 1, the receive fails at once.
   The next frame to arrive is then written into it, RX_LEN is set and
