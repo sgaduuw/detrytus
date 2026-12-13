@@ -572,17 +572,14 @@ impl<R: Ram> Memory for Bus<R> {
     // A run's bounds within its page are the RAM's to keep; whether its
     // page is RAM is the bus's.
 
-    #[inline]
     fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
         self.is_ram(from) && self.is_ram(to) && self.ram.copy_trytes(ctx, from, to, k, down)
     }
 
-    #[inline]
     fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
         self.is_ram(to) && self.ram.fill_trytes(ctx, to, k, tryte)
     }
 
-    #[inline]
     fn read_trytes<const N: usize>(
         &mut self,
         first: i64,
@@ -627,7 +624,6 @@ impl<R: Ram> Memory for Bus<R> {
         self.ram.take_reservation(ctx)
     }
 
-    #[inline]
     fn mark_code(&mut self, addr: i64) {
         self.ram.mark_code(addr);
     }

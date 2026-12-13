@@ -318,7 +318,7 @@ impl<R: Ram> Machine<R> {
             self.bus.now = self.time;
             hart.time = self.time;
             done += 1;
-            if let Err(stop) = hart.step(&mut self.bus) {
+            if let Err(stop) = R::step(hart, &mut self.bus) {
                 self.sat_out(&order, h);
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
@@ -475,7 +475,7 @@ impl<R: Ram> Machine<R> {
             return None;
         }
         wake(hart);
-        if let Err(stop) = hart.step(&mut self.bus) {
+        if let Err(stop) = R::step(hart, &mut self.bus) {
             return Some(Self::outcome(h, stop, steps));
         }
         self.start_and_stop();

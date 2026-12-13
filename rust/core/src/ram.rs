@@ -19,8 +19,9 @@
 //! have been decoded. A hart's own side of an access comes in its
 //! [`Context`], as for `Memory`.
 
-use crate::bus::{HALF_PAGE, PAGE, page_of};
+use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
 use crate::fastmap::FastMap as HashMap;
+use crate::hart::{Hart, Stop};
 use crate::memory::Context;
 use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
@@ -112,6 +113,19 @@ pub trait Ram {
 
     /// How many stores have hit decoded code.
     fn code_writes(&self) -> u64;
+
+    /// Step `hart` on a bus of this layout: `hart.step(bus)`, and every
+    /// layout implements it as just that. Not about RAM, but where the
+    /// interpreter is compiled. `Machine<R>` is generic, so its code is
+    /// compiled in the crate that runs it (the CLI); calling `Hart::step`
+    /// there would compile the whole interpreter there too, where the
+    /// core's small helpers (`page_of`, `Hart::record`, ...) are calls,
+    /// not inlined: `--no-jit` ran about 7% slower that way (CONTEXT.md,
+    /// #114 stage 2). A non-generic method of each layout's impl is
+    /// compiled here, in the core, with the interpreter as before.
+    fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop>
+    where
+        Self: Sized;
 }
 
 /// Rounds mode's RAM: one `i16` per tryte, a page allocated on first
@@ -141,7 +155,6 @@ pub struct TryteRam {
 const PAGE_WORDS: usize = PAGE as usize / 3;
 
 /// A word's index in its page, from the address of its middle tryte.
-#[inline]
 fn word_index(addr: i64) -> (i64, usize) {
     let page = page_of(addr);
     (page, ((addr - page * PAGE + HALF_PAGE) / 3) as usize)
@@ -149,18 +162,15 @@ fn word_index(addr: i64) -> (i64, usize) {
 
 impl TryteRam {
     /// Reserve the word at a physical address for hart h.
-    #[inline]
     pub fn reserve(&mut self, h: i64, addr: i64) {
         self.reservations.insert(h, addr);
     }
 
     /// Whether a hart other than hart h holds a reservation.
-    #[inline]
     pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
         self.reservations.keys().any(|&r| r != h)
     }
 
-    #[inline]
     pub(crate) fn code_pages(&self) -> u64 {
         self.code_pages
     }
@@ -174,7 +184,6 @@ impl TryteRam {
     /// For a store, by hart `store_by`, None where the page holds decoded
     /// code or another hart holds a reservation, as such a store must do
     /// more than write (`store`).
-    #[inline]
     pub(crate) fn page_ptr(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
         if let Some(h) = store_by
             && (self.code.contains_key(&page) || self.reserved_by_others(h))
@@ -205,7 +214,6 @@ impl TryteRam {
     /// Break other harts' reservations on any word a store by
     /// `ctx.hart` touches, counting the store in `ctx.broken` if it
     /// broke one.
-    #[inline]
     fn break_reservations(&mut self, ctx: &mut Context, addr: i64, width: u32) {
         let (lo, hi) = if width == 3 { (addr - 1, addr + 1) } else { (addr, addr) };
         let current = ctx.hart;
@@ -225,7 +233,6 @@ impl TryteRam {
     /// A store or copy is about to change trytes lo..=hi: if any is
     /// part of a decoded word, count a code write and forget the words
     /// (every hart drops all its decoded code on seeing the count move).
-    #[inline]
     fn code_store(&mut self, lo: i64, hi: i64) {
         if self.code.is_empty() {
             return;
@@ -251,7 +258,6 @@ impl TryteRam {
 
     /// The page holding addr, allocated if it was not yet, and addr's
     /// index in it.
-    #[inline]
     fn page_mut(&mut self, addr: i64) -> (&mut [i16], usize) {
         let page = page_of(addr);
         let mem =
@@ -265,13 +271,11 @@ impl Ram for TryteRam {
         TryteRam::default()
     }
 
-    #[inline]
     fn get(&self, addr: i64) -> i64 {
         let page = page_of(addr);
         self.pages.get(&page).map_or(0, |p| p[(addr - page * PAGE + HALF_PAGE) as usize] as i64)
     }
 
-    #[inline]
     fn word(&self, addr: i64) -> i64 {
         let page = page_of(addr);
         let i = addr - page * PAGE + HALF_PAGE;
@@ -288,6 +292,8 @@ impl Ram for TryteRam {
         self.get(addr - 1) + self.get(addr) * TRYTE_MOD + self.get(addr + 1) * TRYTE_MOD * TRYTE_MOD
     }
 
+    // Inlined into `Bus::write`, where this code was before it moved
+    // here: as its own function it cost every store a call.
     #[inline]
     fn store(&mut self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
         if width == 1 {
@@ -315,7 +321,6 @@ impl Ram for TryteRam {
         }
     }
 
-    #[inline]
     fn update(&mut self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
         // One hart runs at a time, so a read and a write are one access.
         let old = self.word(addr);
@@ -323,14 +328,12 @@ impl Ram for TryteRam {
         old
     }
 
-    #[inline]
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> i64 {
         let value = self.word(addr);
         self.reserve(ctx.hart, addr);
         value
     }
 
-    #[inline]
     fn store_conditional(&mut self, ctx: &mut Context, addr: i64, value: i64) -> bool {
         let held = self.take_reservation(ctx);
         if held {
@@ -349,7 +352,6 @@ impl Ram for TryteRam {
         self.reservations.remove(&ctx.hart).is_some()
     }
 
-    #[inline]
     fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
         // The bounds are this method's to keep, not the caller's: a run
         // that is empty or leaves its page is refused.
@@ -364,7 +366,6 @@ impl Ram for TryteRam {
         true
     }
 
-    #[inline]
     fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
         if !in_page(to, k, false) {
             return false;
@@ -379,7 +380,6 @@ impl Ram for TryteRam {
         true
     }
 
-    #[inline]
     fn read_trytes<const N: usize>(
         &mut self,
         first: i64,
@@ -401,7 +401,6 @@ impl Ram for TryteRam {
         true
     }
 
-    #[inline]
     fn poke(&mut self, addr: i64, tryte: i64) {
         self.code_store(addr, addr);
         let (mem, i) = self.page_mut(addr);
@@ -435,7 +434,6 @@ impl Ram for TryteRam {
         self.break_all(addr, addr + len - 1);
     }
 
-    #[inline]
     fn mark_code(&mut self, addr: i64) {
         let (page, i) = word_index(addr);
         let bits = self.code.entry(page).or_insert_with(|| {
@@ -449,12 +447,16 @@ impl Ram for TryteRam {
     fn code_writes(&self) -> u64 {
         self.code_writes
     }
+
+    // Not #[inline]: the point is that it is compiled here (`Ram::step`).
+    fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop> {
+        hart.step(bus)
+    }
 }
 
 /// Whether a run of k trytes, at least one, from addr up (or down,
 /// `down`) lies within addr's page: what the block runs' raw pointers
 /// rest on.
-#[inline]
 fn in_page(addr: i64, k: i64, down: bool) -> bool {
     let at = from_centre(addr) as i64;
     k >= 1 && if down { at - (k - 1) >= -HALF_PAGE } else { at + (k - 1) <= HALF_PAGE }
@@ -462,7 +464,6 @@ fn in_page(addr: i64, k: i64, down: bool) -> bool {
 
 /// Where a physical address is from its page's centre, which is where
 /// `TryteRam::page_ptr` points.
-#[inline]
 fn from_centre(physical: i64) -> isize {
     (physical - page_of(physical) * PAGE) as isize
 }
@@ -476,7 +477,6 @@ fn from_centre(physical: i64) -> isize {
 /// # Safety
 ///
 /// k must be at least 1, and both runs must lie within live memory.
-#[inline]
 unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
     unsafe {
         let (s0, t0) = if down { (s.sub(k - 1), t.sub(k - 1)) } else { (s, t) };
