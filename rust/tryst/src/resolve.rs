@@ -827,7 +827,7 @@ impl Resolver {
         match (&a.kind, &b.kind) {
             (TypeKind::Unit, TypeKind::Unit) => true,
             (TypeKind::Path(_), TypeKind::Path(_)) => {
-                self.uses.get(&a.id).is_some() && self.uses.get(&a.id) == self.uses.get(&b.id)
+                self.uses.contains_key(&a.id) && self.uses.get(&a.id) == self.uses.get(&b.id)
             }
             (TypeKind::Array(x, n), TypeKind::Array(y, m)) => {
                 self.same_type(x, y) && self.same_length(n, m)
@@ -845,7 +845,7 @@ impl Resolver {
         match (&a.kind, &b.kind) {
             (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
             (ExprKind::Path(_), ExprKind::Path(_)) => {
-                self.uses.get(&a.id).is_some() && self.uses.get(&a.id) == self.uses.get(&b.id)
+                self.uses.contains_key(&a.id) && self.uses.get(&a.id) == self.uses.get(&b.id)
             }
             _ => false,
         }
