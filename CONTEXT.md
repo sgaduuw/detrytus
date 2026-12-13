@@ -5181,6 +5181,8 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
    images, and 7 deliberate breaks of the compiler or the port each
    turned a test red (MEASURED). No compiler bug surfaced in the port;
    the reviews of the compiler found and closed its bugs before it.
+   The 1,051 shim cases have since moved onto builtins, so every case
+   now goes through Tryst itself ("Tryst float builtins", below).
 3. **Exclusivity is checked from stage 1.** The design put the
    exclusivity checker in stage 2. It is in stage 1: `inout` and
    `sink` are in the language from the first function, and a borrow
@@ -5207,6 +5209,7 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
   towr 60) run through `extern fn` shims of one instruction each. They
   test the emulator and the `extern fn` Float ABI, not a Tryst
   operator. This is a language change, so it is the owner's call.
+  The owner approved it the same day ("Tryst float builtins", below).
 - Whether `detrytus ll` should return the struct-return address in `a0`
   (found while lowering struct returns, as the abi.md 2.3 proposal does
   for Tryst).
@@ -5222,3 +5225,33 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
 - A `br3` with a far `Trit` arm fails loudly instead of branching
   through a jump island.
 - Stack depth in debug builds (#164), as above.
+
+### 2026-12-13 · Tryst float builtins
+
+Tryst stage 1 had no way to take a square root, `fma`, `fmin`, `fmax`
+or `fclass` of a `Float`, to round one to the nearest `Word`, or to
+read a word's trits as a float. The proof's 1,051 `floats.txt` cases
+for those reached the machine through `extern fn` shims in
+`rust/tryst/tests/trynum/floats.s`, so they tested the emulator and the
+`extern fn` ABI rather than Tryst. The owner approved builtins for
+them (`docs/tryst.md` 0.2, section 9):
+
+- **One instruction each, named after it**, as every builtin is, so
+  isa.md 7.11 is their manual: `fsqrt`, `fma`, `fmin`, `fmax`,
+  `fclass`, and `fround` for `fcvt.i.f` (nearest, ties toward zero,
+  saturating), against `as Word`'s truncation. All round to nearest.
+- **Not overloaded.** `builtin::min` stays a `Word`'s and `fmin` is
+  the float's, so each builtin keeps one signature and the checker one
+  rule for it. Overloading `min`, `max` and `abs` on the argument's type
+  was rejected for that reason.
+- **`trits` and `float` are builtins, not a reinterpreting cast.** A
+  cast form (a second `as`, or a new keyword) would be new syntax for
+  one pair of types; a builtin needs none. Both emit nothing (the move
+  coalesces away) and need no `unsafe`, since every word is some float.
+
+The proof now has no shims: `floats.s` is gone, and all 4,733 cases
+pass with every case through Tryst. Without a call per operation the
+case runs took fewer steps, sqrt 7,268 to 4,566, fma 22,641 to 12,931,
+min and max 25,743 to 15,309 each, and add 28,813 to 18,682 (every
+case reads its operands through `float`); `show` and the model are
+about the same (MEASURED).
