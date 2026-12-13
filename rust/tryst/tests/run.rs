@@ -622,3 +622,151 @@ fn small_functions_are_inlined() {
     }
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 705, .. }));
 }
+
+/// A DWord as `(high, low)` words, wrapped into its range as the machine
+/// wraps it, for the host's side of DWord tests.
+fn dword(v: i128) -> (i128, i128) {
+    let m = 3i128.pow(54);
+    let half = (m - 1) / 2;
+    let v = (v + half).rem_euclid(m) - half;
+    let lo = detrytus_core::trits::wrap_wide(v) as i128;
+    ((v - lo) / 3i128.pow(27), lo)
+}
+
+/// A program checking `x op y` against `want`, each DWord built from its
+/// words; it exits with 1 when they agree.
+fn dword_check(op: &str, x: (i128, i128), y: &str, want: (i128, i128)) -> String {
+    format!(
+        "fn word() -> DWord {{ (3812798742493 as DWord) * 2 + 1 }}
+         fn make(hi: Word, lo: Word) -> DWord {{ (hi as DWord) * word() + lo as DWord }}
+         fn main() -> Word {{
+             let x = make({}, {});
+             let r = x {op} {y};
+             if r == make({}, {}) {{ 1 }} else {{ -1 }}
+         }}",
+        x.0, x.1, want.0, want.1
+    )
+}
+
+/// DWord `/` and `%` (R38): truncation toward zero and the dividend's
+/// sign, against the host, at the edges of a word and of a DWord, on
+/// the machine's own `div` and on the long path.
+#[test]
+fn dword_division() {
+    let h = H27 as i128;
+    let w = 3i128.pow(27);
+    let top = (3i128.pow(54) - 1) / 2;
+    let values = [
+        0,
+        1,
+        -1,
+        7,
+        -7,
+        h,
+        -h,
+        h + 1,
+        -h - 1,
+        w,
+        -w,
+        5 * w + 4,
+        -5 * w + 3,
+        w * w / 7,
+        top,
+        -top,
+        top - 1,
+        123_456_789_012_345_678,
+        -98_765_432_109_876,
+    ];
+    // One program a dividend, each case numbered: it exits with the
+    // number of the first that disagrees, or 0.
+    let mut checked = 0;
+    for &a in &values {
+        let mut cases = Vec::new();
+        for &b in &values {
+            if b == 0 {
+                continue;
+            }
+            for (op, want) in [("/", a / b), ("%", a % b)] {
+                cases.push((op, b, want));
+            }
+        }
+        let mut body = String::new();
+        for (k, (op, b, want)) in cases.iter().enumerate() {
+            let (b, want) = (dword(*b), dword(*want));
+            body.push_str(&format!(
+                "if x {op} make({}, {}) != make({}, {}) {{ return {}; }}\n",
+                b.0,
+                b.1,
+                want.0,
+                want.1,
+                k + 1
+            ));
+        }
+        let src = format!(
+            "fn word() -> DWord {{ (3812798742493 as DWord) * 2 + 1 }}
+             fn make(hi: Word, lo: Word) -> DWord {{ (hi as DWord) * word() + lo as DWord }}
+             fn main() -> Word {{ let x = make({}, {}); {body} 0 }}",
+            dword(a).0,
+            dword(a).1
+        );
+        let failed = exit(&src);
+        assert!(
+            failed == 0,
+            "{a} {} {} should be {}",
+            cases[failed as usize - 1].0,
+            cases[failed as usize - 1].1,
+            cases[failed as usize - 1].2
+        );
+        checked += cases.len();
+    }
+    assert_eq!(checked, 2 * 19 * 18);
+    // A zero divisor traps, with a word's dividend or a wide one.
+    for a in [5, top] {
+        for op in ["/", "%"] {
+            let src = dword_check(op, dword(a), "make(0, 0)", (0, 0));
+            let stopped = stop(&src);
+            assert!(
+                matches!(stopped, Outcome::Unhandled { cause: 10, .. }),
+                "{a} {op} 0: {stopped:?}"
+            );
+        }
+    }
+}
+
+/// DWord `<<` and `>>` (R38): `x × 3ⁿ` wrapped, and `x / 3ⁿ` rounded to
+/// nearest, a negative count the other way and 54 or more giving 0.
+#[test]
+fn dword_shifts() {
+    let h = H27 as i128;
+    let w = 3i128.pow(27);
+    let top = (3i128.pow(54) - 1) / 2;
+    let shift = |x: i128, n: i128| -> i128 {
+        if n >= 54 || n <= -54 {
+            0
+        } else if n >= 0 {
+            (0..n).fold(x, |v, _| dword_value(v * 3))
+        } else {
+            let p = 3i128.pow((-n) as u32);
+            // Dropping the low trits: what is left of x past its
+            // balanced remainder.
+            let low = (x + (p - 1) / 2).rem_euclid(p) - (p - 1) / 2;
+            (x - low) / p
+        }
+    };
+    let counts = [0, 1, 2, 26, 27, 28, 53, 54, 100, h, -1, -2, -26, -27, -28, -53, -54, -h];
+    for x in [1, -1, 5 * w + 4, -5 * w - 4, h, -h, top, -top, 123_456_789_012_345_678] {
+        for n in counts {
+            for (op, by) in [("<<", n), (">>", -n)] {
+                let want = shift(x, by);
+                let src = dword_check(op, dword(x), &format!("({n} as Word)"), dword(want));
+                assert_eq!(exit(&src), 1, "{x} {op} {n} should be {want}");
+            }
+        }
+    }
+}
+
+/// A DWord as a host value, wrapped into its range.
+fn dword_value(v: i128) -> i128 {
+    let (hi, lo) = dword(v);
+    hi * 3i128.pow(27) + lo
+}

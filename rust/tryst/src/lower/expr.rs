@@ -187,7 +187,7 @@ impl Lower<'_, '_> {
         o
     }
 
-    fn negate(&mut self, ty: &Ty, x: &[Reg]) -> Vec<Reg> {
+    pub(super) fn negate(&mut self, ty: &Ty, x: &[Reg]) -> Vec<Reg> {
         match ty {
             Ty::Float => vec![self.op3("fsub", "zero", x[0])],
             _ => x.iter().map(|r| self.op2("neg", r)).collect(),
@@ -223,7 +223,7 @@ impl Lower<'_, '_> {
                 let count =
                     if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
                 let b = self.value_as(rhs, &count)?;
-                self.arith(op, &ty, &a, &b, e.line)
+                Ok(self.arith(op, &ty, &a, &b))
             }
         }
     }
@@ -237,14 +237,7 @@ impl Lower<'_, '_> {
     }
 
     /// `a op b` on values of `ty` (a shift's count is a `Word`).
-    pub(super) fn arith(
-        &mut self,
-        op: BinOp,
-        ty: &Ty,
-        a: &[Reg],
-        b: &[Reg],
-        line: usize,
-    ) -> R<Vec<Reg>> {
+    pub(super) fn arith(&mut self, op: BinOp, ty: &Ty, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
         if *ty == Ty::Float {
             let f = match op {
                 BinOp::Add => "fadd",
@@ -253,10 +246,10 @@ impl Lower<'_, '_> {
                 BinOp::Div => "fdiv",
                 _ => unreachable!("the checker allows + - * / on floats"),
             };
-            return Ok(vec![self.op3(f, a[0], b[0])]);
+            return vec![self.op3(f, a[0], b[0])];
         }
         if *ty == Ty::DWord {
-            return self.dword_arith(op, a, b, line);
+            return self.dword_arith(op, a, b);
         }
         let (x, y) = (a[0], b[0]);
         let r = match op {
@@ -280,62 +273,10 @@ impl Lower<'_, '_> {
         // (a right shift by a negative count shifts left): keep its low
         // nine trits. A quotient, a remainder and the tritwise operators
         // stay in it.
-        Ok(vec![match op {
+        vec![match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr => self.narrow(r, ty),
             _ => r,
-        }])
-    }
-
-    /// `DWord` arithmetic from word instructions, modulo 3^54.
-    fn dword_arith(&mut self, op: BinOp, a: &[Reg], b: &[Reg], line: usize) -> R<Vec<Reg>> {
-        Ok(match op {
-            BinOp::Add => self.dword_add(a, b),
-            BinOp::Sub => {
-                let nb = self.negate(&Ty::DWord, b);
-                self.dword_add(a, &nb)
-            }
-            BinOp::Mul => {
-                // (ah 3^27 + al)(bh 3^27 + bl) modulo 3^54: al bl in full
-                // (mul and mulh), and the low words of the cross terms.
-                let lo = self.op3("mul", a[0], b[0]);
-                let carry = self.op3("mulh", a[0], b[0]);
-                let x = self.op3("mul", a[0], b[1]);
-                let y = self.op3("mul", a[1], b[0]);
-                let s = self.op3("add", carry, x);
-                vec![lo, self.op3("add", s, y)]
-            }
-            BinOp::Tmin | BinOp::Tmax => {
-                let f = if op == BinOp::Tmin { "tmin" } else { "tmax" };
-                vec![self.op3(f, a[0], b[0]), self.op3(f, a[1], b[1])]
-            }
-            BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => {
-                return self.err(line, format!("`{}` on a DWord is not lowered yet", symbol(op)));
-            }
-            _ => unreachable!("comparisons are handled by binary"),
-        })
-    }
-
-    /// `a + b` on two `DWord`s. The low words' sum wraps by at most one
-    /// 3^27; that carry is `tcons(sign(al), cmp(bl, lo))`: with `al`
-    /// positive the sum fell below `bl` exactly when it wrapped down, and
-    /// the other way with `al` negative.
-    fn dword_add(&mut self, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
-        let lo = self.op3("add", a[0], b[0]);
-        let sign = self.op3("cmp", a[0], "zero");
-        let fell = self.op3("cmp", b[0], lo);
-        let carry = self.op3("tcons", sign, fell);
-        let hi = self.op3("add", a[1], b[1]);
-        vec![lo, self.op3("add", hi, carry)]
-    }
-
-    /// A register whose sign is that of `a - b`, for two `DWord`s:
-    /// 3 cmp(ah, bh) + cmp(al, bl).
-    fn dword_sign(&mut self, a: &[Reg], b: &[Reg]) -> Reg {
-        let high = self.op3("cmp", a[1], b[1]);
-        let low = self.op3("cmp", a[0], b[0]);
-        let two = self.op3("add", high, high);
-        let three = self.op3("add", two, high);
-        self.op3("add", three, low)
+        }]
     }
 
     /// `a <=> b`: a `Trit`.
@@ -393,7 +334,7 @@ impl Lower<'_, '_> {
             None => v,
             Some(op) => {
                 let cur = self.read(&loc, &ty, line)?;
-                self.arith(op, &ty, &cur, &v, line)?
+                self.arith(op, &ty, &cur, &v)
             }
         };
         self.write(&loc, &ty, &v);
@@ -506,15 +447,5 @@ fn inverse(op: BinOp) -> BinOp {
         BinOp::Le => BinOp::Gt,
         BinOp::Gt => BinOp::Le,
         _ => unreachable!("a comparison"),
-    }
-}
-
-fn symbol(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Shl => "<<",
-        BinOp::Shr => ">>",
-        _ => "?",
     }
 }

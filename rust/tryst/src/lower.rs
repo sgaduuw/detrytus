@@ -17,13 +17,15 @@
 //! approximated.
 
 mod call;
+mod dword;
 mod expr;
 mod matching;
 mod place;
 
+pub(crate) use dword::{DIV, helper};
 pub(crate) use expr::split_dword;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use detrytus_tc::alloc;
 
@@ -123,6 +125,8 @@ pub(crate) struct Module<'a> {
     /// symbol, and the copies made, which number their labels.
     pub inlinable: BTreeMap<String, alloc::Inline>,
     pub inlined: usize,
+    /// The helper functions the code calls (`dword::DIV`, `dword::REM`).
+    pub helpers: BTreeSet<&'static str>,
 }
 
 /// The most instructions, copies aside, of a function copied into its

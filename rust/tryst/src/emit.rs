@@ -2,7 +2,7 @@
 //! function in item order, then the data its code names (string
 //! literals, float literals) and the statics.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
@@ -143,8 +143,14 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
     }
     // Lowered callees first, so a small one is there to copy into its
     // callers; written out in item order.
-    let mut m =
-        Module { t, data: &mut data, vregs: &mut vregs, inlinable: BTreeMap::new(), inlined: 0 };
+    let mut m = Module {
+        t,
+        data: &mut data,
+        vregs: &mut vregs,
+        inlinable: BTreeMap::new(),
+        inlined: 0,
+        helpers: BTreeSet::new(),
+    };
     let mut lowered: Vec<Vec<String>> = vec![Vec::new(); fns.len()];
     for i in callees_first(t, &fns) {
         let u = &fns[i];
@@ -156,6 +162,13 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
         code.push(String::new());
         code.push(u.comment.clone());
         code.extend(lines);
+    }
+    // The helpers the code calls, which call none.
+    for sym in std::mem::take(&mut m.helpers) {
+        let what = if sym == lower::DIV { "division" } else { "remainder" };
+        code.push(String::new());
+        code.push(format!("# {sym}: DWord {what}"));
+        code.extend(lower::helper(&mut m, root, sym)?);
     }
     for (id, s) in statics {
         static_data(t, id, s, m.data)?;
