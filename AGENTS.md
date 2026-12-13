@@ -89,6 +89,7 @@ and hides a failure.
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does |
 | `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds |
+| `rust/cli/tests/reservations.rs` | reservations where isa.md 7.9 leaves a choice, which the conformance suite cannot hold: a failing `sc` never faults |
 | `rust/conformance/` | the conformance runner (tests only) |
 | `conformance/` | the conformance suite |
 | `examples/` | runnable assembly programs |
