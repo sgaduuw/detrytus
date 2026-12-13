@@ -775,3 +775,22 @@ fn a_far_trit_arm_names_its_match() {
         3
     );
 }
+
+/// A match's warnings reach the caller even when a later check stops
+/// the build (final review M4): they come with the error.
+#[test]
+fn warnings_come_with_a_later_error() {
+    let src = "struct Cell { v: Word }
+        fn take(sink c: Cell) {}
+        fn main() {
+            let x: Word = 1;
+            match x { _ => {} 1 => {} }
+            let c = Cell { v: 1 };
+            take(c);
+            take(c);
+        }";
+    let e = with_file(src, |p| compile(p)).unwrap_err();
+    assert!(e.message.contains("used after it was moved"), "{e}");
+    assert_eq!(e.warnings.len(), 1, "{:?}", e.warnings);
+    assert!(e.warnings[0].contains(":5: warning:"), "{:?}", e.warnings);
+}

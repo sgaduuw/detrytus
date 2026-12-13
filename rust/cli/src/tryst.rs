@@ -24,8 +24,14 @@ pub(crate) fn cmd_tryst(args: impl Iterator<Item = String>) -> Result<u8, Fail> 
     }
     let file = file.ok_or_else(|| usage("tryst needs a file"))?;
     let compile = if tests { detrytus_tryst::compile_tests } else { detrytus_tryst::compile };
-    let compiled = compile(Path::new(&file)).map_err(|e| Fail::new(e.to_string(), BAD_INPUT))?;
-    // Warnings never change the exit status.
+    // Warnings never change the exit status, and come out even when a
+    // later check fails.
+    let compiled = compile(Path::new(&file)).map_err(|e| {
+        for w in &e.warnings {
+            eprintln!("{w}");
+        }
+        Fail::new(e.to_string(), BAD_INPUT)
+    })?;
     for w in &compiled.warnings {
         eprintln!("{w}");
     }

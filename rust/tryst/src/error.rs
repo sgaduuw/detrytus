@@ -8,11 +8,15 @@ pub struct Error {
     pub file: String,
     pub line: usize,
     pub message: String,
+    /// Warnings an earlier pass gave before this error stopped a later
+    /// one (`file:line: warning: ...`), for the caller to show first.
+    /// Not part of the message.
+    pub warnings: Vec<String>,
 }
 
 impl Error {
     pub fn new(file: &str, line: usize, message: String) -> Self {
-        Error { file: file.to_string(), line, message }
+        Error { file: file.to_string(), line, message, warnings: Vec::new() }
     }
 }
 

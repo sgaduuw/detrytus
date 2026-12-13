@@ -69,10 +69,16 @@ fn build(path: &Path, tests: bool) -> Result<Output, Error> {
 fn pipeline(path: &Path, tests: bool) -> Result<Output, Error> {
     let typed = check::check(load(path)?)?;
     let warnings = exhaust::check_matches(&typed)?;
-    // Stage 1 has no drops, so lowering needs nothing from the move
-    // check but its verdict.
-    moves::check_moves(&typed)?;
-    exclusive::check_exclusive(&typed)?;
-    let assembly = emit::module(&typed, tests)?;
-    Ok(Output { assembly, warnings })
+    let rest = || {
+        // Stage 1 has no drops, so lowering needs nothing from the move
+        // check but its verdict.
+        moves::check_moves(&typed)?;
+        exclusive::check_exclusive(&typed)?;
+        emit::module(&typed, tests)
+    };
+    match rest() {
+        Ok(assembly) => Ok(Output { assembly, warnings }),
+        // The warnings still reach the caller, with the error.
+        Err(e) => Err(Error { warnings, ..e }),
+    }
 }

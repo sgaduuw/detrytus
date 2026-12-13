@@ -51,6 +51,16 @@ stderr = '''
 '''
 
 [[case]]
+name = "warnings still go to stderr when a later check fails"
+args = ["tryst", "{here}/programs/warn_then_bad.tst"]
+status = 65
+stdout = ''
+stderr = '''
+{here}/programs/warn_then_bad.tst:7: warning: this arm is unreachable: earlier arms cover it
+detrytus: {here}/programs/warn_then_bad.tst:11: `c` is used after it was moved on line 10
+'''
+
+[[case]]
 name = "an unwritable output is no input"
 args = ["tryst", "{here}/programs/hello.tst", "-o", "/nonexistent/hello.s"]
 status = 66
