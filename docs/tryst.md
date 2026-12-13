@@ -109,10 +109,10 @@ low` in two words, low first (abi.md 1.1).
 
 A slice type `[T]` appears in only three places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
-expression or a string literal (sections 7 and 10), and as the type of
-a string literal (section 10). It is never a field, a function's result, a `static`, a `sink`
-parameter or an array's element, and a slice cannot be copied out of
-the block that made it.
+expression or a string literal (section 7), and as the type of a
+string literal itself (section 10). It is never a field, a function's
+result, a `static`, a `sink` parameter or an array's element, and a
+slice cannot be copied out of the block that made it.
 
 `bool` has two values and is what `if`, `while`, `&&`, `||` and `!`
 take and comparisons give. `Trit` is three-valued data, not a truth
@@ -232,10 +232,11 @@ surely assigned is an error (section 8).
 
 **Mutable places.** Only a mutable place is assigned to (`=`, `+=` and
 the rest) or passed `&mut`. A mutable place is a `let mut` local, an
-`inout` parameter, a `sink mut` parameter, a binding made by matching
-an `inout` place (section 5), or a field or element of one; in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A
-`let` parameter, a `sink` parameter without `mut`, and a slice bound by
-`let` are not.
+`inout` parameter, a `sink mut` parameter, any binding made by
+matching an `inout` place (section 5), or a field or element of one;
+in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A `let`
+parameter, a `sink` parameter without `mut`, a binding made by
+matching a `let` place, and a slice bound by `let` are not.
 
 - `if c { ... } else if d { ... } else { ... }`: `c` and `d` are
   `bool`s, and the braces are required.
@@ -271,14 +272,27 @@ binds), a variant or struct with patterns for its parts (`..` leaves
 out the rest of the fields), and alternatives joined by `|`, which must
 bind the same names. Patterns nest.
 
-**What a binding gets.** Matching an owned local or `sink`
-parameter moves the non-`Copy` parts a pattern names into its
-bindings, as `let` does (section 8). Matching a borrowed place (a `let`
-or `inout` parameter, a part of one, or an element of a slice) cannot
-move out of it, so a binding to a non-`Copy` part is a projection
-(section 7): read-only when the place is borrowed `let`, exclusive when
-it is borrowed `inout`, and alive at most to the end of its arm.
-`Copy` parts are copied either way.
+**What a binding gets.** Matching an owned local or `sink` parameter
+moves the non-`Copy` parts a pattern names into its bindings, as `let`
+does (section 8), and copies the `Copy` parts. Matching a borrowed
+place (a `let` or `inout` parameter, a part of one, or an element of a
+slice) cannot move out of it, and its bindings are projections
+(section 7), alive at most to the end of their arm:
+
+- from an `inout` place, every binding, `Copy` or not, is an exclusive
+  projection of the part it names, and writing to it writes that part,
+  so no write is lost;
+- from a `let` place, a binding to a non-`Copy` part is a read-only
+  projection, and a binding to a `Copy` part is a copy (which, being
+  read-only too, behaves the same).
+
+```rust
+fn bump(inout s: Point) {
+    match s {
+        Point { x, .. } => x += 1,     // changes the caller's s.x
+    }
+}
+```
 
 A `match` must be exhaustive: `bool` needs both values, `Trit` all
 three, an enum every variant (with what each carries covered in turn),
@@ -385,7 +399,8 @@ in a local rather than a parameter:
   of an array or of a slice) is a read-only view of those elements,
   not a copy;
 - a binding made by a pattern matching a borrowed place (section 5):
-  read-only from a `let` place, exclusive from an `inout` one.
+  every binding from an `inout` place, exclusive and writing through,
+  and a binding to a non-`Copy` part of a `let` place, read-only.
 
 A projection is block-local: it lives at most to the end of the block
 (or `match` arm) that made it, and it cannot be returned, stored in a
