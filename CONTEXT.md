@@ -4893,8 +4893,9 @@ stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
      (A2: 19 bits; the largest is 524,151). No two harts make the same
      epoch, and a hart's own come round after 719 of them. The count is
      in the hart's `Context` while it runs (A3), and the machine keeps
-     it for the hart's number when the hart stops or is unplugged and
-     gives it back when the hart starts (`Machine::keep_epochs`), so a
+     it for the hart's number when the hart stops, which every unplug
+     goes through, and gives it back when the hart starts
+     (`Machine::keep_epochs`), so a
      restart or a replug does not begin the count again. The ABA case
      the survey accepted with adoption remains: it needs the installing
      hart to make 719 fresh epochs inside another hart's `lr`/`sc`
@@ -5031,9 +5032,12 @@ not profiled).
   after another hart's store. Two conformance cases, a restart and an
   unplug with a replug, failed on `PackedRam` (MEASURED). The count
   stays in the `Context` while the hart runs (A3). The machine keeps
-  the last count for each hart number when the hart stops or is
-  unplugged, and seeds the `Context` with it when the hart starts.
-  A carried count on `start` alone would miss the unplug.
+  the last count for each hart number when the hart stops, and seeds
+  the `Context` with it when the hart starts. A hart goes absent only
+  by stopping, so that one save covers unplugs too (TRACED); a third
+  case unplugs a hart while it runs, and without the save all three
+  cases fail (MEASURED). A carried count on `start` alone would miss
+  the unplug.
 - An `sc` of the value already there must break a sharer's
   reservation; only the epoch tells it from no store. The suite let a
   mutant through whose `sc` kept the epoch. sc_same_value.rs and
@@ -5048,5 +5052,8 @@ not profiled).
   instructions on the benchmark and 1.0002 on boot, medians of 5 and
   11 runs (MEASURED). trylobite 9a1d1df, in a fresh scratch worktree,
   gives 787,452 boot steps and 162,696,091 benchmark steps on both
-  layouts and both binaries. That is a rebuilt image: the counts above
-  came from another (MEASURED).
+  layouts and both binaries. The difference is the detrytus that
+  built the image: that one was built by trylobite's pinned detrytus
+  (da5c615, older code generators) instead of the binary under test.
+  Built by 30b6cca it boots in 783,875 steps again, and no binary in
+  this PR changes the count on a given image (MEASURED, review).

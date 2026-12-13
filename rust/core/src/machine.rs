@@ -570,12 +570,11 @@ impl<R: Ram> Machine<R> {
                     self.bus.harts.add(h);
                 }
                 Hotplug::Remove(h) => {
+                    // A stopped hart's count of epochs was kept when it
+                    // stopped (`start_and_stop`).
                     if self.bus.harts.request_removal(h) && self.bus.harts.state(h) == harts::ABSENT
                     {
-                        // `keep_epochs`, by field: the schedule is borrowed.
-                        if let Some(hart) = self.harts.remove(&h) {
-                            self.epochs[Self::slot(h)] = hart.context.epochs;
-                        }
+                        self.harts.remove(&h);
                     }
                 }
             }
@@ -597,7 +596,6 @@ impl<R: Ram> Machine<R> {
             }
             hart.time = self.time;
             hart.events = events.then(Vec::new);
-            self.keep_epochs(start.hart);
             hart.context.epochs = self.epochs[Self::slot(start.hart)];
             self.harts.insert(start.hart, hart);
         }
