@@ -3,5 +3,7 @@
 
 mod error;
 pub mod lex;
+pub mod parse;
+pub mod syntax;
 
 pub use error::Error;

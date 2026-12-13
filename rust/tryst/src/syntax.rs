@@ -1,0 +1,388 @@
+//! The Tryst syntax tree (docs/tryst.md sections 3 to 7): what the
+//! parser makes and the later passes read. Names are not resolved and
+//! nothing is checked here; every node carries the line it began on.
+
+/// A source file: its items in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub items: Vec<Item>,
+    /// The first expression id this file did not use, so the loader can
+    /// number the next file from it and every id in a program is unique.
+    pub next_expr_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Fn(FnDef),
+    Extern(ExternFnDef),
+    Struct(StructDef),
+    Enum(EnumDef),
+    Const(ConstDef),
+    Static(StaticDef),
+    Impl(ImplDef),
+    Mod { name: String, public: bool, line: usize },
+    Use { path: Vec<String>, line: usize },
+}
+
+/// How a callee holds an argument (section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Let,
+    Inout,
+    Sink,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub mode: Mode,
+    /// `sink mut name: T` (section 7); false for every other mode.
+    pub mutable: bool,
+    pub ty: TypeExpr,
+    pub line: usize,
+}
+
+/// A method's `self`, `inout self`, `sink self` or `sink mut self`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Receiver {
+    pub mode: Mode,
+    pub mutable: bool,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnDef {
+    pub name: String,
+    pub public: bool,
+    /// Marked `#[test]` (section 11).
+    pub test: bool,
+    pub receiver: Option<Receiver>,
+    pub params: Vec<Param>,
+    /// `None` is `()`.
+    pub ret: Option<TypeExpr>,
+    pub body: Block,
+    pub line: usize,
+}
+
+/// `extern fn name(params) -> T;`, written in assembly (section 6).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnDef {
+    pub name: String,
+    pub public: bool,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDef {
+    pub name: String,
+    pub public: bool,
+    pub ty: TypeExpr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub public: bool,
+    pub fields: Vec<FieldDef>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VariantKind {
+    Unit,
+    Tuple(Vec<TypeExpr>),
+    Struct(Vec<FieldDef>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub name: String,
+    pub kind: VariantKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDef {
+    pub name: String,
+    pub public: bool,
+    pub variants: Vec<Variant>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDef {
+    pub name: String,
+    pub public: bool,
+    pub ty: TypeExpr,
+    pub value: Expr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticDef {
+    pub name: String,
+    pub public: bool,
+    /// `static mut`.
+    pub mutable: bool,
+    pub ty: TypeExpr,
+    pub init: Expr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDef {
+    /// The type's path, as written.
+    pub target: Vec<String>,
+    pub methods: Vec<FnDef>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeKind {
+    /// `()`
+    Unit,
+    /// A primitive or a declared type, by its path: `Word`, `num::Big`.
+    Path(Vec<String>),
+    /// `[T; N]`, `N` a constant expression.
+    Array(Box<TypeExpr>, Box<Expr>),
+    /// `[T]`
+    Slice(Box<TypeExpr>),
+    /// `*const T` or `*mut T`.
+    Ptr { mutable: bool, to: Box<TypeExpr> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    /// The last expression when it has no `;`: the block's value.
+    pub tail: Option<Box<Expr>>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    /// `let [mut] name [: T] [= init];`
+    Let { name: String, mutable: bool, ty: Option<TypeExpr>, init: Option<Expr>, line: usize },
+    /// An expression statement. `semi` says whether a `;` followed; a
+    /// block-like expression (`if`, `match`, a loop, a block) needs none.
+    Expr { expr: Expr, semi: bool },
+}
+
+/// Names an expression for the type pass, which records each one's
+/// type under it. Unique across a program when the loader chains
+/// `Module::next_expr_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExprId(pub u32);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub id: ExprId,
+    pub kind: ExprKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    /// `*p`
+    Deref,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Shl,
+    Shr,
+    /// `&`, tritwise minimum.
+    Tmin,
+    /// `|`, tritwise maximum.
+    Tmax,
+    /// `<=>`
+    Cmp,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    /// `&&`
+    LogAnd,
+    /// `||`
+    LogOr,
+}
+
+/// A call argument: `&mut place` for an `inout` parameter, else a value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arg {
+    pub inout: bool,
+    pub expr: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldInit {
+    pub name: String,
+    pub value: Expr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub body: Expr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    /// `()`
+    Unit,
+    Int(i128),
+    Float(String),
+    /// A string literal's trytes (section 10).
+    Str(Vec<i64>),
+    Char(i64),
+    Bool(bool),
+    /// A name or a path: `x`, `Trit::Neg`, `num::add`, `builtin::abs`.
+    /// `self` is the path `["self"]`.
+    Path(Vec<String>),
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `target = value`, or `target op= value` with `op` set.
+    Assign {
+        op: Option<BinOp>,
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
+    Cast {
+        expr: Box<Expr>,
+        ty: TypeExpr,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Arg>,
+    },
+    MethodCall {
+        recv: Box<Expr>,
+        name: String,
+        args: Vec<Arg>,
+    },
+    Field {
+        expr: Box<Expr>,
+        name: String,
+    },
+    Index {
+        expr: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `a..b`, `a..`, `..b`, `..`: a slice index or a `for` range.
+    Range {
+        lo: Option<Box<Expr>>,
+        hi: Option<Box<Expr>>,
+    },
+    /// A struct, or an enum variant with named fields, by its path.
+    StructLit {
+        path: Vec<String>,
+        fields: Vec<FieldInit>,
+    },
+    Array(Vec<Expr>),
+    /// `[elem; count]`
+    Repeat {
+        elem: Box<Expr>,
+        count: Box<Expr>,
+    },
+    /// `otherwise` is a block or another `if`.
+    If {
+        cond: Box<Expr>,
+        then: Block,
+        otherwise: Option<Box<Expr>>,
+    },
+    While {
+        cond: Box<Expr>,
+        body: Block,
+    },
+    Loop {
+        body: Block,
+    },
+    /// `for var in iter { body }`; `iter` is a range in stage 1.
+    For {
+        var: String,
+        iter: Box<Expr>,
+        body: Block,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<Arm>,
+    },
+    Block(Block),
+    Unsafe(Block),
+    Return(Option<Box<Expr>>),
+    Break,
+    Continue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub kind: PatKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldPat {
+    pub name: String,
+    /// `name` alone is `name: name`, a binding.
+    pub pat: Pattern,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatKind {
+    /// `_`
+    Wild,
+    /// A single name, which binds.
+    Bind(String),
+    Bool(bool),
+    /// An integer or character literal, sign included.
+    Int(i128),
+    /// `lo..=hi`, both literals.
+    Range {
+        lo: i128,
+        hi: i128,
+    },
+    /// A variant without data, by its path: `Trit::Neg`, `Shape::Dot`.
+    Path(Vec<String>),
+    /// `Reading::Value(p, ..)`; `rest` is a trailing `..`.
+    Tuple {
+        path: Vec<String>,
+        pats: Vec<Pattern>,
+        rest: bool,
+    },
+    /// `Shape::Rect { w, h: 3, .. }`, or a struct.
+    Struct {
+        path: Vec<String>,
+        fields: Vec<FieldPat>,
+        rest: bool,
+    },
+    /// Alternatives, `a | b`.
+    Or(Vec<Pattern>),
+}
