@@ -1,0 +1,314 @@
+//! Match exhaustiveness (docs/tryst.md section 5). Each test writes a
+//! small program to a temp dir, loads and checks it, then checks its
+//! matches.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use detrytus_tryst::check::check;
+use detrytus_tryst::exhaust::check_matches;
+use detrytus_tryst::load;
+
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn project(src: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-exhaust-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.tst"), src).unwrap();
+    dir.join("main.tst")
+}
+
+/// The match check's result: its warnings, or the error as printed.
+fn run(src: &str) -> Result<Vec<String>, String> {
+    let root = project(src);
+    let loaded = load(&root);
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    let p = loaded.unwrap_or_else(|e| panic!("not resolved: {e}"));
+    let t = check(p).unwrap_or_else(|e| panic!("not checked: {e}"));
+    check_matches(&t).map_err(|e| e.to_string())
+}
+
+/// Accepted, with no warnings.
+fn ok(src: &str) {
+    match run(src) {
+        Ok(w) => assert!(w.is_empty(), "unexpected warnings: {w:?}\n{src}"),
+        Err(e) => panic!("refused: {e}\n{src}"),
+    }
+}
+
+fn refused(src: &str, msg: &str) {
+    match run(src) {
+        Ok(_) => panic!("accepted, but should be refused with {msg:?}:\n{src}"),
+        Err(e) => assert!(e.contains(msg), "error {e:?} does not say {msg:?}"),
+    }
+}
+
+fn warns(src: &str, msg: &str) -> Vec<String> {
+    match run(src) {
+        Ok(w) => {
+            assert!(w.iter().any(|x| x.contains(msg)), "{w:?} does not say {msg:?}");
+            w
+        }
+        Err(e) => panic!("refused: {e}\n{src}"),
+    }
+}
+
+#[test]
+fn trit_needs_three() {
+    ok("fn f(t: Trit) -> Word { match t { Trit::Neg => -1, Trit::Zero => 0, Trit::Pos => 1 } }");
+    refused(
+        "fn f(t: Trit) -> Word { match t { Trit::Neg => -1, Trit::Pos => 1 } }",
+        "Trit::Zero not covered",
+    );
+    refused("fn f(t: Trit) -> Word { match t { Trit::Zero => 0 } }", "Trit::Neg not covered");
+    ok("fn f(t: Trit) -> Word { match t { Trit::Zero => 0, _ => 1 } }");
+}
+
+#[test]
+fn bool_needs_two() {
+    ok("fn f(b: bool) -> Word { match b { true => 1, false => 0 } }");
+    refused("fn f(b: bool) -> Word { match b { true => 1 } }", "false not covered");
+    refused("fn f(b: bool) -> Word { match b { false => 1 } }", "true not covered");
+    ok("fn f(b: bool) -> Word { match b { true => 1, _ => 0 } }");
+}
+
+const SHAPES: &str = "enum Shape { Dot, Circle(Word), Ring { r: Word, w: Word } }\n";
+
+#[test]
+fn enum_needs_every_variant() {
+    ok(&format!(
+        "{SHAPES}fn f(s: Shape) -> Word {{ match s {{ Shape::Dot => 0, Shape::Circle(r) => r, \
+         Shape::Ring {{ r, .. }} => r }} }}"
+    ));
+    refused(
+        &format!(
+            "{SHAPES}fn f(s: Shape) -> Word {{ match s {{ Shape::Dot => 0, Shape::Circle(r) => r }} }}"
+        ),
+        "Shape::Ring { .. } not covered",
+    );
+    refused(
+        &format!(
+            "{SHAPES}fn f(s: Shape) -> Word {{ match s {{ Shape::Dot => 0, Shape::Ring {{ r, .. }} => r }} }}"
+        ),
+        "Shape::Circle(..) not covered",
+    );
+    refused(
+        &format!(
+            "{SHAPES}fn f(s: Shape) -> Word {{ match s {{ Shape::Circle(r) => r, Shape::Ring {{ r, .. }} => r }} }}"
+        ),
+        "Shape::Dot not covered",
+    );
+}
+
+const OPT: &str = "enum Opt { Some(Trit), None }\n";
+
+#[test]
+fn nested_enum() {
+    ok(&format!(
+        "{OPT}fn f(o: Opt) -> Word {{ match o {{ Opt::Some(Trit::Neg) => -1, \
+         Opt::Some(Trit::Zero) => 0, Opt::Some(Trit::Pos) => 1, Opt::None => 2 }} }}"
+    ));
+    refused(
+        &format!(
+            "{OPT}fn f(o: Opt) -> Word {{ match o {{ Opt::Some(Trit::Neg) => -1, \
+             Opt::Some(Trit::Pos) => 1, Opt::None => 2 }} }}"
+        ),
+        "Opt::Some(Trit::Zero) not covered",
+    );
+    // A wildcard inside covers the rest of that variant only.
+    refused(
+        &format!("{OPT}fn f(o: Opt) -> Word {{ match o {{ Opt::Some(_) => 1 }} }}"),
+        "Opt::None not covered",
+    );
+    // Through a struct, and two columns.
+    refused(
+        "struct P { a: bool, b: Trit }\n\
+         fn f(p: P) -> Word { match p { P { a: true, .. } => 1, P { b: Trit::Neg, .. } => 2, \
+         P { a: false, b: Trit::Pos } => 3 } }",
+        "P { a: false, b: Trit::Zero } not covered",
+    );
+}
+
+#[test]
+fn integer_needs_wildcard() {
+    refused(
+        "fn f(w: Word) -> Word { match w { 1 => 1, 2 => 2 } }",
+        "Word values not covered: add `_`",
+    );
+    refused(
+        "fn f(w: Tryte) -> Word { match w { 1..=5 => 1 } }",
+        "Tryte values not covered: add `_`",
+    );
+    refused("fn f(w: DWord) -> Word { match w { 0 => 1 } }", "DWord values not covered: add `_`");
+    ok("fn f(w: Word) -> Word { match w { 1 => 1, _ => 2 } }");
+    ok("fn f(w: Word) -> Word { match w { 1 => 1, x => x } }");
+    ok("fn f(w: Word) -> Word { match w { 'a' => 1, 'b'..='z' => 2, _ => 3 } }");
+    // Under an enum the hole is named with `_`.
+    refused(
+        "enum E { A(Word), B }\nfn f(e: E) -> Word { match e { E::A(1) => 1, E::B => 2 } }",
+        "E::A(-3812798742493..=0) not covered",
+    );
+}
+
+#[test]
+fn ranges_that_cover_the_type_are_exhaustive() {
+    // Tryte is +-9841.
+    ok("fn f(t: Tryte) -> Word { match t { -9841..=-1 => 1, 0 => 2, 1..=9841 => 3 } }");
+    refused(
+        "fn f(t: Tryte) -> Word { match t { -9841..=-1 => 1, 1..=9841 => 3 } }",
+        "Tryte values not covered",
+    );
+    refused(
+        "fn f(t: Tryte) -> Word { match t { -9841..=-1 => 1, 0 => 2, 1..=9840 => 3 } }",
+        "Tryte values not covered",
+    );
+    ok("fn f(w: Word) -> Word { match w { -3812798742493..=0 => 1, 1..=3812798742493 => 2 } }");
+}
+
+#[test]
+fn unreachable_arm_warns() {
+    let w = warns(
+        "fn f(w: Word) -> Word {\n    match w {\n        _ => 0,\n        1 => 1,\n    }\n}",
+        "unreachable",
+    );
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("main.tst:4: warning: "), "{}", w[0]);
+    warns(
+        "fn f(t: Trit) -> Word { match t { Trit::Neg => 0, Trit::Neg => 1, _ => 2 } }",
+        "unreachable",
+    );
+    // Covered by earlier ranges.
+    warns("fn f(w: Word) -> Word { match w { 1..=9 => 0, 3..=4 => 1, _ => 2 } }", "unreachable");
+    // A wildcard after every case is itself unreachable.
+    warns("fn f(b: bool) -> Word { match b { true => 0, false => 1, _ => 2 } }", "unreachable");
+    // Not unreachable: partly new.
+    ok("fn f(w: Word) -> Word { match w { 1..=5 => 0, 3..=9 => 1, _ => 2 } }");
+}
+
+#[test]
+fn or_patterns_cover() {
+    ok("fn f(t: Trit) -> Word { match t { Trit::Neg | Trit::Pos => 1, Trit::Zero => 0 } }");
+    refused(
+        "fn f(t: Trit) -> Word { match t { Trit::Neg | Trit::Pos => 1 } }",
+        "Trit::Zero not covered",
+    );
+    ok(&format!(
+        "{OPT}fn f(o: Opt) -> Word {{ match o {{ Opt::Some(Trit::Neg | Trit::Zero) => 1, \
+         Opt::Some(Trit::Pos) | Opt::None => 2 }} }}"
+    ));
+    warns(
+        "fn f(t: Trit) -> Word { match t { Trit::Neg | Trit::Zero | Trit::Pos => 1, Trit::Zero => 0 } }",
+        "unreachable",
+    );
+}
+
+#[test]
+fn constants_and_unit_variants_by_name() {
+    ok("const A: Word = 3;\nfn f(w: Word) -> Word { match w { A => 1, _ => 0 } }");
+    refused("const A: Word = 3;\nfn f(w: Word) -> Word { match w { A => 1 } }", "add `_`");
+    warns(
+        "const A: Word = 3;\nfn f(w: Word) -> Word { match w { 3 => 1, A => 2, _ => 0 } }",
+        "unreachable",
+    );
+    ok("const T: bool = true;\nfn f(b: bool) -> Word { match b { T => 1, false => 0 } }");
+    refused(
+        "const T: bool = true;\nfn f(b: bool) -> Word { match b { T => 1 } }",
+        "false not covered",
+    );
+    // A name that is a unit variant in scope matches it; it is no wildcard.
+    let e = "enum C { Red, Green }\nuse C::Red;\n";
+    refused(&format!("{e}fn f(c: C) -> Word {{ match c {{ Red => 1 }} }}"), "C::Green not covered");
+    ok(&format!("{e}fn f(c: C) -> Word {{ match c {{ Red => 1, other => 2 }} }}"));
+}
+
+#[test]
+fn finds_matches_everywhere() {
+    let bad = "match t { Trit::Neg => 1 }";
+    let r = "Trit::Zero not covered";
+    refused(
+        &format!(
+            "fn f(t: Trit) -> Word {{ if true {{ 1 }} else if false {{ 2 }} else {{ {bad} }} }}"
+        ),
+        r,
+    );
+    refused(&format!("fn f(t: Trit) -> Word {{ let x = {bad}; x }}"), r);
+    refused(&format!("fn f(t: Trit) {{ while true {{ {bad}; }} }}"), r);
+    refused(&format!("fn f(t: Trit, u: Trit) -> Word {{ match u {{ _ => {bad} }} }}"), r);
+    refused(&format!("fn f(t: Trit) -> Word {{ unsafe {{ {bad} }} }}"), r);
+    refused(
+        &format!("struct S {{ a: Word }}\nimpl S {{ fn m(self, t: Trit) -> Word {{ {bad} }} }}"),
+        r,
+    );
+    refused(&format!("fn f(t: Trit) -> Word {{ 1 + ({bad}) }}"), r);
+    // The error names the match's line.
+    let e = run("fn f(t: Trit) -> Word {\n\n    match t { Trit::Neg => 1 }\n}").unwrap_err();
+    assert!(e.contains("main.tst:3: "), "{e}");
+}
+
+#[test]
+fn long_else_if_chain_and_wide_struct() {
+    // The else-if chain is a list: a long one is no deep recursion.
+    let mut src = String::from("fn f(w: Word, t: Trit) -> Word {\n if w == 0 { 0 }");
+    for i in 1..3000 {
+        src.push_str(&format!(" else if w == {i} {{ {i} }}"));
+    }
+    src.push_str(" else { match t { Trit::Neg => 1, Trit::Zero => 2, Trit::Pos => 3 } }\n}");
+    ok(&src);
+    // Many columns, all wildcards but one.
+    let n = 4000;
+    let fields: String = (0..n).map(|i| format!("f{i}: Trit, ")).collect();
+    let src = format!(
+        "struct W {{ {fields} }}\nfn f(w: W) -> Word {{ match w {{ W {{ f{}: Trit::Neg, .. }} => 1, _ => 2 }} }}",
+        n - 1
+    );
+    ok(&src);
+}
+
+#[test]
+fn or_pattern_behind_a_wildcard_column() {
+    // Columns nobody looks at are dropped; the alternatives behind them
+    // must still count.
+    ok(
+        "enum E { M(bool, Trit) }\nfn f(p: E) -> Word { match p { E::M(_, Trit::Neg | Trit::Zero) => 0, E::M(_, Trit::Pos) => 1 } }",
+    );
+    ok("enum E { M(Word, bool) }\nfn f(p: E) -> Word { match p { E::M(n, true | false) => n } }");
+    ok(
+        "struct P { a: bool, b: Trit }\nfn f(p: P) -> Word { match p { P { a: _, b: Trit::Neg | Trit::Zero } => 0, P { b: Trit::Pos, .. } => 1 } }",
+    );
+    warns(
+        "enum E { M(bool, Trit) }\nfn f(p: E) -> Word { match p { E::M(_, Trit::Neg | Trit::Zero) => 0, E::M(_, Trit::Pos) => 1, E::M(_, Trit::Neg) => 2 } }",
+        "main.tst:2: warning: this arm is unreachable",
+    );
+}
+
+#[test]
+fn witnesses_keep_irrelevant_fields_open() {
+    // `b` plays no part in what is missing.
+    refused(
+        "struct P { a: Word, b: bool }\nfn f(p: P) -> Word { match p { P { a: 0, b } => 0 } }",
+        "P { a: -3812798742493..=-1, .. } not covered",
+    );
+    // A match with no arms names a first case at the top only.
+    refused("fn f(t: Trit) -> Word { match t {} }", "Trit::Neg not covered");
+}
+
+#[test]
+fn empty_enum_match_is_exhaustive() {
+    ok("enum N {}\nfn f(n: N) -> Word { match n {} }");
+}
+
+#[test]
+fn partly_covered_integer_shows_its_range() {
+    refused(
+        "enum E { A(Word), B }\nfn f(e: E) -> Word { match e { E::A(1) => 1, E::B => 2 } }",
+        "E::A(-3812798742493..=0) not covered",
+    );
+    refused(
+        "enum E { A(Tryte), B }\nfn f(e: E) -> Word { match e { E::A(-9841..=9840) => 1, E::B => 2 } }",
+        "E::A(9841) not covered",
+    );
+}

@@ -1,0 +1,118 @@
+//! The harness the run tests share: Tryst programs compiled with the
+//! start code (src/start.s), assembled and run on the bare machine.
+
+// Each test crate that includes this module uses only part of it.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use detrytus_core::{Machine, Outcome};
+use detrytus_tryst::{Output, compile};
+
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// `src` written to `main.tst` in a fresh directory, which `f` gets the
+/// path of; the directory is removed after.
+pub fn with_file<T>(src: &str, f: impl FnOnce(&PathBuf) -> T) -> T {
+    with_files(&[("main.tst", src)], f)
+}
+
+/// The same with more files beside it, the first the root.
+pub fn with_files<T>(files: &[(&str, &str)], f: impl FnOnce(&PathBuf) -> T) -> T {
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-run-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let r = f(&dir.join(files[0].0));
+    std::fs::remove_dir_all(&dir).unwrap();
+    r
+}
+
+pub fn compiled(src: &str) -> Output {
+    with_file(src, |p| compile(p)).unwrap_or_else(|e| panic!("does not compile: {e}"))
+}
+
+pub fn refused(src: &str) -> String {
+    match with_file(src, |p| compile(p)) {
+        Ok(_) => panic!("compiled, but should not have"),
+        Err(e) => e.error.message,
+    }
+}
+
+/// A machine with `src` compiled into memory, and the assembly.
+pub fn load(src: &str) -> (Machine, String) {
+    load_with(src, "")
+}
+
+/// The same with `extra` assembly after the program's (for `extern fn`s).
+pub fn load_with(src: &str, extra: &str) -> (Machine, String) {
+    let assembly = format!("{}\n{extra}\n", compiled(src).assembly);
+    let image = detrytus_asm::assemble(&assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    (machine, assembly)
+}
+
+pub const STEPS: u64 = 5_000_000;
+
+/// The exit status and console output of running `src`.
+pub fn run(src: &str) -> (i64, String) {
+    run_with(src, "")
+}
+
+pub fn run_with(src: &str, extra: &str) -> (i64, String) {
+    let (mut machine, assembly) = load_with(src, extra);
+    match machine.run(STEPS) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}\n{assembly}"),
+    }
+}
+
+/// What a run of `src` stops on.
+pub fn stop(src: &str) -> Outcome {
+    load(src).0.run(STEPS)
+}
+
+pub fn exit(src: &str) -> i64 {
+    run(src).0
+}
+
+pub const H27: i64 = 3_812_798_742_493;
+
+pub const PUTC: &str = "extern fn putc(c: Word);\nfn put(c: Word) { unsafe { putc(c); } }\n";
+
+/// The exit status and console output of running the tests of `files`
+/// (the first the root), built as `detrytus tryst --test` builds them.
+pub fn run_tests(files: &[(&str, &str)]) -> (i64, String) {
+    let (code, text, _) = run_tests_with(files, "", STEPS);
+    (code, text)
+}
+
+/// The same with `extra` assembly after the program's (for `extern
+/// fn`s) and up to `max_steps`, with the steps the run took.
+pub fn run_tests_with(files: &[(&str, &str)], extra: &str, max_steps: u64) -> (i64, String, u64) {
+    let output = with_files(files, |p| detrytus_tryst::compile_tests(p))
+        .unwrap_or_else(|e| panic!("does not compile: {e}"));
+    let assembly = format!("{}\n{extra}\n", output.assembly);
+    let image = detrytus_asm::assemble(&assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    match machine.run(max_steps) {
+        Outcome::Exit { code, steps } => (code, machine.bus.console.text(), steps),
+        // The console names the test that was running; the assembly
+        // (over 100 KB for trynum's model) would bury it.
+        other => panic!("{other:?}\nconsole:\n{}", machine.bus.console.text()),
+    }
+}

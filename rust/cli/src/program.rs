@@ -241,3 +241,20 @@ pub fn boot_rom() -> Program {
 pub fn load_or_boot(files: &[String]) -> Result<Program, Fail> {
     if files.is_empty() { Ok(boot_rom()) } else { load(files) }
 }
+
+/// Writes `bytes` to `path`; a failure is a missing-input status, as
+/// everywhere the command writes a file.
+pub(crate) fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
+    std::fs::write(path, bytes)
+        .map_err(|e| Fail::new(format!("{path}: {}", strerror(&e)), NO_INPUT))
+}
+
+/// Assembles a compiler's assembly into the image `out` (a `.dti`).
+/// It is assembled as if it were the .s beside the image, so its
+/// `.include` paths and messages read the same.
+pub(crate) fn write_image(assembly: &str, out: &str) -> Result<(), Fail> {
+    let shown = format!("{}.s", out.trim_end_matches(".dti"));
+    let image =
+        assemble(assembly, Some(&shown)).map_err(|e| Fail::new(e.to_string(), BAD_INPUT))?;
+    write_file(out, &image.to_bytes())
+}

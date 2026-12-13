@@ -1,0 +1,220 @@
+//! Places (docs/tryst.md sections 4 and 7): where a local, a static, an
+//! element or a pointer's target lives, and reading and writing it.
+//! Indexing is checked: an index or slice bound out of range panics with
+//! `index out of bounds`.
+
+use super::{Loc, Lower, R, Reg, width};
+use crate::check::{Typed, constant_index, is_place};
+use crate::emit::symbol;
+use crate::resolve::Def;
+use crate::syntax::*;
+use crate::types::Ty;
+
+impl Lower<'_, '_> {
+    /// Where place expression `e` leads; the expressions inside it (an
+    /// index, a pointer) are evaluated on the way, the base first.
+    pub(super) fn place(&mut self, e: &Expr) -> R<Loc> {
+        match &e.kind {
+            ExprKind::Path(_) => match self.t.program.uses[&e.id] {
+                Def::Local(l) => Ok(self.locals[&l].clone()),
+                Def::Static(s) => {
+                    let r = self.vreg();
+                    self.emit(format!("la    {r}, {}", symbol(self.t, Def::Static(s))));
+                    Ok(Loc::Mem(r, 0))
+                }
+                other => unreachable!("a place, not {other:?}"),
+            },
+            ExprKind::Unary { op: UnOp::Deref, expr } => {
+                let p = self.value_as(expr, &self.ty(expr))?[0];
+                Ok(Loc::Mem(p, 0))
+            }
+            ExprKind::Field { expr, name } => {
+                let (b, o) = self.memory(expr)?;
+                let Ty::Struct(s) = self.ty(expr) else { unreachable!("only structs have fields") };
+                Ok(Loc::Mem(b, o + i128::from(field_offset(self.t, s, name))))
+            }
+            ExprKind::Index { expr, index } => self.index(expr, index),
+            _ => unreachable!("only a place has a place"),
+        }
+    }
+
+    /// The address of place `e`, for an `inout` argument or a borrowed
+    /// aggregate.
+    pub(super) fn address(&mut self, e: &Expr) -> R<Reg> {
+        let Loc::Mem(base, off) = self.place(e)? else {
+            unreachable!("a place passed inout, or an aggregate, lives in memory")
+        };
+        let r = self.vreg();
+        self.emit(format!("addi  {r}, {base}, {off}"));
+        Ok(r)
+    }
+
+    /// Reads a value of `ty`, a scalar, from `loc`: a copy, so a later
+    /// write to the place does not change it.
+    pub(super) fn read(&mut self, loc: &Loc, ty: &Ty) -> Vec<Reg> {
+        let n = width(ty).expect("an aggregate is copied, not read into registers");
+        let out = self.vregs(n);
+        match loc {
+            Loc::Regs(rs) => {
+                for (o, r) in out.iter().zip(rs) {
+                    self.emit(format!("mv    {o}, {r}"));
+                }
+            }
+            Loc::Mem(base, off) => {
+                for (k, o) in out.iter().enumerate() {
+                    let op = if tryte_sized(ty) { "lt" } else { "lw" };
+                    self.emit(format!("{op}    {o}, {}({base})", off + 3 * k as i128));
+                }
+            }
+        }
+        out
+    }
+
+    /// Writes `v`, a value of `ty`, to `loc`. A value in a register is
+    /// always in its type's range, so `st` keeps all of a tryte-sized one.
+    pub(super) fn write(&mut self, loc: &Loc, ty: &Ty, v: &[Reg]) {
+        match loc {
+            Loc::Regs(rs) => {
+                for (r, x) in rs.iter().zip(v) {
+                    self.emit(format!("mv    {r}, {x}"));
+                }
+            }
+            Loc::Mem(base, off) => {
+                for (k, x) in v.iter().enumerate() {
+                    let op = if tryte_sized(ty) { "st" } else { "sw" };
+                    self.emit(format!("{op}    {x}, {}({base})", off + 3 * k as i128));
+                }
+            }
+        }
+    }
+
+    /// The label the bounds checks jump to, made on first use; the
+    /// function ends with the panic there.
+    fn oob(&mut self) -> String {
+        if self.oob.is_none() {
+            self.oob = Some(format!("{}$oob", self.sym));
+        }
+        self.oob.clone().expect("set above")
+    }
+
+    /// The memory of `e`, an aggregate: its place, or a temporary
+    /// filled from it.
+    pub(super) fn memory(&mut self, e: &Expr) -> R<(Reg, i128)> {
+        let loc = if is_place(self.t, e) {
+            self.place(e)?
+        } else {
+            let ty = self.ty(e);
+            let loc = self.allocate(&ty);
+            self.init_at(&loc, &ty, e)?;
+            loc
+        };
+        match loc {
+            Loc::Mem(b, o) => Ok((b, o)),
+            Loc::Regs(_) => unreachable!("an aggregate lives in memory"),
+        }
+    }
+
+    /// `base[index]`, an element; or `base[lo..hi]`, a slice, as its two
+    /// registers.
+    fn index(&mut self, base: &Expr, index: &Expr) -> R<Loc> {
+        let (elem, (b, o), len) = match self.ty(base) {
+            Ty::Array(elem, n) => (*elem, self.memory(base)?, Len::Const(i128::from(n))),
+            Ty::Slice(elem) => {
+                let s = self.value(base)?;
+                (*elem, (s[0], 0), Len::Reg(s[1]))
+            }
+            other => unreachable!("only arrays and slices are indexed, not {other:?}"),
+        };
+        let size = i128::from(self.t.adts.layout(&elem).size);
+        if let ExprKind::Range { lo, hi } = &index.kind {
+            return self.slice((b, o), len, size, lo.as_deref(), hi.as_deref());
+        }
+        if let (Some(k), Len::Const(n)) = (constant_index(self.t, index), &len)
+            && (0..*n).contains(&k)
+        {
+            return Ok(Loc::Mem(b, o + k * size));
+        }
+        let i = self.value_as(index, &Ty::Word)?[0];
+        let oob = self.oob();
+        self.emit(format!("bltz  {i}, {oob}"));
+        let n = self.len_reg(&len);
+        self.emit(format!("bge   {i}, {n}, {oob}"));
+        let at = self.offset(b, i, size);
+        Ok(Loc::Mem(at, o))
+    }
+
+    /// `[lo..hi]` of `len` elements of `size` trytes from `b + o`.
+    fn slice(
+        &mut self,
+        (b, o): (Reg, i128),
+        len: Len,
+        size: i128,
+        lo: Option<&Expr>,
+        hi: Option<&Expr>,
+    ) -> R<Loc> {
+        let lo = match lo {
+            Some(x) => self.value_as(x, &Ty::Word)?[0],
+            None => self.int(0),
+        };
+        let hi = match hi {
+            Some(x) => self.value_as(x, &Ty::Word)?[0],
+            None => self.len_reg(&len),
+        };
+        let oob = self.oob();
+        let n = self.len_reg(&len);
+        self.emit(format!("bltz  {lo}, {oob}"));
+        self.emit(format!("blt   {hi}, {lo}, {oob}"));
+        self.emit(format!("bgt   {hi}, {n}, {oob}"));
+        let first = self.vreg();
+        self.emit(format!("addi  {first}, {b}, {o}"));
+        let addr = self.offset(first, lo, size);
+        let count = self.vreg();
+        self.emit(format!("sub   {count}, {hi}, {lo}"));
+        Ok(Loc::Regs(vec![addr, count]))
+    }
+
+    fn len_reg(&mut self, len: &Len) -> Reg {
+        match len {
+            Len::Const(n) => self.int(*n),
+            Len::Reg(r) => r,
+        }
+    }
+
+    /// `base + i * size`.
+    fn offset(&mut self, base: Reg, i: Reg, size: i128) -> Reg {
+        let scaled = match size {
+            1 => i,
+            3 => {
+                let s = self.vreg();
+                self.emit(format!("shi   {s}, {i}, 1"));
+                s
+            }
+            _ => {
+                let k = self.int(size);
+                let s = self.vreg();
+                self.emit(format!("mul   {s}, {i}, {k}"));
+                s
+            }
+        };
+        let at = self.vreg();
+        self.emit(format!("add   {at}, {base}, {scaled}"));
+        at
+    }
+}
+
+/// The offset of struct `s`'s field `name` from its address.
+pub(super) fn field_offset(t: &Typed, s: crate::resolve::ItemId, name: &str) -> i64 {
+    let i = t.adts.structs[&s].iter().position(|f| f.name == name).expect("the checker's field");
+    t.adts.struct_layout(s).0[i]
+}
+
+/// Held in one tryte (abi.md 1.1): loaded with `lt`, stored with `st`.
+fn tryte_sized(ty: &Ty) -> bool {
+    matches!(ty, Ty::Bool | Ty::Trit | Ty::Tryte)
+}
+
+/// How many elements: an array's, known, or a slice's, in a register.
+enum Len {
+    Const(i128),
+    Reg(Reg),
+}

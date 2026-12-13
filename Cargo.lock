@@ -221,6 +221,7 @@ dependencies = [
  "detrytus-core",
  "detrytus-jit",
  "detrytus-tc",
+ "detrytus-tryst",
  "toml",
 ]
 
@@ -257,6 +258,15 @@ dependencies = [
  "detrytus-asm",
  "detrytus-core",
  "libc",
+]
+
+[[package]]
+name = "detrytus-tryst"
+version = "0.1.0"
+dependencies = [
+ "detrytus-asm",
+ "detrytus-core",
+ "detrytus-tc",
 ]
 
 [[package]]

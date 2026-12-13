@@ -8,7 +8,7 @@
 //!
 //! [`ll`] puts rustc's LLVM IR through the same back end (docs/rust.md).
 
-mod alloc;
+pub mod alloc;
 pub mod ast;
 mod codegen;
 pub mod lex;

@@ -4,7 +4,8 @@
 
 use std::path::Path;
 
-use crate::{BAD_INPUT, Fail, NO_INPUT, usage};
+use crate::program::{write_file, write_image};
+use crate::{BAD_INPUT, Fail, usage};
 
 pub(crate) fn cmd_tc(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
     let (mut file, mut output, mut unit) = (None, None, false);
@@ -33,30 +34,21 @@ pub(crate) fn cmd_tc(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
     for w in &compiled.warnings {
         eprintln!("{w}");
     }
-    let write = |path: &str, bytes: &[u8]| {
-        std::fs::write(path, bytes)
-            .map_err(|e| Fail::new(format!("{path}: {}", crate::program::strerror(&e)), NO_INPUT))
-    };
     match output {
         None => print!("{}", compiled.assembly),
         Some(out) if unit && out.ends_with(".dto") => {
             let shown = format!("{}.s", out.trim_end_matches(".dto"));
             let (object, _) = detrytus_asm::assemble_object(&compiled.assembly, Some(&shown))
                 .map_err(|e| Fail::new(e.to_string(), BAD_INPUT))?;
-            write(&out, object.to_text().as_bytes())?;
+            write_file(&out, object.to_text().as_bytes())?;
         }
         Some(out) if unit && out.ends_with(".dti") => {
             return Err(usage("tc -c makes an object (.dto) or assembly, not an image"));
         }
         Some(out) if out.ends_with(".dti") => {
-            // Assembled as if it were the .s beside the image, so its
-            // .include paths and messages read the same.
-            let shown = format!("{}.s", out.trim_end_matches(".dti"));
-            let image = detrytus_asm::assemble(&compiled.assembly, Some(&shown))
-                .map_err(|e| Fail::new(e.to_string(), BAD_INPUT))?;
-            write(&out, &image.to_bytes())?;
+            write_image(&compiled.assembly, &out)?;
         }
-        Some(out) => write(&out, compiled.assembly.as_bytes())?,
+        Some(out) => write_file(&out, compiled.assembly.as_bytes())?,
     }
     Ok(0)
 }

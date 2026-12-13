@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.2, **draft**. How compiled code lays out data and calls
+Version 0.3, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -146,7 +146,24 @@ pointer and a length. A double word comes back as its low word in
 `a0` and its high word in `a1`, and a slice as its address in `a0` and
 its length in `a1`. A larger result is written to memory the caller
 provides: its address is passed as a hidden first argument in `a0`,
-which moves the visible arguments along by one, and comes back in `a0`.
+which moves the visible arguments along by one. The callee need not
+hand that address back: after the call `a0` holds nothing the caller
+may rely on.
+
+A struct, enum or array result, whatever its size, is returned the
+same way, in memory the caller provides, never in registers: the
+one-word and two-word rules are for scalars, double words and slices.
+So an aggregate has one form wherever it goes, the layout of section 1
+in memory, as it does as an argument (2.2), and neither side packs its
+trytes into a register or unpacks them. A Tryst method's receiver is a
+visible argument: the hidden address comes before it.
+
+This rule is for an aggregate the function returns as one. A compiler
+that has already split a value into scalars returns those scalars by
+the rules above: rustc's IR gives a small Rust struct or tuple back as
+one or two scalars, which `detrytus ll` returns in `a0` and `a1`
+([`rust.md`](rust.md), Calls and frames). Those are scalars, not
+aggregates.
 
 A function that can fail and otherwise returns a value that is never
 negative reports failure as a negative result, compared by sign or by a

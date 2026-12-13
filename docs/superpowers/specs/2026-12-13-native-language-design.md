@@ -146,10 +146,11 @@ Proposed in the conversation and not contested:
 - Strings are trytes, not UTF-8 bytes (owner's decision, 2026-12-13): a
   non-negative tryte is a code point 0 to 9,841 on its own (ASCII, Latin,
   Greek, Cyrillic, Hebrew, Arabic and more); a negative tryte leads a
-  sequence of two or three trytes for the rest of Unicode. As with Rust's
-  UTF-8, indexing is by tryte position and character boundaries are
-  checked. The exact sequence layout is the spec's to fix. Wire formats
-  convert at the edge.
+  pair of trytes for the rest of Unicode: a lead from -1 to -113, then
+  a tail from 0 to 9,841 (`docs/tryst.md` section 10; two always
+  suffice, so there is no three-tryte form). As with Rust's UTF-8,
+  indexing is by tryte position and character boundaries are checked
+  (by the string type, stage 3). Wire formats convert at the edge.
 
 ### Binary lives in libraries
 
@@ -235,9 +236,13 @@ Each stage pays off before the next, and each is proven by porting a
 real crate and passing its tests:
 
 1. **Core language:** primitives, functions, structs, enums, `match`,
-   modules, `unsafe`, builtins. Proven on trynum.
-2. **Generics and traits**, monomorphised; `Option`, `Result`, `?`;
-   the exclusivity checker. Proven on trystd and tryfs.
+   modules, `unsafe`, builtins, and the move and exclusivity
+   checkers. Proven on trynum's behaviour: its model tests,
+   `floats.txt` and `decimal.rs`, re-expressed in Tryst (its code uses
+   `u8`, closures and `Option`, which come later). `binary.rs` waits
+   for stage 2.
+2. **Generics and traits**, monomorphised; `Option`, `Result`, `?`.
+   Proven on trystd and tryfs, and on trynum's `binary.rs`.
 3. **Closures, iterators, `Vec`/`String`/`Box`**, a heap through
    trystd. Proven on a server (fsd).
 4. **Kernel features:** `no_std` equivalents, named sections, signed

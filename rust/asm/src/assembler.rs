@@ -827,11 +827,7 @@ impl Assembler {
             return s
                 .operands
                 .iter()
-                .map(|op| {
-                    float::from_decimal(op.trim()).ok_or_else(|| {
-                        s.error(format!("not a floating point number: '{}'", op.trim())).into()
-                    })
-                })
+                .map(|op| float_literal(op.trim()).map_err(|m| s.error(m).into()))
                 .collect();
         }
         if let Some(reach) = &s.gp {
@@ -1101,9 +1097,39 @@ fn unlinked(ops: &Operands, s: &Statement) -> PassResult<()> {
     Err(OperandError::Message(message).into())
 }
 
+/// A `.float` operand as the word it assembles to: a decimal literal
+/// such as `-1.25e-3`, `inf`, `-inf` or `nan`, rounded once to nearest
+/// (isa.md 7.11). A compiler that writes `.float` checks its literals
+/// with this, so they fail at their own line rather than in assembly.
+pub fn float_literal(text: &str) -> Result<i64, String> {
+    float::from_decimal(text).ok_or_else(|| format!("not a floating point number: '{text}'"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::assemble;
+
+    /// `float_literal` is `.float`'s conversion: `.float X` and `.word`
+    /// of what it gives assemble alike, and it refuses what `.float` does.
+    #[test]
+    fn float_literal_is_what_float_assembles() {
+        let image = |src: String| assemble(&src, None).unwrap().trytes;
+        for text in ["0.5", "-1.25e-3", "3812798742493.0", "1.0e99999", "inf", "-inf", "nan"] {
+            let word = super::float_literal(text).unwrap();
+            assert_eq!(Some(word), detrytus_core::float::from_decimal(text), "{text}");
+            assert_eq!(
+                image(format!("        .float {text}\n")),
+                image(format!("        .word {word}\n")),
+                "{text}"
+            );
+        }
+        let huge = "1.0e99999999999999999999";
+        assert_eq!(
+            super::float_literal(huge),
+            Err(format!("not a floating point number: '{huge}'"))
+        );
+        assert!(assemble(&format!("        .float {huge}\n"), None).is_err());
+    }
 
     #[test]
     fn balign_puts_the_next_tryte_at_a_multiple() {

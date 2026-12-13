@@ -1,0 +1,236 @@
+//! Structs, enums and arrays in memory (docs/tryst.md section 3, abi.md
+//! 1.2 and 1.3): built where they are wanted, field by field, and copied
+//! byte for byte, which is what a move is in stage 1 (it has no drops).
+
+use super::{Loc, Lower, R, Reg, width};
+use crate::check::is_place;
+use crate::resolve::{Def, ItemId};
+use crate::syntax::*;
+use crate::types::Ty;
+
+/// At most this many words, or trytes for an aggregate of trytes, are
+/// copied a load and a store at a time; more are one `tmove`, which
+/// costs about four instructions to set up.
+const COPY_UNROLL: i64 = 4;
+
+/// At most this many elements of a repeat are written one by one; more
+/// take a loop, whose overhead a few stores beat.
+const FILL_UNROLL: i64 = 8;
+
+impl Lower<'_, '_> {
+    /// The address of `loc`, in a register.
+    pub(super) fn address_of(&mut self, loc: &Loc) -> Reg {
+        let Loc::Mem(base, off) = *loc else { unreachable!("an address of memory") };
+        let r = self.vreg();
+        self.emit(format!("addi  {r}, {base}, {off}"));
+        r
+    }
+
+    /// `e` as an aggregate value: the address of a temporary of its own
+    /// that it is built in.
+    pub(super) fn temporary(&mut self, e: &Expr) -> R<Vec<Reg>> {
+        let ty = self.ty(e);
+        let loc = self.allocate(&ty);
+        self.init_at(&loc, &ty, e)?;
+        Ok(vec![self.address_of(&loc)])
+    }
+
+    /// Fills the memory at `loc` with `e`, a value of `ty`. The memory is
+    /// the expression's alone (a new local, a temporary, a result the
+    /// caller made room for), so an aggregate is built in it directly.
+    pub(super) fn init_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
+        let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
+        if self.ty(e) == Ty::Never {
+            self.value(e)?;
+            return Ok(());
+        }
+        if width(ty).is_some() {
+            let v = self.value_as(e, ty)?;
+            self.write(loc, ty, &v);
+            return Ok(());
+        }
+        if is_place(self.t, e) {
+            let src = self.place(e)?;
+            self.copy(loc, &src, ty);
+            return Ok(());
+        }
+        match (&e.kind, ty) {
+            (ExprKind::Array(elems), Ty::Array(et, _)) => {
+                let size = i128::from(self.t.adts.layout(et).size);
+                for (k, x) in elems.iter().enumerate() {
+                    self.init_at(&Loc::Mem(base, off + k as i128 * size), et, x)?;
+                }
+            }
+            (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => {
+                if width(et).is_some() {
+                    let v = self.value_as(elem, et)?;
+                    self.fill(base, off, et, &v, *n);
+                } else if *n > 0 {
+                    self.init_at(&Loc::Mem(base, off), et, elem)?;
+                    self.repeat(base, off, et, *n);
+                } else {
+                    // No elements, but `elem` is still evaluated, as a
+                    // scalar one is: into a temporary nothing reads.
+                    let tmp = self.allocate(et);
+                    self.init_at(&tmp, et, elem)?;
+                }
+            }
+            (ExprKind::StructLit { fields, .. }, _) => match self.t.program.uses[&e.id] {
+                Def::Struct(s) => {
+                    let offsets = self.t.adts.struct_layout(s).0;
+                    let defs = self.t.adts.structs[&s].clone();
+                    self.fields_at(base, off, &defs, &offsets, fields)?;
+                }
+                Def::Variant(t, i) => {
+                    let payload = self.tag_at(base, off, t, i);
+                    let defs = self.t.adts.enums[&t][i].clone();
+                    self.fields_at(base, off, &defs, &payload, fields)?;
+                }
+                other => unreachable!("the checker gives a struct or variant, not {other:?}"),
+            },
+            (ExprKind::Path(_), _) => {
+                let Def::Variant(t, i) = self.t.program.uses[&e.id] else {
+                    unreachable!("an aggregate path that is not a place is a unit variant")
+                };
+                self.tag_at(base, off, t, i);
+            }
+            (ExprKind::Call { callee, args }, _) => match self.t.program.uses[&callee.id] {
+                Def::Variant(t, i) => {
+                    // Each value straight into its field, left to right.
+                    let payload = self.tag_at(base, off, t, i);
+                    let defs = self.t.adts.enums[&t][i].clone();
+                    for ((a, f), at) in args.iter().zip(&defs).zip(&payload) {
+                        self.init_at(&Loc::Mem(base, off + i128::from(*at)), &f.ty, &a.expr)?;
+                    }
+                }
+                _ => {
+                    let dest = self.address_of(loc);
+                    self.call(callee, args, Some(dest))?;
+                }
+            },
+            (ExprKind::MethodCall { recv, args, .. }, _) => {
+                let dest = self.address_of(loc);
+                self.method_call(e, recv, args, Some(dest))?;
+            }
+            // A field or element of a temporary.
+            (ExprKind::Field { .. } | ExprKind::Index { .. }, _) => {
+                let src = self.place(e)?;
+                self.copy(loc, &src, ty);
+            }
+            // What gives its value as an address (`if`, `match`, a
+            // block): copied in.
+            _ => {
+                let v = self.value(e)?;
+                if let Some(&addr) = v.first() {
+                    self.copy(loc, &Loc::Mem(addr, 0), ty);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The named `inits` into fields `defs` at `offsets` from `base +
+    /// off`, in the order written.
+    fn fields_at(
+        &mut self,
+        base: Reg,
+        off: i128,
+        defs: &[crate::types::Field],
+        offsets: &[i64],
+        inits: &[FieldInit],
+    ) -> R<()> {
+        for init in inits {
+            let i = defs.iter().position(|f| f.name == init.name).expect("the checker's field");
+            let at = Loc::Mem(base, off + i128::from(offsets[i]));
+            self.init_at(&at, &defs[i].ty, &init.value)?;
+        }
+        Ok(())
+    }
+
+    /// Writes variant `i`'s tag into the enum `t` at `base + off`, and
+    /// gives the variant's field offsets.
+    fn tag_at(&mut self, base: Reg, off: i128, t: ItemId, i: usize) -> Vec<i64> {
+        let mut l = self.t.adts.enum_layout(t);
+        let k = self.int(i as i128);
+        let op = if l.tag.word_aligned { "sw" } else { "st" };
+        self.emit(format!("{op}    {k}, {}({base})", off + i128::from(l.tag_offset)));
+        std::mem::take(&mut l.payloads[i])
+    }
+
+    /// The tag of the enum `t` at `base + off`, in a register.
+    pub(super) fn tag(&mut self, base: Reg, off: i128, t: ItemId) -> Reg {
+        let l = self.t.adts.enum_layout(t);
+        let r = self.vreg();
+        let op = if l.tag.word_aligned { "lw" } else { "lt" };
+        self.emit(format!("{op}    {r}, {}({base})", off + i128::from(l.tag_offset)));
+        r
+    }
+
+    /// Copies a value of `ty` from `src` to `dst`, which do not overlap.
+    pub(super) fn copy(&mut self, dst: &Loc, src: &Loc, ty: &Ty) {
+        let (Loc::Mem(db, doff), Loc::Mem(sb, soff)) = (dst, src) else {
+            unreachable!("copied from memory to memory")
+        };
+        let layout = self.t.adts.layout(ty);
+        let (unit, load, store) =
+            if layout.word_aligned { (3, "lw", "sw") } else { (1, "lt", "st") };
+        let units = layout.size / unit;
+        if units <= COPY_UNROLL {
+            for k in 0..units {
+                let at = i128::from(k * unit);
+                let r = self.vreg();
+                self.emit(format!("{load}    {r}, {}({sb})", soff + at));
+                self.emit(format!("{store}    {r}, {}({db})", doff + at));
+            }
+            return;
+        }
+        // A word-aligned value begins a tryte below its address (abi.md
+        // 1.2); `tmove` counts trytes from the first.
+        let first = if layout.word_aligned { -1 } else { 0 };
+        let (d, s, n) = (self.vreg(), self.vreg(), self.vreg());
+        self.emit(format!("addi  {d}, {db}, {}", doff + first));
+        self.emit(format!("addi  {s}, {sb}, {}", soff + first));
+        self.emit(format!("li    {n}, {}", layout.size));
+        self.emit(format!("tmove {d}, {s}, {n}"));
+    }
+
+    /// Copies the aggregate of type `ty` at `base + off` into the `n - 1`
+    /// places after it.
+    fn repeat(&mut self, base: Reg, off: i128, ty: &Ty, n: i64) {
+        let size = i128::from(self.t.adts.layout(ty).size);
+        let first = Loc::Mem(base, off);
+        if n <= FILL_UNROLL {
+            for k in 1..n {
+                self.copy(&Loc::Mem(base, off + i128::from(k) * size), &first, ty);
+            }
+            return;
+        }
+        let (p, count, head) = (self.vreg(), self.vreg(), self.new_label());
+        self.emit(format!("addi  {p}, {base}, {}", off + size));
+        self.emit(format!("li    {count}, {}", n - 1));
+        self.label(&head);
+        self.copy(&Loc::Mem(p, 0), &first, ty);
+        self.emit(format!("addi  {p}, {p}, {size}"));
+        self.emit(format!("addi  {count}, {count}, -1"));
+        self.emit(format!("bgtz  {count}, {head}"));
+    }
+
+    /// `n` copies of `v`, a scalar of `ty`, from `base + off` up.
+    fn fill(&mut self, base: Reg, off: i128, ty: &Ty, v: &[Reg], n: i64) {
+        let size = i128::from(self.t.adts.layout(ty).size);
+        if n <= FILL_UNROLL {
+            for k in 0..n {
+                self.write(&Loc::Mem(base, off + i128::from(k) * size), ty, v);
+            }
+            return;
+        }
+        let (p, count, head) = (self.vreg(), self.vreg(), self.new_label());
+        self.emit(format!("addi  {p}, {base}, {off}"));
+        self.emit(format!("li    {count}, {n}"));
+        self.label(&head);
+        self.write(&Loc::Mem(p, 0), ty, v);
+        self.emit(format!("addi  {p}, {p}, {size}"));
+        self.emit(format!("addi  {count}, {count}, -1"));
+        self.emit(format!("bgtz  {count}, {head}"));
+    }
+}
