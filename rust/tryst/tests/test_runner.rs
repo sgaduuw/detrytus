@@ -59,7 +59,7 @@ fn a_normal_build_needs_main() {
 #[test]
 fn a_test_with_parameters_or_a_result_is_refused() {
     let r = with_file("#[test] fn t(x: Word) { }", |p| detrytus_tryst::compile_tests(p));
-    assert!(r.unwrap_err().message.contains("a test takes no parameters"));
+    assert!(r.unwrap_err().error.message.contains("a test takes no parameters"));
 }
 
 /// docs/tryst.md section 11: a normal build leaves tests out. A test

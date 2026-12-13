@@ -451,8 +451,8 @@ fn a_program_needs_main() {
     // A file-level error has line 0, which shows as `file: message`, as
     // tc's do.
     let e = with_file("fn f() {}", |p| compile(p)).unwrap_err();
-    assert_eq!(e.line, 0);
-    assert!(e.file.ends_with("main.tst"), "{}", e.file);
+    assert_eq!(e.error.line, 0);
+    assert!(e.error.file.ends_with("main.tst"), "{}", e.error.file);
     let shown = e.to_string();
     assert!(shown.ends_with("main.tst: a program needs `fn main()` in its root module"), "{shown}");
 }
@@ -790,7 +790,7 @@ fn warnings_come_with_a_later_error() {
             take(c);
         }";
     let e = with_file(src, |p| compile(p)).unwrap_err();
-    assert!(e.message.contains("used after it was moved"), "{e}");
+    assert!(e.error.message.contains("used after it was moved"), "{e}");
     assert_eq!(e.warnings.len(), 1, "{:?}", e.warnings);
     assert!(e.warnings[0].contains(":5: warning:"), "{:?}", e.warnings);
 }

@@ -30,7 +30,7 @@ pub(crate) fn cmd_tryst(args: impl Iterator<Item = String>) -> Result<u8, Fail> 
         for w in &e.warnings {
             eprintln!("{w}");
         }
-        Fail::new(e.to_string(), BAD_INPUT)
+        Fail::new(e.error.to_string(), BAD_INPUT)
     })?;
     for w in &compiled.warnings {
         eprintln!("{w}");

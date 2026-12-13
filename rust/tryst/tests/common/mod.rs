@@ -41,7 +41,7 @@ pub fn compiled(src: &str) -> Output {
 pub fn refused(src: &str) -> String {
     match with_file(src, |p| compile(p)) {
         Ok(_) => panic!("compiled, but should not have"),
-        Err(e) => e.message,
+        Err(e) => e.error.message,
     }
 }
 
