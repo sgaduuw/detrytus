@@ -276,11 +276,12 @@ impl Lower<'_, '_> {
             BinOp::Tmax => self.op3("tmax", x, y),
             _ => unreachable!("comparisons are handled by binary"),
         };
-        // A Tryte's sum, difference, product or left shift may leave its
-        // range: keep its low nine trits. A quotient, a remainder, a right
-        // shift and the tritwise operators stay in it.
+        // A Tryte's sum, difference, product or shift may leave its range
+        // (a right shift by a negative count shifts left): keep its low
+        // nine trits. A quotient, a remainder and the tritwise operators
+        // stay in it.
         Ok(vec![match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => self.narrow(r, ty),
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr => self.narrow(r, ty),
             _ => r,
         }])
     }

@@ -283,6 +283,8 @@ impl<'a> Lower<'a, '_> {
 
     /// Copies `v` into `out`, unless `v` never finished (`Never`).
     fn copy_into(&mut self, out: &[Reg], v: &[Reg]) {
+        // Only what never finishes gives a value of another width (none).
+        debug_assert!(v.len() == out.len() || v.is_empty(), "{} words into {}", v.len(), out.len());
         if v.len() == out.len() {
             for (o, x) in out.iter().zip(v) {
                 self.emit(format!("mv    {o}, {x}"));

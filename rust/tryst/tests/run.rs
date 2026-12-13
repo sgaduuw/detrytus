@@ -44,21 +44,30 @@ fn refused(src: &str) -> String {
 
 /// A machine with `src` compiled into memory, and the assembly.
 fn load(src: &str) -> (Machine, String) {
-    let out = compiled(src);
-    let image = detrytus_asm::assemble(&out.assembly, Some("main.s"))
-        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
+    load_with(src, "")
+}
+
+/// The same with `extra` assembly after the program's (for `extern fn`s).
+fn load_with(src: &str, extra: &str) -> (Machine, String) {
+    let assembly = format!("{}\n{extra}\n", compiled(src).assembly);
+    let image = detrytus_asm::assemble(&assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
     let mut machine = Machine::with_harts(10, 1, 1);
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }
-    (machine, out.assembly)
+    (machine, assembly)
 }
 
 const STEPS: u64 = 5_000_000;
 
 /// The exit status and console output of running `src`.
 fn run(src: &str) -> (i64, String) {
-    let (mut machine, assembly) = load(src);
+    run_with(src, "")
+}
+
+fn run_with(src: &str, extra: &str) -> (i64, String) {
+    let (mut machine, assembly) = load_with(src, extra);
     match machine.run(STEPS) {
         Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
         other => panic!("{other:?}\n{assembly}"),
@@ -510,8 +519,13 @@ fn aggregates_fail_loudly() {
 
 #[test]
 fn a_program_needs_main() {
-    let e = refused("fn f() {}");
-    assert!(e.contains("main"), "{e}");
+    // A file-level error has line 0, which shows as `file: message`, as
+    // tc's do.
+    let e = with_file("fn f() {}", |p| compile(p)).unwrap_err();
+    assert_eq!(e.line, 0);
+    assert!(e.file.ends_with("main.tst"), "{}", e.file);
+    let shown = e.to_string();
+    assert!(shown.ends_with("main.tst: a program needs `fn main()` in its root module"), "{shown}");
 }
 
 /// Symbols are module paths joined by `.`, methods under their type's
@@ -533,4 +547,58 @@ fn symbols_follow_module_paths() {
         machine.bus.poke(addr, tryte);
     }
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 157, .. }));
+}
+
+// Task 8 review regressions (Granny).
+
+/// tryst.md 4: a negative count shifts the other way, and `>>` on a
+/// Tryte gives a Tryte, wrapped into its range. 9841 >> -1 is 9841 << 1,
+/// 29,523, wrapped: 9,840. At 0329809 it gives 29,523, a Tryte out of range.
+#[test]
+fn tryte_shift_right_by_a_negative_count_wraps() {
+    let src = "fn f(t: Tryte, n: Word) -> Tryte { t >> n }
+               fn main() -> Word { f(9841, -1) as Word }";
+    assert_eq!(exit(src), 9841 * 3 - 19683);
+    let src = "fn main() -> Word { let mut t: Tryte = 9841; let n: Word = -1; t >>= n; t as Word }";
+    assert_eq!(exit(src), 9841 * 3 - 19683);
+}
+
+/// A static's repeat of an array literal repeats the whole array: T is
+/// [[1, 2], [1, 2], [1, 2]]. At 0329809 the data is 1, 1, 1, 2, 2, 2.
+#[test]
+fn a_static_repeat_of_an_array_keeps_its_order() {
+    let src = "static T: [[Word; 2]; 3] = [[1, 2]; 3];
+               fn main() -> Word { T[0][0] * 100 + T[0][1] * 10 + T[2][1] }";
+    assert_eq!(exit(src), 122);
+}
+
+/// abi.md 2.2/2.3 at an extern call: 7th word at 0(sp), a DWord low then
+/// high, split never at a5; DWord result low in a0, high in a1.
+#[test]
+fn extern_calls_follow_the_abi() {
+    let extra = "
+        .nocompress
+seventh: lw a0, 0(sp)
+        ret
+high:   mv a0, a1
+        ret
+dstack: lw a0, 3(sp)
+        ret
+mk:     li a0, 11
+        li a1, 2
+        ret
+";
+    let src = "
+        extern fn seventh(a: Word, b: Word, c: Word, d: Word, e: Word, f: Word, g: Word) -> Word;
+        extern fn high(d: DWord) -> Word;
+        extern fn dstack(a: Word, b: Word, c: Word, d: Word, e: Word, x: DWord) -> Word;
+        extern fn mk() -> DWord;
+        fn main() -> Word {
+            let w: DWord = (5 as DWord) * ((3812798742493 as DWord) * 2 + 1) + 4;
+            unsafe {
+                seventh(1, 2, 3, 4, 5, 6, 77) + high(w) * 1000 + dstack(0, 0, 0, 0, 0, w) * 100000
+                    + if mk() == (2 as DWord) * ((3812798742493 as DWord) * 2 + 1) + 11 { 1 } else { 0 }
+            }
+        }";
+    assert_eq!(run_with(src, extra).0, 77 + 5000 + 500000 + 1);
 }

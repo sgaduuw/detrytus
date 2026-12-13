@@ -185,7 +185,9 @@ fn static_data(t: &Typed, id: ItemId, s: &StaticDef, data: &mut Data) -> Result<
     let mut work: Vec<(&Expr, usize)> = vec![(&s.init, 1)];
     while let Some((e, times)) = work.pop() {
         match &e.kind {
-            ExprKind::Array(elems) => work.extend(elems.iter().rev().map(|x| (x, times))),
+            // A repeated array literal repeats as a whole, in order.
+            ExprKind::Array(_) if times > 1 => work.extend(std::iter::repeat_n((e, 1), times)),
+            ExprKind::Array(elems) => work.extend(elems.iter().rev().map(|x| (x, 1))),
             ExprKind::Repeat { elem, .. } => {
                 let Ty::Array(_, n) = &t.types[&e.id] else { unreachable!("an array") };
                 work.push((elem, times * *n as usize));

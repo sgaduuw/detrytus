@@ -7,6 +7,12 @@
 
         .equ  POWER_OFF, -39366
         .equ  CONSOLE_OUT, -19683
+        # A character past a tryte is a lead tryte, then the next: its code
+        # point is -lead * LEAD_SCALE + next (docs/tryst.md section 10).
+        .equ  LEAD_SCALE, 9842
+        # The length of tryst_panic$head, `panicked: `. (A label after the
+        # text would not do: the assembler may align it past the text.)
+        .equ  HEAD_LENGTH, 10
 
         # The stack grows down from page 4. Below it, STACK_RESERVE trytes
         # are a section of their own, so that a program whose code and data
@@ -38,7 +44,7 @@ tryst_panic:
         mv    s1, a0
         mv    s2, a1
         la    a0, tryst_panic$head
-        li    a1, 10
+        li    a1, HEAD_LENGTH
         call  tryst_panic$print
         mv    a0, s1
         mv    a1, s2
@@ -62,7 +68,7 @@ tryst_panic$next:
         lt    t2, 0(a0)
         addi  a0, a0, 1
         addi  a1, a1, -1
-        li    t3, -9842
+        li    t3, -LEAD_SCALE
         mul   t1, t1, t3
         add   t1, t1, t2
 tryst_panic$put:
