@@ -2549,17 +2549,20 @@ impl<'m> Lower<'m> {
     /// `function`, with the module-level state it made kept apart: the
     /// helpers it calls and its full 64-bit multiplies. Lowering it again
     /// gives a contribution that replaces the first whole, with nothing
-    /// of the first left behind.
+    /// of the first left behind. Each call takes the state at its end,
+    /// so it starts empty; the assert is for a caller that adds to it in
+    /// between, whose additions would otherwise be lost to the join.
     pub fn lower_function(&mut self, f: &Function) -> Result<Lowered, Error> {
-        self.helpers.clear();
-        self.wide_calls.clear();
-        self.full_muls = 0;
+        debug_assert!(
+            self.helpers.is_empty() && self.wide_calls.is_empty() && self.full_muls == 0,
+            "module state set outside lower_function would be dropped"
+        );
         let body = self.function(f)?;
         Ok(Lowered {
             body,
             helpers: std::mem::take(&mut self.helpers),
             wide_calls: std::mem::take(&mut self.wide_calls),
-            full_muls: self.full_muls,
+            full_muls: std::mem::take(&mut self.full_muls),
         })
     }
 

@@ -3861,9 +3861,13 @@ called `ll$mul64` for the full one.
   lowering leaves nothing behind, `ll$mul64` included, and no helper is
   defined twice. Symbols, virtual registers and constants are only
   names and caches, which a second lowering of a function does not
-  disturb. A test has the one full multiply in a function that also
-  calls `ll$ld2` and `ll$udiv64`: each is defined once, `ll$mul64` not
-  at all.
+  disturb. A test has the one full multiply (operands loaded from
+  globals, so nothing bounds them; a constant argument would) in a
+  function that also calls `ll$ld2` and `ll$udiv64`: the multiply is
+  ten products in line, each helper is defined once and `ll$mul64` not
+  at all. It fails with the swap disabled and with the first pass's
+  `wide_calls` kept. `lower_function` asserts the module state is empty
+  on entry, since anything added before it would be lost to the join.
 - **Cost** (MEASURED, release CLI, median of 9 interleaved runs of
   `detrytus ll` on trylobite 9a1d1df's inputs): rsort 159.4 ms at
   9f3eb89, 228.5 ms with the whole module lowered again, 174.0 ms with

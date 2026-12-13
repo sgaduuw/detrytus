@@ -328,8 +328,11 @@ fn the_function_lowered_again_leaves_nothing_of_the_first_lowering() {
     // then its function again with it off. That function also calls the
     // load helper ll$ld2 and ll$udiv64: each is defined once, ll$mul64
     // not at all, and the function still computes
-    // 100 / 7 * 7 + the i16 at @g (1 + 2 * 256).
+    // 100 / 7 * 7 + the i16 at @g (1 + 2 * 256). x and y come from
+    // globals, so the multiply is full: with a constant argument the
+    // analysis bounds y, and the module has no full multiply to swap.
     let src = "@g = global [2 x i8] c\"\\01\\02\"\n\
+               @x = global i64 100\n@y = global i64 7\n\
                define i64 @f(ptr %p, i64 %x, i64 %y) noinline {\nstart:\n\
                \x20 %h = load i16, ptr %p\n\
                \x20 %z = zext i16 %h to i64\n\
@@ -338,10 +341,14 @@ fn the_function_lowered_again_leaves_nothing_of_the_first_lowering() {
                \x20 %r = add i64 %m, %z\n\
                \x20 ret i64 %r\n}\n\
                define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
-               \x20 %a = call i64 @f(ptr @g, i64 100, i64 7)\n\
+               \x20 %x = load i64, ptr @x\n\
+               \x20 %y = load i64, ptr @y\n\
+               \x20 %a = call i64 @f(ptr @g, i64 %x, i64 %y)\n\
                \x20 %r = trunc i64 %a to i32\n\
                \x20 ret i32 %r\n}\n";
     let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let products = count_ops(&function_asm(&out.assembly, "f"), &["mul"]);
+    assert_eq!(products, 10, "the full multiply is in line");
     let defined = |label: &str| out.assembly.lines().filter(|l| *l == label).count();
     assert_eq!(defined("ll$ld2:"), 1);
     assert_eq!(defined("ll$udiv64:"), 1);
