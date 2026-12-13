@@ -19,6 +19,7 @@ makes system calls belongs to the OS (for trylobite, its
 | boolean | 1 tryte | 1 | +1 true, −1 false, 0 unknown (isa.md 4.2) |
 | tryte | 1 tryte | 1 | ±9,841 |
 | word | 3 trytes | 3 | ±H27 |
+| double word | 6 trytes | 3 | `high × 3²⁷ + low`, two words, low first |
 | pointer | 3 trytes | 3 | an address |
 | float | 3 trytes | 3 | isa.md 7.11 |
 
@@ -29,6 +30,13 @@ Code that narrows a register to a tryte (to store it, or to pass it as
 a tryte) keeps its low 9 trits, which is `st`'s behaviour.
 
 The null pointer is 0.
+
+A double word (Tryst's `DWord`) puts its low word first, at the lower
+address, as the ISA orders its two-word values (isa.md 7.9's `wrs`
+deadline, 8.2's 54-trit counters).
+
+A slice (Tryst's `[T]`) is two words: the address of its first element,
+then its length in elements. An empty slice may have any address.
 
 ### 1.2 Centred layout
 
@@ -122,14 +130,20 @@ Arguments after the sixth go on the stack: at the call, the seventh is
 the word at `0(sp)`, the eighth at `3(sp)`, and so on. The caller makes
 that room and owns it.
 
-A struct argument is passed as a pointer to a copy the caller makes;
-the callee may change the copy.
+A double word or a slice argument takes two argument places, as if
+it were two word arguments: the low word then the high, or the address
+then the length.
+
+A struct, enum or array argument is passed as a pointer to a copy the
+caller makes; the callee may change the copy.
 
 ### 2.3 Results
 
 A result of one word or smaller is in `a0`. A result of two words is in
 `a0` (the first) and `a1` (the second): a value and a status, or a
-pointer and a length. A larger result is written to memory the caller
+pointer and a length. A double word comes back as its low word in
+`a0` and its high word in `a1`, and a slice as its address in `a0` and
+its length in `a1`. A larger result is written to memory the caller
 provides: its address is passed as a hidden first argument in `a0`,
 which moves the visible arguments along by one, and comes back in `a0`.
 
