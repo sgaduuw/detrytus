@@ -68,6 +68,11 @@ impl Lower<'_, '_> {
                 } else if *n > 0 {
                     self.init_at(&Loc::Mem(base, off), et, elem)?;
                     self.repeat(base, off, et, *n);
+                } else {
+                    // No elements, but `elem` is still evaluated, as a
+                    // scalar one is: into a temporary nothing reads.
+                    let tmp = self.allocate(et);
+                    self.init_at(&tmp, et, elem)?;
                 }
             }
             (ExprKind::StructLit { fields, .. }, _) => match self.t.program.uses[&e.id] {

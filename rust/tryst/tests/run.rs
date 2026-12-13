@@ -794,3 +794,22 @@ fn warnings_come_with_a_later_error() {
     assert_eq!(e.warnings.len(), 1, "{:?}", e.warnings);
     assert!(e.warnings[0].contains(":5: warning:"), "{:?}", e.warnings);
 }
+
+/// `[elem; 0]` still evaluates `elem`, once, as Rust does, whatever its
+/// type: a scalar, or an aggregate (a repeated value is Copy, so an
+/// array) (final review M7).
+#[test]
+fn a_repeat_of_none_evaluates_its_element() {
+    let src = format!(
+        "{PUTC}
+        fn w(c: Word) -> Word {{ put(c); 1 }}
+        fn a(c: Word) -> [Word; 2] {{ put(c); [1, 2] }}
+        fn main() -> Word {{
+            let x: [Word; 0] = [w('a'); 0];
+            let z: [[Word; 2]; 0] = [a('c'); 0];
+            let y: [[[Word; 2]; 3]; 0] = [[a('d'); 3]; 0];
+            x.len() + z.len() + y.len()
+        }}"
+    );
+    assert_eq!(run(&src), (0, "acd".to_string()));
+}
