@@ -156,7 +156,7 @@ impl Adts {
                 Layout { size: e.size.checked_mul(*n)?, word_aligned: e.word_aligned }
             }
             Ty::Struct(s) => self.try_struct_layout(*s)?.1,
-            Ty::Enum(e) => self.try_enum_layout(*e)?.2,
+            Ty::Enum(e) => self.try_enum_layout(*e)?.layout,
         };
         (l.size <= MEMORY_TRYTES).then_some(l)
     }
@@ -172,30 +172,45 @@ impl Adts {
         Some(place(&fields))
     }
 
-    /// An enum's tag layout, each variant's payload offsets, and the
-    /// enum's layout (abi.md 1.3).
-    pub fn enum_layout(&self, e: ItemId) -> (Layout, Vec<Vec<i64>>, Layout) {
+    /// An enum's tag and each variant's payload offsets (abi.md 1.3):
+    /// the one place the enum layout is decided (R41), so a change to
+    /// abi.md's rule changes only this.
+    pub fn enum_layout(&self, e: ItemId) -> EnumLayout {
         self.try_enum_layout(e).expect("the checker refuses a type larger than memory")
     }
 
-    fn try_enum_layout(&self, e: ItemId) -> Option<(Layout, Vec<Vec<i64>>, Layout)> {
+    fn try_enum_layout(&self, e: ItemId) -> Option<EnumLayout> {
         let variants = self.enums[&e]
             .iter()
             .map(|v| v.iter().map(|f| self.try_layout(&f.ty)).collect::<Option<Vec<_>>>())
             .collect::<Option<Vec<_>>>()?;
         let tag = if variants.iter().flatten().any(|l| l.word_aligned) { WORD } else { TRYTE };
-        let mut offsets = Vec::new();
+        let mut payloads = Vec::new();
         let mut size = tag.size;
+        let mut tag_offset = 0;
         for v in &variants {
             let mut fields = vec![tag];
             fields.extend(v);
             let (offs, l) = place(&fields);
-            offsets.push(offs[1..].to_vec());
+            tag_offset = offs[0];
+            payloads.push(offs[1..].to_vec());
             size = size.max(l.size);
         }
-        let l = Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned };
-        Some((tag, offsets, l))
+        let layout = Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned };
+        Some(EnumLayout { tag, tag_offset, payloads, layout })
     }
+}
+
+/// Where an enum keeps its tag and each variant's fields (abi.md 1.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumLayout {
+    /// A tryte, or a word when any variant has a word-aligned field.
+    pub tag: Layout,
+    /// The tag's offset from the enum's address: 0, the first field's.
+    pub tag_offset: i64,
+    /// Each variant's field offsets, in declaration order.
+    pub payloads: Vec<Vec<i64>>,
+    pub layout: Layout,
 }
 
 /// Fields placed in order as the assembler lays out `.word` and `.tryte`
@@ -261,20 +276,20 @@ mod tests {
             shape,
             vec![vec![], vec![field(Ty::Word)], vec![field(Ty::Word), field(Ty::Tryte)]],
         );
-        let (tag, offsets, l) = adts.enum_layout(shape);
-        assert_eq!(tag, WORD);
-        assert_eq!(offsets, vec![vec![], vec![3], vec![3, 5]]);
-        assert_eq!(l, Layout { size: 9, word_aligned: true });
+        let shape = adts.enum_layout(shape);
+        assert_eq!((shape.tag, shape.tag_offset), (WORD, 0));
+        assert_eq!(shape.payloads, vec![vec![], vec![3], vec![3, 5]]);
+        assert_eq!(shape.layout, Layout { size: 9, word_aligned: true });
         // Key { None, Char(Tryte), Pair(Trit, Tryte) }
         let key = ItemId(1);
         adts.enums.insert(
             key,
             vec![vec![], vec![field(Ty::Tryte)], vec![field(Ty::Trit), field(Ty::Tryte)]],
         );
-        let (tag, offsets, l) = adts.enum_layout(key);
-        assert_eq!(tag, TRYTE);
-        assert_eq!(offsets, vec![vec![], vec![1], vec![1, 2]]);
-        assert_eq!(l, Layout { size: 3, word_aligned: false });
+        let key = adts.enum_layout(key);
+        assert_eq!((key.tag, key.tag_offset), (TRYTE, 0));
+        assert_eq!(key.payloads, vec![vec![], vec![1], vec![1, 2]]);
+        assert_eq!(key.layout, Layout { size: 3, word_aligned: false });
         // A fieldless enum is its tag alone.
         let unit = ItemId(2);
         adts.enums.insert(unit, vec![vec![], vec![]]);
