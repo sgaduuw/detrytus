@@ -4549,4 +4549,21 @@ user RAM; nothing maps a device page to an atomic. No use of atomics on
 MMIO or the boot page, so no behaviour change reaches it. Not checked by
 running its boot against this branch.
 
+**Decision (Eelco, after review): a failing `sc` never faults, in both
+modes.** The rule covers page faults and access faults alike: an `sc`
+without its reservation fails without translating its address, so
+isa.md 7.9 states it as normative. Parallel mode checks its reservation
+against the physical word `lr` recorded before translating
+(platform.md Reservations). The CLI test that held this as a rounds
+detail moved to conformance (paging/atomics_mapped.toml, four cases);
+a translate-first mutant of the hart's `sc` makes two of them fail
+(MEASURED, exit 101, reverted). The device-page case guards the
+bus-level order instead and is held by the core test
+`an_sc_that_fails_never_faults`: a mutant that checks RAM before the
+reservation fails that test, not the conformance case (MEASURED). Review
+also added end-to-end cases through the hart (an AMO on a mapped device
+page reports the virtual address; an `sc` whose word moved onto a device
+page faults) and a rounds-only test of an `sc` whose word moved to other
+RAM, which stores there (cli/tests/reservations.rs).
+
 **Goldens** are unchanged (MEASURED: cargo test --workspace).

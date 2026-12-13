@@ -715,8 +715,10 @@ work on RAM. On the boot page or a device page (MMIO) each raises an
 access fault (cause +3, the one cause a load or a store access fault
 has there), before anything is read or written, so a device sees
 nothing. `wrs` reads and writes no memory and cannot fault. An `sc`
-that fails, for want of a reservation, never faults; one whose
-reservation holds but whose word is not RAM does. Until 0.18 these were
+that fails, for want of a reservation, never faults, a page fault or an
+access fault alike: without its reservation it fails without
+translating its address. One whose reservation holds but whose word is
+not RAM does fault. Until 0.18 these were
 left unsaid. A word on a device page has no place to keep a
 reservation, and a device changes its registers without any store this
 rule could see; detrytus's parallel mode (planned) keeps a reservation
