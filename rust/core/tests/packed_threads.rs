@@ -9,7 +9,7 @@
 //! caught does. Under Miri each count is cut to the tens (`miri_or`),
 //! as Miri runs thousands of times slower; nothing asserted changes.
 //! Each test was seen to fail against a broken variant of packed.rs
-//! (CONTEXT.md, #114 stage 2, PR 3).
+//! (CONTEXT.md, #114 stage 2, PR 3, and stage 3, PR 1).
 
 use std::hint::spin_loop;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
@@ -314,6 +314,97 @@ fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
             );
         }
     });
+}
+
+/// A spin barrier: harts leave it as close together as the host allows,
+/// where a sleeping barrier wakes them one at a time. Waiting is bounded
+/// in time (`GIVE_UP`), so a hart that panicked turns into a failure, not
+/// a hang.
+struct Together {
+    arrived: AtomicU64,
+    harts: u64,
+}
+
+impl Together {
+    fn new(harts: i64) -> Self {
+        Together { arrived: AtomicU64::new(0), harts: harts as u64 }
+    }
+
+    /// The `n`th wait, counting from 1.
+    fn wait(&self, n: u64) {
+        self.arrived.fetch_add(1, SeqCst);
+        let since = Instant::now();
+        let mut spins = 0_u32;
+        while self.arrived.load(SeqCst) < self.harts * n {
+            spins = spins.wrapping_add(1);
+            if spins.is_multiple_of(1 << 10) {
+                assert!(since.elapsed() < GIVE_UP, "a hart never reached wait {n}");
+                thread::yield_now();
+            }
+            spin_loop();
+        }
+    }
+}
+
+/// A hart that decodes a word marks it (`mark_code`), so that a store to
+/// it counts as a code write and every hart drops what it decoded. A code
+/// write makes every page's marks stale at once, and the first mark on a
+/// page after one clears them. Harts that mark one page together, right
+/// after a code write and while another moves the count again, must not
+/// clear each other's fresh marks: a lost mark lets a store over that
+/// word go unseen, and the hart runs the old code (platform.md, Code
+/// written at run time).
+///
+/// Each round, hart 0 makes a code write on another page while every hart
+/// notes the count, as a hart's code cache does, and marks its own word
+/// of page 2. Then hart 0 stores over one marked word whose hart noted
+/// the count as it still is, a different hart's each round where it can:
+/// that store must count. It is also the code write that makes the page's
+/// marks stale for the next round. Misses are counted and asserted after
+/// the rounds, so a failure cannot leave a hart waiting.
+#[test]
+fn marks_made_together_after_a_code_write_are_all_kept() {
+    const HARTS: i64 = 4;
+    const ROUNDS: i64 = miri_or(10, 20_000);
+    let other = W + PAGE;
+    let ram = Arc::new(PackedRam::new(5));
+    let noted: Vec<AtomicU64> = (0..HARTS).map(|_| AtomicU64::new(0)).collect();
+    let together = Together::new(HARTS);
+    let missed = harts(HARTS, &ram, |h, mut ram, mut ctx| {
+        let mut missed = Vec::new();
+        for r in 0..ROUNDS {
+            together.wait(2 * r as u64 + 1);
+            if h == 0 {
+                ram.mark_code(other);
+                ram.store(&mut ctx, other, 3, r);
+            }
+            noted[h as usize].store(ram.code_writes(), Relaxed);
+            ram.mark_code(W + 3 * h);
+            together.wait(2 * r as u64 + 2);
+            if h != 0 {
+                continue;
+            }
+            let now = ram.code_writes();
+            // Hart 0 noted the count after the round's only other code
+            // write, so some hart always qualifies.
+            let k = (0..HARTS)
+                .map(|i| (r + i) % HARTS)
+                .find(|&k| noted[k as usize].load(Relaxed) == now)
+                .unwrap_or(0);
+            ram.store(&mut ctx, W + 3 * k, 3, r);
+            if ram.code_writes() != now + 1 {
+                missed.push((r, k));
+            }
+        }
+        missed
+    });
+    let missed = &missed[0];
+    assert!(
+        missed.is_empty(),
+        "{} of {ROUNDS} rounds lost a mark; the first (round, hart): {:?}",
+        missed.len(),
+        &missed[..missed.len().min(5)]
+    );
 }
 
 /// Harts that first touch a page at the same moment all keep their

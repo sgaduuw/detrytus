@@ -34,9 +34,9 @@
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
 use std::ptr::null_mut;
-use std::sync::Arc;
-use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, SeqCst};
+use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicPtr, AtomicU64};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
 use crate::hart::{Hart, Stop};
@@ -194,6 +194,9 @@ pub struct PackedRam {
     chunks: Box<[AtomicPtr<Chunk>]>,
     /// How many stores have hit a decoded word.
     code_writes: AtomicU64,
+    /// Held to clear a page's stale marks and tag it with the count: rare,
+    /// once a page a code write (`shared_mark_code`).
+    clearing: Mutex<()>,
 }
 
 impl PackedRam {
@@ -205,6 +208,7 @@ impl PackedRam {
             ram_pages,
             chunks: (0..chunks).map(|_| AtomicPtr::new(null_mut())).collect(),
             code_writes: AtomicU64::new(0),
+            clearing: Mutex::new(()),
         }
     }
 
@@ -544,13 +548,26 @@ impl PackedRam {
     fn shared_mark_code(&self, addr: i64) {
         let (page, w, _) = at(addr);
         let pg = self.page_or_new(page);
-        let now = self.code_writes.load(Relaxed);
-        if pg.code_at.load(Relaxed) != now {
-            for bits in &pg.code {
-                bits.store(0, Relaxed);
+        // Acquire: a hart that sees the page current sets its bit after
+        // the clear that made it so, never before.
+        if pg.code_at.load(Acquire) != self.code_writes.load(Relaxed) {
+            // The first mark after a code write clears the stale marks.
+            // Harts doing so at once, or with counts read either side of
+            // a code write, would clear each other's fresh bits, or tag
+            // the page with an older count, as separate steps.
+            let _one = self.clearing.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = self.code_writes.load(Relaxed);
+            if pg.code_at.load(Relaxed) != now {
+                for bits in &pg.code {
+                    bits.store(0, Relaxed);
+                }
+                pg.code_at.store(now, Release);
             }
-            pg.code_at.store(now, Relaxed);
         }
+        // A later code write may clear the page before this bit lands,
+        // which leaves a spare mark: one write counted too many. One that
+        // clears it after it lands moved the count past what the hart read
+        // before decoding, so the hart drops its decoded code anyway.
         pg.code[w / 64].fetch_or(1 << (w % 64), Relaxed);
     }
 
