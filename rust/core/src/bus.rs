@@ -148,6 +148,9 @@ impl Region {
     }
 }
 
+// Inline: the JIT crate and the bus's generic code, compiled outside
+// the core, call it on every access.
+#[inline]
 pub fn page_of(addr: i64) -> i64 {
     split_high(addr, PAGE_TRITS)
 }
