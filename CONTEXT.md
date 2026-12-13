@@ -4040,3 +4040,125 @@ conforms with no code change.
 No runtime test can fail on today's sequentially consistent rounds;
 the litmus suite is #114's acceptance test, each case seen to fail
 against a deliberately broken parallel build.
+
+### 2026-12-13 · The hart reaches memory through a trait (#114, stage 1)
+
+Stage 1 of parallel harts: a refactor with no change in behaviour, so
+that stage 2 can add a second memory (packed words in host atomics,
+"Parallel harts: the contract before the code", item 1) and stage 3 can
+run each hart on its own host thread. Labels as above: **MEASURED**,
+**TRACED**, **REASONED**.
+
+1. **A `Memory` trait, compiled for each implementation.** `Hart`'s
+   methods, `Mmu::translate` and its walk, the block operations and the
+   `jit_*` helpers take `bus: &mut impl Memory` (rust/core/src/memory.rs);
+   `Bus` implements it. Generic, not `dyn`, so rounds mode's code is
+   instantiated for `Bus` alone and keeps its paths: no virtual call on
+   a load or a store (REASONED; the wall times below are the check).
+   `Hart` itself stays a plain struct, not `Hart<M>`, so `Machine`, the
+   debugger, the CLI and the WebAssembly module name it as before. The
+   trait holds what the hart uses and what stage 2 must be free to do
+   its own way:
+   - `read`, `write` with device dispatch, `check`, `is_ram`,
+     `is_memory`;
+   - `update`, an AMO as one call: a read and a write on `Bus`, a
+     compare-and-swap loop on a packed word;
+   - `load_reserved` and `store_conditional`, one call each, since in
+     the packed layout `lr` stamps the epoch and `sc` is one CAS;
+     `holds_reservation` and `take_reservation`; breaking reservations
+     on a store stays inside `write`, where stage 2's store clears the
+     epoch lane in the same host access;
+   - the block operations' fast paths as runs within one page
+     (`copy_trytes`, `fill_trytes`, `read_trytes`), so the raw-pointer
+     code for the `i16` layout moved from block_ops.rs into the bus,
+     and stage 2 can do a run as host words with the epoch lane
+     cleared (that note's first bullet);
+   - `mark_code` and `code_writes`, for decoded code.
+2. **`sc`'s order is kept exactly.** The reservation is used up first;
+   the store is translated only while it still holds, so a failing `sc`
+   never faults; a translation fault after that uses it up too.
+   `Hart::store_conditional` asks `holds_reservation` before it
+   translates, then `Memory::store_conditional` decides and stores in
+   one call, which is where stage 2's CAS goes. No test held the "never
+   faults" half: a version that translated first passed everything
+   (MEASURED), so rust/cli/tests/reservations.rs now does, in its own
+   commit before the trait. It passes at 34dc01d and fails on that
+   mutation (MEASURED).
+3. **The per-access state moved out of `Bus` into a `Context` the hart
+   owns.** `Bus` kept `current` (whose access this is), `touched_device`
+   and `broken` (the count of reservations a store broke) for the hart
+   running at the time; the machine set `current` before each hart's
+   turn. With one hart per thread there is no "current" hart on a
+   shared bus. Now each `Hart` has a `Context` (its number, whether it
+   reached a device, how many reservations it broke) and passes
+   `&mut self.context` to every access. Owned by the hart, not passed
+   down from the machine: the hot path gains no indirection, the JIT's
+   plumbing is unchanged (`jit_*` already take `&mut self`), and in
+   stage 3 the thread that owns a hart owns its context with it, so
+   nothing per access is shared (REASONED). The page walk uses a
+   default context, since a walk reads page tables and never a device
+   (TRACED: mmu.rs `walk`). `fast_rounds` reads `touched_device` and
+   `broken` from the hart instead of the bus.
+4. **`now` stays on `Bus`.** The stage's plan listed it with the
+   per-access state, but it is the devices' clock, not an access's:
+   every hart of a round sees the same value, and only the machine
+   writes it, outside unit tests (TRACED: machine.rs:293, 307 and 433,
+   from `self.time`). In parallel mode it is the host's microseconds,
+   shared by every hart (contract item 3). A copy per hart would be
+   one more thing to keep equal.
+5. **`Disk` and `Link` are `Send`**, so a device thread can own them;
+   a test (`the_devices_can_move_to_another_thread`) states it for
+   every device and for `Bus`, and failed to compile without the
+   bounds (MEASURED). Every implementation, the CLI's `FileDisk`,
+   `UdpLink` and `UserLink` included, already was (MEASURED: the
+   workspace builds).
+6. **Left out, for stage 2 or later:**
+   - `ram_page`, `jit_page`, `jit_view`, `reserved_by_others` and
+     `code_pages` stay on `Bus`: they hand compiled code pointers into
+     the `i16` layout, and the JIT for parallel mode is a later stage of
+     its own (contract item 7);
+   - the `Accelerator` trait and `Machine` stay on `Bus`;
+   - `reserve`, `peek`, `poke` and the devices' `advance` stay inherent:
+     tests, loaders and the machine's own loop, not a hart's accesses;
+   - no shared RAM, no threads, no `--threads`.
+
+A comment was wrong on the way: the interpreter's no-op fences said
+the decode cache is keyed by word value. It is kept by physical page
+and offset and dropped by every hart once a store hits a decoded word;
+the comment now says so, and that parallel mode needs host barriers
+there.
+
+MEASURED on trylobite 9a1d1df, matched release builds of 34dc01d and
+this change (each built then run before the other, `make clean
+clean-rust` between, its own program cache): `make benchmark`
+162,696,091 steps both, the same `wc` output; boot to the prompt
+(`--no-jit --stats --clock 1767225600 --seed 1958`, stdin /dev/null)
+787,452 steps both, the same console output. kernel/trykern.s,
+servers/fsd/fsd-rust.s, servers/ipd/ipd-rust.s and all 64 programs of
+bin/ and sbin/ as built are byte for byte the same; the disk images
+differ only where the disk tool stamps the host's time (TRACED:
+tools/rust/tryfs `now()`). Every detrytus example (examples/, with the
+options conformance/examples/examples.toml gives, `harts` with 3 harts
+and with 1, `net` on `--net loop`), JIT on and off, prints the same
+output, step count and exit status on both builds.
+
+MEASURED wall time on an Apple A18 Pro, the same two binaries, runs
+interleaved A/B, only the detrytus process timed, each on a fresh copy
+of its disk:
+
+| workload | runs | 34dc01d median | this change | change (medians) |
+|---|---|---|---|---|
+| `make benchmark`'s run, JIT | 15 | 4.149 s (IQR 4.089 to 4.192) | 4.154 s (4.119 to 4.222) | +0.12% |
+| the same, order alternating | 20 | 4.117 s (4.098 to 4.153) | 4.121 s (4.108 to 4.160) | +0.09% |
+| the same, `--no-jit` | 10 | 6.757 s (6.734 to 6.825) | 6.705 s (6.676 to 6.763) | -0.77% |
+| boot, JIT | 30 | 0.048 s (0.047 to 0.048) | 0.048 s (0.047 to 0.048) | +0.17% |
+
+The median of the per-pair ratios is +0.54%, +0.28%, -0.97% and +0.10%,
+all inside the spread, so no slowdown shows (REASONED from those
+figures). The first pair of each benchmark set ran fast (3.6 s), the
+machine not yet warm; base ran first there, which gives the largest
+single ratio, +8.95%. A JIT boot is mostly start-up (assembling
+shell.s), so it checks that, not the compiled paths. The `jit_*`
+helpers are now instantiated in the JIT crate and reach `Bus`'s
+methods across crates without `#[inline]`; this was the risk, and the
+figures show no cost from it, so no `#[inline]` was added.
