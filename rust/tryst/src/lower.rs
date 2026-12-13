@@ -257,7 +257,8 @@ fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
     let mut n = 0;
     for line in code {
         if let Some(place) = line.trim_start().strip_prefix(MATCH_AT) {
-            at = place.to_string();
+            // The place goes into an assembler string: escape it.
+            at = place.replace('\\', "\\\\").replace('"', "\\\"");
         } else if let Some(args) = line.trim_start().strip_prefix("br3") {
             let targets: Vec<&str> = args.split(',').skip(1).map(str::trim).collect();
             n += 1;
