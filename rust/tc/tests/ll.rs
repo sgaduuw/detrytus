@@ -323,6 +323,33 @@ fn one_full_multiply_among_narrow_ones_is_done_in_line() {
 }
 
 #[test]
+fn the_function_lowered_again_leaves_nothing_of_the_first_lowering() {
+    // #147: the module's one full multiply is lowered with the helper on,
+    // then its function again with it off. That function also calls the
+    // load helper ll$ld2 and ll$udiv64: each is defined once, ll$mul64
+    // not at all, and the function still computes
+    // 100 / 7 * 7 + the i16 at @g (1 + 2 * 256).
+    let src = "@g = global [2 x i8] c\"\\01\\02\"\n\
+               define i64 @f(ptr %p, i64 %x, i64 %y) noinline {\nstart:\n\
+               \x20 %h = load i16, ptr %p\n\
+               \x20 %z = zext i16 %h to i64\n\
+               \x20 %q = udiv i64 %x, %y\n\
+               \x20 %m = mul i64 %q, %y\n\
+               \x20 %r = add i64 %m, %z\n\
+               \x20 ret i64 %r\n}\n\
+               define i32 @main(i32 %argc, ptr %argv) {\nstart:\n\
+               \x20 %a = call i64 @f(ptr @g, i64 100, i64 7)\n\
+               \x20 %r = trunc i64 %a to i32\n\
+               \x20 ret i32 %r\n}\n";
+    let out = detrytus_tc::ll::translate_text(src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let defined = |label: &str| out.assembly.lines().filter(|l| *l == label).count();
+    assert_eq!(defined("ll$ld2:"), 1);
+    assert_eq!(defined("ll$udiv64:"), 1);
+    assert!(!out.assembly.contains("ll$mul64"), "no ll$mul64");
+    assert_eq!(run_text(src).0, 611);
+}
+
+#[test]
 fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
     let src = format!(
         "{NARROW_MULS}{SECOND_FULL_MUL}define i32 @main(i32 %argc, ptr %argv) {{\n\

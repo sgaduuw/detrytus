@@ -65,6 +65,15 @@ enum V {
     Word(&'static str),
 }
 
+/// One function lowered: its code, the helpers it calls, and how many
+/// full 64-bit multiplies it has.
+pub struct Lowered {
+    pub body: Vec<String>,
+    pub helpers: BTreeSet<&'static str>,
+    pub wide_calls: BTreeSet<&'static str>,
+    pub full_muls: usize,
+}
+
 pub struct Lower<'m> {
     m: &'m Module,
     syms: HashMap<String, String>,
@@ -117,10 +126,10 @@ pub struct Lower<'m> {
     limbs: HashMap<String, Vec<&'static str>>,
     /// Whether a full 64-bit multiply goes to the helper: when the
     /// program has more than one, so that the helper costs less than
-    /// copies. `translate_module` lowers with it on, and again with it
-    /// off if `full_muls` came to one.
+    /// copies. `translate_module` lowers with it on, and the one function
+    /// with the one full multiply again with it off.
     pub mul_helper: bool,
-    /// The full 64-bit multiplies lowered so far (`full_mul64`).
+    /// The full 64-bit multiplies lowered in the function (`full_mul64`).
     pub full_muls: usize,
     /// Pointers are signed (docs/rust.md, Pointers): `--signed-pointers`.
     pub signed_ptrs: bool,
@@ -2535,6 +2544,23 @@ impl<'m> Lower<'m> {
             self.aligned.insert(r, (base, off as i128));
         }
         Ok(())
+    }
+
+    /// `function`, with the module-level state it made kept apart: the
+    /// helpers it calls and its full 64-bit multiplies. Lowering it again
+    /// gives a contribution that replaces the first whole, with nothing
+    /// of the first left behind.
+    pub fn lower_function(&mut self, f: &Function) -> Result<Lowered, Error> {
+        self.helpers.clear();
+        self.wide_calls.clear();
+        self.full_muls = 0;
+        let body = self.function(f)?;
+        Ok(Lowered {
+            body,
+            helpers: std::mem::take(&mut self.helpers),
+            wide_calls: std::mem::take(&mut self.wide_calls),
+            full_muls: self.full_muls,
+        })
     }
 
     pub fn function(&mut self, f: &Function) -> Result<Vec<String>, Error> {
