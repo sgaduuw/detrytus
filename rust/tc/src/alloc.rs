@@ -175,6 +175,17 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
+            } else if op == "tmove" || op == "tfill" {
+                // A block operation (isa.md 7.14) moves its addresses on
+                // and counts its count down: it reads and writes all
+                // three, but for the tryte `tfill` only reads.
+                for (i, a) in args.iter().enumerate() {
+                    e.uses.extend(reg(a));
+                    if !(op == "tfill" && i == 1) {
+                        e.defs.extend(reg(a));
+                    }
+                }
+                e.keep = true;
             } else if op == "li" || op == "la" {
                 e.defs.extend(reg(arg(0)));
             } else if op == "lw" || op == "lt" || op == "bld" || op == "blds" {
@@ -1816,6 +1827,34 @@ mod tests {
         let in_loop = &out[start..end];
         assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
+    }
+
+    /// A block operation (isa.md 7.14) moves its address registers on and
+    /// counts its count down, so it reads and writes all three: a copy
+    /// of an address that is read again after it gets a register of its
+    /// own, and the count's `li` stays.
+    #[test]
+    fn a_block_move_changes_its_registers() {
+        let body = [
+            "mv    %from, a0",
+            "mv    %to, a1",
+            "li    %n, 9",
+            "mv    %s, %from",
+            "mv    %d, %to",
+            "tmove %d, %s, %n",
+            "lw    a0, 0(%from)",
+        ]
+        .map(|l| format!("        {l}"))
+        .to_vec();
+        let out =
+            finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body }).unwrap();
+        let tmove = out.iter().find(|l| l.contains("tmove")).expect("the tmove stays");
+        let regs: Vec<&str> =
+            tmove.trim().trim_start_matches("tmove").split(',').map(str::trim).collect();
+        let load = out.iter().find(|l| l.contains("lw")).unwrap();
+        let base = load.split('(').nth(1).unwrap().trim_end_matches(')');
+        assert!(!regs.contains(&base), "the address read after is one tmove moves: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
     }
 
     /// Coalescing keeps each class's count of busy neighbours as merges
