@@ -4330,3 +4330,61 @@ crate, reaching `Bus`'s small methods across crates as calls, where
 `impl Memory for Bus` methods (0a7086c) removed the lean in the
 three-way set (slower in 9 of 20). A JIT boot is mostly start-up
 (assembling shell.s), so it checks that, not the compiled paths.
+
+### 2026-12-13 · A global's integer initializer is canonical in its width (#156)
+
+An integer whose width is not a whole number of bytes, initialised
+negative in a global, loaded with bits set above its width: `@g =
+global i20 -1`, loaded and zero-extended, gave 16,777,215, not
+1,048,575.
+
+- **Cause** (TRACED): the `(Const::Int(v), Ty::Int(_))` arm of `bytes`
+  (ll/lower.rs) wrote `v` sign-extended across all of the type's bytes.
+  A register holds a narrow integer unsigned in its own width and a
+  load does not mask, so the bits above the width reached the value.
+  A store of the same value writes the canonical form, so only a
+  global's initializer disagreed.
+- **Fix:** the arm now takes the width and writes each byte masked to
+  the bits of the type that fall in it: canonical in the width, zeros
+  above, two's complement below. It is one rule for every width, so it
+  also covers past 128 bits, where the i128 value is sign-extended and
+  the old code left the bytes above an odd width set. The load stays
+  unmasked: the data and a store now agree. Whole-byte widths keep the
+  value a load sees, but their padding bytes change (TRACED): `i24 -1`
+  went from 255, 255, 255, 255 to 255, 255, 255, 0, and an i200 has
+  bytes 25 to 31 zero.
+- **Reach:** two places write an integer into data (TRACED): the
+  `Const::Int` arm, and the address fallback below it (see Address
+  initializers). A struct or array initializer goes through them field
+  by field, vector constants are refused in the parser (ir.rs, "vector
+  constants are not supported"), and a constant used as a value,
+  `const_int` and `wide::const_limbs`, is already canonical per limb,
+  so those needed nothing. Pointers and floats take other arms. i128
+  is unchanged; so is what a load sees of a whole-byte width.
+- **Tests** (tests/odd_width_global.rs), run at 5ea1122 by exit code:
+  red are i4 to i31 and i33 to i63 (the two review tests); an
+  `{ i8, i20, i33 }` struct, a `[3 x i12]` array and a packed
+  `<{ i4, i9 }>` with negative fields (the aggregate path writes
+  through the same arm); i130 and i150 past 128 bits (the whole-byte
+  i200 held); i65 to i128; and i20 and i44 with values other than -1.
+  Green on both sides is the positive past-128 case, which pins the
+  sign extension below 128 and the zeros above it.
+- **Address initializers:** `@g = global i20 ptrtoint (ptr @y to i20)`
+  wrote all the address's bytes, the same fault from another arm: the
+  fallback of `bytes` that emits an address as `u / div % 256`. It now
+  takes `% 2^k` on the byte that holds the width's top bits and 0 above
+  (a test reads back the low 20 and 4 bits of an address 0xDA5A5 past
+  a 2^20 boundary, red before). Pointers and integers of 32 bits or
+  more keep their values; for widths 33 to 63 the bytes above the
+  width are now a literal 0 rather than an expression that came to 0.
+- **Output:** MEASURED on trylobite 9a1d1df, release builds of detrytus
+  at 5ea1122 and at the address fix's commit: trykern.s, fsd-rust.s
+  and ipd-rust.s are byte for byte the same (no odd-width globals, as the issue said),
+  and so are all 64 programs at f78ddea, compared one by one (Granny's
+  review; the program cache pairs, plus four .dti translated directly).
+  The address fix was measured again on the three .s files, and on the
+  disk image, whose data blocks 2 to 240 are identical (the programs,
+  inline ones aside). The images are not compared whole: two builds of
+  5ea1122 differ in their metadata blocks, and inline programs (spin,
+  fail) live in B-tree leaves. Benchmark and boot step counts were not
+  run, since no assembly changed.
