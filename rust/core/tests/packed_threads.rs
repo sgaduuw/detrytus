@@ -7,8 +7,9 @@
 //! The counts are fixed, so what each test asserts does not depend on how
 //! the threads interleave; only how likely a broken layout is to be
 //! caught does. Under Miri each count is cut to the tens (`miri_or`),
-//! as Miri runs thousands of times slower; nothing asserted changes. Each test was seen to fail against a broken variant of
-//! packed.rs (CONTEXT.md, #114 stage 2, PR 3).
+//! as Miri runs thousands of times slower; nothing asserted changes.
+//! Each test was seen to fail against a broken variant of packed.rs
+//! (CONTEXT.md, #114 stage 2, PR 3).
 
 use std::hint::spin_loop;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};

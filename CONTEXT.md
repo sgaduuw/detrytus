@@ -5201,9 +5201,9 @@ parallel mode must not rely on, and says so. Labels: **MEASURED**,
 
    The survey listed the first, the sixth and the seventh rows; the
    others are there because none of those reaches the rest of the
-   tests. Against the install variant tests 1, 3 and 4 failed too, 9,
-   6 and 12 times in the 20 runs; before test 6 only test 1 could see
-   it, about once in 15 (review). The refused copies are the review's
+   tests. Before test 6 only test 1 could see the install variant,
+   about once in 15 (review); the review's own rerun, 20 runs at
+   a6c9e58, failed test 6 17 times and no other test. The refused copies are the review's
    check that a writer that panics no longer leaves its readers
    waiting: before the `Stopped` guard in test 2's writer, the run hung
    (review).
@@ -5256,8 +5256,8 @@ with Miri into ~/.rustup (`rustup toolchain install nightly --profile
 minimal --component miri`, then `rust-src`, which Miri needs); the
 default toolchain stays stable. Toolchain: rustc and Miri
 1.102.0-nightly (fb83c26bd, 2026-12-12), with Miri's default checks
-(Stacked Borrows, preemption, weak-memory emulation). Each run had a hard limit of 20
-minutes. MEASURED:
+(Stacked Borrows, preemption, weak-memory emulation). Every run after
+the first had a hard limit of 20 minutes. MEASURED:
 
 - `cargo miri test -p detrytus-core packed -- --skip
   epochs_are_never_zero --skip copies_and_fills_match_tryte_ram`: 20
@@ -5278,6 +5278,6 @@ minutes. MEASURED:
   makes a new `&mut` to the page, and the source pointer, read after
   it, is no longer valid. Stacked Borrows reports the read in
   `copy_nonoverlapping` (ram.rs:501), Tree Borrows the one in the
-  overlapping loop (ram.rs:508). The same code was in bus.rs from the
-  ISA 0.15 block operations (df9e71b, 2026-12-05) until PR 1 moved it
-  (TRACED); this PR does not touch it. Reported, not fixed here.
+  overlapping loop (ram.rs:508). The same code was in hart/block_ops.rs
+  from the ISA 0.15 block operations (df9e71b, 2026-12-05), then in
+  bus.rs (097b9ca), until PR 1 moved it here (4f81643; TRACED); this PR does not touch it. Reported, not fixed here.
