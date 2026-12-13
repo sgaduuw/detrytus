@@ -68,6 +68,12 @@ pub struct Machine<R: Ram = TryteRam> {
     /// skips add up to a paced one, so a link polled every few ticks is
     /// paced too.
     skipped: i64,
+    /// Each hart number's count of fresh reservation epochs
+    /// (`Context::epochs`, packed.rs), as its hart last left it: kept
+    /// when a hart stops or is unplugged and given back when one starts,
+    /// so that a hart started again does not make its epochs over from
+    /// the first and revive a reservation a store broke (#114).
+    epochs: Vec<u32>,
 }
 
 /// How many instructions the interpreter runs after the accelerator
@@ -129,6 +135,7 @@ impl<R: Ram> Machine<R> {
             paced: false,
             accel: None,
             skipped: 0,
+            epochs: vec![0; harts::HARTS as usize],
         }
     }
 
@@ -565,7 +572,10 @@ impl<R: Ram> Machine<R> {
                 Hotplug::Remove(h) => {
                     if self.bus.harts.request_removal(h) && self.bus.harts.state(h) == harts::ABSENT
                     {
-                        self.harts.remove(&h);
+                        // `keep_epochs`, by field: the schedule is borrowed.
+                        if let Some(hart) = self.harts.remove(&h) {
+                            self.epochs[Self::slot(h)] = hart.context.epochs;
+                        }
                     }
                 }
             }
@@ -587,6 +597,8 @@ impl<R: Ram> Machine<R> {
             }
             hart.time = self.time;
             hart.events = events.then(Vec::new);
+            self.keep_epochs(start.hart);
+            hart.context.epochs = self.epochs[Self::slot(start.hart)];
             self.harts.insert(start.hart, hart);
         }
         for h in self.bus.harts.take_stops() {
@@ -595,10 +607,23 @@ impl<R: Ram> Machine<R> {
             if let Some(hart) = self.harts.get_mut(&h) {
                 self.bus.take_reservation(&mut hart.context);
             }
+            self.keep_epochs(h);
             if self.bus.harts.state(h) == harts::ABSENT {
                 self.harts.remove(&h);
             }
         }
+    }
+
+    /// Keep hart h's count of epochs, if it is here, for its next start.
+    fn keep_epochs(&mut self, h: i64) {
+        if let Some(hart) = self.harts.get(&h) {
+            self.epochs[Self::slot(h)] = hart.context.epochs;
+        }
+    }
+
+    /// Where hart h's count is kept.
+    fn slot(h: i64) -> usize {
+        (h + harts::MAX_HART) as usize
     }
 
     fn outcome(hart: i64, stop: Stop, steps: u64) -> Outcome {

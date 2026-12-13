@@ -4891,11 +4891,15 @@ stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
    - AMOs and `cas` are compare-and-swap loops on the word.
    - Hart h's n-th fresh epoch is `1 + (h + 364) + 729 n`, n modulo 719
      (A2: 19 bits; the largest is 524,151). No two harts make the same
-     epoch, and a hart's own come round after 719 of them. The ABA case
+     epoch, and a hart's own come round after 719 of them. The count is
+     in the hart's `Context` while it runs (A3), and the machine keeps
+     it for the hart's number when the hart stops or is unplugged and
+     gives it back when the hart starts (`Machine::keep_epochs`), so a
+     restart or a replug does not begin the count again. The ABA case
      the survey accepted with adoption remains: it needs the installing
      hart to make 719 fresh epochs inside another hart's `lr`/`sc`
-     window, with the value back as it was (docs/platform.md,
-     Reservations).
+     window, restarts and replugs included, with the value back as it
+     was (docs/platform.md, Reservations).
 3. **Decoded code.** Each page has a bitmap, one bit a word, tagged
    with the RAM's count of code writes when it was last cleared. A
    store to a marked word bumps the count, which makes every page's
@@ -4914,8 +4918,8 @@ stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
    (over decoded code, or while another hart holds a reservation)
    `PackedRam` carries out, as `Memory::copy_trytes` allows.
 5. **`run --ram tryte|packed` (A6), and the JIT.** `--ram packed`
-   without `--no-jit` is a usage error (exit 2). The JIT compiles accesses to
-   `TryteRam`'s pages and cannot run on `PackedRam` (a compile error,
+   without `--no-jit` is a usage error (exit 2). The JIT compiles
+   accesses to `TryteRam`'s pages and cannot run on `PackedRam` (a compile error,
    PR 1, item 3). Of the two choices, refusing beats turning the JIT
    off with a note. The diagnostic is meant to compare like with like,
    and a quiet switch would leave a timing or a transcript that is not

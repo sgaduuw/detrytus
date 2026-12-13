@@ -376,19 +376,21 @@ The layout (`PackedRam`) keeps each word in one 64-bit host word:
 three 15-bit tryte lanes and a 19-bit epoch, 0 for none. These bits are
 the host's, not the machine's: a tryte is still 9 trits, and no epoch is
 visible to a program. Hart h's n-th fresh epoch is `1 + (h + 364) +
-729 n`, n counted modulo 719 in the hart's own state, so no two harts
-make the same epoch and a hart's own come round after 719 of its `lr`s.
+729 n`, n counted modulo 719. The count goes on across the hart's stops
+and starts, and across an unplug and a replug of its number, so no two
+harts make the same epoch and a hart's own come round only after 719
+of its `lr`s, however often it is restarted.
 An `lr` of a word that already carries an epoch takes that one rather
 than putting a fresh one in: two harts reserving one word share it, and
 the first `sc` defeats the other (CONTEXT.md, #114). An `sc` could
 then succeed in error, after another hart's or a device's store, only
 if within one `lr`/`sc` window the hart that put the epoch in made 719
 fresh ones, the same epoch came back on that word, and the word again
-held the trytes `lr` read. At a high rate of `lr`s the space wraps within
-milliseconds, and nothing bounds how long a hart stays between its `lr`
-and its `sc` (a long run of instructions between them, or its host
-thread descheduled), so what keeps this rare is that the epoch and the
-value must recur together: closed in practice, not provably. It is
+held the trytes `lr` read. At a high rate of `lr`s the space wraps
+within milliseconds, and nothing bounds how long a hart stays between
+its `lr` and its `sc` (a long run of instructions between them, or its
+host thread descheduled), so what keeps this rare is that the epoch and
+the value must recur together: closed in practice, not provably. It is
 harmless wherever a value compare-and-swap would be correct (locks,
 counters, flags) and matters only to `lr`/`sc` algorithms that are
 ABA-sensitive; the one `lr`/`sc` user known today, trylobite's kernel

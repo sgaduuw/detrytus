@@ -206,6 +206,8 @@ pub struct Context {
     pub(crate) reserved: Option<(i64, u64)>,
     /// On `PackedRam`: how many fresh epochs the hart's `lr`s have put
     /// in words, modulo the epochs a hart has (packed.rs, `epoch_for`).
+    /// The machine keeps it across the hart's stops, starts and hot-plug
+    /// (`Machine::keep_epochs`).
     pub(crate) epochs: u32,
 }
 

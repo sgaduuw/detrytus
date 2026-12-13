@@ -545,3 +545,96 @@ program = '''
 expect.exit_code = 0
 # Both timer trits are pending (timecmp is 0); trit 3 follows ideleg.
 expect.registers = { a1 = 30, a2 = 3, a3 = 3, a4 = 30 }
+
+[[case]]
+name = "a restarted hart's lr does not revive a reservation a store broke"
+# Hart 1 reserves DATA and stops; hart 0 reserves it too. Restarted,
+# hart 1 stores the same value to DATA, which breaks hart 0's
+# reservation (isa.md 7.9: another hart's store between lr and sc), and
+# reserves DATA again. Hart 0's sc must fail.
+program = '''
+        li    s1, DATA
+        li    t0, 42
+        sw    t0, 0(s1)
+        li    s0, SLOTS + 27
+        la    t0, first
+        sw    t0, START_PC(s0)
+        li    t0, 1
+        sw    t0, CONTROL(s0)
+w1:     lw    t1, STATE(s0)
+        bnez  t1, w1
+        lr    t2, (s1)            # shares the word with hart 1's last lr
+        la    t1, second
+        sw    t1, START_PC(s0)
+        sw    t0, CONTROL(s0)
+w2:     lw    t1, STATE(s0)
+        bnez  t1, w2
+        li    t1, 9
+        sc    a0, t1, (s1)        # 1: hart 1's store came between
+        li    t6, POWER
+        sw    a0, 0(t6)
+
+first:  li    t1, DATA
+        lr    t0, (t1)
+        li    t0, -1
+        li    t1, LOCAL
+        sw    t0, CONTROL(t1)
+
+second: li    t1, DATA
+        li    t0, 42
+        sw    t0, 0(t1)           # the same value: only the epoch can tell
+        lr    t0, (t1)
+        li    t0, -1
+        li    t1, LOCAL
+        sw    t0, CONTROL(t1)
+'''
+expect.exit_code = 1
+expect.words = { "19683" = 42 }
+
+[[case]]
+name = "an unplugged and replugged hart's lr does not revive a reservation a store broke"
+# As above, but hart 1 is unplugged after it stops and plugged back in
+# before it is started again: its epochs carry across, as across a stop.
+hotplug = [{ time = 60, remove = 1 }, { time = 90, add = 1 }]
+program = '''
+        li    s1, DATA
+        li    t0, 42
+        sw    t0, 0(s1)
+        li    s0, SLOTS + 27
+        la    t0, first
+        sw    t0, START_PC(s0)
+        li    t0, 1
+        sw    t0, CONTROL(s0)
+w1:     lw    t1, STATE(s0)
+        bnez  t1, w1
+        lr    t2, (s1)            # shares the word with hart 1's last lr
+w2:     lw    t1, STATE(s0)
+        bgez  t1, w2              # until hart 1 is unplugged
+w3:     lw    t1, STATE(s0)
+        bltz  t1, w3              # until it is plugged back in
+        la    t1, second
+        sw    t1, START_PC(s0)
+        sw    t0, CONTROL(s0)
+w4:     lw    t1, STATE(s0)
+        bnez  t1, w4
+        li    t1, 9
+        sc    a0, t1, (s1)        # 1: hart 1's store came between
+        li    t6, POWER
+        sw    a0, 0(t6)
+
+first:  li    t1, DATA
+        lr    t0, (t1)
+        li    t0, -1
+        li    t1, LOCAL
+        sw    t0, CONTROL(t1)
+
+second: li    t1, DATA
+        li    t0, 42
+        sw    t0, 0(t1)           # the same value: only the epoch can tell
+        lr    t0, (t1)
+        li    t0, -1
+        li    t1, LOCAL
+        sw    t0, CONTROL(t1)
+'''
+expect.exit_code = 1
+expect.words = { "19683" = 42 }

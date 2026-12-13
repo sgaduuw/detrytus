@@ -27,7 +27,10 @@
 //! host word `lr` left (`Context::reserved`) to the new trytes with no
 //! epoch. An epoch is `1 + (h + 364) + 729 n`, hart h's n-th fresh one,
 //! n modulo 719: no two harts make the same one, and a hart's own come
-//! round only after 719 of its `lr`s that put one in (A2, A3).
+//! round only after 719 of its `lr`s that put one in (A2, A3). The count
+//! is the hart's (`Context::epochs`) while it runs, and the machine's
+//! between its runs, so a stop, a restart, an unplug and a replug do
+//! not start it over (`Machine::keep_epochs`).
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
 use std::ptr::null_mut;
