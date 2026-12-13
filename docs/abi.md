@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.1, **draft**. How compiled code lays out data and calls
+Version 0.2, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -19,6 +19,7 @@ makes system calls belongs to the OS (for trylobite, its
 | boolean | 1 tryte | 1 | +1 true, −1 false, 0 unknown (isa.md 4.2) |
 | tryte | 1 tryte | 1 | ±9,841 |
 | word | 3 trytes | 3 | ±H27 |
+| double word | 6 trytes | 3 | `high × 3²⁷ + low`, two words, low first |
 | pointer | 3 trytes | 3 | an address |
 | float | 3 trytes | 3 | isa.md 7.11 |
 
@@ -29,6 +30,13 @@ Code that narrows a register to a tryte (to store it, or to pass it as
 a tryte) keeps its low 9 trits, which is `st`'s behaviour.
 
 The null pointer is 0.
+
+A double word (Tryst's `DWord`) puts its low word first, at the lower
+address, as the ISA orders its two-word values (isa.md 7.9's `wrs`
+deadline, 8.2's 54-trit counters).
+
+A slice (Tryst's `[T]`) is two words: the address of its first element,
+then its length in elements. An empty slice may have any address.
 
 ### 1.2 Centred layout
 
@@ -63,6 +71,39 @@ An array's elements follow one another at a stride of the element's
 size, and the array's address is its first element's. A struct of words
 only has the familiar offsets 0, 3, 6 and so on.
 
+### 1.3 Enums
+
+An enum (Tryst's, [`tryst.md`](tryst.md); Trice has none) is a tag
+saying which variant it holds, then that variant's payload:
+
+1. The tag holds the variant's index, counted from 0 in declaration
+   order.
+2. The tag is a tryte, unless any variant's payload has a word-aligned
+   field, in which case the tag is a word and the enum is word-aligned.
+3. Each variant is laid out as a struct (1.2) whose first field is the
+   tag and whose other fields are the variant's, in order, so its
+   payload starts at the tag's end.
+4. The enum's size is its largest variant's, rounded up to a multiple
+   of 3 when it is word-aligned.
+
+A fieldless enum, whose variants carry nothing, is its tag alone: one
+tryte.
+
+```
+enum Shape {            tag     payload offsets
+    Dot,                  0       (none)
+    Circle(Word),         1       3
+    Line(Word, Tryte),    2       3, 5
+};                       tag a word at 0 (-1 .. 1), size 9, word-aligned
+                         (Line ends at tryte 5: 7 trytes, rounded up)
+
+enum Key {              tag     payload offsets
+    None,                 0       (none)
+    Char(Tryte),          1       1
+    Pair(Trit, Tryte),    2       1, 2
+};                       tag a tryte at 0, size 3
+```
+
 ## 2. Calls
 
 ### 2.1 Registers
@@ -89,14 +130,21 @@ Arguments after the sixth go on the stack: at the call, the seventh is
 the word at `0(sp)`, the eighth at `3(sp)`, and so on. The caller makes
 that room and owns it.
 
-A struct argument is passed as a pointer to a copy the caller makes;
-the callee may change the copy.
+A double word or a slice argument takes two argument places, as if
+it were two word arguments: the low word then the high, or the address
+then the length. It never splits between `a5` and the stack: when only
+`a5` is left, the whole value goes on the stack, and `a5` stays unused.
+
+A struct, enum or array argument is passed as a pointer to a copy the
+caller makes; the callee may change the copy.
 
 ### 2.3 Results
 
 A result of one word or smaller is in `a0`. A result of two words is in
 `a0` (the first) and `a1` (the second): a value and a status, or a
-pointer and a length. A larger result is written to memory the caller
+pointer and a length. A double word comes back as its low word in
+`a0` and its high word in `a1`, and a slice as its address in `a0` and
+its length in `a1`. A larger result is written to memory the caller
 provides: its address is passed as a hidden first argument in `a0`,
 which moves the visible arguments along by one, and comes back in `a0`.
 
