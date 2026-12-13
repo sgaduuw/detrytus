@@ -2747,10 +2747,14 @@ impl<'m> Lower<'m> {
                     out.push(((k >> (8 * j)) & 255).to_string());
                 }
             }
-            (Const::Int(v), Ty::Int(_)) => {
-                // Two's complement, sign-extended past 128 bits.
+            (Const::Int(v), Ty::Int(w)) => {
+                // The value as code stores it: canonical in its width,
+                // zeros above it (a load does not mask), two's
+                // complement and sign-extended below it past 128 bits.
                 for k in 0..size as u32 {
-                    out.push(((v >> (8 * k).min(127)) & 255).to_string());
+                    let byte = (v >> (8 * k).min(127)) & 255;
+                    let kept = w.saturating_sub(8 * k).min(8);
+                    out.push((byte & ((1i128 << kept) - 1)).to_string());
                 }
             }
             _ => {

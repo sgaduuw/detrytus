@@ -4142,3 +4142,42 @@ are byte for byte the same. #150 changes the kernel, both servers and
 45 programs. The benchmark gain is close to the 0.26% the issue
 estimated as the most it could save (REASONED: the rest of the 0.30% is
 a `mul` whose constant was not within four instructions of its `li`).
+
+### 2026-12-13 · A global's integer initializer is canonical in its width (#156)
+
+An integer whose width is not a whole number of bytes, initialised
+negative in a global, loaded with bits set above its width: `@g =
+global i20 -1`, loaded and zero-extended, gave 16,777,215, not
+1,048,575.
+
+- **Cause** (TRACED): the `(Const::Int(v), Ty::Int(_))` arm of `bytes`
+  (ll/lower.rs) wrote `v` sign-extended across all of the type's bytes.
+  A register holds a narrow integer unsigned in its own width and a
+  load does not mask, so the bits above the width reached the value.
+  A store of the same value writes the canonical form, so only a
+  global's initializer disagreed.
+- **Fix:** the arm now takes the width and writes each byte masked to
+  the bits of the type that fall in it: canonical in the width, zeros
+  above, two's complement below. It is one rule for every width, so it
+  also covers past 128 bits, where the i128 value is sign-extended and
+  the old code left the bytes above an odd width set. The load stays
+  unmasked: the data and a store now agree.
+- **Reach:** the arm is the only place an integer constant becomes
+  data bytes (TRACED). A struct or array initializer goes through it
+  field by field, vectors are not lowered (`leaves` refuses them), and
+  a constant used as a value, `const_int` and `wide::const_limbs`, is
+  already canonical per limb, so those needed nothing. Pointers and
+  floats take other arms. i128 and whole-byte widths are unchanged.
+- **Tests** (tests/odd_width_global.rs), each run red at 5ea1122:
+  i4 to i31 and i33 to i63 (the two review tests); an `{ i8, i20, i33 }`
+  struct, a `[3 x i12]` array and a packed `<{ i4, i9 }>` with negative
+  fields (the aggregate path writes through the same arm, so it failed
+  too); and i130 and i150 against i200 past 128 bits (i130 and i150
+  failed, the whole-byte i200 held).
+- **Output:** MEASURED on trylobite 9a1d1df, release builds of detrytus
+  at 5ea1122 and at the fix: trykern.s, fsd-rust.s and ipd-rust.s are
+  byte for byte the same (no odd-width globals, as the issue said). The
+  two disk images differ only in blocks 0, 1, 241 and 242, as two
+  builds of 5ea1122 do (timestamps); blocks 2 to 240, with the
+  programs, are identical. Benchmark and boot step counts were not
+  run, since no assembly changed.
