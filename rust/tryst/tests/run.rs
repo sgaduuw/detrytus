@@ -1,0 +1,536 @@
+//! Tryst programs compiled with the start code (src/start.s), assembled
+//! and run on the bare machine, as rust/tc/tests/programs.rs runs Trice's.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use detrytus_core::{Machine, Outcome};
+use detrytus_tryst::{Output, compile};
+
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// `src` written to `main.tst` in a fresh directory, which `f` gets the
+/// path of; the directory is removed after.
+fn with_file<T>(src: &str, f: impl FnOnce(&PathBuf) -> T) -> T {
+    with_files(&[("main.tst", src)], f)
+}
+
+/// The same with more files beside it, the first the root.
+fn with_files<T>(files: &[(&str, &str)], f: impl FnOnce(&PathBuf) -> T) -> T {
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-run-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let r = f(&dir.join(files[0].0));
+    std::fs::remove_dir_all(&dir).unwrap();
+    r
+}
+
+fn compiled(src: &str) -> Output {
+    with_file(src, |p| compile(p)).unwrap_or_else(|e| panic!("does not compile: {e}"))
+}
+
+fn refused(src: &str) -> String {
+    match with_file(src, |p| compile(p)) {
+        Ok(_) => panic!("compiled, but should not have"),
+        Err(e) => e.message,
+    }
+}
+
+/// A machine with `src` compiled into memory, and the assembly.
+fn load(src: &str) -> (Machine, String) {
+    let out = compiled(src);
+    let image = detrytus_asm::assemble(&out.assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", out.assembly));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    (machine, out.assembly)
+}
+
+const STEPS: u64 = 5_000_000;
+
+/// The exit status and console output of running `src`.
+fn run(src: &str) -> (i64, String) {
+    let (mut machine, assembly) = load(src);
+    match machine.run(STEPS) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}\n{assembly}"),
+    }
+}
+
+/// What a run of `src` stops on.
+fn stop(src: &str) -> Outcome {
+    load(src).0.run(STEPS)
+}
+
+fn exit(src: &str) -> i64 {
+    run(src).0
+}
+
+const H27: i64 = 3_812_798_742_493;
+
+const PUTC: &str = "extern fn putc(c: Word);\nfn put(c: Word) { unsafe { putc(c); } }\n";
+
+#[test]
+fn returns_word() {
+    assert_eq!(exit("fn main() -> Word { 42 }"), 42);
+    assert_eq!(exit("fn main() -> Word { -7 }"), -7);
+    // A main that gives nothing exits with 0, whatever a0 last held.
+    assert_eq!(exit("fn main() { }"), 0);
+    assert_eq!(exit("fn five() -> Word { 5 } fn main() { let x = five(); }"), 0);
+    assert_eq!(exit("fn five() -> Word { 5 } fn main() { five(); return; }"), 0);
+}
+
+#[test]
+fn wraps_at_word_edge() {
+    let src = "fn up(x: Word) -> Word { x + 1 }
+               fn main() -> Word { up(3812798742493) }";
+    assert_eq!(exit(src), detrytus_core::trits::wrap_wide(H27 as i128 + 1));
+    assert_eq!(exit(src), -H27);
+    let src = "fn down(x: Word) -> Word { x - 1 }
+               fn main() -> Word { down(-3812798742493) }";
+    assert_eq!(exit(src), H27);
+    // A Tryte wraps at its own edge.
+    let src = "fn up(t: Tryte) -> Tryte { t + 1 }
+               fn main() -> Word { up(9841) as Word }";
+    assert_eq!(exit(src), -9841);
+    let src = "fn twice(t: Tryte) -> Tryte { t * 2 }
+               fn main() -> Word { twice(9000) as Word }";
+    assert_eq!(exit(src), 18000 - 19683);
+}
+
+#[test]
+fn tryte_narrowing() {
+    let src = "fn main() -> Word { let w: Word = 9842; (w as Tryte) as Word }";
+    assert_eq!(exit(src), -9841);
+    let src = "fn main() -> Word { let w: Word = 5; (w as Trit) as Word }";
+    assert_eq!(exit(src), -1);
+    let src = "fn main() -> Word { let t: Trit = Trit::Neg; t as Word }";
+    assert_eq!(exit(src), -1);
+}
+
+#[test]
+fn trit_match_is_one_br3() {
+    let src = "
+        fn sign(a: Word, b: Word) -> Word {
+            match a <=> b {
+                Trit::Neg => 10,
+                Trit::Zero => 20,
+                Trit::Pos => 30,
+            }
+        }
+        fn main() -> Word { sign(1, 2) + sign(2, 2) * 100 + sign(3, 2) * 10000 }";
+    let (code, _) = run(src);
+    assert_eq!(code, 10 + 2000 + 300_000);
+    let asm = compiled(src).assembly;
+    let program = asm.split("# Tryst functions").nth(1).expect("the program's part");
+    assert_eq!(program.matches("br3").count(), 1, "{program}");
+}
+
+#[test]
+fn division_by_zero_traps() {
+    for op in ["/", "%"] {
+        let src = format!("fn main() -> Word {{ let a: Word = 5; let b: Word = 0; a {op} b }}");
+        let stopped = stop(&src);
+        assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "{op}: {stopped:?}");
+        // Also when nothing reads the quotient.
+        let src = format!(
+            "fn main() -> Word {{ let a: Word = 5; let b: Word = 0; let q = a {op} b; 7 }}"
+        );
+        let stopped = stop(&src);
+        assert!(matches!(stopped, Outcome::Unhandled { cause: 10, .. }), "{op}: {stopped:?}");
+    }
+}
+
+#[test]
+fn recursion() {
+    let src = "
+        fn fib(n: Word) -> Word { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+        fn main() -> Word { fib(20) }";
+    assert_eq!(exit(src), 6765);
+}
+
+#[test]
+fn for_range() {
+    let src = "
+        fn main() -> Word {
+            let mut s = 0;
+            for i in 0..10 { s += i; }
+            s
+        }";
+    assert_eq!(exit(src), 45);
+    // `continue` moves on to the next value, `break` leaves.
+    let src = "
+        fn main() -> Word {
+            let mut s = 0;
+            for i in -3..100 {
+                if i % 2 == 0 { continue; }
+                if i > 9 { break; }
+                s += i;
+            }
+            s
+        }";
+    // The odd numbers from -3 to 9.
+    assert_eq!(exit(src), [-3, -1, 1, 3, 5, 7, 9].iter().sum::<i64>());
+    // An empty range runs nothing.
+    assert_eq!(exit("fn main() -> Word { let mut s = 0; for i in 5..5 { s += 1; } s }"), 0);
+}
+
+#[test]
+fn while_and_loop() {
+    let src = "
+        fn main() -> Word {
+            let mut n = 27;
+            let mut steps = 0;
+            while n != 1 {
+                if n % 2 == 0 { n = n / 2; } else { n = 3 * n + 1; }
+                steps += 1;
+            }
+            let mut k = 0;
+            loop { k += 1; if k == 5 { break; } }
+            steps * 10 + k
+        }";
+    assert_eq!(exit(src), 1115);
+}
+
+#[test]
+fn string_literal_trytes() {
+    // Each tryte printed as itself plus 20000, so a lead (negative) shows.
+    let src = format!(
+        "{PUTC}
+        fn show(s: [Tryte]) {{
+            for i in 0..s.len() {{ put(s[i] as Word + 20000); }}
+        }}
+        fn main() -> Word {{ let s = \"é€𝄞\"; show(s); s.len() }}"
+    );
+    let (mut machine, _) = load(&src);
+    let Outcome::Exit { code, .. } = machine.run(STEPS) else { panic!("did not finish") };
+    assert_eq!(code, 4);
+    let got: Vec<i64> = machine.bus.console.output.iter().map(|&c| c as i64 - 20000).collect();
+    assert_eq!(got, vec![233, 8364, -12, 966]);
+}
+
+#[test]
+fn bounds_check_panics() {
+    let src = "
+        fn at(a: [Word; 3], i: Word) -> Word { a[i] }
+        fn main() -> Word { let a = [1, 2, 3]; at(a, 2) + at(a, 3) }";
+    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    let src = "
+        fn at(a: [Word; 3], i: Word) -> Word { a[i] }
+        fn main() -> Word { let a = [1, 2, 3]; at(a, -1) }";
+    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    // In range, no panic.
+    let src = "fn main() -> Word { let a = [4, 5, 6]; a[0] + a[2] }";
+    assert_eq!(run(src), (10, String::new()));
+}
+
+#[test]
+fn panics_print_their_message() {
+    let src = "fn main() -> Word { panic(\"no €𝄞\"); }";
+    assert_eq!(run(src), (1, "panicked: no €𝄞".to_string()));
+    let src = "fn main() { assert(1 + 1 == 3); }";
+    assert_eq!(run(src), (1, "panicked: assert failed".to_string()));
+    let src = "fn main() { assert_eq(2, 2); assert_eq(1, 2); }";
+    assert_eq!(run(src), (1, "panicked: assert_eq failed".to_string()));
+}
+
+#[test]
+fn inout_scalar() {
+    let src = "
+        fn inc(inout x: Word) { x += 1; }
+        fn main() -> Word { let mut n = 41; inc(inout n); n }";
+    assert_eq!(exit(src), 42);
+    // Passed on from one inout parameter to the next, and to an element.
+    let src = "
+        fn inc(inout x: Word) { x = x + 1; }
+        fn twice(inout x: Word) { inc(inout x); inc(inout x); }
+        fn main() -> Word {
+            let mut a = [10, 20, 30];
+            twice(inout a[1]);
+            let mut n = 1;
+            twice(inout n);
+            a[1] * 100 + n
+        }";
+    assert_eq!(exit(src), 2203);
+}
+
+#[test]
+fn float_ops() {
+    let src = "fn main() -> Word { if 1.5 * 2.0 == 3.0 { 1 } else { 0 } }";
+    assert_eq!(exit(src), 1);
+    assert!(compiled(src).assembly.contains("fmul"));
+    // Conversions: a Float truncates toward zero.
+    let src = "fn main() -> Word { let x = 7 as Float; (x / 2.0) as Word }";
+    assert_eq!(exit(src), 3);
+    let src = "fn main() -> Word { (-7.9 as Word) }";
+    assert_eq!(exit(src), -7);
+    // A NaN compares false, except `!=`.
+    let src = "
+        fn main() -> Word {
+            let z = 0.0;
+            let n = z / z;
+            let mut r = 0;
+            if n == n { r += 1; }
+            if n != n { r += 10; }
+            if n < 1.0 { r += 100; }
+            r
+        }";
+    assert_eq!(exit(src), 10);
+}
+
+#[test]
+fn slices_of_arrays() {
+    let src = "
+        fn sum(s: [Word]) -> Word { let mut t = 0; for i in 0..s.len() { t += s[i]; } t }
+        fn clear(inout s: [Word]) { for i in 0..s.len() { s[i] = 0; } }
+        fn main() -> Word {
+            let mut a = [1, 2, 3, 4, 5];
+            let v = a[1..4];
+            let x = sum(v) + sum(a[..]) * 100;
+            clear(inout a[3..]);
+            x * 1000 + sum(a[..])
+        }";
+    assert_eq!(exit(src), (9 + 1500) * 1000 + 6);
+    // Out of range ends panic.
+    let src = "fn main() -> Word { let a = [1, 2, 3]; let v = a[2..4]; v.len() }";
+    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    let src = "fn main() -> Word { let a = [1, 2, 3]; let j = 1; let v = a[2..j]; v.len() }";
+    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+}
+
+#[test]
+fn arrays_of_trytes_and_repeats() {
+    let src = "
+        fn main() -> Word {
+            let mut t: [Tryte; 40] = [0; 40];
+            for i in 0..40 { t[i] = (i * 300) as Tryte; }
+            let mut b = [false; 3];
+            b[1] = true;
+            let mut s: Word = 0;
+            for i in 0..40 { s += t[i] as Word; }
+            if b[1] && !b[0] { s } else { -1 }
+        }";
+    let want: i64 = (0..40).map(|i| detrytus_core::trits::field(i * 300, 0, 9)).sum();
+    assert_eq!(exit(src), want);
+}
+
+#[test]
+fn matches_on_integers_and_bools() {
+    let src = "
+        fn digits(n: Word) -> Word {
+            match n {
+                0 => 0,
+                1..=9 | -9..=-1 => 1,
+                _ => 2,
+            }
+        }
+        fn b(x: bool) -> Word { match x { true => 1, false => 2 } }
+        fn main() -> Word { digits(0) + digits(-5) * 10 + digits(77) * 100 + b(false) * 1000 }";
+    assert_eq!(exit(src), 2210);
+    // A binding gets the value; a match from an inout place writes through.
+    let src = "
+        fn bump(inout x: Word) { match x { n => n += 5 } }
+        fn main() -> Word { let mut v = 1; bump(inout v); match v { 6 => 100, n => n } }";
+    assert_eq!(exit(src), 100);
+}
+
+#[test]
+fn dwords() {
+    let src = "
+        fn add(a: DWord, b: DWord) -> DWord { a + b }
+        fn main() -> Word {
+            let h: DWord = 3812798742493;
+            let s = add(h, 1);
+            let lo = s as Word;
+            let back = (s - 1) == h;
+            let p = h * h;
+            let big = p > h && -p < h && (p <=> p) == Trit::Zero;
+            if back && big { lo } else { 0 }
+        }";
+    assert_eq!(exit(src), -H27);
+}
+
+/// Both words of DWord sums, differences and products, against the host:
+/// a carry or borrow each way, none, and products of mixed signs.
+#[test]
+fn dword_words() {
+    let m = 3i128.pow(54);
+    let both = |v: i128| {
+        let v = (v.rem_euclid(m) + (m - 1) / 2).rem_euclid(m) - (m - 1) / 2;
+        let lo = detrytus_core::trits::wrap_wide(v) as i128;
+        ((v - lo) / 3i128.pow(27), lo)
+    };
+    let h = H27 as i128;
+    let w = 3i128.pow(27);
+    let cases: [(&str, i128, i128); 13] = [
+        ("+", h, 1),
+        ("+", -h, -1),
+        ("+", 5, -3),
+        ("+", -5, 3),
+        ("+", h, h),
+        ("-", -h, 1),
+        ("-", 3, 5),
+        ("*", h, h),
+        ("*", -h, h),
+        ("*", 123_456_789, -987_654_321),
+        // High words on either side, so each cross term counts.
+        ("*", 2 * w + 5, 7),
+        ("*", 7, -3 * w + 11),
+        ("*", 2 * w - 5, -3 * w + 11),
+    ];
+    for (op, a, b) in cases {
+        let (a, b) = (both(a), both(b));
+        let want = match op {
+            "+" => both(a.0 * 3i128.pow(27) + a.1 + b.0 * 3i128.pow(27) + b.1),
+            "-" => both(a.0 * 3i128.pow(27) + a.1 - b.0 * 3i128.pow(27) - b.1),
+            _ => both((a.0 * 3i128.pow(27) + a.1) * (b.0 * 3i128.pow(27) + b.1)),
+        };
+        // 3^27 is 2 H27 + 1; a DWord is built and read as high * 3^27 + low.
+        let src = format!(
+            "fn word() -> DWord {{ (3812798742493 as DWord) * 2 + 1 }}
+             fn make(hi: Word, lo: Word) -> DWord {{ (hi as DWord) * word() + lo as DWord }}
+             fn f(a: DWord, b: DWord) -> DWord {{ a {op} b }}
+             fn main() -> Word {{
+                 let x = f(make({}, {}), make({}, {}));
+                 if x == make({}, {}) {{ x as Word }} else {{ -1 }}
+             }}",
+            a.0, a.1, b.0, b.1, want.0, want.1
+        );
+        assert_eq!(exit(&src), want.1 as i64, "{a:?} {op} {b:?} should be {want:?}");
+    }
+}
+
+#[test]
+fn shifts_and_tritwise() {
+    let src = "fn f(x: Word, n: Word) -> Word { (x << n) + (x >> n) * 1000 } fn main() -> Word { f(50, 2) }";
+    assert_eq!(exit(src), 450 + 6000);
+    let src =
+        "fn f(a: Word, b: Word) -> Word { (a & b) * 100 + (a | b) } fn main() -> Word { f(8, -6) }";
+    assert_eq!(exit(src), -10 * 100 + 12);
+    let src = "fn f(t: Tryte, n: Word) -> Tryte { t << n } fn main() -> Word { f(1, 9) as Word + f(4, 8) as Word }";
+    assert_eq!(exit(src), detrytus_core::trits::field(4 * 6561, 0, 9));
+}
+
+#[test]
+fn statics_and_constants() {
+    let src = "
+        const N: Word = 3;
+        const HALF: Float = 0.5;
+        static PRIMES: [Word; 4] = [2, 3, 5, 7];
+        static mut COUNT: Word = 10;
+        fn main() -> Word {
+            unsafe { COUNT += PRIMES[N]; }
+            let c = unsafe { COUNT };
+            if HALF + HALF == 1.0 { c } else { 0 }
+        }";
+    assert_eq!(exit(src), 17);
+}
+
+#[test]
+fn many_arguments_go_on_the_stack() {
+    let src = "
+        fn f(a: Word, b: Word, c: Word, d: Word, e: Word, x: DWord, g: Word, h: Word) -> Word {
+            a + b * 2 + c * 3 + d * 4 + e * 5 + (x as Word) * 6 + g * 7 + h * 8
+        }
+        fn main() -> Word { f(1, 1, 1, 1, 1, 10 as DWord, 100, 1000) }";
+    assert_eq!(exit(src), 1 + 2 + 3 + 4 + 5 + 60 + 700 + 8000);
+}
+
+#[test]
+fn builtins() {
+    let src = "
+        fn main() -> Word {
+            builtin::abs(-5) + builtin::max(3, 9) * 10 + builtin::tex(0t+0-, 0, 2) * 1000
+        }";
+    // 0t+0- low two trits: 0t0- is -1.
+    assert_eq!(exit(src), 5 + 90 - 1000);
+    let e = refused("fn main() -> Word { builtin::tex(5, 20, 8) }");
+    assert!(e.contains("tex"), "{e}");
+    let e = refused("fn main() -> Word { builtin::tlut(1, 2, 9842) }");
+    assert!(e.contains("tlut"), "{e}");
+}
+
+#[test]
+fn putc_prints() {
+    let src = format!("{PUTC} fn main() {{ put('h'); put('i'); }}");
+    assert_eq!(run(&src), (0, "hi".to_string()));
+}
+
+/// R37 M6: arguments left to right, the right side of `+=` before its
+/// target, an index before the write: the order flow.rs lowers in.
+#[test]
+fn evaluation_order() {
+    let src = format!(
+        "{PUTC}
+        fn log(c: Word, v: Word) -> Word {{ put(c); v }}
+        fn pair(a: Word, b: Word) -> Word {{ a * 10 + b }}
+        fn next(inout k: Word) -> Word {{ k += 1; k }}
+        fn main() -> Word {{
+            let p = pair(log('a', 1), log('b', 2));
+            let mut a = [0, 0, 0];
+            let mut k = 0;
+            a[next(inout k)] += next(inout k);
+            a[log('i', 0)] = log('v', 5);
+            p * 1000 + a[0] * 100 + a[1] * 10 + a[2]
+        }}"
+    );
+    // The value of `+=` (k = 1) is computed first, then the index (k = 2).
+    assert_eq!(run(&src), (12_000 + 500 + 1, "abvi".to_string()));
+}
+
+/// R36: the whole pipeline runs on a thread with room for an expression
+/// as deep as the parser allows (detrytus #164).
+#[test]
+fn a_deep_expression_compiles() {
+    let src = format!("fn main() -> Word {{ {} }}", vec!["1"; 1000].join(" + "));
+    assert_eq!(exit(&src), 1000);
+}
+
+#[test]
+fn warnings_come_out() {
+    let out = compiled("fn main() -> Word { match 3 { _ => 1, 4 => 2 } }");
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+}
+
+#[test]
+fn aggregates_fail_loudly() {
+    let e = refused("struct P { x: Word } fn main() -> Word { let p = P { x: 1 }; 0 }");
+    assert!(e.contains("aggregates are not lowered yet"), "{e}");
+    let e = refused("fn main() -> Word { let a = [1, 2]; let b = a; b[0] }");
+    assert!(e.contains("aggregates are not lowered yet"), "{e}");
+}
+
+#[test]
+fn a_program_needs_main() {
+    let e = refused("fn f() {}");
+    assert!(e.contains("main"), "{e}");
+}
+
+/// Symbols are module paths joined by `.`, methods under their type's
+/// (section 6), and the assembler takes them.
+#[test]
+fn symbols_follow_module_paths() {
+    let root = "mod num;
+        struct P { x: Word }
+        impl P { fn seven() -> Word { 7 } }
+        fn main() -> Word { num::add(2, 3) * 10 + P::seven() + num::COUNT }";
+    let num = "pub static COUNT: Word = 100; pub fn add(a: Word, b: Word) -> Word { a + b }";
+    let out = with_files(&[("main.tst", root), ("num.tst", num)], |p| compile(p)).unwrap();
+    for label in ["\nnum.add:", "\nP.seven:", "\nmain:", "\nnum.COUNT:"] {
+        assert!(out.assembly.contains(label), "{label} in\n{}", out.assembly);
+    }
+    let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 157, .. }));
+}

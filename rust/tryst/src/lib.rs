@@ -3,12 +3,14 @@
 
 pub mod check;
 pub mod consts;
+mod emit;
 mod error;
 pub mod exclusive;
 pub mod exhaust;
 pub mod flow;
 pub mod lex;
 pub mod load;
+mod lower;
 pub mod moves;
 pub mod parse;
 pub mod resolve;
@@ -16,5 +18,51 @@ pub mod syntax;
 pub mod types;
 pub mod walk;
 
+use std::path::Path;
+
+pub use emit::START;
 pub use error::Error;
 pub use load::load;
+
+/// A compiled program: its assembly, start code included, and the
+/// warnings the checks gave (`file:line: warning: ...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub assembly: String,
+    pub warnings: Vec<String>,
+}
+
+/// The stack `compile` runs on. Every pass recurses on expression depth,
+/// which the parser caps at 1,000 (R30), and in a debug build that is
+/// more than the main thread's 8 MB holds (detrytus #164): a sum of
+/// 1,000 terms overflows 8 MB and passes in 16 MB. This is sixteen times
+/// that, address space reserved rather than memory committed, which the
+/// thread touches only as deep as it goes.
+const STACK: usize = 256 << 20;
+
+/// Compiles the program whose root module is the file at `path`, for
+/// the bare machine: load, check, exhaustiveness, moves, exclusivity,
+/// then lowering, on a thread with room for the deepest expression.
+pub fn compile(path: &Path) -> Result<Output, Error> {
+    let owned = path.to_path_buf();
+    let worker = std::thread::Builder::new()
+        .name("tryst".into())
+        .stack_size(STACK)
+        .spawn(move || pipeline(&owned))
+        .map_err(|e| {
+            let file = path.display().to_string();
+            Error::new(&file, 0, format!("cannot start the compiler's thread: {e}"))
+        })?;
+    worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn pipeline(path: &Path) -> Result<Output, Error> {
+    let typed = check::check(load(path)?)?;
+    let warnings = exhaust::check_matches(&typed)?;
+    // Stage 1 has no drops, so lowering needs nothing from the move
+    // check but its verdict.
+    moves::check_moves(&typed)?;
+    exclusive::check_exclusive(&typed)?;
+    let assembly = emit::module(&typed)?;
+    Ok(Output { assembly, warnings })
+}
