@@ -4646,3 +4646,34 @@ owner adopted its four consequences:
 
 The same signature reads `fn get[Q](self, key: Q) -> Option[V] from
 self`.
+
+### 2026-12-13 · Aggregate results come back in memory (proposal)
+
+abi.md 2.3 had rules for results of one word and of two, and for
+"larger" ones in memory the caller provides, but did not say where a
+struct, enum or array of one or two words goes. Tryst's lowering needed
+an answer, so abi.md 2.3 now proposes one, for the owner to accept or
+change: an aggregate result, whatever its size, is written to memory
+the caller provides, its address a hidden first argument that comes
+back in `a0`, ahead of a method's receiver.
+
+- **One rule, matching the arguments.** abi.md 2.2 passes every struct,
+  enum or array argument as a pointer to a copy, whatever its size. The
+  same for results gives an aggregate one form wherever it goes, the
+  memory layout of abi.md 1, and code written in assembly reads it the
+  same way in either direction.
+- **Why not registers for small ones.** A struct of three trytes is one
+  word of memory, but not one value: putting it in `a0` means packing
+  its trytes into a register and unpacking them on the other side, a
+  second layout to keep in step with the first, and a size threshold
+  that a field added later crosses silently, changing the ABI of every
+  function that returns the struct. A fieldless enum, a lone tag, would
+  be the strongest case for a register; it stays in memory too, so the
+  rule has no exceptions. That costs a store and a load per small
+  result, which can be revisited if a measurement shows it matters.
+- **What it does not cover.** A compiler that has split a value into
+  scalars returns scalars: rustc's IR returns a small Rust struct or
+  tuple as one or two scalars, which `detrytus ll` returns in `a0` and
+  `a1` (rust.md, Calls and frames). Trice returns no struct values yet
+  (trice.md 11); its functions return pointers to structs, which are
+  scalars.
