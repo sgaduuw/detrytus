@@ -92,17 +92,17 @@ fn a_block_command_finishing_wakes_a_machine_that_began_to_wait_the_round_before
     }
 }
 
-/// Under `none` the issuing hart is running in the round of its store, so
-/// no round before the finish can find every hart waiting: the same
-/// program wakes at once, whatever the wfi's round.
+/// Under `none` the command finishes the round after its store, so the
+/// interrupt comes while the program is still in its nops, before the
+/// loop and the `wfi`, whatever the pad: the handler runs one round
+/// after the command is due. (No round before the finish can find every
+/// hart waiting, since the issuing hart runs its store in the round
+/// before, so the skip is not in play here; this pins the timing only.)
 #[test]
-fn with_no_device_latency_the_same_program_wakes_at_once() {
+fn with_no_device_latency_the_interrupt_comes_before_the_loop() {
     for pad in 0..5 {
         let (handled, before) = run(DeviceLatency::Dropped, pad, 548);
         let due = before + 1 + 1;
-        assert!(
-            (due..due + 2200).contains(&handled),
-            "pad {pad}: command due at {due}, handler ran at {handled}"
-        );
+        assert_eq!(handled, due + 1, "pad {pad}: command due at {due}");
     }
 }

@@ -4396,17 +4396,28 @@ Parallel mode's half waits for its own stages. Labels as above:
    the default latency, not only under `none`. `Bus::block_wake` is now
    the send's clamp, so the two devices decide it one way. Under `none`
    it is not reachable: the issuing hart runs a store in the round
-   before the finish, so not every hart can be waiting (REASONED, and
-   the second test in the file runs the same program under `none`).
+   before the finish, so not every hart can be waiting (REASONED; the
+   second test in the file runs the same program under `none` and pins
+   only that the interrupt comes at due + 1, before the loop).
+   The same root cause had two more effects, both gone now (Granny's
+   review, TRACED): with only a link attached, the skip went to the
+   next poll, which also finished the command late; with nothing asked
+   for and no link, it woke every hart and set `stalled`, so `--live`
+   waited up to `LIVE_WAIT`. And a `wfi` poller with no interrupt
+   enabled now wakes one round later (`done_at` + 1) than it did.
 7. **Determinism.** `done_at = now + 1` is a function of the round
    count, like the stated formulas. The lockstep harness runs the DMA
    program under `none`, batched against single rounds, interpreted and
    compiled, and they agree. It passed on its first run, so I checked
    what it can see: with `fast_rounds` ignoring `Bus::next_event` the
-   realistic DMA test fails and the `none` one does not (MEASURED),
-   because a store to a device ends a batch and a command due one round
-   later is never inside one. It pins determinism; it is not a check on
-   the `next_event` clamp.
+   realistic DMA test fails and the `none` one does not (MEASURED). In
+   DMA the instruction before each COMMAND store is never a device
+   access, so the batch runs up to the store and the next round
+   (where the command finishes) is a single one. When the instruction
+   before is a device access, only `next_event` keeps the batch from
+   spanning the completion: a second test stores LIST again right
+   before each COMMAND, and it fails with `next_event` ignored and
+   passes at head (MEASURED).
 8. **Goldens.** `disk.s` under `none` takes 24 steps, against 2,224 at
    `realistic` (MEASURED). The flag is in the usage text, which
    rewrites the usage block in the 18 golden transcripts (15 in run.toml,

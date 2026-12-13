@@ -907,6 +907,27 @@ fn a_block_read_with_no_device_latency_wakes_its_watcher_the_same_batched_or_not
     assert_batched(DMA, quick_disk);
 }
 
+/// DMA with LIST stored again right before each COMMAND: the command is
+/// then stored in a single round (the LIST store ended the batch before
+/// it), so only `Bus::next_event` keeps the next batch from running the
+/// round the command finishes in.
+#[test]
+fn a_command_stored_in_a_single_round_with_no_device_latency_agrees_batched() {
+    fn quick_disk(m: &mut Machine) {
+        m.bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
+        m.bus.latency = DeviceLatency::Dropped;
+    }
+    let program = DMA.replace(
+        "read:   sw    s2, BLK_COMMAND(s6) # block 0 onto page 2",
+        "read:   sw    s0, BLK_LIST(s6)\n        sw    s2, BLK_COMMAND(s6)",
+    );
+    assert_ne!(program, DMA);
+    for m in &check(&program, quick_disk) {
+        assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
+    }
+    assert_batched(&program, quick_disk);
+}
+
 /// Harts +1 and −1 wait in `wrs` with a deadline `ticks` after the time
 /// they read, which `wrs` reaches a tick later; nobody stores. Hart 0
 /// works. Hart −1 starts first, so its deadline comes first: a hart
