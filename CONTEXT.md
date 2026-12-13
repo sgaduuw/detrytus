@@ -4624,30 +4624,49 @@ of the stage-2 survey). Labels as above: **MEASURED**, **TRACED**,
      the page-level code check and the `memcpy` stay as they were;
    - `dma_in`: a received frame, trytes from an address up;
    - `mark_code`, `code_writes`: decoded code;
-   - `new(ram_pages)`: the packed layout sizes its page directory by it;
-     `TryteRam` ignores it;
    - `step`, which is not about RAM: each layout implements it as
      `hart.step(bus)`, so the interpreter is compiled in the core
      (item 6).
+   No constructor: `Bus::with_ram` takes the RAM built, by value, since
+   stage 3 must build a bus on a RAM others already hold a handle to;
+   PackedRam's own constructor will take the page count (a first
+   version had `Ram::new(ram_pages)`, changed in review).
    Whether an address is RAM stays the bus's question: a `Ram` is
-   handed only boot-page and RAM addresses. Methods that change memory
-   take `&mut self` and those that look take `&self`; a layout shared
-   between threads keeps atomics, takes `&self` in its own methods and
-   implements the trait for the handle each user holds, so the trait
-   does not force interior mutability on `TryteRam` (REASONED).
+   handed only boot-page and RAM addresses. The first version broke
+   that in two places (found in review): a block command's page list
+   was read through the RAM wherever it was, and `Bus::poke` passed
+   any address on. Both check the region now (`Bus::backed`): a list
+   word elsewhere fails the command, as it read 0 there before, and
+   such a poke is dropped. Nothing could read a tryte poked there but
+   such a list: the harts' accesses, `peek` and the JIT's pages check
+   the region first, and `Bus::trytes` has no caller outside bus.rs
+   (TRACED). On a test `Ram` that panics on any other address
+   (`OnlyItsOwn`, bus.rs), the two tests of this,
+   `a_block_list_off_ram_is_not_looked_up_in_the_ram` and
+   `a_poke_off_ram_is_dropped`, fail at c8b90f6 (MEASURED).
+   Methods that change memory take `&mut self` and those that look
+   take `&self`, but for `read_trytes`: `TryteRam` reads a run through
+   a pointer to its page, and getting one allocates an untouched page.
+   A layout shared between threads keeps atomics, takes `&self` in its
+   own methods and implements the trait for the handle each user
+   holds, so the trait does not force interior mutability on
+   `TryteRam` (REASONED).
 2. **`Machine<R: Ram = TryteRam>`, `Accelerator<R: Ram = TryteRam>`.**
    The default parameter carries every existing user: `Machine::new`,
    `Machine::with_harts`, `Bus::new` and `Bus::with_harts` are in
    `impl Machine` and `impl Bus` (the default), so inference never needs
-   to pick a layout; `Machine::<R>::with_ram` and `Bus::<R>::with_ram`
-   are the generic constructors. The CLI, the debugger, the WebAssembly
-   module, the conformance runner and the tests did not change, nor did
-   the JIT crate's code (MEASURED: the diff).
+   to pick a layout; `Machine::<R>::with_ram` and `Bus::<R>::with_ram`,
+   given the RAM, are the generic constructors. The CLI, the debugger,
+   the WebAssembly module, the conformance runner and the JIT crate's
+   code did not change (MEASURED: the diff). Tests did:
+   rust/core/tests/memory_runs.rs passes a mutable context (item 4),
+   and bus.rs's tests read RAM through `bus.ram` and gained five
+   (below and item 1).
 3. **The JIT on `TryteRam` only, by type.** `ram_page`,
    `reserved_by_others`, `code_pages` and `reserve` are in `impl Bus`
-   (= `Bus<TryteRam>`); `Hart::jit_view` and `Hart::jit_page` take
-   `&Bus`, which means that; `Jit` implements `Accelerator`, which means
-   `Accelerator<TryteRam>`. A `Machine<R>` holds a
+   (= `Bus<TryteRam>`); `Hart::jit_view` takes `&Bus` and
+   `Hart::jit_page` `&mut Bus`, which means that; `Jit` implements
+   `Accelerator`, which means `Accelerator<TryteRam>`. A `Machine<R>` holds a
    `Box<dyn Accelerator<R>>`, so a machine on another layout cannot be
    given the JIT: a compile error. The JIT crate's docs hold a
    `compile_fail` example of it beside one that compiles for the
@@ -4698,9 +4717,10 @@ code in bus.rs, turned into trytes (one octet a tryte, as before) before
 `dma_in`; `i16` in `dma_page_in`, `dma_page_out` and `read_trytes` is
 the tryte's value type, not a binary unit (TRACED: ram.rs, bus.rs).
 
-**Evidence.** Each commit passes `cargo test --workspace` (528 tests at
-73c92ba, 524 at c63e27a: the two DMA tests below and two doctests),
-clippy with `-D warnings` and fmt; the WebAssembly build passes
+**Evidence.** Each commit passes `cargo test --workspace` (524 tests at
+c63e27a; 528 at 73c92ba, with the two DMA tests below and two
+doctests; 531 after review, with three more in bus.rs), clippy with
+`--all-targets -D warnings` and fmt; the WebAssembly build passes
 (MEASURED). Conformance and the goldens are unchanged (in the
 workspace tests). Every example examples.toml gives, JIT on and off,
 prints the same output, step count and exit status as c63e27a (11
@@ -4710,14 +4730,21 @@ removed) built with each: `make benchmark` gives 162,241,403 steps, the
 boot `detrytus run --disk disk.img --no-jit --stats --clock 1767225600
 --seed 1958` gives 783,875 steps and the same console, and trykern.s,
 fsd-rust.s and ipd-rust.s are byte-identical (MEASURED, c63e27a,
-5566165, b561c78 and 73c92ba).
+5566165, b561c78 and 73c92ba). After review the examples were run
+again (MEASURED, the same); trylobite was not, as the only change in
+behaviour is the region check of a block list and a poke, which acts
+only on a list or a loaded tryte off the boot page and RAM.
 
 **Tests first.** The workspace suite did not notice three of five
 mutants of the device stores (MEASURED): a block read over decoded code
 not counting a code write, and a received frame not breaking
 reservations or not hitting decoded code. Two tests in bus.rs pin them
 (f707272), pass on c63e27a and fail each mutant for the reason named
-(MEASURED).
+(MEASURED). Review found a fourth they missed: a frame breaking
+reservations only on the trytes inside its end words
+(`break_all(addr + 1, addr + len - 2)`). A third test reserves the words
+the frame shares one tryte with; it passes on c63e27a and fails that
+mutant (MEASURED).
 
 MEASURED wall time on an Apple A18 Pro, as in stage 1: runs
 interleaved, order alternating, only the detrytus process timed, each
@@ -4755,16 +4782,22 @@ Median of 5 runs (boot: 11), ratio to c63e27a:
 What is left is about 1% on the interpreter (`--no-jit`): 0.3% more
 instructions and about 1% more cycles, in both measures. Not fixed, and
 only partly explained. The extra instructions are REASONED to be the
-extra call layer in block runs and the reads (`Memory::copy_trytes`
-calls `TryteRam::copy_trytes`, `Bus::read` calls `TryteRam::word`): the
-summed profiles of three runs each show no function grown beyond the
-noise (MEASURED). The cycles beyond them are REASONED to be code
-layout: 4f81643 (`Bus` generic, `Machine` not) ran 2.6% slower on
-`--no-jit` with a profile shaped like c63e27a's. Keeping `mmu::walk`
-out of `translate`, as it was at c63e27a, moved it by 0.15% (MEASURED,
-not kept). Built with fat LTO (`CARGO_PROFILE_RELEASE_LTO=fat`, no crate
-boundary inside the binary), both commits run `--no-jit` about 5% fewer
-instructions than today's release build, and this change is within
-0.2% of c63e27a's instructions and no slower in cycles (MEASURED, 5
-runs each). LTO for the release profile would be a project decision,
-for Eelco; not made here.
+calls that are new at 73c92ba, each seen in its disassembly (MEASURED,
+`otool`): `Bus`'s `copy_trytes` and `fill_trytes` call `TryteRam`'s,
+out of line; `translate` calls `TryteRam::word` for the page walk;
+`update` and `store_conditional` call `TryteRam::store` out of line,
+`#[inline]` or not; and `Bus`'s generic `Memory` methods have second
+copies in the JIT crate. `Bus::read` calling `word` is not new: it
+called `Bus::word` at c63e27a. The summed profiles of three runs each
+show no function grown beyond the noise (MEASURED). The cycles beyond
+the instructions are REASONED to be code layout: 4f81643 (`Bus`
+generic, `Machine` not) ran 2.6% slower on `--no-jit` with a profile
+shaped like c63e27a's. Keeping `mmu::walk` out of `translate`, as it
+was at c63e27a, moved it by 0.15% (MEASURED, not kept). Built with fat
+LTO (`CARGO_PROFILE_RELEASE_LTO=fat`, no crate boundary inside the
+binary), both commits run `--no-jit` about 5% fewer instructions than
+today's release build; this change then retires 0.22% more
+instructions than c63e27a, about 70% of the residual, and is no slower
+in cycles (MEASURED, 5 runs each). So LTO removes the cycle residual,
+not its cause. Eelco has decided: release LTO comes in a PR of its
+own.
