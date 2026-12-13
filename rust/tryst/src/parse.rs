@@ -569,6 +569,10 @@ impl<'a> Parser<'a> {
     }
 
     fn block_like(&mut self) -> R<Expr> {
+        self.deeper(Self::block_like_inner)
+    }
+
+    fn block_like_inner(&mut self) -> R<Expr> {
         let line = self.line();
         let kind = match self.peek() {
             Some(Tok::Punct("{")) => ExprKind::Block(self.block()?),
@@ -603,27 +607,33 @@ impl<'a> Parser<'a> {
         Ok(self.expr_node(kind, line))
     }
 
+    /// An `if` with its `else if` links read as a list, so a long chain
+    /// costs no depth; the tree is built from the last link back.
     fn if_expr(&mut self) -> R<Expr> {
-        self.deeper(Self::if_inner)
-    }
-
-    fn if_inner(&mut self) -> R<Expr> {
-        let line = self.line();
-        self.bump();
-        let cond = Box::new(self.nested(true, |p| p.expr())?);
-        let then = self.block()?;
-        let otherwise = if self.eat_kw("else") {
-            if self.is_kw("if") {
-                Some(Box::new(self.if_expr()?))
-            } else {
+        let mut links = Vec::new();
+        let mut otherwise = None;
+        loop {
+            let line = self.line();
+            self.bump();
+            let cond = Box::new(self.nested(true, |p| p.expr())?);
+            let then = self.block()?;
+            links.push((line, cond, then));
+            if !self.eat_kw("else") {
+                break;
+            }
+            if !self.is_kw("if") {
                 let bline = self.line();
                 let b = self.block()?;
-                Some(Box::new(self.expr_node(ExprKind::Block(b), bline)))
+                otherwise = Some(Box::new(self.expr_node(ExprKind::Block(b), bline)));
+                break;
             }
-        } else {
-            None
-        };
-        Ok(self.expr_node(ExprKind::If { cond, then, otherwise }, line))
+        }
+        let mut tail = otherwise;
+        while let Some((line, cond, then)) = links.pop() {
+            let e = self.expr_node(ExprKind::If { cond, then, otherwise: tail }, line);
+            tail = Some(Box::new(e));
+        }
+        Ok(*tail.expect("an if has a first link"))
     }
 
     fn arms(&mut self) -> R<Vec<Arm>> {

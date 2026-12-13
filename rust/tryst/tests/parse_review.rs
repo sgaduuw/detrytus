@@ -65,3 +65,34 @@ fn impl_generic_params_name_the_stage() {
 fn return_with_block_value() {
     parsed("fn f() -> Word { return { 1 }; }").unwrap_or_else(|e| panic!("refused: {e}"));
 }
+
+/// A match whose arm body is another match is nesting too, and must hit
+/// the depth limit rather than the stack.
+#[test]
+fn match_arm_chain_is_depth_limited() {
+    let n = 5000;
+    let src = format!("fn f() -> Word {{ {}0{} }}", "match a { _ => ".repeat(n), " }".repeat(n));
+    let r = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || parsed(&src).map(|_| ()).map_err(|e| e.message))
+        .unwrap()
+        .join()
+        .unwrap();
+    let e = r.expect_err("a 5000-deep match chain was accepted");
+    assert!(e.contains("nested too deeply"), "{e}");
+}
+
+/// An `else if` chain is a list, not nesting: a long one parses.
+#[test]
+fn long_else_if_chain_parses() {
+    let n = 3000;
+    let src =
+        format!("fn f() -> Word {{ if a {{ 0 }}{} else {{ 1 }} }}", " else if a { 0 }".repeat(n));
+    let r = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || parsed(&src).map(|_| ()).map_err(|e| e.message))
+        .unwrap()
+        .join()
+        .unwrap();
+    r.expect("a 3000-long else-if chain was refused");
+}
