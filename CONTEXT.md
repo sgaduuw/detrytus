@@ -4491,3 +4491,26 @@ Parallel mode's half waits for its own stages. Labels as above:
    disk.img --no-jit --stats --clock 1767225600 --seed 1958 <
    /dev/null`) counts 783,875 steps on both, the recorded figure
    (MEASURED). So the idle-skip fix moved no step there.
+
+### 2026-12-13 · Binary in the core: a direction, not a settlement
+
+This records a stance and the tension around it, not a decision. It is
+here so that the site's page on the history of the ISA can cite it.
+
+- **The direction.** The core instruction set is meant to stay as
+  ternary as possible (the owner, 2026-12-08). Binary support is a
+  concession to a binary world, not part of the machine's identity.
+- **Where that held.** Binary floating point went to a coprocessor on
+  the bus rather than into the ISA ("Binary floating point as a
+  coprocessor on the bus", above).
+- **Where it gave way.** Binary has been in the core in small measure
+  since 0.2, as the bit operations of `docs/isa.md` 7.6. Then 0.14
+  added binary loads and stores, and 0.15 block operations, each on a
+  measured cost to Trylobite ("Binary loads and stores (ISA 0.14)" and
+  "Block operations and binary loads (ISA 0.15)", above).
+- **Not settled.** Where binary operations belong (in the core, on a
+  coprocessor on the bus, or nowhere) is contested, and that part of
+  the ISA is being experimented with. A proposal for more binary
+  instructions should present that trade-off and measure first; it
+  does not follow from 0.14 and 0.15 that the next one belongs in the
+  core.
