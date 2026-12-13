@@ -216,7 +216,8 @@ write into RAM (a block read, a received frame) is a store in global
 memory order too. Program order is the order of one hart's
 operations. An execution is legal when a
 **global memory order** exists: one total order over every memory
-operation of every hart, satisfying the rules below.
+operation of every hart and every device write into RAM, satisfying the
+rules below.
 
 **Preserved program order.** If `a` comes before `b` in program order,
 `a` also comes before `b` in the global memory order when any of these
@@ -245,8 +246,8 @@ holds:
   once, and other harts see a store at a single point. With no such
   store the value is 0.
 - **Atomicity.** An AMO is a single operation. For an `sc` that
-  succeeds, no store from another hart to the reserved word falls
-  between the `lr` and the `sc` in global memory order.
+  succeeds, no store from another hart or a device to the reserved
+  word falls between the `lr` and the `sc` in global memory order.
 - **Progress.** No store is delayed forever: each one precedes all but
   finitely many operations in global memory order.
 
@@ -703,12 +704,12 @@ unsigned variants. `cas` reads its expected value from `rd` (as x86's
 **When an `sc` fails.** An `sc` fails when the hart holds no
 reservation on its word (it took none, a later `lr` replaced it, or a
 trap ended it: taking a trap ends the hart's reservation), and whenever
-another hart's store to the reserved word falls between the `lr` and
-the `sc` (the atomicity axiom, 5.5). It may also fail when the
-reserving hart's own store to that word falls between them, so code
-between an `lr` and its `sc` should not store to the reserved word: a
-loop that does may never succeed. A failed `cas` may act as a store of
-the value it read, breaking reservations on that word. Until 0.17
+another hart's or a device's store to the reserved word falls between
+the `lr` and the `sc` (the atomicity axiom, 5.5). It may also fail
+when the reserving hart's own store to that word falls between them, so
+code between an `lr` and its `sc` should not store to the reserved
+word: a loop that does may never succeed. A failed `cas` may act as a
+store of the value it read, breaking reservations on that word. Until 0.17
 these were left unsaid. detrytus's rounds mode keeps
 the reservation across the hart's own stores; its parallel mode
 (planned) will not, because there an `sc` is one host compare-and-swap
@@ -974,9 +975,10 @@ code another hart wrote, after a load or AMO of its own has seen the
 hand-over: a flag the writer stored with `rl` or after `fence w, w`, a
 lock it released with `rl`, or a message sent as 5.6 describes puts the
 writer's code stores before that load or AMO in global memory order
-(5.5, rules 2 and 4, and the load value axiom). An implementation may
-show new code sooner, without `fence.i`, as detrytus does (platform.md,
-Rounds and parallel mode); software must not rely on that.
+(5.5, rules 2 and 4, and the load value axiom; for a message, 5.6). An
+implementation may show new code sooner, without `fence.i`, as detrytus
+does (platform.md, Rounds and parallel mode); software must not rely on
+that.
 
 ### 7.13 Pseudo-instructions
 

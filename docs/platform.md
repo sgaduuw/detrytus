@@ -294,10 +294,10 @@ each running hart on a host thread of its own. This section is its
 contract: what a guest may rely on in either mode, and what rounds mode
 gives beyond the ISA that parallel mode will not. Code written to isa.md
 runs in both, except the epoch case under Reservations, where parallel
-mode falls short of isa.md 5.5's atomicity axiom and 7.9's `wrs` rule,
-in practice only. Code that leans on one of rounds mode's extras may
-fail in parallel mode, rarely and not reproducibly, so the parts below
-say what to rely on instead.
+mode keeps isa.md 5.5's atomicity axiom and 7.9's `wrs` rule in
+practice, not provably. Code that leans on one of rounds mode's extras
+may fail in parallel mode, rarely and not reproducibly, so the parts
+below say what to rely on instead.
 
 | | Rounds mode (default) | Parallel mode (planned) |
 |---|---|---|
