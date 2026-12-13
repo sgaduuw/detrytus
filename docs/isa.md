@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.16, **draft**. Everything here may change until the emulator
+Version 0.17, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -214,7 +214,19 @@ always ordered, and only three plain kinds of dependency carry order.
 (an AMO, or an `sc` that succeeds), on a set of trytes. Program order is
 the order of one hart's operations. An execution is legal when a
 **global memory order** exists: one total order over every memory
-operation of every hart, satisfying the rules below.
+operation of every hart and every device access to RAM, satisfying the
+rules below.
+
+**Device accesses.** A device's reads and writes of RAM for a command
+are memory operations in global memory order, so the load value axiom
+says what its reads see. A read it makes when the command is given (a
+block command's scatter list, a frame to send) comes right after the
+store that gave the command, before any operation the rules below order
+after that store. Its other accesses for the command (a block command's
+pages, a received frame) come after the store that gave the command and
+before every read of its registers or interrupt claim that shows the
+command done. Each of these accesses is single-copy atomic per tryte, as
+a block operation's are (7.14).
 
 **Preserved program order.** If `a` comes before `b` in program order,
 `a` also comes before `b` in the global memory order when any of these
@@ -243,22 +255,35 @@ holds:
   once, and other harts see a store at a single point. With no such
   store the value is 0.
 - **Atomicity.** An AMO is a single operation. For an `sc` that
-  succeeds, no store from another hart to the reserved word falls
-  between the `lr` and the `sc` in global memory order.
+  succeeds, no store from another hart or a device to the reserved
+  word falls between the `lr` and the `sc` in global memory order.
 - **Progress.** No store is delayed forever: each one precedes all but
   finitely many operations in global memory order.
 
-Aligned words and single trytes are single-copy atomic. A binary load
+Aligned words and single trytes are single-copy atomic, and a word
+access is always aligned (a misaligned one traps, 5.2). A binary load
 or store (7.8) is two or four tryte accesses, each single-copy atomic;
 they are not atomic together. `lwm` and `swm` are one word access per
-register, and a block operation (7.14) one access per tryte or word it
-visits; neither is atomic as a whole. Instruction
-fetch and page-table walks are separate observers: they are guaranteed
-to see earlier stores only after `fence.i` and `fence.vm` respectively.
+register, not atomic as a whole. A block operation (7.14) is
+single-copy atomic per tryte only, whatever its unit: another hart may
+see some trytes of a unit written and not others, and a word that
+`wsum` reads may mix trytes from before and after another hart's store
+to it. Until 0.17 `wsum` read each word as one access.
+
+Instruction fetch and page-table walks are separate observers. Fetch is
+guaranteed to see a store, by any hart or device, only after a
+`fence.i` that the store is ordered before (7.12), and walks are
+guaranteed to see earlier stores only after `fence.vm`.
 
 Sequential consistency is one legal outcome, so an emulator that runs
 harts one instruction at a time with no store buffering conforms
-without further work.
+without further work. detrytus's rounds mode is such an emulator
+(platform.md, Rounds and parallel mode): it is sequentially consistent,
+which the ISA does not promise. Its parallel mode (planned) gives only
+what this section says (with one known shortfall, platform.md
+Reservations), so software needs every `fence` and `aq` or
+`rl` the rules above call for, even where rounds mode runs it correctly
+without them.
 
 ### 5.6 Multiple harts
 
@@ -685,11 +710,26 @@ them, which covers what RISC-V spreads across `amoand`, `amoor` and
 unsigned variants. `cas` reads its expected value from `rd` (as x86's
 `cmpxchg` does) so that it fits a three-register format.
 
+**When an `sc` fails.** An `sc` fails when the hart holds no
+reservation on its word (it took none, a later `lr` replaced it, or a
+trap ended it: taking a trap ends the hart's reservation), and whenever
+another hart's or a device's store to the reserved word falls between
+the `lr` and the `sc` (the atomicity axiom, 5.5). It may also fail
+when the reserving hart's own store to that word falls between them, so
+code between an `lr` and its `sc` should not store to the reserved
+word: a loop that does may never succeed. A failed `cas` may act as a
+store of the value it read, breaking reservations on that word. Until
+0.17 these were left unsaid. detrytus's rounds mode keeps the
+reservation across the hart's own stores; its parallel mode
+(planned) will not, because there an `sc` is one host compare-and-swap
+that any store to the word defeats (with one known shortfall,
+platform.md Reservations).
+
 **Waiting on a reservation.** `wrs rs1, rs2` (format S with `imm` zero,
 `rs2` in the `rd` slot as a store's, no ordering trits) lets a hart
 sleep until another hart may have changed a word it is watching, instead
 of spinning on loads. The word is the one its last `lr` reserved. `wrs` returns, and execution goes on
-with the next instruction, at the latest when one of these holds:
+with the next instruction, once one of these holds:
 
 1. The hart holds no reservation: it never took one, or lost it, for
    instance to another hart's store to the reserved word (5.5).
@@ -704,8 +744,11 @@ with the next instruction, at the latest when one of these holds:
    cannot count to is never reached.
 
 It may also return early for no reason, so it belongs in a loop that
-checks the word again; a hart that cannot wait may treat it as a no-op,
-as it may `wfi`. `wrs` keeps the reservation, so an `sc` after it
+checks the word again. It may return a little after a condition comes
+to hold, a delay the platform keeps short (its bound is an open
+question, CONTEXT.md #114), but it never misses one: a wake-up can be
+late, never lost. A hart that cannot wait may treat it as a no-op, as
+it may `wfi`. `wrs` keeps the reservation, so an `sc` after it
 succeeds if nothing broke the reservation meanwhile. It is not a memory
 operation and orders nothing. It is legal in every ring: a user program
 cannot keep a hart asleep, since the kernel's timer interrupt, enabled
@@ -908,7 +951,7 @@ raise nothing.
 | −33 | `csrrtmax rd, csr, rs1`   | `rd = csr`; `csr = tmax(csr, rs1)`, tritwise |
 | −34 | `csrrtmin rd, csr, rs1`   | `rd = csr`; `csr = tmin(csr, rs1)`, tritwise |
 | −35 | `fence pred, succ`        | order the `pred` accesses before the `succ` accesses |
-| −36 | `fence.i`                 | make earlier stores visible to instruction fetch |
+| −36 | `fence.i`                 | make stores ordered before it, by any hart or device, visible to this hart's instruction fetch |
 | −37 | `fence.vm rs1, rs2`       | flush translations for address `rs1` and address space `rs2`; `r0` means all (9.7) |
 | −38 | `wfi`                     | wait for an interrupt (may be a no-op) |
 | −39 | `brk`                     | trap with cause +5 (breakpoint) |
@@ -928,9 +971,23 @@ clears them, both atomically.
 
 `fence` takes `pred` in `imm[3:0]` and `succ` in `imm[7:4]`, one trit
 each for RAM reads, RAM writes, MMIO input and MMIO output, `+` to
-include. A bare `fence` orders everything. `fence.i` is what a loader or
-JIT runs before executing code it just wrote. The cache instructions are
+include. A bare `fence` orders everything. The cache instructions are
 for drivers that share buffers with devices.
+
+`fence.i` orders every earlier memory operation of its hart before its
+later instruction fetches. A store, by any hart or device, is ordered
+before it when the store is one of those operations or precedes one of
+them in global memory order, and the fetches after the `fence.i` see
+that store or a later one to the same trytes. So a loader or JIT runs it
+before executing code it just wrote. A hart runs it before executing
+code another hart wrote, after a load or AMO of its own has seen the
+hand-over: a flag the writer stored with `rl` or after `fence w, w`, a
+lock it released with `rl`, or a message sent as 5.6 describes puts the
+writer's code stores before that load or AMO in global memory order
+(5.5, rules 2 and 4, and the load value axiom; for a message, 5.6). An
+implementation may show new code sooner, without `fence.i`, as detrytus
+does (platform.md, Rounds and parallel mode); software must not rely on
+that.
 
 ### 7.13 Pseudo-instructions
 
@@ -999,8 +1056,8 @@ was. A block operation retires once, when it completes, so `instret`
 counts it once however often it stopped. A program can therefore not
 tell an interrupted block operation from an uninterrupted one except by
 time (`cycle` and `time`), and a kernel need do nothing special for
-them. Each unit's accesses are single-copy atomic as 5.5 says; the
-operation as a whole is not atomic.
+them. Each tryte access is single-copy atomic (5.5); a unit is not,
+nor is the operation as a whole.
 
 Trytes in MMIO are accessed in the order the operation visits them, the
 source before the destination within a unit. A unit that stops on a fault after reading MMIO is
