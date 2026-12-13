@@ -40,6 +40,13 @@ pub trait Memory {
         value: i64,
     ) -> Result<(), BusError>;
 
+    /// Read a tryte or a word of RAM or the boot page on no hart's
+    /// behalf: for the page walk, which reads page table entries, and for
+    /// debuggers. Never a device (an error there), so nothing is recorded.
+    /// In parallel mode this is where a page table entry's load gets its
+    /// ordering.
+    fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError>;
+
     /// Read a word and write `f` of it back, as one access: an AMO. The
     /// old value. `f` may be called more than once.
     fn update(

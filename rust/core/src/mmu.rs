@@ -10,9 +10,9 @@
 
 use crate::fastmap::FastMap as HashMap;
 
-use crate::bus::{Access as BusAccess, PAGE_TRITS};
+use crate::bus::PAGE_TRITS;
 use crate::isa;
-use crate::memory::{Context, Memory};
+use crate::memory::Memory;
 use crate::trits::{field, low, pow3, split_high};
 
 const LEVEL_TRITS: u32 = 8;
@@ -201,16 +201,12 @@ pub fn probe(bus: &mut impl Memory, va: i64, ptbr: Ptbr) -> Option<i64> {
     walk(bus, va, Access::Load, ptbr).ok().map(|leaf| leaf.page_centre + low(va, PAGE_TRITS))
 }
 
-fn walk(bus: &mut impl Memory, va: i64, access: Access, ptbr: Ptbr) -> Result<Leaf, Fault> {
+fn walk(bus: &impl Memory, va: i64, access: Access, ptbr: Ptbr) -> Result<Leaf, Fault> {
     let fault = (access.fault_cause(), va);
-    // A walk reads page tables in RAM or the boot page, never a device,
-    // so it is no hart's access to record.
-    let ctx = &mut Context::default();
     let mut table = ptbr.root * pow3(PAGE_TRITS);
     for level in (0..=ROOT_LEVEL).rev() {
-        let pte = bus
-            .read(ctx, table + 3 * index(va, level), 3, BusAccess::Walk)
-            .map_err(|_| (isa::ACCESS_FAULT, va))?;
+        let pte =
+            bus.walk_read(table + 3 * index(va, level), 3).map_err(|_| (isa::ACCESS_FAULT, va))?;
         match field(pte, V, 1) {
             0 => return Err(fault),
             // A pointer: carries no permissions, and the leaf level has

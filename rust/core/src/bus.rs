@@ -494,8 +494,7 @@ impl Bus {
     /// Memory for a debugger: None for devices, whose reads can have side
     /// effects, and for addresses with nothing behind them.
     pub fn peek(&mut self, addr: i64, width: u32) -> Option<i64> {
-        // A walk reaches no device, so no hart's context is touched.
-        self.read(&mut Context::default(), addr, width, Access::Walk).ok()
+        self.walk_read(addr, width).ok()
     }
 
     /// Every non-zero tryte of memory, in address order.
@@ -651,6 +650,15 @@ impl Memory for Bus {
             }
         }
         Ok(())
+    }
+
+    fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError> {
+        match self.region(addr, Access::Walk)? {
+            Region::Boot | Region::Ram if width == 1 => Ok(self.get(addr)),
+            Region::Boot | Region::Ram => Ok(self.word(addr)),
+            // `region` gives a walk no device page.
+            _ => Err(BusError::Fault(addr)),
+        }
     }
 
     fn update(
