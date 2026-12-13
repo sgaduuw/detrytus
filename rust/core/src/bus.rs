@@ -240,7 +240,13 @@ impl<R: Ram> Bus<R> {
     /// comes built, and by value, so that it can be a handle to a RAM
     /// that others hold too (parallel mode's harts); how a layout is
     /// built is its own constructor's business.
+    ///
+    /// A RAM built for another count of pages is refused (a panic): the
+    /// bus would hand it pages it does not have.
     pub fn with_ram(ram_pages: i64, present: &[i64], ram: R) -> Self {
+        if let Some(pages) = ram.ram_pages() {
+            assert_eq!(pages, ram_pages, "a RAM of {pages} pages for a bus of {ram_pages}");
+        }
         Bus {
             ram_pages,
             ram,
@@ -1011,6 +1017,9 @@ mod tests {
     }
 
     impl Ram for OnlyItsOwn {
+        fn ram_pages(&self) -> Option<i64> {
+            Some(self.pages)
+        }
         fn get(&self, addr: i64) -> i64 {
             self.check(addr);
             self.ram.get(addr)
@@ -1096,6 +1105,14 @@ mod tests {
         ) -> Result<(), crate::hart::Stop> {
             hart.step(bus)
         }
+    }
+
+    /// A RAM built for another count of pages than the bus's is refused,
+    /// so the bus cannot hand it a page past its own.
+    #[test]
+    #[should_panic(expected = "a RAM of 4 pages for a bus of 5")]
+    fn a_ram_of_another_size_is_refused() {
+        Bus::with_ram(5, &[0], OnlyItsOwn { ram: TryteRam::default(), pages: 4 });
     }
 
     /// A block command whose list is not in RAM or on the boot page
