@@ -68,10 +68,14 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   `builtin` names the builtins (section 9) and may not name an item or
   a module.
 - Integer literals: decimal `42`, hexadecimal `0x2a`, balanced ternary
-  `0t+0-` (8), as Trice's. A literal must fit a `Word`.
+  `0t+0-` (8), as Trice's. A literal takes the integer type expected of
+  it, else `Word`, and must fit that type: within ±9,841 for a `Tryte`,
+  ±3,812,798,742,493 for a `Word` and
+  ±29,074,868,501,520,029,845,195,084 for a `DWord`, so a `DWord`
+  literal may be past a word. None may be past a `DWord`.
 - Float literals: digits, a point, digits, and optionally `e` and a
   signed decimal exponent: `1.5`, `0.25e-3`. Section 3 says how one
-  becomes a `Float`.
+  becomes a `Float`; an exponent too large to read is an error.
 - Character literals: `'a'`, `'\n'`, `'𝄞'`: the Unicode code point.
   Like an integer literal it takes the integer type expected of it and
   must fit it, so `s[i] == 'a'` compares two `Tryte`s; with none

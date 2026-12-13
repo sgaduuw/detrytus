@@ -89,6 +89,32 @@ fn literal_takes_expected_type() {
     refused("fn main() { let t: Tryte = '𝄞'; }", "does not fit a tryte");
 }
 
+/// Each literal is held to its expected type, not to a word (R39): a
+/// DWord literal may pass a word, a Word literal may not, wherever it
+/// stands, and the error names its line.
+#[test]
+fn literals_are_held_to_their_type() {
+    let top = "29074868501520029845195084";
+    let t = checked(&format!("fn main() {{ let d: DWord = {top}; let e: DWord = -{top}; }}"));
+    assert_eq!(t.types[&let_init(&t, "main", 0).id], Ty::DWord);
+    checked("fn f(d: DWord) {} fn main() { f(3812798742494); }");
+    checked("static D: DWord = 7625597484987; fn main() {}");
+    checked("fn f(d: DWord) -> Word { match d { 3812798742494 => 1, _ => 0 } } fn main() {}");
+    let Err(e) = run(&[("main.tst", "fn main() {\n    let w = 3812798742494;\n}")]) else {
+        panic!("a Word literal past a word was taken");
+    };
+    assert!(e.ends_with("main.tst:2: 3812798742494 does not fit a word"), "{e}");
+    refused("fn main() { let w: Word = -3812798742494; }", "3812798742494 does not fit a word");
+    refused("const C: Word = 3812798742494; fn main() {}", "does not fit a word");
+    refused("static S: Word = 3812798742494; fn main() {}", "does not fit a word");
+    refused(
+        "fn f(w: Word) -> Word { match w { 3812798742494 => 1, _ => 0 } } fn main() {}",
+        "does not fit a word",
+    );
+    refused("fn f(w: Word) {} fn main() { f(3812798742494); }", "does not fit a word");
+    checked("fn main() { let w: Word = -3812798742493; }");
+}
+
 #[test]
 fn no_implicit_conversion() {
     refused("fn f(w: Word, t: Tryte) -> Word { w + t }", "convert one with `as`");

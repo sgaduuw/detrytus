@@ -770,3 +770,22 @@ fn dword_value(v: i128) -> i128 {
     let (hi, lo) = dword(v);
     hi * 3i128.pow(27) + lo
 }
+
+/// A DWord literal past a word's range (R39), at the DWord's edges, in a
+/// let, an argument, a static and a pattern.
+#[test]
+fn dword_literals_past_a_word() {
+    let src = "
+        static TOP: DWord = 29074868501520029845195084;
+        fn low(d: DWord) -> Word { d as Word }
+        fn main() -> Word {
+            let bottom: DWord = -29074868501520029845195084;
+            let mut r = 0;
+            if TOP + bottom == 0 { r += 1; }
+            if TOP + 1 == bottom { r += 10; }
+            match low(7625597484987) { 0 => r += 100, _ => {} }
+            match TOP - 3812798742493 { 29074868501516217046452591 => r += 1000, _ => {} }
+            r
+        }";
+    assert_eq!(exit(src), 1111);
+}

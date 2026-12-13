@@ -3,6 +3,13 @@
 use crate::Error;
 pub use detrytus_tc::lex::{TRYTE_MAX, WORD_MAX};
 
+/// The largest integer literal: a `DWord`'s, the widest integer type.
+/// Below it the checker holds a literal to the type expected of it
+/// (section 3, R39).
+pub const DWORD_MAX: i128 = (3i128.pow(crate::types::DWORD_TRITS) - 1) / 2;
+
+const TOO_BIG: &str = "literal does not fit a dword";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tok {
     Ident(String),
@@ -99,9 +106,9 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
         } else if c.is_ascii_digit() {
             let (tok, next) = number(&chars, i).map_err(|m| err(line, m))?;
             if let Tok::Int(v) = tok
-                && v.abs() > WORD_MAX
+                && v.abs() > DWORD_MAX
             {
-                return Err(err(line, "literal does not fit a word".into()));
+                return Err(err(line, TOO_BIG.into()));
             }
             out.push(Token { tok, line });
             i = next;
@@ -182,10 +189,7 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
             '-' => Some(-1),
             _ => None,
         }) {
-            v = v
-                .checked_mul(3)
-                .and_then(|v| v.checked_add(d))
-                .ok_or("literal does not fit a word")?;
+            v = v.checked_mul(3).and_then(|v| v.checked_add(d)).ok_or(TOO_BIG)?;
             i += 1;
         }
         if i == digits {
@@ -202,7 +206,7 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
         if text.is_empty() {
             return Err("bad hexadecimal literal".into());
         }
-        Tok::Int(i128::from_str_radix(&text, 16).map_err(|_| "literal does not fit a word")?)
+        Tok::Int(i128::from_str_radix(&text, 16).map_err(|_| TOO_BIG)?)
     } else {
         i = digits_from(start);
         // A point makes a float only before a digit: `0..5` and `1.x`
@@ -222,16 +226,28 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
                 }
                 i = end;
             }
-            Tok::Float(chars[start..i].iter().collect())
+            let text: String = chars[start..i].iter().collect();
+            if !readable(&text) {
+                return Err("float literal's exponent is too large".into());
+            }
+            Tok::Float(text)
         } else {
             let text: String = chars[start..i].iter().collect();
-            Tok::Int(text.parse().map_err(|_| "literal does not fit a word")?)
+            Tok::Int(text.parse().map_err(|_| TOO_BIG)?)
         }
     };
     if chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
         return Err("bad number".into());
     }
     Ok((tok, i))
+}
+
+/// Whether the assembler's `.float`, which converts a float literal
+/// (section 3), reads `text`. It reads every literal the lexer takes but
+/// those with an exponent too large for it; asking it keeps the two in
+/// step.
+fn readable(text: &str) -> bool {
+    detrytus_asm::assemble(&format!("        .float {text}\n"), None).is_ok()
 }
 
 /// One character of a literal at `i`, with Trice's escapes.
@@ -295,44 +311,49 @@ mod tests {
         assert_eq!(toks("0t+0-"), vec![Tok::Int(8)]);
     }
 
+    /// The lexer keeps a literal's value; the checker holds it to the
+    /// type expected of it (R39), so a `DWord` literal may pass a word.
     #[test]
-    fn literal_must_fit_word() {
-        let e = err("let a = 1;\nlet b = 7625597484988;");
-        assert_eq!(e.line, 2);
-        assert_eq!(e.message, "literal does not fit a word");
+    fn literals_keep_their_value() {
+        assert_eq!(toks("7625597484988"), vec![Tok::Int(7_625_597_484_988)]);
         assert_eq!(toks("3812798742493"), vec![Tok::Int(3_812_798_742_493)]);
-    }
-
-    #[test]
-    fn negative_ternary_must_fit_word() {
         let past = format!("0t-{}", "0".repeat(27));
-        assert_eq!(err(&past).message, "literal does not fit a word");
+        assert_eq!(toks(&past), vec![Tok::Int(-3i128.pow(27))]);
         let edge = format!("0t{}", "-".repeat(27));
         assert_eq!(toks(&edge), vec![Tok::Int(-WORD_MAX)]);
-        let plus_edge = format!("0t{}", "+".repeat(27));
-        assert_eq!(toks(&plus_edge), vec![Tok::Int(WORD_MAX)]);
-        let plus_past = format!("0t+{}", "0".repeat(27));
-        assert_eq!(err(&plus_past).message, "literal does not fit a word");
-        // Past i128 the message is the same.
+        let dword_edge = format!("0t{}", "+".repeat(54));
+        assert_eq!(toks(&dword_edge), vec![Tok::Int((3i128.pow(54) - 1) / 2)]);
+    }
+
+    /// Past every integer type, whatever the base, the lexer refuses it.
+    #[test]
+    fn literals_past_a_dword_are_refused() {
+        let e = err("let a = 1;\nlet b = 29074868501520029845195085;");
+        assert_eq!((e.line, e.message.as_str()), (2, "literal does not fit a dword"));
+        assert_eq!(toks("29074868501520029845195084"), vec![Tok::Int((3i128.pow(54) - 1) / 2)]);
+        let past = format!("0t+{}", "0".repeat(54));
+        assert_eq!(err(&past).message, "literal does not fit a dword");
         let huge = format!("0t{}", "+".repeat(100));
-        assert_eq!(err(&huge).message, "literal does not fit a word");
+        assert_eq!(err(&huge).message, "literal does not fit a dword");
         assert_eq!(
             err("0xfffffffffffffffffffffffffffffffff").message,
-            "literal does not fit a word"
+            "literal does not fit a dword"
         );
         assert_eq!(
             err("999999999999999999999999999999999999999999").message,
-            "literal does not fit a word"
+            "literal does not fit a dword"
         );
         assert_eq!(err("0x").message, "bad hexadecimal literal");
     }
 
+    /// A float literal the assembler's `.float` cannot read is refused
+    /// at its line (M2); a merely huge one is an infinity, and fine.
     #[test]
-    fn word_edges() {
-        assert_eq!(err("3812798742494").message, "literal does not fit a word");
-        assert_eq!(toks("3812798742493"), vec![Tok::Int(3_812_798_742_493)]);
-        assert_eq!(toks(&format!("0t{}", "-".repeat(27))), vec![Tok::Int(-3_812_798_742_493)]);
-        assert_eq!(err(&format!("0t-{}", "0".repeat(27))).line, 1);
+    fn float_exponents_must_be_readable() {
+        let e = err("let a = 1.0;\nlet b = 1.0e99999999999999999999;");
+        assert_eq!((e.line, e.message.as_str()), (2, "float literal's exponent is too large"));
+        assert_eq!(toks("1.0e99999"), vec![Tok::Float("1.0e99999".into())]);
+        assert_eq!(toks("1.5e-3"), vec![Tok::Float("1.5e-3".into())]);
     }
 
     #[test]
