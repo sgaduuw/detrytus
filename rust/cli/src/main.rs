@@ -12,6 +12,7 @@ use detrytus_asm::disasm::disassemble;
 use detrytus_core::bus::MAX_RAM_PAGES;
 use detrytus_core::clock::Source;
 use detrytus_core::hart::Event;
+use detrytus_core::latency::DeviceLatency;
 use detrytus_core::trits::low;
 use detrytus_core::{Hotplug, Machine, Outcome};
 
@@ -36,10 +37,12 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
-                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS] [FILE...]
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
-                    [--disk FILE [--disk-blocks N]] [--clock SECONDS] [FILE...]
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]";
@@ -90,6 +93,8 @@ struct RunArgs {
     no_jit: bool,
     /// Where the real-time clock's time comes from (`--clock`).
     clock: Source,
+    /// What a block command and a send cost in rounds (`--device-latency`).
+    device_latency: DeviceLatency,
     /// `--seed N`: the entropy CSR's seeded, repeatable stream; without
     /// it, the host's random source.
     seed: Option<u32>,
@@ -144,6 +149,15 @@ fn clock(flag: &str, value: Option<String>) -> Result<Source, Fail> {
     Ok(Source::Ticks { start: number(flag, value)? })
 }
 
+/// `--device-latency realistic|none`: each device's stated latency, or
+/// a block command and a send done in the next round (platform.md,
+/// Rounds and parallel mode, Options).
+fn device_latency(flag: &str, value: Option<String>) -> Result<DeviceLatency, Fail> {
+    value
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| usage(&format!("{flag} takes realistic or none")))
+}
+
 /// `--console-size ROWSxCOLUMNS`: what the console's size registers say,
 /// as for a terminal of that size.
 fn console_size(flag: &str, value: Option<String>) -> Result<(i64, i64), Fail> {
@@ -172,6 +186,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         forwards: Vec::new(),
         no_jit: false,
         clock: Source::Host,
+        device_latency: DeviceLatency::default(),
         seed: None,
         console_size: None,
     };
@@ -197,6 +212,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--mac" => run.mac = Some(net::parse_mac(args.next())?),
             "--forward" => run.forwards.push(net::parse_forward(args.next())?),
             "--clock" => run.clock = clock(&arg, args.next())?,
+            "--device-latency" => run.device_latency = device_latency(&arg, args.next())?,
             "--seed" => run.seed = Some(seed(&arg, args.next())?),
             "--console-size" => run.console_size = Some(console_size(&arg, args.next())?),
             flag if flag.starts_with('-') && flag != "-" => {
@@ -407,6 +423,7 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
         machine.use_host_entropy();
     }
     machine.bus.clock.source = args.clock;
+    machine.bus.latency = args.device_latency;
     for &(time, change) in &args.hotplug {
         machine.schedule(time, change).expect("checked when parsed");
     }
@@ -549,6 +566,7 @@ fn cmd_debug(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
     let (mut files, mut ram_pages, mut breaks, mut commands, mut batch) =
         (Vec::new(), DEFAULT_RAM_PAGES, Vec::new(), None, false);
     let (mut harts, mut hotplug, mut input, mut clock) = (1, Vec::new(), None, Source::Host);
+    let mut latency = DeviceLatency::default();
     let mut disk = DiskArgs::default();
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -567,6 +585,7 @@ fn cmd_debug(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
             }
             "--disk" | "--disk-blocks" => disk.option(&arg, args.next())?,
             "--clock" => clock = self::clock(&arg, args.next())?,
+            "--device-latency" => latency = device_latency(&arg, args.next())?,
             flag if flag.starts_with('-') && flag != "-" => {
                 return Err(usage(&format!("unknown option {flag}")));
             }
@@ -586,7 +605,15 @@ fn cmd_debug(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
         spec.open()?; // a bad disk is a startup error, not a debugger message
     }
     let mut shell = debug::shell::Shell {
-        dbg: debug::engine::Debugger::new(program, ram_pages, harts, hotplug, input, disk, clock),
+        dbg: debug::engine::Debugger::new(
+            program,
+            ram_pages,
+            harts,
+            hotplug,
+            input,
+            disk,
+            debug::engine::Timing { clock, latency },
+        ),
     };
     for expr in &breaks {
         shell.onecmd(&format!("break {expr}"));
