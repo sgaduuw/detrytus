@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.1, **draft**. How compiled code lays out data and calls
+Version 0.2, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -62,6 +62,39 @@ struct example {        offset   trytes
 An array's elements follow one another at a stride of the element's
 size, and the array's address is its first element's. A struct of words
 only has the familiar offsets 0, 3, 6 and so on.
+
+### 1.3 Enums
+
+An enum (Tryst's, [`tryst.md`](tryst.md); Trice has none) is a tag
+saying which variant it holds, then that variant's payload:
+
+1. The tag holds the variant's index, counted from 0 in declaration
+   order.
+2. The tag is a tryte, unless any variant's payload has a word-aligned
+   field, in which case the tag is a word and the enum is word-aligned.
+3. Each variant is laid out as a struct (1.2) whose first field is the
+   tag and whose other fields are the variant's, in order, so its
+   payload starts at the tag's end.
+4. The enum's size is its largest variant's, rounded up to a multiple
+   of 3 when it is word-aligned.
+
+A fieldless enum, whose variants carry nothing, is its tag alone: one
+tryte.
+
+```
+enum Shape {            tag     payload offsets
+    Dot,                  0       (none)
+    Circle(Word),         1       3
+    Line(Word, Tryte),    2       3, 5
+};                       tag a word at 0 (-1 .. 1), size 9, word-aligned
+                         (Line ends at tryte 5: 7 trytes, rounded up)
+
+enum Key {              tag     payload offsets
+    None,                 0       (none)
+    Char(Tryte),          1       1
+    Pair(Trit, Tryte),    2       1, 2
+};                       tag a tryte at 0, size 3
+```
 
 ## 2. Calls
 
