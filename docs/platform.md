@@ -305,6 +305,7 @@ below say what to rely on instead.
 | Memory order | sequentially consistent | isa.md 5.5's model only |
 | `fence`, `aq`, `rl` | nothing to order | host barriers |
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
+| `sc` after its address moved to another physical word | stores to the new word | fails |
 | Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
 | Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after a realistic device latency, in host time (by default) |
@@ -356,7 +357,7 @@ and a plain store pays nothing extra for it. Rounds mode keeps a
 reservation across the hart's own stores, which do not break it there;
 code must not depend on that.
 
-`lr`, `sc` and the AMOs work on RAM only (isa.md 7.9): on the boot page
+`lr`, `sc` and the AMOs (`cas` included) work on RAM only (isa.md 7.9): on the boot page
 or a device page they raise an access fault in both modes, before the
 device sees anything. A device page has no epoch lane, and a device
 changes its registers without any store to compare against. An `sc` is

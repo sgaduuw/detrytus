@@ -732,9 +732,12 @@ code between an `lr` and its `sc` should not store to the reserved
 word: a loop that does may never succeed. An `sc` may also fail when
 it reaches a physical word other than the one its `lr` reserved, for
 example after a page table change that moves the virtual address: the
-hart compares virtual addresses only. A failed `cas` may act as a
-store of the value it read, breaking reservations on that word. Until
-0.17 these were left unsaid, the physical-word rule until 0.18.
+hart compares virtual addresses only. If that word is not RAM, the
+fault of the paragraph above comes first, ahead of this "may fail": a
+held `sc` to the boot page or a device page faults. A failed `cas` may
+act as a store of the value it read, breaking reservations on that
+word. Until 0.17 these were left unsaid, the physical-word rule until
+0.18.
 detrytus's rounds mode keeps the reservation across the hart's own
 stores, and stores to the new word in the moved-address case; its
 parallel mode (planned) will do neither, because there an `sc` is one
