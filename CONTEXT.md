@@ -5446,3 +5446,33 @@ the first had a hard limit of 20 minutes. MEASURED:
   overlapping loop (ram.rs:508). The same code was in hart/block_ops.rs
   from the ISA 0.15 block operations (df9e71b, 2026-12-05), then in
   bus.rs (097b9ca), until PR 1 moved it here (4f81643; TRACED); this PR does not touch it. Reported, not fixed here.
+
+### 2026-12-13 · `TryteRam`'s block copy within one page was undefined behaviour
+
+Miri found it while checking `PackedRam` (#114, stage 2, PR 3, #171):
+`TryteRam::copy_trytes` took the source page's pointer from `page_ptr`,
+then called `page_ptr` again for the target. On the same page the second
+call's `page_mut` makes a fresh `&mut` to the page, and the source
+pointer, read after it, is no longer valid (Stacked Borrows and Tree
+Borrows both report it). The code dates from the ISA 0.15 block
+operations (df9e71b, 2026-12-05), in hart/block_ops.rs, then bus.rs
+(097b9ca), then ram.rs (4f81643) (TRACED). Native builds gave the right
+result (MEASURED: every test passed), but only because the compiler did
+not exploit the aliasing; LTO or a newer rustc could (REASONED).
+
+- **The fix:** the target's `page_ptr` first, with its store check, and
+  on the same page the source is that one pointer. On another page the
+  second `page_ptr` reaches only that page's allocation; inserting a
+  new page moves the map's boxes without retagging them, so the target
+  pointer stays valid (REASONED), and Miri passes a copy from a new
+  page with 1 to 16 pages already present (MEASURED, review's test).
+- **The test:** tests/tryte_ram_copy.rs compares in-page copies, apart
+  and overlapping, up and down, with a tryte-at-a-time copy, and checks
+  a copy onto a page of code is refused with nothing changed, and
+  copies from a page not yet allocated. Natively
+  it passes before and after; under Miri it failed before the fix with
+  the report above and passes after, with Stacked Borrows and Tree
+  Borrows (MEASURED; the review saw both fail before the fix; `cargo miri test -p detrytus-core --test
+  tryte_ram_copy`, 12 s). Miri is not in CI; this is a hand check.
+- **Cost:** one compare of two page numbers per block copy, and a
+  `page_ptr` saved on in-page copies (REASONED; not measured).
