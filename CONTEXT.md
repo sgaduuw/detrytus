@@ -4185,8 +4185,10 @@ global i20 -1`, loaded and zero-extended, gave 16,777,215, not
   wrote all the address's bytes, the same fault from another arm: the
   fallback of `bytes` that emits an address as `u / div % 256`. It now
   takes `% 2^k` on the byte that holds the width's top bits and 0 above
-  (a test puts @y at an alignment of 2^20, red before). Pointers and
-  integers of 32 bits or more are unchanged.
+  (a test reads back the low 20 and 4 bits of an address 0xDA5A5 past
+  a 2^20 boundary, red before). Pointers and integers of 32 bits or
+  more keep their values; for widths 33 to 63 the bytes above the
+  width are now a literal 0 rather than an expression that came to 0.
 - **Output:** MEASURED on trylobite 9a1d1df, release builds of detrytus
   at 5ea1122 and at the address fix's commit: trykern.s, fsd-rust.s
   and ipd-rust.s are byte for byte the same (no odd-width globals, as the issue said),

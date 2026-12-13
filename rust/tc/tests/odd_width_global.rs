@@ -205,19 +205,23 @@ fn a_past_128_integer_initialised_positive_has_no_bits_above_the_i128() {
 }
 
 #[test]
-fn a_ptrtoint_initializer_to_an_odd_width_has_no_bits_above_the_width() {
-    // `ptrtoint (ptr @y to i20)` keeps the low 20 bits of the address,
-    // so the byte holding bits 16 to 23 needs the mask too.
+fn a_ptrtoint_initializer_to_a_narrow_width_keeps_exactly_its_low_bits() {
+    // @y on a 2^20 boundary, so 0xDA5A5 past it has exactly those low
+    // 20 bits: the i20 keeps 0xDA5A5 (bits 16 to 19 are 1101), the i4
+    // keeps 5. Both live in one global emitted before @y.
     let src = "\
+@g = global { i20, i4 } { i20 ptrtoint (ptr getelementptr (i8, ptr @y, i32 894373) to i20), i4 ptrtoint (ptr getelementptr (i8, ptr @y, i32 894373) to i4) }
 @y = global i32 0, align 1048576
-@g = global i20 ptrtoint (ptr @y to i20)
 define i32 @main(i32 %argc, ptr %argv) {
 start:
   %v = load i20, ptr @g
   %z = zext i20 %v to i32
-  %a = ptrtoint ptr @y to i32
-  %m = and i32 %a, 1048575
-  %ok = icmp eq i32 %z, %m
+  %ok1 = icmp eq i32 %z, 894373
+  %hp = getelementptr { i20, i4 }, ptr @g, i32 0, i32 1
+  %w = load i4, ptr %hp
+  %x = zext i4 %w to i32
+  %ok2 = icmp eq i32 %x, 5
+  %ok = and i1 %ok1, %ok2
   %r = zext i1 %ok to i32
   ret i32 %r
 }
