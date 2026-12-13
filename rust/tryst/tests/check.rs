@@ -27,8 +27,12 @@ fn project(files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn run(files: &[(&str, &str)]) -> Result<Typed, String> {
+    let root = project(files);
+    let loaded = load(&root);
+    // The files are read; the directory is not needed past here.
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
     // Loading must succeed: these tests are about the checker.
-    let p = load(&project(files)).unwrap_or_else(|e| panic!("not resolved: {e}"));
+    let p = loaded.unwrap_or_else(|e| panic!("not resolved: {e}"));
     check(p).map_err(|e| e.to_string())
 }
 
@@ -479,7 +483,6 @@ fn constants_and_lengths() {
     let a = &func(&t, "f").params[0];
     assert_eq!(t.types[&a.ty.id], Ty::Array(Box::new(Ty::Word), 9));
     refused("const N: Word = 0 - 1;\nfn f(a: [Word; N]) {}", "cannot be negative");
-    refused("const F: Float = 1.5;", "`Float` is not supported yet");
     refused("const A: [Word; 2] = [1, 2];", "use a `static` for data");
     refused("const N: Word = 3;\nfn f() { let b = [0; N + 1.5]; }", "convert one with `as`");
     refused("struct S { x: Word }\nfn f() { let a = [S { x: 1 }; 3]; }", "repeats a Copy value");
@@ -534,4 +537,146 @@ fn locals_record_kind_and_hold() {
     assert!(by_name("y").mutable && !by_name("x").mutable);
     assert_eq!(by_name("z").kind, LocalKind::Pattern(Hold::Owned));
     assert_eq!(by_name("a").kind, LocalKind::Let);
+}
+
+// Task 5 review regressions (I1 to I4).
+
+// I1: an array length is checked while struct fields and signatures are
+// typed, before every signature and struct is known. A call or struct
+// literal there, directly or through a constant, must be refused with an
+// error, never panic.
+#[test]
+fn lengths_checked_before_signatures_are_refused_not_a_panic() {
+    refused("struct A { a: [Word; f()] }\nfn f() -> Word { 3 }", "not a constant");
+    refused(
+        "struct A { a: [Word; N] }\nconst N: Word = f();\nfn f() -> Word { 3 }",
+        "not a constant",
+    );
+    refused("fn g(a: [Word; N]) {}\nconst N: Word = f();\nfn f() -> Word { 3 }", "not a constant");
+    refused(
+        "struct A { a: [Word; N] }\nconst N: Word = B { x: 1 }.x;\nstruct B { x: Word }",
+        "not a constant",
+    );
+}
+
+// I2: tryst.md 3, "`bool` converts to nothing". A bool cast to bool in a
+// constant must be refused, not crash the constant evaluator.
+#[test]
+fn bool_cast_to_bool_is_refused() {
+    refused("const B: bool = true as bool;", "converts to nothing");
+}
+
+// I3: tryst.md 7, "Passing `a[i..j]` straight to a call borrows it for
+// that call, `let` or `inout`, as passing a field does".
+#[test]
+fn a_slice_of_a_mutable_place_is_passed_inout() {
+    let f = "fn clear(inout s: [Word]) { s[0] = 0; }\n";
+    checked(&format!("{f}fn main() {{ let mut a = [1, 2, 3]; clear(inout a[1..3]); }}"));
+    refused(
+        &format!("{f}fn main() {{ let a = [1, 2, 3]; clear(inout a[1..3]); }}"),
+        "`a` is not mutable",
+    );
+}
+
+// I4 (pending the owner's ruling): tryst.md 5's own example,
+// `let y: Word;  // declared; assigned before it is read`, as Rust has it.
+#[test]
+fn a_declared_let_is_assigned_later() {
+    checked("fn main() -> Word { let y: Word; y = 3; y }");
+}
+
+// Fix round 1: the review's minors and R32.
+
+#[test]
+fn moving_out_by_index_is_refused() {
+    // M1 (R33): no move out of an array element, as Rust's E0508.
+    let s = "struct S { x: Word }\n";
+    refused(
+        &format!("{s}fn f(sink a: [S; 2]) -> S {{ a[0] }}"),
+        "out of an array or slice by index",
+    );
+    refused(&format!("{s}fn f(sink a: [S; 2]) {{ let b = a[1]; }}"), "by index");
+    refused(&format!("{s}fn g(sink s: S) {{}}\nfn f(sink a: [S; 2]) {{ g(a[1]); }}"), "by index");
+    refused(
+        &format!("{s}fn f(sink a: [S; 2], c: bool) -> S {{ if c {{ a[0] }} else {{ a[1] }} }}"),
+        "by index",
+    );
+    // Reading through the element, or borrowing it, is fine.
+    checked(&format!(
+        "{s}fn h(s: S) -> Word {{ s.x }}\nfn f(sink a: [S; 2]) -> Word {{ h(a[0]) + a[1].x }}"
+    ));
+    checked("fn f(sink a: [Word; 2]) -> Word { let b = a[0]; b }");
+    // Matching an element of an owned array cannot move out of it either.
+    let t = checked(&format!(
+        "{s}enum E {{ V(S) }}\nfn f(sink a: [E; 2]) -> Word {{ match a[0] {{ E::V(s) => s.x }} }}"
+    ));
+    let i = t.program.locals.iter().position(|l| l.name == "s").unwrap();
+    assert_eq!(
+        t.locals[i].kind,
+        detrytus_tryst::check::LocalKind::Pattern(detrytus_tryst::check::Hold::Shared)
+    );
+}
+
+#[test]
+fn assert_eq_is_symmetric() {
+    // M3: a literal takes the other side's type on either side.
+    checked("fn f(t: Tryte) { assert_eq(1, t); assert_eq(t, 1); }");
+}
+
+#[test]
+fn a_pattern_cannot_bind_a_slice() {
+    // M4 (R33): slices stay in R18's positions.
+    refused(
+        "fn f(v: [Word]) -> Word { match v { w => w.len() } }",
+        "a slice cannot be bound by a pattern",
+    );
+}
+
+#[test]
+fn a_type_larger_than_memory_is_refused() {
+    // M5: 3^27 trytes is all the memory a Word addresses.
+    refused("fn f(a: [[Word; 3812798742493]; 3812798742493]) {}", "larger than memory");
+    refused("struct S { a: [Tryte; 3812798742493] }\nfn f(a: [S; 3]) {}", "larger than memory");
+    refused(
+        "struct S { a: [Tryte; 3812798742493], b: [Tryte; 3812798742493], c: Tryte, d: Tryte }",
+        "larger than memory",
+    );
+    refused("fn f() { let a = [[0; 3812798742493]; 3]; }", "larger than memory");
+    checked("fn f(a: [Tryte; 3812798742493]) {}");
+}
+
+#[test]
+fn float_constants_are_literals() {
+    // R32: a Float const or static is a float literal or its negation.
+    checked(
+        "const F: Float = 1.5;\nconst G: Float = -0.25;\nstatic S: Float = -2.0;\nfn f() -> Float { F + G + S }",
+    );
+    refused("const F: Float = 1.5 + 1.0;", "not supported in stage 1");
+    refused("static S: Float = 1.5 * 2.0;", "not supported in stage 1");
+    refused("const F: Float = 1.5;\nconst N: Word = F as Word;", "not supported in stage 1");
+    refused(
+        "const F: Float = 1.5;\nfn f(x: Float) -> Word { match x { F => 1, _ => 0 } }",
+        "a Float constant cannot be a pattern",
+    );
+}
+
+#[test]
+fn a_declared_let_takes_only_a_plain_assignment() {
+    // I4 (R33): `=` only; compound assignment and `inout` still need `mut`.
+    refused("fn main() { let y: Word; y += 1; }", "declare it `let mut y`");
+    refused(
+        "fn f(inout x: Word) {}\nfn main() { let y: Word; f(inout y); }",
+        "declare it `let mut y`",
+    );
+    refused("fn main() { let y = 1; y = 3; }", "declare it `let mut y`");
+}
+
+#[test]
+fn identity_casts_only_within_convertible_types() {
+    // I2 and M2: a type to itself only where `as` converts at all.
+    checked(
+        "fn f(w: Word, x: Float, t: Trit, p: *const Word) { let a = w as Word; let b = x as Float; let c = t as Trit; let d = p as *const Word; }",
+    );
+    refused("struct S {}\nfn f(s: S) -> S { s as S }", "cannot convert `S` to `S`");
+    refused("fn f(a: [Word; 2]) -> [Word; 2] { a as [Word; 2] }", "cannot convert");
 }

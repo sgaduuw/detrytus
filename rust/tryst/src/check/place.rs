@@ -53,9 +53,9 @@ impl Checker<'_> {
                 ),
             },
             ExprKind::Field { expr, .. } => self.mutable_place(expr, what),
-            ExprKind::Index { expr, index } if !matches!(index.kind, ExprKind::Range { .. }) => {
-                self.mutable_place(expr, what)
-            }
+            // A slice of a mutable place is one too: `f(inout a[1..3])`
+            // (section 7). Assigning a whole slice is refused by `assign`.
+            ExprKind::Index { expr, .. } => self.mutable_place(expr, what),
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
                 Ty::Ptr(true, _) => Ok(()),
                 _ => self.err(
@@ -91,7 +91,13 @@ impl Checker<'_> {
                 _ => Hold::Owned,
             },
             ExprKind::Field { expr, .. } => self.hold(expr),
-            ExprKind::Index { expr, .. } => self.hold(expr),
+            // Nothing moves out of an element (R33), so an element of an
+            // owned array is held shared: Copy parts copy, the rest are
+            // read-only projections.
+            ExprKind::Index { expr, .. } => match self.hold(expr) {
+                Hold::Owned => Hold::Shared,
+                h => h,
+            },
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
                 Ty::Ptr(true, _) => Hold::Exclusive,
                 _ => Hold::Shared,

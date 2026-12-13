@@ -132,35 +132,57 @@ const TRYTE: Layout = Layout { size: 1, word_aligned: false };
 const WORD: Layout = Layout { size: 3, word_aligned: true };
 const TWO_WORDS: Layout = Layout { size: 6, word_aligned: true };
 
+/// All the memory a `Word` address reaches, 3^27 trytes: no value is
+/// larger.
+pub const MEMORY_TRYTES: i64 = 7_625_597_484_987;
+
 impl Adts {
-    /// A type's size and alignment (abi.md 1). The checker refuses a
-    /// type that contains itself, so this always ends.
+    /// A type's size and alignment (abi.md 1). The checker refuses a type
+    /// that contains itself or is larger than memory, so for a checked
+    /// program this always ends and never overflows.
     pub fn layout(&self, ty: &Ty) -> Layout {
-        match ty {
+        self.try_layout(ty).expect("the checker refuses a type larger than memory")
+    }
+
+    /// A type's layout, or `None` when it is larger than memory.
+    pub fn try_layout(&self, ty: &Ty) -> Option<Layout> {
+        let l = match ty {
             Ty::Bool | Ty::Trit | Ty::Tryte => TRYTE,
             Ty::Word | Ty::Float | Ty::Ptr(..) => WORD,
             Ty::DWord | Ty::Slice(_) => TWO_WORDS,
             Ty::Unit | Ty::Never => Layout { size: 0, word_aligned: false },
             Ty::Array(t, n) => {
-                let e = self.layout(t);
-                Layout { size: e.size * n, word_aligned: e.word_aligned }
+                let e = self.try_layout(t)?;
+                Layout { size: e.size.checked_mul(*n)?, word_aligned: e.word_aligned }
             }
-            Ty::Struct(s) => self.struct_layout(*s).1,
-            Ty::Enum(e) => self.enum_layout(*e).2,
-        }
+            Ty::Struct(s) => self.try_struct_layout(*s)?.1,
+            Ty::Enum(e) => self.try_enum_layout(*e)?.2,
+        };
+        (l.size <= MEMORY_TRYTES).then_some(l)
     }
 
     /// A struct's field offsets from its address, and its layout.
     pub fn struct_layout(&self, s: ItemId) -> (Vec<i64>, Layout) {
-        let fields: Vec<Layout> = self.structs[&s].iter().map(|f| self.layout(&f.ty)).collect();
-        place(&fields)
+        self.try_struct_layout(s).expect("the checker refuses a type larger than memory")
+    }
+
+    fn try_struct_layout(&self, s: ItemId) -> Option<(Vec<i64>, Layout)> {
+        let fields =
+            self.structs[&s].iter().map(|f| self.try_layout(&f.ty)).collect::<Option<Vec<_>>>()?;
+        Some(place(&fields))
     }
 
     /// An enum's tag layout, each variant's payload offsets, and the
     /// enum's layout (abi.md 1.3).
     pub fn enum_layout(&self, e: ItemId) -> (Layout, Vec<Vec<i64>>, Layout) {
-        let variants: Vec<Vec<Layout>> =
-            self.enums[&e].iter().map(|v| v.iter().map(|f| self.layout(&f.ty)).collect()).collect();
+        self.try_enum_layout(e).expect("the checker refuses a type larger than memory")
+    }
+
+    fn try_enum_layout(&self, e: ItemId) -> Option<(Layout, Vec<Vec<i64>>, Layout)> {
+        let variants = self.enums[&e]
+            .iter()
+            .map(|v| v.iter().map(|f| self.try_layout(&f.ty)).collect::<Option<Vec<_>>>())
+            .collect::<Option<Vec<_>>>()?;
         let tag = if variants.iter().flatten().any(|l| l.word_aligned) { WORD } else { TRYTE };
         let mut offsets = Vec::new();
         let mut size = tag.size;
@@ -171,11 +193,8 @@ impl Adts {
             offsets.push(offs[1..].to_vec());
             size = size.max(l.size);
         }
-        (
-            tag,
-            offsets,
-            Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned },
-        )
+        let l = Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned };
+        Some((tag, offsets, l))
     }
 }
 
@@ -192,10 +211,12 @@ fn place(fields: &[Layout]) -> (Vec<i64>, Layout) {
             // the cursor; the cursor is never below -1.
             let at = up_to_word(cursor + 1);
             offsets.push(at);
-            cursor = at - 1 + f.size;
+            // Each field is at most memory's size; saturating keeps a sum
+            // of very many from wrapping, and try_layout refuses it.
+            cursor = (at - 1).saturating_add(f.size);
         } else {
             offsets.push(cursor);
-            cursor += f.size;
+            cursor = cursor.saturating_add(f.size);
         }
     }
     (offsets, Layout { size: round(cursor - first, word_aligned), word_aligned })
@@ -203,7 +224,7 @@ fn place(fields: &[Layout]) -> (Vec<i64>, Layout) {
 
 /// A word-aligned size rounds up to whole words, so arrays tile.
 fn round(size: i64, word_aligned: bool) -> i64 {
-    if word_aligned { up_to_word(size) } else { size }
+    if word_aligned { up_to_word(size.min(i64::MAX - 2)) } else { size }
 }
 
 /// The first multiple of 3 at or above `n`, which is never negative.
@@ -266,5 +287,15 @@ mod tests {
         assert!(!is_copy(&Ty::Array(Box::new(Ty::Struct(ItemId(0))), 3)));
         assert!(!is_copy(&Ty::Slice(Box::new(Ty::Word))));
         assert!(!is_copy(&Ty::Enum(ItemId(0))));
+    }
+
+    #[test]
+    fn a_type_larger_than_memory_has_no_layout() {
+        let adts = Adts::default();
+        let words = |n| Ty::Array(Box::new(Ty::Word), n);
+        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3)).map(|l| l.size), Some(MEMORY_TRYTES));
+        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3 + 1)), None);
+        let huge = Ty::Array(Box::new(words(i64::MAX / 2)), i64::MAX / 2);
+        assert_eq!(adts.try_layout(&huge), None);
     }
 }

@@ -5,13 +5,13 @@
 //! too. Exhaustiveness (Task 6) and moves and exclusivity (Task 7) are
 //! not.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::Error;
-use crate::consts::{ConstEnv, eval_const, fits};
+use crate::consts::{ConstEnv, FLOAT_COMPUTED, eval_const, fits};
 use crate::resolve::{Def, ItemId, LocalId, Path, Program};
 use crate::syntax::*;
-use crate::types::{Adts, Field, Ty, is_copy, name};
+use crate::types::{Adts, Field, MEMORY_TRYTES, Ty, is_copy, name};
 
 mod pattern;
 mod place;
@@ -114,6 +114,13 @@ struct Checker<'p> {
     evaluating: Vec<ItemId>,
     statics: HashMap<ItemId, Ty>,
     methods: HashMap<ExprId, Def>,
+    /// Immutable locals declared without a value (`let y: T;`), which a
+    /// plain `=` may assign (section 5; Task 7 checks it is once).
+    deferred: HashSet<LocalId>,
+    /// Set once every struct and enum has its fields, so sizes can be
+    /// computed; types made before then wait in `to_size`.
+    adts_ready: bool,
+    to_size: Vec<(Ty, String, usize)>,
 }
 
 pub fn check(p: Program) -> Result<Typed, Error> {
@@ -128,6 +135,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         evaluating: Vec::new(),
         statics: HashMap::new(),
         methods: HashMap::new(),
+        deferred: HashSet::new(),
+        adts_ready: false,
+        to_size: Vec::new(),
     };
     c.program()?;
     let Checker { types, locals, sigs, adts, consts, statics, methods, .. } = c;
@@ -166,14 +176,31 @@ impl Checker<'_> {
         for i in 0..items.len() {
             self.contains_itself(ItemId(i), &mut Vec::new(), &mut done)?;
         }
+        self.adts_ready = true;
+        for (ty, file, line) in std::mem::take(&mut self.to_size) {
+            self.fits_memory(&ty, &file, line)?;
+        }
+        for (i, (_, item)) in items.iter().enumerate() {
+            let ty = match item {
+                Item::Struct(_) => Ty::Struct(ItemId(i)),
+                Item::Enum(_) => Ty::Enum(ItemId(i)),
+                _ => continue,
+            };
+            let file = self.p.meta[i].file.clone();
+            self.fits_memory(&ty, &file, item_line(item))?;
+        }
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.signatures(ItemId(i)))?;
         }
         for (i, (_, item)) in items.iter().enumerate() {
             let id = ItemId(i);
             match item {
-                Item::Const(_) => {
-                    self.const_value(id)?;
+                Item::Const(c) => {
+                    if self.const_ty(id)? == Ty::Float {
+                        self.in_item(id, |s| s.float_const(c))?;
+                    } else {
+                        self.const_value(id)?;
+                    }
                 }
                 Item::Static(s) => self.in_item(id, |c| c.static_item(id, s))?,
                 Item::Fn(f) => self.in_item(id, |c| c.function(Def::Fn(id), f))?,
@@ -360,7 +387,8 @@ impl Checker<'_> {
         self.body.ret = Some(sig.ret.clone());
         let got = self.block(&f.body, Some(&sig.ret))?;
         let line = f.body.tail.as_ref().map_or(f.line, |t| t.line);
-        self.coerce(&got, &sig.ret, line)
+        self.coerce(&got, &sig.ret, line)?;
+        self.no_move_by_index_tail(&f.body)
     }
 
     fn param_local(&mut self, id: ExprId, mode: Mode, mutable: bool, ty: Ty) {
@@ -412,10 +440,7 @@ impl Checker<'_> {
             }
             ExprKind::Path(_) if matches!(self.p.uses.get(&e.id), Some(Def::Variant(..))) => Ok(()),
             ExprKind::Unit => Ok(()),
-            ExprKind::Float(_) => Ok(()),
-            ExprKind::Unary { op: UnOp::Neg, expr } if matches!(expr.kind, ExprKind::Float(_)) => {
-                Ok(())
-            }
+            _ if float_literal(e) => Ok(()),
             _ => self.const_eval(e).map(|_| ()),
         }
     }
@@ -427,12 +452,11 @@ impl Checker<'_> {
         self.in_item(id, |s| {
             let ty = s.ty(&c.ty)?;
             match ty {
-                Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord => Ok(ty),
-                Ty::Float => s.err(c.line, "a constant of type `Float` is not supported yet"),
+                Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord | Ty::Float => Ok(ty),
                 _ => s.err(
                     c.line,
                     format!(
-                        "a constant is a bool, a Trit or an integer, not `{}`: use a `static` for data",
+                        "a constant is a bool, a Trit, an integer or a Float, not `{}`: use a `static` for data",
                         s.show(&ty)
                     ),
                 ),
@@ -454,6 +478,7 @@ impl Checker<'_> {
         self.evaluating.push(id);
         let r = self.in_item(id, |s| {
             let ty = s.const_ty(id)?;
+            s.const_shape(&c.value)?;
             s.expect(&c.value, &ty)?;
             s.const_eval(&c.value)
         });
@@ -463,12 +488,48 @@ impl Checker<'_> {
         Ok(v)
     }
 
+    /// A `Float` constant is a float literal or its negation in stage 1
+    /// (R32); it has no entry in `consts`, and lowering reads the literal.
+    fn float_const(&mut self, c: &ConstDef) -> R<()> {
+        self.expect(&c.value, &Ty::Float)?;
+        if !float_literal(&c.value) {
+            return self.err(c.value.line, FLOAT_COMPUTED);
+        }
+        Ok(())
+    }
+
+    /// Refuses an expression that cannot be constant, before it is type
+    /// checked: an array length is checked while signatures and fields
+    /// are still being made, so a call or a struct literal there must
+    /// never reach them (section 6: literals, constants and operators).
+    fn const_shape(&self, e: &Expr) -> R<()> {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Float(_)
+            | ExprKind::Path(_) => Ok(()),
+            ExprKind::Unary { op, expr } if *op != UnOp::Deref => self.const_shape(expr),
+            ExprKind::Cast { expr, .. } => self.const_shape(expr),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.const_shape(lhs)?;
+                self.const_shape(rhs)
+            }
+            _ => self.err(e.line, "this is not a constant expression"),
+        }
+    }
+
     /// The value of a checked constant expression.
     fn const_eval(&mut self, e: &Expr) -> R<i128> {
         let mut deps = Vec::new();
         self.const_deps(e, &mut deps);
         for d in deps {
-            self.const_value(d)?;
+            // A Float constant has no value here: eval_const refuses the
+            // use, at its line.
+            let Item::Const(c) = &self.p.items[d.0].1 else { unreachable!("a const") };
+            if self.types.get(&c.ty.id) != Some(&Ty::Float) {
+                self.const_value(d)?;
+            }
         }
         let env = ConstEnv {
             uses: &self.p.uses,
@@ -500,6 +561,7 @@ impl Checker<'_> {
 
     /// An array length or repeat count: a constant `Word`, not negative.
     fn length(&mut self, e: &Expr) -> R<i64> {
+        self.const_shape(e)?;
         self.expect(e, &Ty::Word)?;
         let n = self.const_eval(e)?;
         if n < 0 {
@@ -523,7 +585,9 @@ impl Checker<'_> {
             TypeKind::Array(elem, len) => {
                 let el = self.ty(elem)?;
                 self.no_slice(&el, "an array's element", t.line)?;
-                Ty::Array(Box::new(el), self.length(len)?)
+                let ty = Ty::Array(Box::new(el), self.length(len)?);
+                self.sized(&ty, t.line)?;
+                ty
             }
             TypeKind::Slice(elem) => {
                 let el = self.ty(elem)?;
@@ -575,6 +639,64 @@ impl Checker<'_> {
             return self.err(line, format!("{} needs `unsafe`", what.into()));
         }
         Ok(())
+    }
+
+    /// Refuses a type larger than memory, once sizes can be computed.
+    fn sized(&mut self, ty: &Ty, line: usize) -> R<()> {
+        if self.adts_ready {
+            let file = self.body.file.clone();
+            self.fits_memory(ty, &file, line)
+        } else {
+            self.to_size.push((ty.clone(), self.body.file.clone(), line));
+            Ok(())
+        }
+    }
+
+    fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
+        if self.adts.try_layout(ty).is_none() {
+            return Err(Error::new(
+                file,
+                line,
+                format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", self.show(ty)),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses moving a non-Copy value out of an array or slice element,
+    /// which a move check cannot follow at a run-time index (Rust's
+    /// E0508, R33). `e` is in a place that moves its value; a block,
+    /// `if` or `match` moves its result in turn.
+    fn no_move_by_index(&self, e: &Expr) -> R<()> {
+        match &e.kind {
+            ExprKind::Index { .. } | ExprKind::Field { .. } => {
+                if through_index(e) && !is_copy(&self.types[&e.id]) {
+                    return self.err(
+                        e.line,
+                        format!(
+                            "a `{}` cannot be moved out of an array or slice by index: match on it, or pass it to a `let` parameter",
+                            self.show(&self.types[&e.id])
+                        ),
+                    );
+                }
+                Ok(())
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.no_move_by_index_tail(b),
+            ExprKind::If { links, otherwise } => {
+                for link in links {
+                    self.no_move_by_index_tail(&link.then)?;
+                }
+                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
+            }
+            ExprKind::Match { arms, .. } => {
+                arms.iter().try_for_each(|a| self.no_move_by_index(&a.body))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn no_move_by_index_tail(&self, b: &Block) -> R<()> {
+        b.tail.as_ref().map_or(Ok(()), |t| self.no_move_by_index(t))
     }
 }
 
@@ -641,7 +763,9 @@ impl Checker<'_> {
                         ),
                     );
                 }
-                Ty::Array(Box::new(el), n)
+                let ty = Ty::Array(Box::new(el), n);
+                self.sized(&ty, line)?;
+                ty
             }
             ExprKind::If { links, otherwise } => self.if_chain(links, otherwise.as_ref(), want)?,
             ExprKind::While { cond, body } => {
@@ -683,7 +807,10 @@ impl Checker<'_> {
                     return self.err(line, "`return` outside a function");
                 };
                 match v {
-                    Some(x) => self.expect(x, &ret)?,
+                    Some(x) => {
+                        self.expect(x, &ret)?;
+                        self.no_move_by_index(x)?;
+                    }
                     None if ret != Ty::Unit => {
                         return self.err(
                             line,
@@ -812,21 +939,24 @@ impl Checker<'_> {
                 (self.expr(lhs, Some(&Ty::Bool))?, self.expr(rhs, Some(&Ty::Bool))?)
             }
             _ => {
-                let arith = !is_comparison(op);
-                let want = if arith { want } else { None };
-                // A literal takes the other side's type, so `1 + t` is a
-                // Tryte when `t` is.
-                if flexible(lhs) && !flexible(rhs) {
-                    let r = self.expr(rhs, want)?;
-                    (self.expr(lhs, Some(&r))?, r)
-                } else {
-                    let l = self.expr(lhs, want)?;
-                    let r = self.expr(rhs, Some(&l))?;
-                    (l, r)
-                }
+                let want = if is_comparison(op) { None } else { want };
+                self.operands(lhs, rhs, want)?
             }
         };
         self.operator(op, &l, &r, line)
+    }
+
+    /// Two operands of one type. A literal takes the other side's type,
+    /// so `1 + t` is a Tryte when `t` is.
+    fn operands(&mut self, lhs: &Expr, rhs: &Expr, want: Option<&Ty>) -> R<(Ty, Ty)> {
+        if flexible(lhs) && !flexible(rhs) {
+            let r = self.expr(rhs, want)?;
+            Ok((self.expr(lhs, Some(&r))?, r))
+        } else {
+            let l = self.expr(lhs, want)?;
+            let r = self.expr(rhs, Some(&l))?;
+            Ok((l, r))
+        }
     }
 
     /// What `l op r` gives, or why it is refused (section 4).
@@ -909,12 +1039,22 @@ impl Checker<'_> {
 
     fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr, line: usize) -> R<()> {
         let t = self.expr(target, None)?;
-        self.mutable_place(target, "assigned to")?;
+        // `let y: T;` is assigned with a plain `=` (section 5); Task 7
+        // checks that happens once on every path.
+        let deferred = op.is_none()
+            && matches!(target.kind, ExprKind::Path(_))
+            && matches!(self.p.uses[&target.id], Def::Local(l) if self.deferred.contains(&l));
+        if !deferred {
+            self.mutable_place(target, "assigned to")?;
+        }
         if matches!(t, Ty::Slice(_)) {
             return self.err(line, "a slice is not assigned as a whole: assign its elements");
         }
         match op {
-            None => self.expect(value, &t),
+            None => {
+                self.expect(value, &t)?;
+                self.no_move_by_index(value)
+            }
             Some(op) => {
                 let want = if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { t.clone() };
                 let r = self.expr(value, Some(&want))?;
@@ -928,13 +1068,14 @@ impl Checker<'_> {
     fn cast(&mut self, x: &Expr, to: &TypeExpr, line: usize) -> R<Ty> {
         let to = self.ty(to)?;
         let from = self.expr(x, None)?;
+        // Only within these groups, a type to itself included: `bool`,
+        // `()` and aggregates convert to nothing.
         let int = |t: &Ty| t.is_int() || *t == Ty::Trit;
-        let ok = from == to
-            || from == Ty::Never
+        let ok = from == Ty::Never
             || (int(&from) && int(&to))
             || matches!(
                 (&from, &to),
-                (Ty::Word, Ty::Float)
+                (Ty::Word | Ty::Float, Ty::Float)
                     | (Ty::Float, Ty::Word)
                     | (Ty::Ptr(..), Ty::Word | Ty::Ptr(..))
                     | (Ty::Word, Ty::Ptr(..))
@@ -1033,6 +1174,9 @@ impl Checker<'_> {
                 _ => {}
             }
             self.expect(&a.expr, &p.ty)?;
+            if p.mode == Mode::Sink {
+                self.no_move_by_index(&a.expr)?;
+            }
             if a.inout {
                 self.mutable_place(&a.expr, "passed `inout`")?;
             }
@@ -1065,8 +1209,8 @@ impl Checker<'_> {
             }
             "assert_eq" => {
                 count(self, 2)?;
-                let l = self.expr(&args[0].expr, None)?;
-                self.expect(&args[1].expr, &l)?;
+                let (l, r) = self.operands(&args[0].expr, &args[1].expr, None)?;
+                self.coerce(&r, &l, args[1].expr.line)?;
                 if !l.is_primitive() {
                     return self.err(
                         line,
@@ -1235,6 +1379,7 @@ impl Checker<'_> {
                 return self.err(init.line, format!("field `{}` of `{shown}` is private", f.name));
             }
             self.expect(&init.value, &f.ty)?;
+            self.no_move_by_index(&init.value)?;
         }
         if let Some(f) = fields.iter().find(|f| !seen.contains(&f.name.as_str())) {
             return self.err(e.line, format!("field `{}` of `{shown}` is not given", f.name));
@@ -1258,8 +1403,11 @@ impl Checker<'_> {
         self.no_slice(&elem, "an array's element", line)?;
         for x in elems {
             self.expect(x, &elem)?;
+            self.no_move_by_index(x)?;
         }
-        Ok(Ty::Array(Box::new(elem), elems.len() as i64))
+        let ty = Ty::Array(Box::new(elem), elems.len() as i64);
+        self.sized(&ty, line)?;
+        Ok(ty)
     }
 
     /// A condition: a `bool`, and a `Trit` is not one (section 3).
@@ -1395,6 +1543,11 @@ impl Checker<'_> {
                     .err(line, "a slice bound by `let` is read-only, so it cannot be `mut`");
             }
         }
+        if let Some(e) = init {
+            self.no_move_by_index(e)?;
+        } else if !mutable {
+            self.deferred.insert(self.p.bindings[&id]);
+        }
         self.set_local(self.p.bindings[&id], LocalTy { ty, kind: LocalKind::Let, mutable });
         Ok(init_ty)
     }
@@ -1449,5 +1602,25 @@ fn item_line(item: &Item) -> usize {
         Item::Struct(s) => s.line,
         Item::Enum(e) => e.line,
         _ => 0,
+    }
+}
+
+/// A float literal or its negation: all a `Float` constant may be in
+/// stage 1 (R32).
+fn float_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Float(_) => true,
+        ExprKind::Unary { op: UnOp::Neg, expr } => matches!(expr.kind, ExprKind::Float(_)),
+        _ => false,
+    }
+}
+
+/// A place reached through an element of an array or slice: `a[i]`,
+/// `a[i].f`. A slice expression `a[i..j]` is a projection, not an element.
+fn through_index(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Field { expr, .. } => through_index(expr),
+        ExprKind::Index { index, .. } => !matches!(index.kind, ExprKind::Range { .. }),
+        _ => false,
     }
 }

@@ -21,6 +21,9 @@ impl Checker<'_> {
             PatKind::Bind(name) => match self.p.uses.get(&p.id) {
                 Some(Def::Const(c)) => {
                     let ct = self.const_ty(*c)?;
+                    if ct == Ty::Float {
+                        return self.err(line, "a Float constant cannot be a pattern");
+                    }
                     if ct != *ty {
                         return mismatch(
                             self,
@@ -35,6 +38,10 @@ impl Checker<'_> {
                     }
                 }
                 _ => {
+                    // Slices stay in section 3's places (R18, R33).
+                    if matches!(ty, Ty::Slice(_)) {
+                        return self.err(line, "a slice cannot be bound by a pattern");
+                    }
                     let l = self.p.bindings[&p.id];
                     let local = LocalTy {
                         ty: ty.clone(),

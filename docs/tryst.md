@@ -72,8 +72,10 @@ runs the tests instead and prints `test counts_each_side ... ok`.
 - Float literals: digits, a point, digits, and optionally `e` and a
   signed decimal exponent: `1.5`, `0.25e-3`. Section 3 says how one
   becomes a `Float`.
-- Character literals: `'a'`, `'\n'`, `'𝄞'`: the Unicode code point, a
-  `Word`.
+- Character literals: `'a'`, `'\n'`, `'𝄞'`: the Unicode code point.
+  Like an integer literal it takes the integer type expected of it and
+  must fit it, so `s[i] == 'a'` compares two `Tryte`s; with none
+  expected it is a `Word`.
 - String literals: `"..."`, encoded as section 10 says. Escapes are
   Trice's: `\n`, `\t`, `\0`, `\\`, `\'`, `\"`; any other is an error.
 - Keywords: `as break const continue else enum extern false fn for if
@@ -238,6 +240,11 @@ in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A `let`
 parameter, a `sink` parameter without `mut`, a binding made by
 matching a `let` place, and a slice bound by `let` are not.
 
+A `let` without `mut` and without a value, `let y: Word;`, may still be
+given its value by a plain `=`, once on every path before it is read
+(section 8), as in Rust. It is not otherwise a mutable place: `y += 1`
+and `inout y` need `let mut`.
+
 - `if c { ... } else if d { ... } else { ... }`: `c` and `d` are
   `bool`s, and the braces are required.
 - `while c { ... }` and `loop { ... }`, left by `break`; `continue`
@@ -323,7 +330,9 @@ extern fn putc(c: Word);                // defined in assembly
   be used before they appear.
 - `const NAME: T = e;`: `e` is a constant expression (literals,
   constants and operators on them), computed at compile time with the
-  same wrapping as at run time.
+  same wrapping as at run time. `T` is `bool`, `Trit`, an integer type
+  or `Float`; a `Float` constant is a float literal or its negation,
+  since stage 1 computes no floats at compile time.
 - `static NAME: T = e;` is data that never changes; `static mut` data
   may, and is read or written only in `unsafe` (section 9). The
   initialiser is a constant expression or a literal of an array,
@@ -468,6 +477,12 @@ on a `let` parameter `p` is therefore an error when the field is not
 of a borrowed value, match on it (section 5) or pass the field
 straight to a call.
 
+Nothing that is not `Copy` can be moved out of an element of an array
+or slice either, `a[i]` or a field of one, as in Rust: the index is
+known only at run time, so the compiler could not track which element
+is gone. Match on the element, whose bindings are then projections, or
+pass it to a `let` parameter.
+
 ## 9. `unsafe`, builtins and panics
 
 `unsafe { ... }` marks code whose safety the compiler cannot check, and
@@ -588,6 +603,7 @@ approximated:
   type, checked character boundaries (stage 3);
 - tuples other than `()`, `match` guards, function pointers, and taking
   the address of a place;
+- a raw pointer to a slice, `*const [T]`;
 - methods on primitives such as `checked_add`;
 - macros: whether `macro_rules!`-style macros come at all is a later
   decision.

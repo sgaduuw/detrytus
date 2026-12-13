@@ -12,6 +12,11 @@ use crate::resolve::{Def, ItemId};
 use crate::syntax::{BinOp, Expr, ExprId, ExprKind, UnOp};
 use crate::types::Ty;
 
+/// A `Float` constant is a literal in stage 1 (R32); anything computed
+/// from floats at compile time is refused with this.
+pub const FLOAT_COMPUTED: &str =
+    "computing a `Float` in a constant is not supported in stage 1: write a float literal";
+
 pub const TRUE: i128 = 1;
 pub const FALSE: i128 = -1;
 
@@ -51,7 +56,7 @@ pub fn eval_const(e: &Expr, env: &ConstEnv) -> Result<i128, Error> {
     let ty = &env.types[&e.id];
     match ty {
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord => {}
-        Ty::Float => return err("a `Float` in a constant expression is not supported yet".into()),
+        Ty::Float => return err(FLOAT_COMPUTED.into()),
         _ => return err("this is not a constant expression".into()),
     }
     match &e.kind {
@@ -85,8 +90,9 @@ pub fn eval_const(e: &Expr, env: &ConstEnv) -> Result<i128, Error> {
     }
 }
 
+/// `v` wrapped into an integer type or `Trit`; a `bool` keeps its value.
 fn wrap_as(v: i128, ty: &Ty) -> i128 {
-    wrap(v, ty.trits().expect("a constant of an integer type or Trit"))
+    ty.trits().map_or(v, |t| wrap(v, t))
 }
 
 fn bool_of(b: bool) -> i128 {
