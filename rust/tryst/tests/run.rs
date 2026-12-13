@@ -602,3 +602,23 @@ mk:     li a0, 11
         }";
     assert_eq!(run_with(src, extra).0, 77 + 5000 + 500000 + 1);
 }
+
+/// A small function is copied into its callers (R38): `num.abs`, a
+/// dotted symbol with a label of its own, called twice in `main`, leaves
+/// no call to it there, and each copy's label is its own.
+#[test]
+fn small_functions_are_inlined() {
+    let root = "mod num;
+        fn main() -> Word { num::abs(-7) * 100 + num::abs(5) }";
+    let num = "pub fn abs(x: Word) -> Word { if x < 0 { -x } else { x } }";
+    let out = with_files(&[("main.tst", root), ("num.tst", num)], |p| compile(p)).unwrap();
+    let main = out.assembly.split("\nmain:").nth(1).unwrap();
+    assert!(!main.contains("call"), "a call remains in main:{main}");
+    assert!(main.contains("_1:") && main.contains("_2:"), "two copies in main:{main}");
+    let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 705, .. }));
+}

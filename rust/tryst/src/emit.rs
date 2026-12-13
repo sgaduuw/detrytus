@@ -2,7 +2,7 @@
 //! function in item order, then the data its code names (string
 //! literals, float literals) and the statics.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
@@ -11,6 +11,7 @@ use crate::lower::{self, Module};
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::Ty;
+use crate::walk::walk_body;
 
 /// The bare-machine start code (R5): `_start`, which calls `main` and
 /// powers off with its result, `putc` and `tryst_panic`.
@@ -26,12 +27,14 @@ pub(crate) struct Data {
 
 impl Data {
     /// The label of a string literal's trytes (section 10), each emitted
-    /// once. Labels have a `$`, which no Tryst name has (abi.md 3).
+    /// once. A data label starts with `.`, which no Tryst symbol does, so
+    /// it never meets a function's own labels (`sym$...`), which inlining
+    /// renames by that prefix.
     pub fn string(&mut self, trytes: &[i64]) -> String {
         if let Some(l) = self.strings.get(trytes) {
             return l.clone();
         }
-        let label = format!("tryst$str${}", self.strings.len() + 1);
+        let label = format!(".tryst$str${}", self.strings.len() + 1);
         // An empty string still gets a tryte, so its label names one.
         let values: Vec<String> = if trytes.is_empty() {
             vec!["0".into()]
@@ -48,7 +51,7 @@ impl Data {
         if let Some(l) = self.floats.get(text) {
             return l.clone();
         }
-        let label = format!("tryst$flt${}", self.floats.len() + 1);
+        let label = format!(".tryst$flt${}", self.floats.len() + 1);
         self.data(&label, ".float", &[text.to_string()]);
         self.floats.insert(text.to_string(), label.clone());
         label
@@ -99,22 +102,23 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
     ];
+    // Each function, in item order.
+    let mut fns: Vec<Fn<'_>> = Vec::new();
     let mut statics = Vec::new();
     for (i, (_, item)) in t.program.items.iter().enumerate() {
         let id = ItemId(i);
         let file = &t.program.meta[i].file;
-        let main = t.program.meta[i].module.is_empty();
+        let root = t.program.meta[i].module.is_empty();
         match item {
             // A normal build checks tests and leaves them out (section 11).
-            Item::Fn(f) if !f.test => {
-                let mut m = Module { t, data: &mut data, vregs: &mut vregs };
-                let sig = &t.sigs[&Def::Fn(id)];
-                let sym = symbol(t, Def::Fn(id));
-                code.push(String::new());
-                code.push(format!("# fn {}, {file}:{}", f.name, f.line));
-                let main = main && f.name == "main";
-                code.extend(lower::function(&mut m, file, &sym, f, sig, None, main)?);
-            }
+            Item::Fn(f) if !f.test => fns.push(Fn {
+                def: Def::Fn(id),
+                f,
+                file,
+                comment: format!("# fn {}, {file}:{}", f.name, f.line),
+                recv: None,
+                main: root && f.name == "main",
+            }),
             Item::Impl(imp) => {
                 let ty_id = t.program.impl_type[&id];
                 let recv = match t.program.items[ty_id.0].1 {
@@ -123,28 +127,38 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
                 };
                 for (idx, f) in imp.methods.iter().enumerate() {
                     let def = Def::Method(id, idx);
-                    let mut m = Module { t, data: &mut data, vregs: &mut vregs };
-                    let sym = symbol(t, def);
-                    code.push(String::new());
-                    code.push(format!("# fn {sym}, {file}:{}", f.line));
-                    let recv = f.receiver.as_ref().map(|_| recv.clone());
-                    code.extend(lower::function(
-                        &mut m,
-                        file,
-                        &sym,
+                    fns.push(Fn {
+                        def,
                         f,
-                        &t.sigs[&def],
-                        recv,
-                        false,
-                    )?);
+                        file,
+                        comment: format!("# fn {}, {file}:{}", symbol(t, def), f.line),
+                        recv: f.receiver.as_ref().map(|_| recv.clone()),
+                        main: false,
+                    });
                 }
             }
             Item::Static(s) => statics.push((id, s)),
             _ => {}
         }
     }
+    // Lowered callees first, so a small one is there to copy into its
+    // callers; written out in item order.
+    let mut m =
+        Module { t, data: &mut data, vregs: &mut vregs, inlinable: BTreeMap::new(), inlined: 0 };
+    let mut lowered: Vec<Vec<String>> = vec![Vec::new(); fns.len()];
+    for i in callees_first(t, &fns) {
+        let u = &fns[i];
+        let sym = symbol(t, u.def);
+        lowered[i] =
+            lower::function(&mut m, u.file, &sym, u.f, &t.sigs[&u.def], u.recv.clone(), u.main)?;
+    }
+    for (u, lines) in fns.iter().zip(lowered) {
+        code.push(String::new());
+        code.push(u.comment.clone());
+        code.extend(lines);
+    }
     for (id, s) in statics {
-        static_data(t, id, s, &mut data)?;
+        static_data(t, id, s, m.data)?;
     }
     let mut out = code.join("\n");
     out.push('\n');
@@ -154,6 +168,65 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
     }
     out.push_str("        .nocompress\n");
     Ok(out)
+}
+
+/// A function or method to lower.
+struct Fn<'a> {
+    def: Def,
+    f: &'a FnDef,
+    file: &'a str,
+    comment: String,
+    recv: Option<Ty>,
+    main: bool,
+}
+
+/// The indices of `fns` in an order where each function comes after the
+/// ones it calls, unless they call it back (recursion). A depth-first
+/// walk of the calls with a stack of its own, so a long chain of calls
+/// costs no host stack.
+fn callees_first(t: &Typed, fns: &[Fn]) -> Vec<usize> {
+    let index: HashMap<Def, usize> = fns.iter().enumerate().map(|(i, u)| (u.def, i)).collect();
+    let calls: Vec<Vec<usize>> = fns
+        .iter()
+        .map(|u| {
+            let mut out = Vec::new();
+            let _ = walk_body(&u.f.body, &mut |e: &Expr| -> Result<(), ()> {
+                let def = match &e.kind {
+                    ExprKind::Call { callee, .. } => t.program.uses.get(&callee.id),
+                    ExprKind::MethodCall { .. } => t.methods.get(&e.id),
+                    _ => None,
+                };
+                if let Some(&i) = def.and_then(|d| index.get(d)) {
+                    out.push(i);
+                }
+                Ok(())
+            });
+            out
+        })
+        .collect();
+    let mut seen = vec![false; fns.len()];
+    let mut order = Vec::with_capacity(fns.len());
+    for start in 0..fns.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        // Each entry: a function and how many of its calls are walked.
+        let mut stack = vec![(start, 0)];
+        while let Some((i, next)) = stack.last_mut() {
+            if let Some(&c) = calls[*i].get(*next) {
+                *next += 1;
+                if !seen[c] {
+                    seen[c] = true;
+                    stack.push((c, 0));
+                }
+            } else {
+                order.push(*i);
+                stack.pop();
+            }
+        }
+    }
+    order
 }
 
 /// A static's data: scalars, and arrays of them, from constant

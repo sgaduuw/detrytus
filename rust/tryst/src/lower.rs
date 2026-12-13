@@ -23,7 +23,7 @@ mod place;
 
 pub(crate) use expr::split_dword;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use detrytus_tc::alloc;
 
@@ -119,7 +119,15 @@ pub(crate) struct Module<'a> {
     pub data: &'a mut Data,
     /// Virtual registers made so far in the module (`alloc::vreg`).
     pub vregs: &'a mut usize,
+    /// The functions so far small enough to copy into their callers, by
+    /// symbol, and the copies made, which number their labels.
+    pub inlinable: BTreeMap<String, alloc::Inline>,
+    pub inlined: usize,
 }
+
+/// The most instructions, copies aside, of a function copied into its
+/// callers: tc's limit, where a call's own cost is about the same.
+const INLINE_MAX: usize = 4;
 
 pub(crate) struct Lower<'a, 'm> {
     t: &'a Typed,
@@ -190,9 +198,20 @@ pub(crate) fn function(
         l.body.pop();
     }
     let body = std::mem::take(&mut l.body);
-    let done =
-        alloc::finish(alloc::Func { name: sym, results, slots: l.slots, stack_params, body })
-            .map_err(|e| Error::new(file, f.line, e))?;
+    let (slots, m) = (l.slots, l.m);
+    let vregs = &mut *m.vregs;
+    let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
+        *vregs += 1;
+        alloc::vreg(*vregs)
+    });
+    if !main
+        && let Some(cost) = alloc::inline_cost(&body, slots, stack_params)
+        && cost <= INLINE_MAX
+    {
+        m.inlinable.insert(sym.to_string(), alloc::Inline { body: body.clone() });
+    }
+    let done = alloc::finish(alloc::Func { name: sym, results, slots, stack_params, body })
+        .map_err(|e| Error::new(file, f.line, e))?;
     let mut out = vec![format!("{sym}:")];
     out.extend(done);
     Ok(out)
