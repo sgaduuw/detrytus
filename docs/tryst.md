@@ -391,7 +391,9 @@ caller's place: between Tryst functions the callee works on it where
 it is, given its address, and the borrow ends when the call returns.
 (An `extern fn` gets abi.md's copy instead, section 6.) `inout place`
 is written only as an argument for an `inout` parameter, and the place
-must be a mutable place (section 5). A `sink` parameter belongs to the
+must be a mutable place (section 5). An `inout` slice parameter
+(`inout s: [T]`) lets the callee change the elements it views, not the
+slice itself: `s` cannot be made to view other elements. A `sink` parameter belongs to the
 callee; written `sink mut name: T`, the callee may also change it.
 
 An argument that is not a place, such as `Reading::Value(7)` or the
