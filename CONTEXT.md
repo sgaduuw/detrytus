@@ -3857,7 +3857,13 @@ across the hart's own stores, and waits that end within a round.
    the WebAssembly module stay rounds-only: a debugging session is
    worth most when it repeats a run ("Debugging several harts", above),
    and the module runs on a page's one thread. Rounds stays the
-   default, and deterministic.
+   default, and deterministic. `--device-latency realistic|none`
+   (the owner's call, 2026-12-13) works in both modes: `realistic` is
+   the default and each device's stated latency; `none` finishes a
+   command in the next round (rounds) or when the host is done
+   (parallel). One switch with one meaning in both modes, rather than a
+   parallel-only one, so benchmarks and tests can drop device time in
+   rounds mode too and stay deterministic (REASONED).
 6. **Waiting parks the host thread.** Interrupts wake it explicitly
    (mailbox sends, device lines, interrupt controller writes that make
    one pending, hot-plug events; the timer by a timed sleep). A `wrs`

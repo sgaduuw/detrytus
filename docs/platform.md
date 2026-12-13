@@ -391,7 +391,8 @@ realistic device latency, measured in the host's time: it finishes no
 sooner than that latency after it is given, or when the host's work is
 done if that is later. Each device section gives rounds mode's figures;
 parallel mode's will be stated there once chosen (CONTEXT.md, #114). A
-kernel has a real wait to fill in either mode.
+kernel has a real wait to fill in either mode, unless the run asks for
+`--device-latency none` (Options, below).
 
 ### Code written at run time
 
@@ -460,6 +461,15 @@ its condition comes to hold or the next one (Time, above).
   only: the debugger is worth most as a session that repeats a run
   exactly, and the module runs on a page's one thread.
 - **Rounds stay the default**, and stay deterministic.
+
+`run --device-latency realistic|none` (planned, #114), in either mode,
+sets how long a block command or a network send takes. `realistic`, the
+default, is each device's stated latency: rounds in rounds mode, host
+time in parallel mode. `none` drops it: in rounds mode a command
+finishes in the next round, so a run stays deterministic and shows only
+the machine's own cost; in parallel mode it finishes when the host's
+work is done. Either way a guest still waits for STATUS or the
+interrupt, so a correct driver works under both.
 
 ## Device interrupts and a block device
 
