@@ -1,91 +1,11 @@
 //! Tryst programs compiled with the start code (src/start.s), assembled
 //! and run on the bare machine, as rust/tc/tests/programs.rs runs Trice's.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
+use common::*;
 use detrytus_core::{Machine, Outcome};
-use detrytus_tryst::{Output, compile};
-
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// `src` written to `main.tst` in a fresh directory, which `f` gets the
-/// path of; the directory is removed after.
-fn with_file<T>(src: &str, f: impl FnOnce(&PathBuf) -> T) -> T {
-    with_files(&[("main.tst", src)], f)
-}
-
-/// The same with more files beside it, the first the root.
-fn with_files<T>(files: &[(&str, &str)], f: impl FnOnce(&PathBuf) -> T) -> T {
-    let dir = std::env::temp_dir().join(format!(
-        "detrytus-tryst-run-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    for (name, text) in files {
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-    let r = f(&dir.join(files[0].0));
-    std::fs::remove_dir_all(&dir).unwrap();
-    r
-}
-
-fn compiled(src: &str) -> Output {
-    with_file(src, |p| compile(p)).unwrap_or_else(|e| panic!("does not compile: {e}"))
-}
-
-fn refused(src: &str) -> String {
-    match with_file(src, |p| compile(p)) {
-        Ok(_) => panic!("compiled, but should not have"),
-        Err(e) => e.message,
-    }
-}
-
-/// A machine with `src` compiled into memory, and the assembly.
-fn load(src: &str) -> (Machine, String) {
-    load_with(src, "")
-}
-
-/// The same with `extra` assembly after the program's (for `extern fn`s).
-fn load_with(src: &str, extra: &str) -> (Machine, String) {
-    let assembly = format!("{}\n{extra}\n", compiled(src).assembly);
-    let image = detrytus_asm::assemble(&assembly, Some("main.s"))
-        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
-    (machine, assembly)
-}
-
-const STEPS: u64 = 5_000_000;
-
-/// The exit status and console output of running `src`.
-fn run(src: &str) -> (i64, String) {
-    run_with(src, "")
-}
-
-fn run_with(src: &str, extra: &str) -> (i64, String) {
-    let (mut machine, assembly) = load_with(src, extra);
-    match machine.run(STEPS) {
-        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
-        other => panic!("{other:?}\n{assembly}"),
-    }
-}
-
-/// What a run of `src` stops on.
-fn stop(src: &str) -> Outcome {
-    load(src).0.run(STEPS)
-}
-
-fn exit(src: &str) -> i64 {
-    run(src).0
-}
-
-const H27: i64 = 3_812_798_742_493;
-
-const PUTC: &str = "extern fn putc(c: Word);\nfn put(c: Word) { unsafe { putc(c); } }\n";
+use detrytus_tryst::compile;
 
 #[test]
 fn returns_word() {
