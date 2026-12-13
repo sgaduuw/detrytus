@@ -1052,6 +1052,48 @@ mod tests {
         bus.write(ctx, net_addr(-6), 3, net::NET_SEND).unwrap(); // TX_COMMAND
     }
 
+    /// A block read overwrites whole pages: a page that held a decoded
+    /// word is a code write, once, and one that held none is not.
+    #[test]
+    fn a_block_read_over_decoded_code_is_a_code_write() {
+        let mut bus = Bus::new(5);
+        bus.mark_code(4 * PAGE); // decoded, but not on the page read
+        start_read(&mut bus, 0);
+        bus.now = 1100;
+        bus.advance();
+        assert!(bus.block.finished && bus.block.done_at().is_none(), "the read finished");
+        assert_eq!(bus.code_writes(), 0, "nothing decoded on page 3");
+        bus.mark_code(3 * PAGE + 9);
+        bus.mark_code(3 * PAGE - 9);
+        start_read(&mut bus, 1200);
+        bus.now = 2400;
+        bus.advance();
+        assert!(bus.block.done_at().is_none(), "the second read finished");
+        assert_eq!(bus.code_writes(), 1, "two decoded words, one code write");
+    }
+
+    /// A received frame is a device's store: its octets land one a
+    /// tryte, it breaks every reservation on a word it touches, and over
+    /// a decoded word it is a code write.
+    #[test]
+    fn a_received_frame_lands_breaks_reservations_and_hits_decoded_code() {
+        let mut bus = Bus::new(5);
+        let addr = 2 * PAGE; // 14 octets: 2 * PAGE to 2 * PAGE + 13
+        bus.reserve(1, addr + 12); // its last word, partly the frame's
+        bus.reserve(2, addr + 15); // the first word past it
+        bus.mark_code(addr + 3);
+        bus.net.arm(net::Buffer { addr, size: 14 });
+        bus.net.arrive((0..14).map(|i| 200 + i).collect());
+        bus.advance();
+        let ctx = &mut Context::new(0);
+        let got: Vec<i64> =
+            (addr..addr + 14).map(|a| bus.read(ctx, a, 1, Access::Load).unwrap()).collect();
+        assert_eq!(got, (200..214).collect::<Vec<i64>>(), "the octets, one a tryte");
+        assert!(!bus.holds_reservation(&Context::new(1)), "a word the frame touched");
+        assert!(bus.holds_reservation(&Context::new(2)), "a word past the frame");
+        assert_eq!(bus.code_writes(), 1, "over a decoded word");
+    }
+
     #[test]
     fn realistic_latency_keeps_the_stated_rounds() {
         let (mut bus, mut send) = (Bus::new(5), Bus::new(5));
