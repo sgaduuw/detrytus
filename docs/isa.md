@@ -211,10 +211,11 @@ where RVWMO's extra freedom buys little: loads from the same address are
 always ordered, and only three plain kinds of dependency carry order.
 
 **Definitions.** A memory operation is a load, a store, or both at once
-(an AMO, or an `sc` that succeeds), on a set of trytes. A device's
-write into RAM (a block read, a received frame) is a store in global
-memory order too. Program order is the order of one hart's
-operations. An execution is legal when a
+(an AMO, or an `sc` that succeeds), on a set of trytes. A device's write
+into RAM (a block read, a received frame) is a store in global memory
+order too, and a device's writes for a command precede every read of its
+registers or interrupt claim that shows the command done. Program order
+is the order of one hart's operations. An execution is legal when a
 **global memory order** exists: one total order over every memory
 operation of every hart and every device write into RAM, satisfying the
 rules below.
@@ -709,9 +710,9 @@ the `lr` and the `sc` (the atomicity axiom, 5.5). It may also fail
 when the reserving hart's own store to that word falls between them, so
 code between an `lr` and its `sc` should not store to the reserved
 word: a loop that does may never succeed. A failed `cas` may act as a
-store of the value it read, breaking reservations on that word. Until 0.17
-these were left unsaid. detrytus's rounds mode keeps
-the reservation across the hart's own stores; its parallel mode
+store of the value it read, breaking reservations on that word. Until
+0.17 these were left unsaid. detrytus's rounds mode keeps the
+reservation across the hart's own stores; its parallel mode
 (planned) will not, because there an `sc` is one host compare-and-swap
 that any store to the word defeats (with one known shortfall,
 platform.md Reservations).

@@ -104,11 +104,12 @@ leaves to the platform.
 `wfi` waits: the hart sits rounds out until an interrupt is pending and
 enabled in its `ie` (in either bank, whatever the rings and `IE` bits).
 `wrs` waits the same way, and also ends once the hart's reservation is
-gone (another hart stored to the word) or `time` reaches its deadline;
-with no reservation it does not wait at all. When every running hart is
-waiting, time skips forward to the earliest moment one could wake: an
-enabled timer compare, a `wrs` deadline or a scheduled hot-plug change. If nothing could ever wake them, they all return from `wfi` at
-once, which the ISA allows.
+gone (a store by another hart or a device) or `time` reaches its
+deadline; with no reservation it does not wait at all. When every
+running hart is waiting, time skips forward to the earliest moment one
+could wake: an enabled timer compare, a `wrs` deadline or a scheduled
+hot-plug change. If nothing could ever wake them, they all return from
+`wfi` at once, which the ISA allows.
 
 With a live console (`run` at a terminal, or `--live`) that skip can take
 real time: the clock moves over idle time at about a million ticks a
@@ -348,18 +349,18 @@ with a fence missing can fail in parallel mode.
 
 In parallel mode an `sc` is one host compare-and-swap of the word
 together with a reservation stamp its `lr` set, and every store to the
-word clears the stamp as part of the same host access. So a store to
-the reserved word between `lr` and `sc` by any hart, the reserving
-hart's own included, makes the `sc` fail, as isa.md 7.9 allows, and a
-plain store pays nothing extra for it. Rounds mode keeps a reservation
-across the hart's own stores, which do not break it there; code must
-not depend on that.
+word clears the stamp as part of the same host access. So a store to the
+reserved word between `lr` and `sc` by any hart or device, the reserving
+hart's own store included, makes the `sc` fail, as isa.md 7.9 allows,
+and a plain store pays nothing extra for it. Rounds mode keeps a
+reservation across the hart's own stores, which do not break it there;
+code must not depend on that.
 
 An epoch is not reused anywhere on the machine until the epoch space
 wraps: an implementation that keeps a counter per hart folds the hart's
-number into each epoch. The width is not settled (16 bits in the
-planned layout). An `sc` could then succeed in error, after another
-hart's store, only if within one `lr`/`sc` window the epoch space
+number into each epoch. The width is not settled (16 bits in the planned
+layout). An `sc` could then succeed in error, after another hart's or a
+device's store, only if within one `lr`/`sc` window the epoch space
 wrapped, the same epoch came back on that word, and the word again held
 the trytes `lr` read. At a high rate of `lr`s the space wraps within
 milliseconds, and nothing bounds how long a hart stays between its `lr`
