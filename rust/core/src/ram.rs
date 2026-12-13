@@ -471,8 +471,8 @@ impl Ram for TryteRam {
 
 /// Whether a run of k trytes, at least one, from addr up (or down,
 /// `down`) lies within addr's page: what the block runs' raw pointers
-/// rest on.
-fn in_page(addr: i64, k: i64, down: bool) -> bool {
+/// rest on, and `PackedRam`'s runs too.
+pub(crate) fn in_page(addr: i64, k: i64, down: bool) -> bool {
     let at = from_centre(addr) as i64;
     k >= 1 && if down { at - (k - 1) >= -HALF_PAGE } else { at + (k - 1) <= HALF_PAGE }
 }

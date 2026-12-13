@@ -177,10 +177,11 @@ pub trait Memory {
 /// `Memory` value is the means of access and holds no hart's state: in
 /// rounds mode the one bus; in parallel mode a handle per hart thread
 /// onto the shared RAM and the devices' lock. So the reservation as the
-/// hart saw it (in parallel mode the epoch and the trytes `lr` read, for
-/// `sc`'s compare-and-swap) is to come here, beside the hart's number;
-/// rounds mode keeps reservations in the bus's table, where another
-/// hart's store finds them, and needs nothing more here.
+/// hart saw it, on parallel mode's layout (`PackedRam`), comes here,
+/// beside the hart's number: the word and what `lr` left in it, for
+/// `sc`'s compare-and-swap, and the hart's count of epochs. `TryteRam`
+/// keeps reservations in its table, where another hart's store finds
+/// them, and leaves these fields alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// The hart making the accesses: the devices with a register per
@@ -198,6 +199,14 @@ pub struct Context {
     /// reservation: a hart waiting in `wrs` may wake, so a batch of
     /// rounds, or a run of compiled code, ends after one.
     pub(crate) broken: u64,
+    /// On `PackedRam`: the word the hart's last `lr` reserved, by
+    /// physical address, and the host word `lr` left there, trytes and
+    /// epoch, which `sc` swaps only if they are still there. A host
+    /// representation, not the ISA's (packed.rs).
+    pub(crate) reserved: Option<(i64, u64)>,
+    /// On `PackedRam`: how many fresh epochs the hart's `lr`s have put
+    /// in words, modulo the epochs a hart has (packed.rs, `epoch_for`).
+    pub(crate) epochs: u32,
 }
 
 impl Context {
