@@ -22,7 +22,7 @@ pub trait Accelerator {
     /// interpreter should run the next one). The machine counts the
     /// rounds and the instructions retired. A run ends after an
     /// instruction that broke another hart's reservation
-    /// ([`Bus::reservations_broken`]), as that hart may be waiting in
+    /// ([`Hart::reservations_broken`]), as that hart may be waiting in
     /// `wrs` and wake in this round.
     fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64;
 }

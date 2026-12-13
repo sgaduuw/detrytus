@@ -39,6 +39,7 @@ use detrytus_core::bus::{Bus, PAGE, page_of};
 use detrytus_core::fastmap::FastMap;
 use detrytus_core::hart::Hart;
 use detrytus_core::isa::{self, Kind};
+use detrytus_core::memory::Memory;
 use detrytus_core::trits::{TRYTE_MOD, WORD_MAX, WORD_MOD, low, pow3, wrap};
 
 /// The most instructions in one compiled function.
@@ -315,7 +316,7 @@ extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> 
     // SAFETY: as for helper_load.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
-    let (before, broken) = (bus.code_writes(), bus.reservations_broken());
+    let (before, broken) = (bus.code_writes(), hart.reservations_broken());
     let stored = match width {
         BINARY => hart.jit_binary_store(bus, addr, value),
         w if w > NETWORK => hart.jit_network_store(bus, addr, (w - NETWORK) as usize, value),
@@ -323,7 +324,7 @@ extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> 
     };
     match stored {
         None => 1,
-        Some(()) if bus.reservations_broken() != broken => {
+        Some(()) if hart.reservations_broken() != broken => {
             ctx.stop = 1;
             2
         }
@@ -369,11 +370,11 @@ extern "C" fn helper_memory(ctx: *mut Ctx, index: i64, pc: i64) -> i64 {
     let ctx = unsafe { &mut *ctx };
     let (hart, bus, insn) =
         unsafe { (&mut *ctx.hart, &mut *ctx.bus, &*ctx.insns.add(index as usize)) };
-    let (before, broken) = (bus.code_writes(), bus.reservations_broken());
+    let (before, broken) = (bus.code_writes(), hart.reservations_broken());
     if !hart.jit_memory(bus, &insn.d, pc) {
         return 1;
     }
-    if bus.reservations_broken() != broken {
+    if hart.reservations_broken() != broken {
         ctx.stop = 1;
         2
     } else if bus.code_writes() != before {

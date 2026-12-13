@@ -25,6 +25,7 @@ pub mod image;
 pub mod irq;
 pub mod isa;
 pub mod machine;
+pub mod memory;
 pub mod mmu;
 pub mod net;
 mod privileged;

@@ -1,0 +1,200 @@
+//! Physical memory and the devices as a hart reaches them: the
+//! [`Memory`] trait, and what each hart's accesses carry with them,
+//! [`Context`].
+//!
+//! The hart, its page walk and its block operations are written against
+//! the trait and compiled for each implementation, so rounds mode keeps
+//! its own code paths. Rounds mode's implementation is the bus
+//! (`bus.rs`): one `i16` per tryte, reservations in a table. Parallel
+//! mode (#114) is to add a second, shared between host threads, with
+//! each word packed in one host atomic; the operations below that must
+//! be one access there (an AMO, `lr`, `sc`) are one call here.
+//!
+//! The trait's contract is the ISA's and platform.md's (Rounds and
+//! parallel mode), which every implementation keeps. Where the bus gives
+//! more, the docs say "rounds mode": software must not rely on it.
+
+use crate::bus::{Access, BusError};
+
+/// Tryte-addressed physical memory with the devices behind it, as one
+/// hart reaches it. Addresses are physical; translation is the hart's.
+///
+/// A word is the three trytes centred on its address, and its alignment
+/// is the caller's to check. Accesses that `ctx` comes with are made for
+/// that hart: devices with a register per hart answer for it, and what
+/// the access did that the machine must see is recorded in it.
+pub trait Memory {
+    /// Read a tryte (width 1) or a word (width 3): RAM, the boot page, or
+    /// a device register for a load.
+    fn read(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        access: Access,
+    ) -> Result<i64, BusError>;
+
+    /// Write a tryte (width 1, the low tryte of value) or a word. A store
+    /// to RAM breaks every other hart's reservation on any word it
+    /// touches, and may break the storing hart's own (isa.md 7.9,
+    /// platform.md Reservations). Rounds mode keeps the storing hart's
+    /// own; parallel mode will not.
+    fn write(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        value: i64,
+    ) -> Result<(), BusError>;
+
+    /// Read a tryte or a word of RAM or the boot page on no hart's
+    /// behalf: for the page walk, which reads page table entries, and for
+    /// debuggers. Never a device (an error there), so nothing is recorded.
+    /// In parallel mode this is where a page table entry's load gets its
+    /// ordering.
+    fn walk_read(&self, addr: i64, width: u32) -> Result<i64, BusError>;
+
+    /// Read a word and write `f` of it back, as one access: an AMO. The
+    /// old value. `f` may be called more than once.
+    fn update(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        f: impl Fn(i64) -> i64,
+    ) -> Result<i64, BusError>;
+
+    /// Whether an access would reach anything, without making it.
+    fn check(&self, addr: i64, access: Access) -> Result<(), BusError>;
+
+    /// Whether addr is in RAM, where an access has no effect but on
+    /// memory.
+    fn is_ram(&self, addr: i64) -> bool;
+
+    /// Whether compiled code may load (or store) at addr: RAM, the boot
+    /// page for a load, and the binary floating point coprocessor, which
+    /// only computes for the hart using it. Never another device.
+    fn is_memory(&self, addr: i64, store: bool) -> bool;
+
+    // --- block operations (isa.md 7.14) -------------------------------
+    //
+    // A run is at least one tryte and lies within one page. These are
+    // safe methods, so an implementation checks that itself and refuses
+    // (does nothing, says false) a run that is empty or leaves its page;
+    // the caller then goes a unit at a time.
+
+    /// Copy k trytes from `from` to `to`, both in RAM and each run within
+    /// its page, upward from each, or downward (`down`, both then the
+    /// highest), exactly as one tryte at a time in that order would. Or,
+    /// where only single accesses will do (the run's store would do more
+    /// than write), do nothing and say false.
+    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool;
+
+    /// Store tryte k times from `to` up, a run in RAM within its page; or
+    /// do nothing and say false, as `copy_trytes`.
+    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool;
+
+    /// Hand `each` the trytes from `first` up, `chunks` runs of N, all in
+    /// RAM within one page; or do nothing and say false.
+    fn read_trytes<const N: usize>(
+        &mut self,
+        first: i64,
+        chunks: i64,
+        each: impl FnMut(&[i16; N]),
+    ) -> bool;
+
+    // --- reservations (isa.md 7.9) ------------------------------------
+    //
+    // A hart holds at most one reservation. It ends when the hart uses it
+    // up (`sc`, `take_reservation`), takes another, or a store breaks it:
+    // a hart's (`write`, the block runs) or a device's into RAM (a block
+    // read, a received frame), which comes through the devices, not this
+    // trait. A trap ends it at the hart; the hart then never relies on it
+    // again. Which physical word it was on is the implementation's to
+    // keep.
+
+    /// `lr`: read the word and reserve it for `ctx`'s hart, as one access,
+    /// in place of any reservation the hart held.
+    fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError>;
+
+    /// `sc`: store the word at `addr` if `ctx`'s hart still holds its
+    /// reservation, as one access; whether it stored. The reservation is
+    /// used up either way.
+    ///
+    /// `addr` is where the `sc` translated to, which the hart has not
+    /// compared with the word its `lr` reserved; it compares only the
+    /// virtual addresses. Rounds mode does not compare them either: after
+    /// `lr` of x, a change of page table that moves x, and `sc` of x, it
+    /// stores to the new physical word. An implementation by one
+    /// compare-and-swap of the reserved word (parallel mode, platform.md
+    /// Reservations) fails that `sc` instead, as the new word never had
+    /// the reservation. isa.md 7.9 fails an `sc` when the hart holds no
+    /// reservation "on its word"; read as the physical word, rounds mode
+    /// is the one out of line here. Which reading is meant is open
+    /// (CONTEXT.md, #114 stage 1).
+    fn store_conditional(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        value: i64,
+    ) -> Result<bool, BusError>;
+
+    /// Whether `ctx`'s hart still holds a reservation, without using it
+    /// up.
+    fn holds_reservation(&self, ctx: &Context) -> bool;
+
+    /// Use `ctx`'s hart's reservation up: whether it still held.
+    fn take_reservation(&mut self, ctx: &mut Context) -> bool;
+
+    // --- decoded code -------------------------------------------------
+
+    /// Note that a hart has decoded the word centred on `addr` (aligned,
+    /// in RAM or the boot page), so that a store to it is seen.
+    fn mark_code(&mut self, addr: i64);
+
+    /// How many stores have hit decoded code: code decoded before the
+    /// count last moved may be stale.
+    fn code_writes(&self) -> u64;
+}
+
+/// One hart's side of its accesses. The hart owns it and passes it to
+/// every access, so memory and the devices keep no notion of whose turn
+/// it is: in rounds mode the harts take turns on one bus, and in
+/// parallel mode (platform.md, Rounds and parallel mode) each hart's
+/// thread will carry its own.
+///
+/// What goes here and what goes in the `Memory` value (`&mut self`):
+/// state that belongs to the hart lives here, whichever thread runs it,
+/// and the machine may look at it between steps (whether the hart
+/// touched a device, broke a reservation, still holds one). The
+/// `Memory` value is the means of access and holds no hart's state: in
+/// rounds mode the one bus; in parallel mode a handle per hart thread
+/// onto the shared RAM and the devices' lock. So the reservation as the
+/// hart saw it (in parallel mode the epoch and the trytes `lr` read, for
+/// `sc`'s compare-and-swap) is to come here, beside the hart's number;
+/// rounds mode keeps reservations in the bus's table, where another
+/// hart's store finds them, and needs nothing more here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    /// The hart making the accesses: the devices with a register per
+    /// hart (the hart controller's own slot, the interrupt controller's
+    /// CLAIM, the floating point coprocessor, the clock's latches)
+    /// answer for it, and in rounds mode its own stores keep its
+    /// reservation.
+    pub(crate) hart: i64,
+    /// Set by an access to a device page that may change what the
+    /// machine looks at between steps (interrupt lines, harts started
+    /// or stopped, transfers begun): the machine's fast loop
+    /// (`Machine::fast_rounds`) stops at once. Cleared by the machine.
+    pub(crate) touched_device: bool,
+    /// How many of the hart's stores have broken another hart's
+    /// reservation: a hart waiting in `wrs` may wake, so a batch of
+    /// rounds, or a run of compiled code, ends after one.
+    pub(crate) broken: u64,
+}
+
+impl Context {
+    /// The context of hart `hart`, before any access.
+    pub fn new(hart: i64) -> Self {
+        Context { hart, ..Context::default() }
+    }
+}
