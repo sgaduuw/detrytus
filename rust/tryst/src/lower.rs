@@ -286,10 +286,6 @@ impl<'a> Lower<'a, '_> {
         (0..n).map(|_| self.vreg()).collect()
     }
 
-    fn err<T>(&self, line: usize, message: impl Into<String>) -> R<T> {
-        Err(Error::new(&self.file, line, message.into()))
-    }
-
     fn ty(&self, e: &Expr) -> Ty {
         self.t.types[&e.id].clone()
     }

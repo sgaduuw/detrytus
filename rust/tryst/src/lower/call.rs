@@ -9,21 +9,12 @@ use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
 use crate::syntax::*;
-use crate::types::{TRYTE_TRITS, Ty, WORD_TRITS};
-
-/// The largest nine-trit table `tlut` takes (isa.md 7.5).
-const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
+use crate::types::Ty;
 
 impl Lower<'_, '_> {
     /// A call; `dest` is where an aggregate result goes, which is passed
     /// as a hidden first argument (abi.md 2.3).
-    pub(super) fn call(
-        &mut self,
-        e: &Expr,
-        callee: &Expr,
-        args: &[Arg],
-        dest: Option<Reg>,
-    ) -> R<Vec<Reg>> {
+    pub(super) fn call(&mut self, callee: &Expr, args: &[Arg], dest: Option<Reg>) -> R<Vec<Reg>> {
         let def = self.t.program.uses[&callee.id];
         match def {
             Def::Fn(_) | Def::Method(..) => {
@@ -35,7 +26,7 @@ impl Lower<'_, '_> {
                 }
                 Ok(self.finish_call(def, &sig.ret, &words, dest))
             }
-            Def::Builtin(b) => self.builtin(b, callee, args, e.line),
+            Def::Builtin(b) => self.builtin(b, args),
             other => unreachable!("the checker calls functions, not {other:?}"),
         }
     }
@@ -159,7 +150,7 @@ impl Lower<'_, '_> {
     }
 
     /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9).
-    fn builtin(&mut self, b: &str, callee: &Expr, args: &[Arg], line: usize) -> R<Vec<Reg>> {
+    fn builtin(&mut self, b: &str, args: &[Arg]) -> R<Vec<Reg>> {
         match b {
             "panic" => {
                 let msg = self.value_as(&args[0].expr, &Ty::Slice(Box::new(Ty::Tryte)))?;
@@ -189,11 +180,8 @@ impl Lower<'_, '_> {
             }
             _ => {}
         }
-        let ExprKind::Path(path) = &callee.kind else { unreachable!("a path") };
-        let shown = path.join("::");
-        // The positions that must be constants, checked against the ISA
-        // here (R32): tlut's table (isa.md 7.5), tex's and tins's field
-        // (7.3).
+        // The positions that must be constants; the checker has held them
+        // to the ISA's limits (R32).
         let constant: &[usize] = match b {
             "tlut" => &[2],
             "tex" => &[1, 2],
@@ -208,29 +196,6 @@ impl Lower<'_, '_> {
             } else {
                 vals.push(self.value_as(&a.expr, &Ty::Word)?[0]);
             }
-        }
-        match b {
-            "tlut" if consts[0].abs() > TABLE_MAX => {
-                return self.err(
-                    line,
-                    format!(
-                        "`{shown}` takes a nine-trit table, from {} to {TABLE_MAX} (isa.md 7.5), not {}",
-                        -TABLE_MAX, consts[0]
-                    ),
-                );
-            }
-            "tex" | "tins" => {
-                let (pos, len) = (consts[0], consts[1]);
-                if pos < 0 || len < 1 || pos + len > i128::from(WORD_TRITS) {
-                    return self.err(
-                        line,
-                        format!(
-                            "`{shown}` takes a field with 0 <= pos, 1 <= len and pos + len <= 27 (isa.md 7.3), not pos {pos} and len {len}"
-                        ),
-                    );
-                }
-            }
-            _ => {}
         }
         Ok(vec![match b {
             "abs" | "tabs" | "lzt" | "tzt" | "nzt" => self.op2(b, vals[0]),

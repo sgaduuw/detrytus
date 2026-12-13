@@ -11,7 +11,10 @@ use crate::Error;
 use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, Path, Program};
 use crate::syntax::*;
-use crate::types::{Adts, Field, MEMORY_TRYTES, Ty, is_copy, name};
+use crate::types::{Adts, Field, MEMORY_TRYTES, TRYTE_TRITS, Ty, WORD_TRITS, is_copy, name};
+
+/// The largest nine-trit table `tlut` takes (isa.md 7.5).
+const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
 mod item;
 mod pattern;
@@ -844,11 +847,38 @@ impl Checker<'_> {
             return self
                 .err(line, format!("`{shown}` takes {n} arguments, but {} are given", args.len()));
         }
+        let mut consts = Vec::new();
         for (i, a) in args.iter().enumerate() {
             self.expect(&a.expr, &Ty::Word)?;
             if constant.contains(&i) {
-                self.const_eval(&a.expr)?;
+                consts.push(self.const_eval(&a.expr)?);
             }
+        }
+        // The ISA's limits on them (R32): checked here rather than when
+        // code is made, so code a build leaves out, a test or an arm no
+        // value reaches, is held to them too.
+        match b {
+            "tlut" if consts[0].abs() > TABLE_MAX => {
+                return self.err(
+                    line,
+                    format!(
+                        "`{shown}` takes a nine-trit table, from {} to {TABLE_MAX} (isa.md 7.5), not {}",
+                        -TABLE_MAX, consts[0]
+                    ),
+                );
+            }
+            "tex" | "tins" => {
+                let (pos, len) = (consts[0], consts[1]);
+                if pos < 0 || len < 1 || pos + len > i128::from(WORD_TRITS) {
+                    return self.err(
+                        line,
+                        format!(
+                            "`{shown}` takes a field with 0 <= pos, 1 <= len and pos + len <= 27 (isa.md 7.3), not pos {pos} and len {len}"
+                        ),
+                    );
+                }
+            }
+            _ => {}
         }
         Ok(Ty::Word)
     }

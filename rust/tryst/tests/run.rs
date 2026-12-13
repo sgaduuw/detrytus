@@ -387,6 +387,22 @@ fn builtins() {
     assert!(e.contains("tlut"), "{e}");
 }
 
+/// The ISA's limits on builtins' constant arguments are the checker's,
+/// so code a normal build does not lower is held to them too: a test
+/// function (section 11) and an arm no value reaches.
+#[test]
+fn builtin_constants_are_checked_where_code_is_not_lowered() {
+    let e = refused("#[test] fn t() { let x = builtin::tex(5, 30, 5); } fn main() {}");
+    assert!(e.contains("tex") && e.contains("pos 30"), "{e}");
+    let e = refused("#[test] fn t() { let x = builtin::tlut(1, 2, -9842); } fn main() {}");
+    assert!(e.contains("tlut"), "{e}");
+    let e = refused(
+        "fn f(b: bool) -> Word { match b { true => 1, false => 2, _ => builtin::tins(0, 1, 26, 2) } }
+         fn main() -> Word { f(true) }",
+    );
+    assert!(e.contains("tins") && e.contains("len 2"), "{e}");
+}
+
 #[test]
 fn putc_prints() {
     let src = format!("{PUTC} fn main() {{ put('h'); put('i'); }}");

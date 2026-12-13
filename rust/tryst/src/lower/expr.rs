@@ -68,7 +68,7 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::Cast { expr, .. } => self.cast(expr, &ty)?,
-            ExprKind::Call { callee, args } => self.call(e, callee, args, None)?,
+            ExprKind::Call { callee, args } => self.call(callee, args, None)?,
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None)?,
             ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 // Their base is a temporary: a field or element of an

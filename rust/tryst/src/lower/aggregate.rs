@@ -100,7 +100,7 @@ impl Lower<'_, '_> {
                 }
                 _ => {
                     let dest = self.address_of(loc);
-                    self.call(e, callee, args, Some(dest))?;
+                    self.call(callee, args, Some(dest))?;
                 }
             },
             (ExprKind::MethodCall { recv, args, .. }, _) => {
