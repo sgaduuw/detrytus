@@ -2,11 +2,10 @@
 //! from the original Python tools.
 
 use detrytus_core::compressed;
-use detrytus_core::isa::{self, Decoded, Format};
+use detrytus_core::isa::{self, Decoded, FENCE_ALL, Format};
 use detrytus_core::trits::{field, low};
 
 const FENCE: &str = "rwio";
-const FENCE_ALL: i64 = 40;
 
 pub fn reg(r: i64) -> String {
     isa::abi_name(r).unwrap_or_else(|| format!("r{r}"))

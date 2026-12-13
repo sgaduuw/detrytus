@@ -661,6 +661,19 @@ impl<R: Ram> Memory for Bus<R> {
     fn code_writes(&self) -> u64 {
         self.ram.code_writes()
     }
+
+    #[inline]
+    fn fence(&mut self, _pred: i64, _succ: i64) {}
+
+    #[inline]
+    fn fence_i(&mut self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn time(&self, cached: i64) -> i64 {
+        cached
+    }
 }
 
 #[cfg(test)]

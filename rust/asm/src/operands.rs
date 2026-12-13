@@ -38,7 +38,7 @@ pub fn fail<T>(message: impl Into<String>) -> Result<T, OperandError> {
 }
 
 const FENCE_SETS: &str = "rwio";
-const FENCE_ALL: Value = 40; // all four set trits: 1 + 3 + 9 + 27
+const FENCE_ALL: Value = isa::FENCE_ALL as Value;
 const FIELD_SPLIT: Value = 81; // pos and len, pred and succ: two 4-trit halves
 
 /// Instruction fields by name, in the order they were first set, as a

@@ -142,6 +142,12 @@ impl CodeCache {
     }
 }
 
+// Parallel mode runs each hart on a host thread of its own (#114).
+const _: () = {
+    const fn can_move<T: Send>() {}
+    can_move::<Hart>()
+};
+
 pub struct Hart {
     regs: [i64; 27],
     pub pc: i64,
@@ -412,7 +418,7 @@ impl Hart {
                 self.time = crate::privileged::advance(self.time, ran as i64 + 1);
                 self.instret += ran as i64;
                 self.pc = pc;
-                let done = self.system(d);
+                let done = self.system(bus, d);
                 (self.time, self.instret) = (time, instret);
                 done.ok()?;
                 Some(next)
@@ -1242,36 +1248,51 @@ impl Hart {
                 let old = self.rmw(bus, addr, |old| if old == expected { src } else { old })?;
                 self.set_x(d.rd, old);
             }
-            _ => return self.system(d),
+            _ => return self.system(bus, d),
         }
         Ok(())
     }
 
-    fn system(&mut self, d: &Decoded) -> Exec {
+    // Out of line, as it was before it took the memory: inlined, it grew
+    // `execute` until `execute` no longer inlined into `step`, and every
+    // step paid for a call (CONTEXT.md, #114 stage 3, PR 1).
+    #[inline(never)]
+    fn system(&mut self, bus: &mut impl Memory, d: &Decoded) -> Exec {
         match d.op.kind {
             // tval is where the handler resumes, which tpc + 3 is not
             // for a slot (8.4).
             Kind::Sys => Err(trap(isa::SYSCALL, self.next_pc)),
             Kind::Brk => Err(trap(isa::BREAKPOINT, self.pc)),
-            // Harts take turns one instruction at a time, with no data
+            // The memory orders them (platform.md, Fences). In rounds mode
+            // harts take turns one instruction at a time, with no data
             // caches, so these hold already: nothing is reordered, and
             // decoded code, kept by physical page and offset, is dropped by
             // every hart once a store hits a decoded word (`code_writes`),
-            // so `fence.i` finds nothing stale. Parallel mode will need
-            // host barriers here (platform.md, Fences).
-            Kind::Fence | Kind::FenceI | Kind::Cclean | Kind::Cflush => Ok(()),
+            // so `fence.i` finds nothing stale.
+            Kind::Fence => {
+                bus.fence(low(d.imm, 4), field(d.imm, 4, 4));
+                Ok(())
+            }
+            Kind::FenceI => {
+                if bus.fence_i() {
+                    self.code.clear();
+                }
+                Ok(())
+            }
+            Kind::Cclean | Kind::Cflush => Ok(()),
             Kind::Cinval => self.privileged(),
             Kind::Tret => self.tret(d),
             Kind::FenceVm => {
                 self.privileged()?;
                 let va = (d.rs1 != 0).then(|| self.x(d.rs1));
                 let asid = (d.rs2 != 0).then(|| self.x(d.rs2));
+                bus.fence(isa::FENCE_ALL, isa::FENCE_ALL);
                 self.mmu.fence(va, asid);
                 Ok(())
             }
-            Kind::Csrrw => self.csr_op(d, |_, src| src),
-            Kind::Csrrtmax => self.csr_op(d, |old, src| alu::tlut(old, src, isa::TMAX)),
-            Kind::Csrrtmin => self.csr_op(d, |old, src| alu::tlut(old, src, isa::TMIN)),
+            Kind::Csrrw => self.csr_op(bus, d, |_, src| src),
+            Kind::Csrrtmax => self.csr_op(bus, d, |old, src| alu::tlut(old, src, isa::TMAX)),
+            Kind::Csrrtmin => self.csr_op(bus, d, |old, src| alu::tlut(old, src, isa::TMIN)),
             Kind::Wfi => {
                 self.wfi();
                 Ok(())
@@ -1280,8 +1301,11 @@ impl Hart {
         }
     }
 
-    fn csr_op(&mut self, d: &Decoded, combine: fn(i64, i64) -> i64) -> Exec {
+    fn csr_op(&mut self, bus: &mut impl Memory, d: &Decoded, combine: fn(i64, i64) -> i64) -> Exec {
         let number = low(d.imm, 9);
+        if matches!(number, isa::TIME | isa::TIMEH) {
+            self.time = bus.time(self.time);
+        }
         let old = self.read_csr(number)?;
         if d.rs1 != 0 {
             let src = self.x(d.rs1);
