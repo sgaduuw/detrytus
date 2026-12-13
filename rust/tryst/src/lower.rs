@@ -236,8 +236,43 @@ pub(crate) fn function(
     let done = alloc::finish(alloc::Func { name: sym, results, slots, stack_params, body })
         .map_err(|e| Error::new(file, f.line, e))?;
     let mut out = vec![format!("{sym}:")];
-    out.extend(done);
+    out.extend(br3_reach(sym, done));
     Ok(out)
+}
+
+/// The comment a `Trit` match puts before its `br3`, then `file:line`.
+pub(crate) const MATCH_AT: &str = "# match at ";
+
+/// The most words a `br3` reaches either way (isa.md 7.10: eight trits).
+const BR3_REACH: i128 = 3280;
+
+/// `code` with each `br3` checked for reach where it is assembled: an
+/// `.assert` before it, naming its match's place in the Tryst source, so
+/// an arm too far away (R38 (4) defers moving it) fails with that place
+/// rather than only a line of the assembly. The targets are read from
+/// the finished code, since the back end may have retargeted them.
+fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(code.len());
+    let mut at = String::new();
+    let mut n = 0;
+    for line in code {
+        if let Some(place) = line.trim_start().strip_prefix(MATCH_AT) {
+            at = place.to_string();
+        } else if let Some(args) = line.trim_start().strip_prefix("br3") {
+            let targets: Vec<&str> = args.split(',').skip(1).map(str::trim).collect();
+            n += 1;
+            let here = format!("{sym}$br3${n}");
+            for t in targets {
+                out.push(format!(
+                    "        .assert ({t} - {here} <= {r}) * ({t} - {here} >= -{r}), \"{at}: this match's arm is past br3's reach of {BR3_REACH} words (isa.md 7.10): move a long arm into a function\"",
+                    r = 3 * BR3_REACH
+                ));
+            }
+            out.push(format!("{here}:"));
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// The locals of `f` passed `inout` by name, which need an address.

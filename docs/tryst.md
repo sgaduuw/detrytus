@@ -311,7 +311,9 @@ and an integer needs `_`, a binding, or ranges that together cover
 every value of its type, since its values cannot be listed. A missing
 case is an error naming it (`Trit::Zero not covered`); an arm no value
 can reach is a warning. Arms are tried in order. A `match` on a `Trit`
-with its three arms compiles to one `br3`.
+with its three arms compiles to one `br3`, which reaches 3,280 words
+either way (isa.md 7.10): an arm further off fails to assemble, with an
+error naming the match's file and line. Move a long arm into a function.
 
 ## 6. Items and modules
 

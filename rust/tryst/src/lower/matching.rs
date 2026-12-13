@@ -34,7 +34,14 @@ impl Lower<'_, '_> {
         }
         let end = self.new_label();
         match ty {
-            Ty::Trit | Ty::Bool => self.by_value(&ty, v[0], arms, &bound, &out, &end)?,
+            Ty::Trit | Ty::Bool => {
+                if ty == Ty::Trit {
+                    // Where the match is, for the reach check put before
+                    // its br3 once the targets are final (super::br3_reach).
+                    self.emit(format!("{}{}:{}", super::MATCH_AT, self.file, e.line));
+                }
+                self.by_value(&ty, v[0], arms, &bound, &out, &end)?
+            }
             _ => self.in_order(&ty, &v, arms, &bound, &out, &end)?,
         }
         self.label(&end);

@@ -60,7 +60,8 @@ fn trit_match_is_one_br3() {
     assert_eq!(code, 10 + 2000 + 300_000);
     let asm = compiled(src).assembly;
     let program = asm.split("# Tryst functions").nth(1).expect("the program's part");
-    assert_eq!(program.matches("br3").count(), 1, "{program}");
+    let br3 = program.lines().filter(|l| l.trim_start().starts_with("br3 ")).count();
+    assert_eq!(br3, 1, "{program}");
 }
 
 #[test]
@@ -742,4 +743,35 @@ fn dword_literals_past_a_word() {
             r
         }";
     assert_eq!(exit(src), 1111);
+}
+
+/// A `Trit` match whose arm is past `br3`'s reach (isa.md 7.10) fails to
+/// assemble with the match's own place in the Tryst source, not only a
+/// line of the generated assembly (final review M3).
+#[test]
+fn a_far_trit_arm_names_its_match() {
+    let arm = "n = n * 3 + 1; ".repeat(4000);
+    let src = format!(
+        "fn f(t: Trit) -> Word {{
+             let mut n = 0;
+             match t {{
+                 Trit::Neg => {{ {arm} }}
+                 Trit::Zero => {{ n = 5; }}
+                 Trit::Pos => {{ n = 7; }}
+             }}
+             n
+         }}
+         fn main() -> Word {{ f(Trit::Pos) }}"
+    );
+    let out = compiled(&src);
+    let e = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap_err().to_string();
+    assert!(e.contains("main.tst:3:"), "{e}");
+    assert!(e.contains("br3"), "{e}");
+    // Within reach the check costs nothing at run time.
+    assert_eq!(
+        exit(
+            "fn f(t: Trit) -> Word { match t { Trit::Neg => 1, Trit::Zero => 2, Trit::Pos => 3 } } fn main() -> Word { f(Trit::Pos) }"
+        ),
+        3
+    );
 }
