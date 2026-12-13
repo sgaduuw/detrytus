@@ -122,6 +122,11 @@ impl Image<'_> {
                 }
             }
             (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => {
+                // No element: nothing to write, and `at` may be the next
+                // field's place or past the end.
+                if *n == 0 {
+                    return Ok(());
+                }
                 let size = adts.layout(et).size as usize;
                 self.put(elem, et, at)?;
                 // The first element's trytes, wherever it begins.

@@ -433,6 +433,110 @@ fn static_aggregates() {
     assert_eq!(exit(src), 11 - 100 + 12_000 - 98402 * 100000);
 }
 
+// Task 9 review regressions and guards (Granny).
+
+/// A zero-length repeat in a static aggregate writes nothing: a field
+/// at the same offset keeps the value its own initialiser gave it.
+#[test]
+fn static_zero_length_repeat_writes_nothing() {
+    let src = "
+        struct S { a: [Word; 0], b: Word }
+        static X: S = S { b: 5, a: [7; 0] };
+        fn main() -> Word { X.b }";
+    assert_eq!(exit(src), 5);
+}
+
+/// The same at the end of a static: compiled, not a compiler panic.
+#[test]
+fn static_zero_length_repeat_at_the_end() {
+    let src = "
+        struct T { b: Word, a: [Word; 0] }
+        static Y: [T; 1] = [T { b: 6, a: [7; 0] }];
+        struct U { t: Tryte, z: [Tryte; 0] }
+        static Z: U = U { t: 3, z: [4; 0] };
+        fn main() -> Word { Y[0].b * 10 + Z.t as Word }";
+    assert_eq!(exit(src), 63);
+}
+
+/// Guard: an aggregate of trytes larger than the unrolled copy is moved
+/// with one `tmove` from its first tryte (aggregate.rs `copy`, `first`).
+#[test]
+fn tryte_aggregate_block_copy() {
+    let src = "
+        struct T { a: Tryte, b: Tryte, c: Tryte, d: Tryte, e: Tryte, f: Tryte }
+        fn id(sink t: T) -> T { let u = t; u }
+        fn main() -> Word {
+            let x: [Tryte; 7] = [1, 2, 3, 4, 5, 6, 7];
+            let y = x;
+            let u = id(T { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 });
+            u.a as Word * 100000 + u.b as Word * 10000 + u.c as Word * 1000
+                + u.d as Word * 100 + u.e as Word * 10 + u.f as Word + y[6] as Word * 1000000
+        }";
+    assert!(compiled(src).assembly.contains("tmove"));
+    assert_eq!(exit(src), 7_123_456);
+}
+
+/// Guard for R17: an `extern fn` gets a copy of a `let` aggregate, even
+/// when the argument is a place (abi.md 2.2); `inout` reaches the place.
+#[test]
+fn extern_let_aggregate_is_a_copy() {
+    let extra = "
+        .nocompress
+clobber: li   t0, 99
+        sw    t0, 0(a0)
+        sw    t0, 3(a0)
+        li    a0, 0
+        ret
+clobber_i: j  clobber
+";
+    let src = "
+        struct P { a: Word, b: Word }
+        extern fn clobber(p: P) -> Word;
+        extern fn clobber_i(inout p: P) -> Word;
+        static S: P = P { a: 5, b: 6 };
+        fn main() -> Word {
+            let p = P { a: 1, b: 2 };
+            let mut r = P { a: 7, b: 8 };
+            unsafe { clobber(p); clobber(S); clobber_i(inout r); }
+            p.a * 1000 + p.b * 100 + S.a * 10 + S.b + r.a * 100000
+        }";
+    assert_eq!(run_with(src, extra), (9_901_256, String::new()));
+}
+
+/// Guard: alternatives of `|` that bind an owned aggregate at different
+/// offsets fill one home (matching.rs `bind_at`).
+#[test]
+fn owned_aggregate_or_binding() {
+    let src = "
+        struct P { a: Word, b: Word }
+        enum E { A(Tryte, P), B(P), C }
+        fn main() -> Word {
+            let mut total = 0;
+            let x = E::A(1, P { a: 3, b: 4 });
+            match x { E::A(_, p) | E::B(p) => { total += p.a * 1000 + p.b * 100; }, E::C => {} }
+            let y = E::B(P { a: 2, b: 1 });
+            match y { E::A(_, p) | E::B(p) => { total += p.a * 10 + p.b; }, E::C => {} }
+            total
+        }";
+    assert_eq!(exit(src), 3421);
+}
+
+/// A tryte-aligned local starts at its slot's lowest tryte (lower.rs
+/// `allocate`): its last tryte stays inside its own slot, clear of the
+/// word-aligned local above it in the frame.
+#[test]
+fn a_tryte_local_stays_in_its_slot() {
+    let src = "
+        fn main() -> Word {
+            let mut w = [4, 0];
+            let mut t: [Tryte; 3] = [0, 0, 0];
+            t[2] = -9841;
+            w[1] = 1;
+            w[0] * 10 + w[1] + t[2] as Word * 100
+        }";
+    assert_eq!(exit(src), 41 - 984_100);
+}
+
 /// A Trice file compiled on its own, as assembly to put after Tryst's.
 fn trice_unit(src: &str) -> String {
     with_files(&[("lib.tc", src)], |p| {
