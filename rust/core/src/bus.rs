@@ -739,19 +739,19 @@ impl Memory for Bus {
         addr: i64,
         value: i64,
     ) -> Result<bool, BusError> {
-        let held = self.take_reservation(ctx.hart);
+        let held = self.take_reservation(ctx);
         if held {
             self.write(ctx, addr, 3, value)?;
         }
         Ok(held)
     }
 
-    fn holds_reservation(&self, h: i64) -> bool {
-        self.reservations.contains_key(&h)
+    fn holds_reservation(&self, ctx: &Context) -> bool {
+        self.reservations.contains_key(&ctx.hart)
     }
 
-    fn take_reservation(&mut self, h: i64) -> bool {
-        self.reservations.remove(&h).is_some()
+    fn take_reservation(&mut self, ctx: &mut Context) -> bool {
+        self.reservations.remove(&ctx.hart).is_some()
     }
 
     fn mark_code(&mut self, addr: i64) {
@@ -981,8 +981,8 @@ mod tests {
         bus.now = 1100;
         bus.advance();
         assert!(bus.block.finished);
-        assert!(!bus.holds_reservation(1), "its page was overwritten");
-        assert!(bus.holds_reservation(2), "another page");
+        assert!(!bus.holds_reservation(&Context::new(1)), "its page was overwritten");
+        assert!(bus.holds_reservation(&Context::new(2)), "another page");
     }
 
     #[test]
@@ -992,11 +992,11 @@ mod tests {
         bus.reserve(1, PAGE);
         bus.reserve(2, PAGE + 3);
         bus.write(ctx, PAGE + 2, 1, 5).unwrap(); // hart 2's own word: kept
-        assert!(bus.take_reservation(1), "hart 2's store missed hart 1's word");
+        assert!(bus.take_reservation(&mut Context::new(1)), "hart 2's store missed hart 1's word");
         bus.reserve(1, PAGE);
         bus.write(ctx, PAGE + 1, 1, 5).unwrap();
-        assert!(bus.take_reservation(2));
-        assert!(!bus.take_reservation(1));
+        assert!(bus.take_reservation(&mut Context::new(2)));
+        assert!(!bus.take_reservation(&mut Context::new(1)));
     }
 
     #[test]
@@ -1015,9 +1015,11 @@ mod tests {
         assert_eq!(moved(&mut bus, zero, PAGE + 2, 1), 0, "a tryte just outside the word");
         assert_eq!(moved(&mut bus, zero, PAGE - 3, 3), 0, "a word just outside it");
         assert_eq!(moved(&mut bus, zero, PAGE + 1, 1), 1, "a tryte of hart 1's word");
-        assert!(!bus.holds_reservation(1) && bus.holds_reservation(2));
+        assert!(
+            !bus.holds_reservation(&Context::new(1)) && bus.holds_reservation(&Context::new(2))
+        );
         assert_eq!(moved(&mut bus, zero, PAGE + 1, 1), 0, "nothing left there to break");
         assert_eq!(moved(&mut bus, zero, PAGE + 11, 3), 1, "a word overlapping hart 2's");
-        assert!(!bus.holds_reservation(2));
+        assert!(!bus.holds_reservation(&Context::new(2)));
     }
 }

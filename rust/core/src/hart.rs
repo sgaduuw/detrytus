@@ -948,7 +948,7 @@ impl Hart {
         let physical = match self.translate(bus, addr, mmu::Access::Store) {
             Ok(physical) => physical,
             Err(e) => {
-                bus.take_reservation(self.context.hart);
+                bus.take_reservation(&mut self.context);
                 return Err(e);
             }
         };
@@ -1204,13 +1204,14 @@ impl Hart {
             }
             Kind::Sc => {
                 let addr = self.amo_addr(d)?;
-                let h = self.context.hart;
                 // Only a reservation that still holds is worth translating
                 // for, so a failing `sc` never faults.
-                let ok = if self.reservation.take() == Some(addr) && bus.holds_reservation(h) {
+                let ok = if self.reservation.take() == Some(addr)
+                    && bus.holds_reservation(&self.context)
+                {
                     self.store_conditional(bus, addr, src)?
                 } else {
-                    bus.take_reservation(h);
+                    bus.take_reservation(&mut self.context);
                     false
                 };
                 self.set_x(d.rd, if ok { 0 } else { 1 });
@@ -1218,7 +1219,7 @@ impl Hart {
             Kind::Wrs => {
                 // With no reservation there is nothing to wait for: the
                 // word may already have changed.
-                if self.reservation.is_some() && bus.holds_reservation(self.context.hart) {
+                if self.reservation.is_some() && bus.holds_reservation(&self.context) {
                     self.waiting = true;
                     self.watching = true;
                     // r0 for both words means no deadline. Otherwise the

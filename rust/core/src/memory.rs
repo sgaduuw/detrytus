@@ -103,12 +103,12 @@ pub trait Memory {
         value: i64,
     ) -> Result<bool, BusError>;
 
-    /// Whether hart h's reservation has not been broken, without using it
+    /// Whether `ctx`'s hart still holds a reservation, without using it
     /// up.
-    fn holds_reservation(&self, h: i64) -> bool;
+    fn holds_reservation(&self, ctx: &Context) -> bool;
 
-    /// Use hart h's reservation up: whether it still held.
-    fn take_reservation(&mut self, h: i64) -> bool;
+    /// Use `ctx`'s hart's reservation up: whether it still held.
+    fn take_reservation(&mut self, ctx: &mut Context) -> bool;
 
     // --- decoded code -------------------------------------------------
 
@@ -126,6 +126,18 @@ pub trait Memory {
 /// it is: in rounds mode the harts take turns on one bus, and in
 /// parallel mode (platform.md, Rounds and parallel mode) each hart's
 /// thread will carry its own.
+///
+/// What goes here and what goes in the `Memory` value (`&mut self`):
+/// state that belongs to the hart lives here, whichever thread runs it,
+/// and the machine may look at it between steps (whether the hart
+/// touched a device, broke a reservation, still holds one). The
+/// `Memory` value is the means of access and holds no hart's state: in
+/// rounds mode the one bus; in parallel mode a handle per hart thread
+/// onto the shared RAM and the devices' lock. So the reservation as the
+/// hart saw it (in parallel mode the epoch and the trytes `lr` read, for
+/// `sc`'s compare-and-swap) is to come here, beside the hart's number;
+/// rounds mode keeps reservations in the bus's table, where another
+/// hart's store finds them, and needs nothing more here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// The hart making the accesses: the devices with a register per

@@ -71,13 +71,14 @@ pub struct Machine {
 /// declines one, before asking it again.
 const DECLINED_STEPS: u32 = 8;
 
-/// Whether hart `h`, waiting, may run: an interrupt pending and enabled
+/// Whether a hart, waiting, may run: an interrupt pending and enabled
 /// ends `wfi` and `wrs`; a lost reservation or a deadline reached also
 /// ends `wrs`.
-fn can_wake(hart: &Hart, bus: &Bus, h: i64) -> bool {
+fn can_wake(hart: &Hart, bus: &Bus) -> bool {
     hart.wakeable()
         || hart.watching
-            && (!bus.holds_reservation(h) || hart.deadline.is_some_and(|d| reached(hart.time, d)))
+            && (!bus.holds_reservation(&hart.context)
+                || hart.deadline.is_some_and(|d| reached(hart.time, d)))
 }
 
 /// Stop waiting, as the hart runs again.
@@ -222,7 +223,7 @@ impl Machine {
             .filter(|&h| {
                 let hart = self.harts.get_mut(&h).unwrap();
                 let now = std::mem::replace(&mut hart.time, time);
-                let runs = !hart.waiting || can_wake(hart, &self.bus, h);
+                let runs = !hart.waiting || can_wake(hart, &self.bus);
                 hart.time = now;
                 runs
             })
@@ -345,7 +346,7 @@ impl Machine {
                 if runner.replace(h).is_some() || hart.events.is_some() {
                     return None;
                 }
-            } else if can_wake(hart, &self.bus, h) {
+            } else if can_wake(hart, &self.bus) {
                 return None;
             } else {
                 // A deadline is only ever set while watching.
@@ -460,7 +461,7 @@ impl Machine {
         hart.time = self.time;
         hart.doorbell = self.bus.harts.doorbell(h);
         hart.external = self.bus.external_pending(h);
-        if hart.waiting && !can_wake(hart, &self.bus, h) {
+        if hart.waiting && !can_wake(hart, &self.bus) {
             return None;
         }
         wake(hart);
@@ -494,7 +495,7 @@ impl Machine {
             .map(|(&h, hart)| (h, hart))
             .collect();
         if !waiting.iter().all(|(_, hart)| hart.waiting)
-            || waiting.iter().any(|(h, hart)| can_wake(hart, bus, *h))
+            || waiting.iter().any(|(_, hart)| can_wake(hart, bus))
         {
             return;
         }
@@ -579,7 +580,11 @@ impl Machine {
             self.harts.insert(start.hart, hart);
         }
         for h in self.bus.harts.take_stops() {
-            self.bus.take_reservation(h);
+            // A hart holds a reservation only from its own `lr`, so it is
+            // here to give it up.
+            if let Some(hart) = self.harts.get_mut(&h) {
+                self.bus.take_reservation(&mut hart.context);
+            }
             if self.bus.harts.state(h) == harts::ABSENT {
                 self.harts.remove(&h);
             }
