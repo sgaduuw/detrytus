@@ -259,9 +259,9 @@ see some trytes of a unit written and not others, and a word that
 to it. Until 0.17 `wsum` read each word as one access.
 
 Instruction fetch and page-table walks are separate observers. Fetch is
-guaranteed to see a store, by this hart or any other, only after a
-`fence.i` that the store is ordered before (7.12); walks see earlier
-stores only after `fence.vm`.
+guaranteed to see a store, by any hart or device, only after a
+`fence.i` that the store is ordered before (7.12), and walks are
+guaranteed to see earlier stores only after `fence.vm`.
 
 Sequential consistency is one legal outcome, so an emulator that runs
 harts one instruction at a time with no store buffering conforms
@@ -698,12 +698,15 @@ unsigned variants. `cas` reads its expected value from `rd` (as x86's
 `cmpxchg` does) so that it fits a three-register format.
 
 **When an `sc` fails.** An `sc` fails when the hart holds no
-reservation on its word, and whenever another hart's store to the
-reserved word falls between the `lr` and the `sc` (the atomicity
-axiom, 5.5). It may also fail when the reserving hart's own store to
-that word falls between them, so code between an `lr` and its `sc`
-should not store to the reserved word: a loop that does may never
-succeed. Until 0.17 this was left unsaid. detrytus's rounds mode keeps
+reservation on its word (it took none, a later `lr` replaced it, or a
+trap ended it: taking a trap ends the hart's reservation), and whenever
+another hart's store to the reserved word falls between the `lr` and
+the `sc` (the atomicity axiom, 5.5). It may also fail when the
+reserving hart's own store to that word falls between them, so code
+between an `lr` and its `sc` should not store to the reserved word: a
+loop that does may never succeed. A failed `cas` may act as a store of
+the value it read, breaking reservations on that word. Until 0.17
+these were left unsaid. detrytus's rounds mode keeps
 the reservation across the hart's own stores; its parallel mode
 (planned) will not, because there an `sc` is one host compare-and-swap
 that any store to the word defeats (platform.md, Rounds and parallel
@@ -729,10 +732,11 @@ with the next instruction, once one of these holds:
 
 It may also return early for no reason, so it belongs in a loop that
 checks the word again. It may return a little after a condition comes
-to hold, a delay the platform keeps short, but it never misses one: a
-wake-up can be late, never lost. A hart that cannot wait may treat it
-as a no-op, as it may `wfi`. `wrs` keeps the reservation, so an `sc`
-after it succeeds if nothing broke the reservation meanwhile. It is not a memory
+to hold, a delay the platform keeps short (its bound is an open
+question, CONTEXT.md #114), but it never misses one: a wake-up can be
+late, never lost. A hart that cannot wait may treat it as a no-op, as
+it may `wfi`. `wrs` keeps the reservation, so an `sc` after it
+succeeds if nothing broke the reservation meanwhile. It is not a memory
 operation and orders nothing. It is legal in every ring: a user program
 cannot keep a hart asleep, since the kernel's timer interrupt, enabled
 in its `ie`, ends the wait.
@@ -934,7 +938,7 @@ raise nothing.
 | −33 | `csrrtmax rd, csr, rs1`   | `rd = csr`; `csr = tmax(csr, rs1)`, tritwise |
 | −34 | `csrrtmin rd, csr, rs1`   | `rd = csr`; `csr = tmin(csr, rs1)`, tritwise |
 | −35 | `fence pred, succ`        | order the `pred` accesses before the `succ` accesses |
-| −36 | `fence.i`                 | make stores ordered before it, by any hart, visible to this hart's instruction fetch |
+| −36 | `fence.i`                 | make stores ordered before it, by any hart or device, visible to this hart's instruction fetch |
 | −37 | `fence.vm rs1, rs2`       | flush translations for address `rs1` and address space `rs2`; `r0` means all (9.7) |
 | −38 | `wfi`                     | wait for an interrupt (may be a no-op) |
 | −39 | `brk`                     | trap with cause +5 (breakpoint) |
@@ -957,14 +961,19 @@ each for RAM reads, RAM writes, MMIO input and MMIO output, `+` to
 include. A bare `fence` orders everything. The cache instructions are
 for drivers that share buffers with devices.
 
-`fence.i` makes instructions written by stores ordered before it, by
-any hart, visible to the instruction fetch of the hart that runs it. A
-loader or JIT runs it before executing code it just wrote. A hart runs
-it before executing code another hart wrote, once a message or lock,
-ordered as 5.6 describes, has handed the code over: that orders the
-writer's stores before the `fence.i`. An implementation may show new
-code sooner, without `fence.i`, as detrytus does (platform.md, Rounds
-and parallel mode); software must not rely on that.
+`fence.i` orders every earlier memory operation of its hart before its
+later instruction fetches. A store, by any hart or device, is ordered
+before it when the store is one of those operations or precedes one of
+them in global memory order, and the fetches after the `fence.i` see
+what it wrote. So a loader or JIT runs it before executing code it
+just wrote. A hart runs it before executing code another hart wrote,
+after a load or AMO of its own has seen the hand-over: a flag the
+writer stored with `rl` or after `fence w, w`, or a lock it released
+with `rl`, puts the writer's code stores before that load or AMO in
+global memory order (5.5, rules 2 and 4, and the load value axiom). An
+implementation may show new code sooner, without `fence.i`, as
+detrytus does (platform.md, Rounds and parallel mode); software must
+not rely on that.
 
 ### 7.13 Pseudo-instructions
 
@@ -1033,8 +1042,8 @@ was. A block operation retires once, when it completes, so `instret`
 counts it once however often it stopped. A program can therefore not
 tell an interrupted block operation from an uninterrupted one except by
 time (`cycle` and `time`), and a kernel need do nothing special for
-them. Each unit's accesses are single-copy atomic as 5.5 says; the
-operation as a whole is not atomic.
+them. Each tryte access is single-copy atomic (5.5); a unit is not,
+nor is the operation as a whole.
 
 Trytes in MMIO are accessed in the order the operation visits them, the
 source before the destination within a unit. A unit that stops on a fault after reading MMIO is

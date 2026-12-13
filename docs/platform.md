@@ -304,7 +304,7 @@ say what to rely on instead.
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
 | Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
-| Block and network commands | finish after their stated rounds | finish when the host's work is done |
+| Block and network commands | finish after their stated rounds | proposed: finish when the host's work is done |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix` | yes | refused |
@@ -353,13 +353,22 @@ plain store pays nothing extra for it. Rounds mode keeps a reservation
 across the hart's own stores, which do not break it there; code must
 not depend on that.
 
-The stamp has a limited width (16 bits in the planned layout). An `sc`
-could succeed in error, after another hart's store, only if within one
-`lr`/`sc` window the stamp counter wrapped round to the same value on
-that word and the word again held the trytes `lr` read. That is closed
-in practice, not provably: nothing bounds how long a hart stays between
-its `lr` and its `sc` (an interrupt taken there, or its host thread
-descheduled). Rounds mode has no such case.
+An epoch is not reused anywhere on the machine until the epoch space
+wraps: an implementation that keeps a counter per hart folds the hart's
+number into each epoch. The width is not settled (16 bits in the
+planned layout). An `sc` could then succeed in error, after another
+hart's store, only if within one `lr`/`sc` window the epoch space
+wrapped, the same epoch came back on that word, and the word again held
+the trytes `lr` read. At a high rate of `lr`s the space wraps within
+milliseconds, and nothing bounds how long a hart stays between its `lr`
+and its `sc` (a long run of instructions between them, or its host
+thread descheduled), so what keeps this rare is that the epoch and the
+value must recur together: closed in practice, not provably. It is
+harmless wherever a value compare-and-swap would be correct (locks,
+counters, flags) and matters only to `lr`/`sc` algorithms that are
+ABA-sensitive; the one `lr`/`sc` user known today, trylobite's kernel
+lock, is not. The same case can let a `wrs` on the word sleep through
+the store (Waiting, below). Rounds mode has no such case.
 
 ### Time and devices
 
@@ -367,14 +376,16 @@ In parallel mode one tick of `time` is one microsecond of the host's
 monotonic clock, shared by every hart. That is the rate a live console
 already paces idle time at and `--clock` moves the real-time clock at,
 so code that reads ticks as microseconds (trylobite's 10,000-tick
-scheduling slice is meant as 10 ms) is right in a live rounds run and a
-parallel one alike. Rounds mode keeps `time` as the round count, which
+scheduling slice is meant as 10 ms) is right in a parallel run, and in
+a live rounds run only over idle time, since pacing applies only to
+idle skips. Rounds mode keeps `time` as the round count, which
 keeps its runs deterministic. Timer compares, `wrs` deadlines and
 `--plug` and `--unplug` times are ticks in both modes, so microseconds
 in parallel mode.
 
-In parallel mode a block command or a network send finishes when the
-host has done its work, with no added latency. The block device's
+Proposed, not yet decided: in parallel mode a block command or a
+network send finishes when the host has done its work, with no added
+latency. The block device's
 1,000 + 100 rounds per block and a send's 100 + one round per octet are
 rounds mode's: they keep a run deterministic and give a kernel a real
 wait to fill. A parallel run has nothing to keep deterministic, and a
@@ -383,9 +394,11 @@ wait added there would be a limit of the emulator's own making
 
 ### Code written at run time
 
-isa.md 7.12: `fence.i` makes instructions written by stores ordered
-before it, by any hart, visible to the hart that runs it. That is the
-contract in both modes.
+isa.md 7.12: `fence.i` orders every earlier memory operation of its
+hart before its later fetches, so the hart then sees code written by
+any store, by any hart or device, that precedes one of those
+operations in global memory order. That is the contract in both
+modes.
 
 detrytus also notes every word a hart has decoded, and a store over
 one makes every hart drop its decoded and compiled code before its next
@@ -404,9 +417,10 @@ In parallel mode `wfi` and `wrs` put the hart's host thread to sleep, so
 a waiting hart costs no host core. What wakes it:
 
 - **An interrupt** coming pending and enabled. A mailbox send, a device
-  interrupt or a hot-plug event wakes the hart's thread explicitly, and
-  a sleeping thread wakes by itself when `time` reaches its timer
-  compare.
+  raising its interrupt, a write to the interrupt controller that makes
+  one pending for the hart (ENABLE, ROUTE or COMPLETE) or a hot-plug
+  event wakes the hart's thread explicitly, and a sleeping thread wakes
+  by itself when `time` reaches its timer compare.
 - **For `wrs`**, its deadline, or its reservation being gone. A plain
   store wakes nobody, since that would cost every store a host barrier.
   A sleeping `wrs` looks at its word again after a short timeout
@@ -414,7 +428,11 @@ a waiting hart costs no host core. What wakes it:
 
 What a guest may rely on:
 
-- **A wake-up is never lost.** Once a condition holds, the wait ends.
+- **A wake-up is not lost, in practice.** Once a condition holds, the
+  wait ends. The one exception is the epoch case under Reservations: a
+  `wrs` may sleep through a store that left its word with the same
+  trytes and epoch. The harm is bounded: the next store to the word, an
+  interrupt, or the deadline still ends the wait.
 - **It may come late**: after an interrupt by the time the host takes
   to wake a thread, after a lost reservation by up to the `wrs`
   timeout. To wake a hart promptly, send it a message: the doorbell is
@@ -549,14 +567,14 @@ Page −14 is centred on `D = −275562`.
 - **Scatter list.** LIST is read without translation when the command
   starts, so the pages need not be next to each other. A kernel builds
   the list in RAM and points LIST at it.
-- **Timing.** In rounds mode a command finishes 1,000 + 100·COUNT
-  rounds after it is given, and copies everything at that moment. Eight blocks in one
-  command take 1,800 rounds instead of 8,000, much as a seek dominates
-  on a real disk, so gathering a large transfer into one command pays,
-  while a small one is still a single block. Runs stay deterministic,
-  and a kernel has a real wait to fill with other work. A program that
-  touches the pages while the command is busy sees them change, or has
-  its changes written, only when it finishes.
+- **Timing.** In rounds mode a command finishes 1,000 + 100·COUNT rounds
+  after it is given, and copies everything at that moment. Eight blocks
+  in one command take 1,800 rounds instead of 8,000, much as a seek
+  dominates on a real disk, so gathering a large transfer into one
+  command pays, while a small one is still a single block. Runs stay
+  deterministic, and a kernel has a real wait to fill with other work. A
+  program that touches the pages while the command is busy sees them
+  change, or has its changes written, only when it finishes.
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
