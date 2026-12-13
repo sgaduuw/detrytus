@@ -1,0 +1,257 @@
+//! A function's control-flow graph, as the move check (`crate::moves`)
+//! and the exclusivity check (`crate::exclusive`) read it: blocks of
+//! events (a place read, moved, borrowed or assigned, a local coming into
+//! or going out of scope) joined by edges. `lower` builds it from the
+//! checked tree; this file holds what it is made of.
+
+mod lower;
+
+use std::collections::BTreeSet;
+
+use crate::Error;
+use crate::check::Typed;
+use crate::resolve::LocalId;
+use crate::syntax::Item;
+
+/// One step from a value into a part of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Step {
+    Field(String),
+    /// A field of an enum's variant, by the variant's index.
+    Variant(usize, String),
+    /// An element, at a constant index or (`None`) one known only at run
+    /// time; a slice `a[i..j]` is `None` too.
+    Index(Option<i128>),
+}
+
+/// A place rooted at a local: `s`, `s.inner.v`, `a[3]`. Places rooted
+/// elsewhere (a static, `*p`, a temporary) are not tracked.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    pub root: LocalId,
+    pub steps: Vec<Step>,
+}
+
+impl Place {
+    pub fn local(root: LocalId) -> Place {
+        Place { root, steps: Vec::new() }
+    }
+
+    /// Whether the two reach a common part (docs/tryst.md section 7):
+    /// they start from one local and neither leaves the other's path.
+    /// Different fields, and elements at different constant indices, do
+    /// not overlap.
+    pub fn overlaps(&self, other: &Place) -> bool {
+        self.root == other.root && steps_overlap(&self.steps, &other.steps)
+    }
+
+    /// As the programmer would write it: `s.inner`, `a[0]`, `a[..]`.
+    pub fn show(&self, t: &Typed) -> String {
+        let mut s = t.program.locals[self.root.0 as usize].name.clone();
+        for step in &self.steps {
+            match step {
+                Step::Field(f) => {
+                    s.push('.');
+                    s.push_str(f);
+                }
+                // A variant's field has no syntax of its own outside a
+                // pattern: the enum is named.
+                Step::Variant(..) => {}
+                Step::Index(Some(i)) => s.push_str(&format!("[{i}]")),
+                Step::Index(None) => s.push_str("[..]"),
+            }
+        }
+        s
+    }
+}
+
+pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
+    for (x, y) in a.iter().zip(b) {
+        let apart = match (x, y) {
+            (Step::Field(f), Step::Field(g)) => f != g,
+            (Step::Variant(i, f), Step::Variant(j, g)) => i == j && f != g,
+            (Step::Index(Some(i)), Step::Index(Some(j))) => i != j,
+            _ => false,
+        };
+        if apart {
+            return false;
+        }
+    }
+    true
+}
+
+/// Where a moved value goes (section 8). It words the error when what
+/// moves is a borrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Site {
+    Let,
+    Sink,
+    Assign,
+    Return,
+    /// A field or element of a literal, or a variant's value.
+    Literal,
+    /// A pattern's binding, matching an owned value.
+    Bind,
+    /// An expression statement's value, or a temporary.
+    Temp,
+}
+
+impl Site {
+    /// Whether a value moved here outlives the block it was made in.
+    pub fn escapes(self) -> bool {
+        matches!(self, Site::Return | Site::Literal | Site::Assign)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// A copy, or a look at the value in place.
+    Read,
+    Move(Site),
+    /// The place is borrowed by projection `projs[n]`, which this makes.
+    Borrow(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Set {
+    /// A new local gets its first value: a parameter, a `let` with a
+    /// value, a pattern's binding, a `for` loop's variable.
+    Bind,
+    /// `place = value`.
+    Assign,
+    /// `place op= value`, which reads it first.
+    Compound,
+}
+
+/// How a projection holds its place (section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjKind {
+    Shared,
+    Exclusive,
+    /// An `inout self` receiver while the arguments are worked out: it
+    /// only reads until the call, so they may read the place too (Rust's
+    /// two-phase borrows).
+    Reserved,
+}
+
+/// A borrow that outlasts the event that makes it: a projection held in
+/// a local (`let v = a[0..3]`, a binding made by matching a borrowed
+/// place), or a call's argument, borrowed until the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proj {
+    /// As written; a projection made from a projection names that one.
+    pub place: Place,
+    pub kind: ProjKind,
+    /// The local that holds it; `None` for a call's argument.
+    pub local: Option<LocalId>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A local comes into scope with no value yet.
+    Declare(LocalId),
+    Set {
+        place: Place,
+        how: Set,
+        line: usize,
+    },
+    Use {
+        place: Place,
+        how: Use,
+        line: usize,
+    },
+    /// A call: the borrows of its arguments end.
+    Call {
+        borrows: Vec<usize>,
+        line: usize,
+    },
+    /// Locals go out of scope.
+    End(Vec<LocalId>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Node {
+    pub events: Vec<Event>,
+    pub succs: Vec<usize>,
+}
+
+/// One function body's graph. Node 0 is the entry.
+#[derive(Debug, Clone)]
+pub struct Cfg {
+    pub file: String,
+    pub nodes: Vec<Node>,
+    pub projs: Vec<Proj>,
+}
+
+impl Cfg {
+    pub fn preds(&self) -> Vec<Vec<usize>> {
+        let mut preds = vec![Vec::new(); self.nodes.len()];
+        for (n, node) in self.nodes.iter().enumerate() {
+            for &s in &node.succs {
+                preds[s].push(n);
+            }
+        }
+        preds
+    }
+
+    /// The nodes some path from the entry reaches. Code after a `return`
+    /// or a `panic` is not.
+    pub fn reachable(&self) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::from([0]);
+        let mut work = vec![0];
+        while let Some(n) = work.pop() {
+            for &s in &self.nodes[n].succs {
+                if seen.insert(s) {
+                    work.push(s);
+                }
+            }
+        }
+        seen
+    }
+
+    pub fn error(&self, line: usize, message: String) -> Error {
+        Error::new(&self.file, line, message)
+    }
+}
+
+/// The graph of every function and method body in the program, in load
+/// order.
+pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
+    let mut out = Vec::new();
+    for (idx, (_, item)) in t.program.items.iter().enumerate() {
+        let file = &t.program.meta[idx].file;
+        match item {
+            Item::Fn(f) => out.push(lower::lower(t, file, f)?),
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    out.push(lower::lower(t, file, m)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(name: &str) -> Step {
+        Step::Field(name.into())
+    }
+
+    #[test]
+    fn overlap_follows_paths() {
+        assert!(steps_overlap(&[], &[f("x")]));
+        assert!(steps_overlap(&[f("x")], &[f("x"), f("y")]));
+        assert!(!steps_overlap(&[f("x")], &[f("y")]));
+        assert!(!steps_overlap(&[Step::Index(Some(0))], &[Step::Index(Some(1))]));
+        assert!(steps_overlap(&[Step::Index(Some(0))], &[Step::Index(None)]));
+        assert!(steps_overlap(&[Step::Index(None)], &[Step::Index(None)]));
+        // Two variants share their room: they overlap.
+        assert!(steps_overlap(&[Step::Variant(0, "0".into())], &[Step::Variant(1, "0".into())]));
+        assert!(!steps_overlap(&[Step::Variant(0, "0".into())], &[Step::Variant(0, "1".into())]));
+    }
+}

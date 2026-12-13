@@ -4,9 +4,12 @@
 pub mod check;
 pub mod consts;
 mod error;
+pub mod exclusive;
 pub mod exhaust;
+pub mod flow;
 pub mod lex;
 pub mod load;
+pub mod moves;
 pub mod parse;
 pub mod resolve;
 pub mod syntax;
