@@ -166,9 +166,10 @@ fn lr_sc_and_amoadd_counters_sum_exactly() {
 /// to another by a plain load and store.
 ///
 /// A broken `cas` can also store 1 over a release, and then no hart
-/// holds the lock and none can take it: the wait is bounded so that this
-/// fails rather than hangs. A correct lock is held for a few accesses,
-/// or for as long as its holder's thread is descheduled.
+/// holds the lock and none can take it. The 20-second bound on the wait
+/// only turns that hang into a failure: it asserts nothing a correct
+/// lock could miss, since one is held for a few accesses, or for as long
+/// as its holder's thread is descheduled.
 #[test]
 fn a_cas_lock_lets_one_hart_in_at_a_time() {
     const HARTS: i64 = 4;
@@ -192,4 +193,72 @@ fn a_cas_lock_lets_one_hart_in_at_a_time() {
         }
     });
     assert_eq!(ram.word(count), HARTS * TURNS);
+}
+
+/// Sets its flag when dropped, by a return or a panic: a hart that stops
+/// tells the other not to wait for it.
+struct Stopped<'a>(&'a AtomicBool);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
+/// isa.md 7.9: another hart's store between `lr` and `sc` makes the `sc`
+/// fail, even one that stores the value already there, which only the
+/// epoch can tell. A value compare-and-swap would miss it, and so would
+/// a store that kept the epoch; the four tests above cannot see either,
+/// since a value compare-and-swap is correct for counters and locks
+/// (platform.md, Reservations).
+///
+/// Hart 1 stores the word's own value to it, by each way a store is
+/// made, in runs of one kind so that whole windows see only one, and
+/// counts each store in another word. Hart 0 reserves the
+/// word, reads the count, waits until it has gone up by two and makes
+/// its `sc`, which must fail. The count is read and added to by atomic
+/// updates (SeqCst read-modify-writes), so the store before the second
+/// addition comes after the `lr` and before the `sc`, in any host's
+/// ordering, whatever the timing.
+#[test]
+fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
+    const WINDOWS: i64 = 2_000;
+    // A fill or a tryte store of 5 stores this word's value too.
+    const V: i64 = word(5, 5, 5);
+    let (count, from) = (W + PAGE, W + PAGE + 3);
+    let ram = Arc::new(PackedRam::new(5));
+    let (mut ram0, ctx0) = (Arc::clone(&ram), &mut Context::new(9));
+    ram0.store(ctx0, W, 3, V);
+    ram0.store(ctx0, from, 3, V);
+    let stopped = AtomicBool::new(false);
+    harts(2, &ram, |h, mut ram, mut ctx| {
+        let _stop = Stopped(&stopped);
+        if h == 1 {
+            let mut i = 0;
+            while !stopped.load(Relaxed) {
+                match i / 50 % 5 {
+                    0 => ram.store(&mut ctx, W, 3, V),
+                    1 => ram.store(&mut ctx, W + 1, 1, 5),
+                    2 => assert!(ram.copy_trytes(&mut ctx, from - 1, W - 1, 3, false)),
+                    3 => assert!(ram.fill_trytes(&mut ctx, W - 1, 3, 5)),
+                    _ => ram.poke(W - 1, 5),
+                }
+                ram.update(&mut ctx, count, |n| n + 1);
+                i += 1;
+            }
+            return;
+        }
+        for window in 0..WINDOWS {
+            assert_eq!(ram.load_reserved(&mut ctx, W), V);
+            let seen = ram.update(&mut ctx, count, |n| n);
+            while ram.update(&mut ctx, count, |n| n) < seen + 2 {
+                assert!(!stopped.load(Relaxed), "the storing hart stopped");
+                spin_loop();
+            }
+            assert!(
+                !ram.store_conditional(&mut ctx, W, V),
+                "window {window}: the sc succeeded after another hart's store"
+            );
+        }
+    });
 }
