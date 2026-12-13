@@ -223,6 +223,11 @@ impl Lower<'_, '_> {
                 let b = self.value_as(rhs, &opty)?;
                 Ok(vec![self.three_way(&opty, &a, &b)])
             }
+            // Both operands never finish: the left one stops first.
+            _ if ty == Ty::Never => {
+                self.value(lhs)?;
+                Ok(Vec::new())
+            }
             _ => {
                 let a = self.value_as(lhs, &ty)?;
                 let count =
@@ -233,11 +238,12 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// The type two compared operands share; either may never finish.
+    /// The type two compared operands share; either may never finish,
+    /// and when both never do, `Word` gives the dead code its operands.
     fn operand_ty(&self, lhs: &Expr, rhs: &Expr) -> Ty {
-        match self.ty(lhs) {
-            Ty::Never => self.ty(rhs),
-            t => t,
+        match (self.ty(lhs), self.ty(rhs)) {
+            (Ty::Never, Ty::Never) => Ty::Word,
+            (Ty::Never, t) | (t, _) => t,
         }
     }
 
