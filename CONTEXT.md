@@ -4666,9 +4666,9 @@ of the stage-2 survey). Labels as above: **MEASURED**, **TRACED**,
    `reserved_by_others`, `code_pages` and `reserve` are in `impl Bus`
    (= `Bus<TryteRam>`); `Hart::jit_view` takes `&Bus` and
    `Hart::jit_page` `&mut Bus`, which means that; `Jit` implements
-   `Accelerator`, which means `Accelerator<TryteRam>`. A `Machine<R>` holds a
-   `Box<dyn Accelerator<R>>`, so a machine on another layout cannot be
-   given the JIT: a compile error. The JIT crate's docs hold a
+   `Accelerator`, which means `Accelerator<TryteRam>`. A `Machine<R>`
+   holds a `Box<dyn Accelerator<R>>`, so a machine on another layout
+   cannot be given the JIT: a compile error. The JIT crate's docs hold a
    `compile_fail` example of it beside one that compiles for the
    default; made to compile, the first fails with E0277, "the trait
    bound `Jit: Accelerator<R>` is not satisfied" (MEASURED). Stable
