@@ -7,7 +7,7 @@
 
 use super::{Cfg, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
 use crate::Error;
-use crate::check::{Hold, LocalKind, Typed};
+use crate::check::{Hold, LocalKind, Typed, constant_index, is_place};
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Ty, is_copy};
@@ -397,7 +397,7 @@ impl Lower<'_> {
                     }
                     _ => {
                         self.value(index, Site::Temp)?;
-                        Step::Index(self.constant(index))
+                        Step::Index(constant_index(self.t, index))
                     }
                 };
                 self.extend(base, step)
@@ -430,20 +430,6 @@ impl Lower<'_> {
                 Root::Local(p)
             }
             other => other,
-        }
-    }
-
-    /// An index known at compile time: a literal or a `const`.
-    fn constant(&self, e: &Expr) -> Option<i128> {
-        match &e.kind {
-            ExprKind::Int(v) => Some(*v),
-            ExprKind::Char(c) => Some(i128::from(*c)),
-            ExprKind::Unary { op: UnOp::Neg, expr } => self.constant(expr).map(|v| -v),
-            ExprKind::Path(_) => match self.t.program.uses.get(&e.id) {
-                Some(Def::Const(c)) => self.t.consts.get(c).copied(),
-                _ => None,
-            },
-            _ => None,
         }
     }
 
@@ -657,19 +643,6 @@ impl Lower<'_> {
                 self.project(place, ProjKind::Shared, Some(l), b.cut, line);
             }
         }
-    }
-}
-
-/// A place expression: a local or static, a field or element of a
-/// place or temporary, or `*p`.
-fn is_place(t: &Typed, e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Path(_) => {
-            matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
-        }
-        ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => is_place(t, expr),
-        ExprKind::Unary { op: UnOp::Deref, .. } => true,
-        _ => false,
     }
 }
 

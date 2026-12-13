@@ -1,10 +1,41 @@
 //! Places (docs/tryst.md sections 5 and 7): which expressions are
 //! mutable places, and how a place a `match` takes apart is held.
 
-use super::{Checker, Hold, LocalKind, R};
+use super::{Checker, Hold, LocalKind, R, Typed};
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::Ty;
+
+/// A place expression: a local or static, a field or element of a place
+/// or temporary, or `*p`. The one definition the move and exclusivity
+/// checks (crate::flow) and lowering share, so they agree on what has an
+/// address.
+pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Path(_) => {
+            matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
+        }
+        ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => is_place(t, expr),
+        ExprKind::Unary { op: UnOp::Deref, .. } => true,
+        _ => false,
+    }
+}
+
+/// An index known at compile time: a literal, a `const`, or the negation
+/// of one. Shared as `is_place` is: flow tells elements apart by it, and
+/// lowering skips the bounds check for it.
+pub(crate) fn constant_index(t: &Typed, e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(*v),
+        ExprKind::Char(c) => Some(i128::from(*c)),
+        ExprKind::Unary { op: UnOp::Neg, expr } => constant_index(t, expr).map(|v| -v),
+        ExprKind::Path(_) => match t.program.uses.get(&e.id) {
+            Some(Def::Const(c)) => t.consts.get(c).copied(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 impl Checker<'_> {
     /// Refuses `e` unless it is a mutable place (section 5).

@@ -20,6 +20,8 @@ mod item;
 mod pattern;
 mod place;
 
+pub(crate) use place::{constant_index, is_place};
+
 /// How a callee or a binding holds its value (sections 5 and 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalKind {
@@ -537,7 +539,7 @@ impl Checker<'_> {
                 (self.expr(lhs, Some(&Ty::Bool))?, self.expr(rhs, Some(&Ty::Bool))?)
             }
             _ => {
-                let want = if is_comparison(op) { None } else { want };
+                let want = if compares(op) { None } else { want };
                 self.operands(lhs, rhs, want)?
             }
         };
@@ -630,7 +632,7 @@ impl Checker<'_> {
         }
         Ok(match op {
             BinOp::Cmp => Ty::Trit,
-            _ if is_comparison(op) => Ty::Bool,
+            _ if compares(op) => Ty::Bool,
             _ => ty.clone(),
         })
     }
@@ -1192,7 +1194,7 @@ fn flexible(e: &Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Char(_) => true,
         ExprKind::Unary { op: UnOp::Neg, expr } => flexible(expr),
         ExprKind::Binary { op, lhs, rhs } => {
-            !is_comparison(*op)
+            !compares(*op)
                 && !matches!(op, BinOp::LogAnd | BinOp::LogOr)
                 && flexible(lhs)
                 && flexible(rhs)
@@ -1202,8 +1204,8 @@ fn flexible(e: &Expr) -> bool {
 }
 
 /// An operator that gives a `bool` or a `Trit` from two operands of one type.
-fn is_comparison(op: BinOp) -> bool {
-    matches!(op, BinOp::Cmp | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+fn compares(op: BinOp) -> bool {
+    op == BinOp::Cmp || op.is_comparison()
 }
 
 fn op_symbol(op: BinOp) -> &'static str {

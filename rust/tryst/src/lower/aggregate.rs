@@ -2,8 +2,8 @@
 //! 1.2 and 1.3): built where they are wanted, field by field, and copied
 //! byte for byte, which is what a move is in stage 1 (it has no drops).
 
-use super::place::is_place;
 use super::{Loc, Lower, R, Reg, width};
+use crate::check::is_place;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::Ty;

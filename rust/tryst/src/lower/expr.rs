@@ -3,8 +3,8 @@
 //! machine's does; a `Tryte` result is cut back to nine trits. A `bool`
 //! is +1 or -1 (abi.md 1.1). A `DWord` is two words, low first (R19).
 
-use super::place::is_place;
 use super::{Loc, Lower, R, Reg, width, words};
+use crate::check::is_place;
 use crate::consts::{FALSE, TRUE, pow3, wrap};
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -372,7 +372,7 @@ impl Lower<'_, '_> {
                     Ok(())
                 }
             }
-            ExprKind::Binary { op, lhs, rhs } if is_comparison(*op) => {
+            ExprKind::Binary { op, lhs, rhs } if op.is_comparison() => {
                 let opty = self.operand_ty(lhs, rhs);
                 let a = self.value_as(lhs, &opty)?;
                 let b = self.value_as(rhs, &opty)?;
@@ -442,11 +442,6 @@ impl Lower<'_, '_> {
 pub(crate) fn split_dword(v: i128) -> (i128, i128) {
     let lo = wrap(v, WORD_TRITS);
     (lo, (v - lo) / pow3(WORD_TRITS))
-}
-
-/// The operators that give a `bool` from two operands of one type.
-fn is_comparison(op: BinOp) -> bool {
-    matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
 }
 
 /// The comparison that holds exactly when `op` does not, on integers.

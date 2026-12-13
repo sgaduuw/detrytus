@@ -4,24 +4,11 @@
 //! `index out of bounds`.
 
 use super::{Loc, Lower, R, Reg, width};
-use crate::check::Typed;
+use crate::check::{Typed, constant_index, is_place};
 use crate::emit::symbol;
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::Ty;
-
-/// A place expression: a local or static, an element or field of a
-/// place or temporary, or `*p` (as `crate::flow` has it).
-pub(super) fn is_place(t: &Typed, e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Path(_) => {
-            matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
-        }
-        ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => is_place(t, expr),
-        ExprKind::Unary { op: UnOp::Deref, .. } => true,
-        _ => false,
-    }
-}
 
 impl Lower<'_, '_> {
     /// Where place expression `e` leads; the expressions inside it (an
@@ -142,7 +129,7 @@ impl Lower<'_, '_> {
         if let ExprKind::Range { lo, hi } = &index.kind {
             return self.slice((b, o), len, size, lo.as_deref(), hi.as_deref());
         }
-        if let (Some(k), Len::Const(n)) = (self.constant(index), &len)
+        if let (Some(k), Len::Const(n)) = (constant_index(self.t, index), &len)
             && (0..*n).contains(&k)
         {
             return Ok(Loc::Mem(b, o + k * size));
@@ -212,21 +199,6 @@ impl Lower<'_, '_> {
         let at = self.vreg();
         self.emit(format!("add   {at}, {base}, {scaled}"));
         at
-    }
-
-    /// An index known at compile time: a literal or a `const`, as
-    /// `crate::flow` tells constant indices apart.
-    pub(super) fn constant(&self, e: &Expr) -> Option<i128> {
-        match &e.kind {
-            ExprKind::Int(v) => Some(*v),
-            ExprKind::Char(c) => Some(i128::from(*c)),
-            ExprKind::Unary { op: UnOp::Neg, expr } => self.constant(expr).map(|v| -v),
-            ExprKind::Path(_) => match self.t.program.uses.get(&e.id) {
-                Some(Def::Const(c)) => self.t.consts.get(c).copied(),
-                _ => None,
-            },
-            _ => None,
-        }
     }
 }
 

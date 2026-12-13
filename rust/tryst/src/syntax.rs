@@ -243,6 +243,14 @@ pub enum BinOp {
     LogOr,
 }
 
+impl BinOp {
+    /// `==`, `!=`, `<`, `<=`, `>` or `>=`: a `bool` from two operands of
+    /// one type. (`<=>` compares too, but gives a `Trit`.)
+    pub fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+}
+
 /// A call argument: `inout place` for an `inout` parameter, else a value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arg {

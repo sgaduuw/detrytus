@@ -3,8 +3,8 @@
 //! right (R37 M6) into registers of their own, then moved to `a0`..`a5`
 //! and the stack just before the call.
 
-use super::place::is_place;
 use super::{ARGS, ArgSlot, Lower, R, Reg, arg_slots, by_address, width, words};
+use crate::check::is_place;
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
