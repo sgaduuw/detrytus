@@ -6,7 +6,8 @@
 //!
 //! The counts are fixed, so what each test asserts does not depend on how
 //! the threads interleave; only how likely a broken layout is to be
-//! caught does. Each test was seen to fail against a broken variant of
+//! caught does. Under Miri each count is cut to the tens (`miri_or`),
+//! as Miri runs thousands of times slower; nothing asserted changes. Each test was seen to fail against a broken variant of
 //! packed.rs (CONTEXT.md, #114 stage 2, PR 3).
 
 use std::hint::spin_loop;
@@ -31,6 +32,11 @@ const W: i64 = 2 * PAGE;
 /// for a few accesses, or for as long as another hart's thread is
 /// descheduled.
 const GIVE_UP: Duration = Duration::from_secs(20);
+
+/// `full`, or `cut` under Miri (CONTEXT.md, #114 stage 2, PR 3).
+const fn miri_or(cut: i64, full: i64) -> i64 {
+    if cfg!(miri) { cut } else { full }
+}
 
 /// The word of trytes `lo`, `mid`, `hi`.
 const fn word(lo: i64, mid: i64, hi: i64) -> i64 {
@@ -66,7 +72,7 @@ fn harts<T: Send>(
 /// left it every time.
 #[test]
 fn harts_storing_neighbouring_trytes_lose_no_update() {
-    const STORES: i64 = 100_000;
+    const STORES: i64 = miri_or(30, 100_000);
     let ram = Arc::new(PackedRam::new(5));
     let last = harts(3, &ram, |h, mut ram, mut ctx| {
         let addr = W - 1 + h;
@@ -100,11 +106,11 @@ const B: i64 = word(-1_000, 2_000, -3_000);
 const FROM_A: i64 = W + PAGE;
 const FROM_B: i64 = W + PAGE + 3;
 
-/// Hart 0 stores the word at W 150,000 times, A and B in turn, by
+/// Hart 0 stores the word at W `STORES` times, A and B in turn, by
 /// `write(ram, ctx, i)`; harts 1 and 2 read it, by load and by `lr`,
 /// until it is done, and must find A or B every time.
 fn readers_see_a_or_b(write: impl Fn(&mut Arc<PackedRam>, &mut Context, i64) + Sync) {
-    const STORES: i64 = 150_000;
+    const STORES: i64 = miri_or(40, 150_000);
     let ram = Arc::new(PackedRam::new(5));
     let (mut ram0, ctx0) = (Arc::clone(&ram), &mut Context::new(9));
     ram0.store(ctx0, W, 3, A);
@@ -176,7 +182,7 @@ fn a_run_covering_a_whole_word_stores_it_in_one_host_store() {
 #[test]
 fn lr_sc_and_amoadd_counters_sum_exactly() {
     const HARTS: i64 = 4;
-    const ADDS: i64 = 25_000;
+    const ADDS: i64 = miri_or(20, 25_000);
     let (by_sc, by_add) = (W, W + 3);
     let ram = Arc::new(PackedRam::new(5));
     let retries = harts(HARTS, &ram, |h, mut ram, mut ctx| {
@@ -218,7 +224,7 @@ fn lr_sc_and_amoadd_counters_sum_exactly() {
 #[test]
 fn a_cas_lock_lets_one_hart_in_at_a_time() {
     const HARTS: i64 = 4;
-    const TURNS: i64 = 10_000;
+    const TURNS: i64 = miri_or(20, 10_000);
     let (lock, count, owner) = (W, W + 3, W + 6);
     let ram = Arc::new(PackedRam::new(5));
     harts(HARTS, &ram, |h, mut ram, mut ctx| {
@@ -268,7 +274,7 @@ impl Drop for Stopped<'_> {
 /// rests on nothing about how the RAM orders its own accesses.
 #[test]
 fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
-    const WINDOWS: i64 = 2_000;
+    const WINDOWS: i64 = miri_or(10, 2_000);
     // A fill or a tryte store of 5 stores this word's value too.
     const V: i64 = word(5, 5, 5);
     let (count, from) = (AtomicU64::new(0), W + PAGE + 3);
@@ -318,7 +324,7 @@ fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
 #[test]
 fn harts_first_touching_a_page_together_keep_their_stores() {
     const HARTS: i64 = 4;
-    const PAGES: i64 = 300;
+    const PAGES: i64 = miri_or(10, 300);
     let ram = Arc::new(PackedRam::new(PAGES));
     let round = Barrier::new(HARTS as usize);
     harts(HARTS, &ram, |h, mut ram, mut ctx| {
