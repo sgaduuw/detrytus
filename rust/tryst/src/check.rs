@@ -1306,6 +1306,10 @@ impl Checker<'_> {
         if mode == Mode::Inout {
             self.mutable_place(recv, "the receiver of an `inout self` method")?;
         }
+        if mode == Mode::Sink {
+            // A `sink self` receiver moves in, as a sink argument does.
+            self.no_move_by_index(recv)?;
+        }
         self.methods.insert(id, def);
         self.args(&format!("{ty_name}::{name}"), &sig.params, args, line)?;
         Ok(sig.ret)

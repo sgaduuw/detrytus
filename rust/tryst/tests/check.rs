@@ -680,3 +680,12 @@ fn identity_casts_only_within_convertible_types() {
     refused("struct S {}\nfn f(s: S) -> S { s as S }", "cannot convert `S` to `S`");
     refused("fn f(a: [Word; 2]) -> [Word; 2] { a as [Word; 2] }", "cannot convert");
 }
+
+#[test]
+fn sink_self_receiver_by_index_is_refused() {
+    refused(
+        "struct P { x: Word }\nimpl P { fn into_x(sink self) -> Word { self.x } }\n\
+             fn main() -> Word { let a = [P { x: 1 }]; a[0].into_x() }",
+        "moved out of an array",
+    );
+}
