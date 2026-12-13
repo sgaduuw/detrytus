@@ -289,8 +289,17 @@ const NARROW_MULS: &str = "define i64 @m(i32 %x, i32 %y) noinline {\n\
                            \x20 %p = mul i64 %x, %y\n\
                            \x20 ret i64 %p\n}\n";
 
+/// A second full multiply, `@g(x, y) = x * y`: with `@f`, the two a
+/// module needs before it takes the `ll$mul64` helper (#147).
+const SECOND_FULL_MUL: &str = "define i64 @g(i64 %x, i64 %y) noinline {\n\
+                               start:\n\
+                               \x20 %p = mul i64 %x, %y\n\
+                               \x20 ret i64 %p\n}\n";
+
 #[test]
-fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
+fn one_full_multiply_among_narrow_ones_is_done_in_line() {
+    // #147: the two narrow multiplies used to count, so the one full
+    // multiply of the module went to ll$mul64.
     let src = format!(
         "{NARROW_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
@@ -300,6 +309,32 @@ fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
          \x20 %s = add i64 %a, %b\n\
          \x20 %t = add i64 %s, %c\n\
          \x20 %r = trunc i64 %t to i32\n\
+         \x20 ret i32 %r\n}}\n"
+    );
+    let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!out.assembly.contains("ll$mul64"), "no helper in the module");
+    let products = function_asm(&out.assembly, "f")
+        .iter()
+        .filter(|l| l.trim_start().starts_with("mul "))
+        .count();
+    assert_eq!(products, 10, "the full multiply: ten piece products, in line");
+    // 12 + 12 + (-1 * -4)
+    assert_eq!(run_text(&src).0, 28);
+}
+
+#[test]
+fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
+    let src = format!(
+        "{NARROW_MULS}{SECOND_FULL_MUL}define i32 @main(i32 %argc, ptr %argv) {{\n\
+         start:\n\
+         \x20 %a = call i64 @m(i32 3, i32 4)\n\
+         \x20 %b = call i64 @m1(i32 3, i64 4)\n\
+         \x20 %c = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %g = call i64 @g(i64 -1, i64 -4)\n\
+         \x20 %s = add i64 %a, %b\n\
+         \x20 %t = add i64 %s, %c\n\
+         \x20 %u = add i64 %t, %g\n\
+         \x20 %r = trunc i64 %u to i32\n\
          \x20 ret i32 %r\n}}\n"
     );
     let out = detrytus_tc::ll::translate_text(&src, &[]).unwrap_or_else(|e| panic!("{e}"));
@@ -313,8 +348,8 @@ fn a_multiply_of_32_bit_values_does_not_call_the_64_bit_helper() {
         .filter(|l| l.trim_start().starts_with("mul "))
         .count();
     assert_eq!(products, 4, "two 32-bit values: four piece products");
-    // 12 + 12 + (-1 * -4)
-    assert_eq!(run_text(&src).0, 28);
+    // 12 + 12 + 4 + 4
+    assert_eq!(run_text(&src).0, 32);
 }
 
 #[test]
@@ -402,10 +437,12 @@ fn a_multiply_of_a_masked_or_shifted_value_is_done_in_line() {
         }
     }
     let src = format!(
-        "{MASKED_MULS}define i32 @main(i32 %argc, ptr %argv) {{\n\
+        "{MASKED_MULS}{SECOND_FULL_MUL}define i32 @main(i32 %argc, ptr %argv) {{\n\
          start:\n\
          \x20 %c0 = add i32 0, 0\n{body}\
-         \x20 %q = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %q0 = call i64 @f(i64 -1, i64 -4)\n\
+         \x20 %q1 = call i64 @g(i64 -1, i64 -4)\n\
+         \x20 %q = add i64 %q0, %q1\n\
          \x20 %r = trunc i64 %q to i32\n\
          \x20 %s = add i32 %c{n}, %r\n\
          \x20 ret i32 %s\n}}\n"
@@ -416,8 +453,8 @@ fn a_multiply_of_a_masked_or_shifted_value_is_done_in_line() {
         let calls = body.iter().any(|l| l.contains("ll$mul64"));
         assert_eq!(calls, helper, "{name}:\n{}", body.join("\n"));
     }
-    // No wrong products, and -1 * -4 from @f.
-    assert_eq!(run_text(&src).0, 4);
+    // No wrong products, and -1 * -4 from @f and from @g.
+    assert_eq!(run_text(&src).0, 8);
 }
 
 #[test]

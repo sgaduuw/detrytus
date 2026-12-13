@@ -314,16 +314,13 @@ fn translate_module(
     // The word state of every local function's i64 parameters and
     // returns, decided once for the module (lower/abi.rs).
     low.abi = low.word_abi(&roots, &funcs, &globals);
-    let muls = funcs
-        .iter()
-        .flat_map(|f| &m.funcs[f].blocks)
-        .flat_map(|b| &b.instrs)
-        .filter(|i| {
-            matches!(&i.op, ir::Op::Bin { op, ty: ir::Ty::Int(64), a, b, .. }
-                if op == "mul" && matches!(a, ir::Val::Local(_)) && matches!(b, ir::Val::Local(_)))
-        })
-        .count();
-    low.mul_helper = muls > 1;
+    // A full 64-bit multiply goes to ll$mul64 only if the module has
+    // another (#147). Lowering is what knows which multiplies are full
+    // (an operand may be a limb with a zero high limb, not only a
+    // zext), so lower with the helper on, and lower once more without
+    // it if exactly one full multiply came up.
+    low.mul_helper = true;
+
     let mut out =
         vec![format!("# Translated by detrytus ll from {shown}: docs/rust.md, docs/abi.md.")];
     for i in includes {
@@ -337,9 +334,20 @@ fn translate_module(
         out.push(format!("        .section {code}"));
     }
     out.push("        .compress".into());
+    let mut bodies = Vec::new();
     for f in &funcs {
-        out.extend(low.function(&m.funcs[f])?);
+        bodies.extend(low.function(&m.funcs[f])?);
     }
+    if low.full_muls == 1 {
+        low = lower::Lower::new(m);
+        low.signed_ptrs = options.signed_pointers;
+        low.abi = low.word_abi(&roots, &funcs, &globals);
+        bodies.clear();
+        for f in &funcs {
+            bodies.extend(low.function(&m.funcs[f])?);
+        }
+    }
+    out.extend(bodies);
     out.push(String::new());
     // The wide-integer helper functions used, and those they use.
     if !low.wide_calls.is_empty() {

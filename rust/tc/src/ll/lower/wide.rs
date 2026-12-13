@@ -225,8 +225,8 @@ impl Lower<'_> {
         }
         let small_divisor = kb.is_some_and(|d| d > 0 && d < 1 << 25);
         let unknown = ka.is_none() && kb.is_none();
+        // A 64-bit multiply is `full_mul64`'s, not decided here.
         match (bits, op) {
-            (64, "mul") if self.mul_helper && unknown => Some("ll$mul64"),
             (64, "udiv") if !small_divisor => Some("ll$udiv64"),
             (64, "urem") if !small_divisor => Some("ll$urem64"),
             (64, "sdiv") => Some("ll$sdiv64"),
@@ -258,6 +258,19 @@ impl Lower<'_> {
         }
     }
 
+    /// Whether `a * b` of two `i64`s is a full 64 by 64 multiply, the
+    /// one `ll$mul64` does when a module has more than one: neither
+    /// operand a constant, and neither known to fit 32 bits. `wide_bin`
+    /// counts the ones it meets with this, and uses it to choose the
+    /// helper, so the count and the use are the same decision.
+    fn full_mul64(&self, a: &Val, b: &Val, ka: Option<i128>, kb: Option<i128>) -> bool {
+        !self.inline_wide
+            && ka.is_none()
+            && kb.is_none()
+            && !self.high_zero(a)
+            && !self.high_zero(b)
+    }
+
     pub(super) fn wide_bin(
         &mut self,
         op: &str,
@@ -268,12 +281,20 @@ impl Lower<'_> {
     ) -> R<Vec<&'static str>> {
         let ka = self.wide_const(a, bits);
         let kb = self.wide_const(b, bits);
-        // What is too big to repeat goes to a helper function, but for
-        // a 64-bit multiply with an operand known to fit 32 bits (#142):
+        // What is too big to repeat goes to a helper function. A 64-bit
+        // multiply of an operand known to fit 32 bits (#142) does not:
         // inline, its zero pieces drop out (4 piece products for two
-        // such, 7 for one, against the helper's 10 and its call).
-        let narrow = op == "mul" && bits == 64 && (self.high_zero(a) || self.high_zero(b));
-        if !narrow && let Some(h) = self.wide_helper(op, bits, ka, kb) {
+        // such, 7 for one, against the helper's 10 and its call). One
+        // that is full goes to ll$mul64 only if the module has another
+        // (#147), which is why `full_mul64` counts them.
+        let helper = if op == "mul" && bits == 64 {
+            let full = self.full_mul64(a, b, ka, kb);
+            self.full_muls += usize::from(full);
+            (full && self.mul_helper).then_some("ll$mul64")
+        } else {
+            self.wide_helper(op, bits, ka, kb)
+        };
+        if let Some(h) = helper {
             self.wide_calls.insert(h);
             let args = [(t.clone(), a.clone()), (t.clone(), b.clone())];
             return self.call_named(h, &args, t);

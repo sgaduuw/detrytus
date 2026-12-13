@@ -115,9 +115,13 @@ pub struct Lower<'m> {
     split: HashSet<String>,
     /// The limbs of each value in `split`, made once where it is defined.
     limbs: HashMap<String, Vec<&'static str>>,
-    /// Whether a 64-bit multiply goes to the helper: when the program
-    /// has more than one, so that the helper costs less than copies.
+    /// Whether a full 64-bit multiply goes to the helper: when the
+    /// program has more than one, so that the helper costs less than
+    /// copies. `translate_module` lowers with it on, and again with it
+    /// off if `full_muls` came to one.
     pub mul_helper: bool,
+    /// The full 64-bit multiplies lowered so far (`full_mul64`).
+    pub full_muls: usize,
     /// Pointers are signed (docs/rust.md, Pointers): `--signed-pointers`.
     pub signed_ptrs: bool,
     /// How an `i64` parameter or return of each local function travels,
@@ -364,6 +368,7 @@ impl<'m> Lower<'m> {
             wide_calls: BTreeSet::new(),
             inline_wide: false,
             mul_helper: false,
+            full_muls: 0,
             signed_ptrs: false,
             abi: WordAbi::default(),
             konst: HashMap::new(),
