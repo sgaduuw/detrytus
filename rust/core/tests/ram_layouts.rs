@@ -106,7 +106,9 @@ fn run(seed: u64, ops: usize) {
             }
             5..=6 => {
                 let addr = reserved[i].take().unwrap_or_else(|| g.word());
-                let v = g.value(27);
+                // A third write the value already there, which only the
+                // epoch tells from no store (sc_same_value.rs).
+                let v = if g.below(3) == 0 { t.word(addr) } else { g.value(27) };
                 let (a, b) = (t.store_conditional(ct, addr, v), p.store_conditional(cp, addr, v));
                 assert_eq!(a, b, "{at}: sc {addr}");
             }
