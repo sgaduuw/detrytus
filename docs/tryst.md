@@ -252,7 +252,9 @@ and `inout y` need `let mut`.
 - `if c { ... } else if d { ... } else { ... }`: `c` and `d` are
   `bool`s, and the braces are required.
 - `while c { ... }` and `loop { ... }`, left by `break`; `continue`
-  starts the next round.
+  starts the next round. A `break` or `continue` in a `while`'s
+  condition, outside a loop of its own there, is an error, as in Rust:
+  which loop it would leave is not plain.
 - `for i in a..b { ... }` counts a `Word` `i` from `a` up to `b - 1`.
   Only `Word` ranges are iterated in stage 1.
 - `return e;`, or `return;` in a function that gives `()`.

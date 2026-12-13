@@ -715,3 +715,16 @@ fn sink_self_receiver_by_index_is_refused() {
         "moved out of an array",
     );
 }
+
+/// `break` and `continue` in a `while` condition are refused, as Rust
+/// refuses them (E0590): which loop they would leave is not plain. In a
+/// loop inside the condition they are that loop's, and fine.
+#[test]
+fn break_in_a_while_condition_is_refused() {
+    let msg = "in the condition of a `while`";
+    refused("fn main() { loop { while { break; true } {} } }", msg);
+    refused("fn main() { loop { while { continue; true } {} } }", msg);
+    refused("fn main() { while (break) {} }", msg);
+    checked("fn main() { while { loop { break; } true } { break; } }");
+    checked("fn main() { loop { while true { break; } break; } }");
+}

@@ -109,6 +109,10 @@ struct Body {
     unsafe_depth: u32,
     /// One per enclosing loop: whether a `break` leaves it.
     loops: Vec<bool>,
+    /// For each `while` condition being checked, how many loops enclose
+    /// it: a `break` or `continue` with no loop of its own inside the
+    /// condition is refused.
+    while_conds: Vec<usize>,
 }
 
 struct Checker<'p> {
@@ -372,7 +376,10 @@ impl Checker<'_> {
             }
             ExprKind::If { links, otherwise } => self.if_chain(links, otherwise.as_ref(), want)?,
             ExprKind::While { cond, body } => {
-                self.cond(cond)?;
+                self.body.while_conds.push(self.body.loops.len());
+                let c = self.cond(cond);
+                self.body.while_conds.pop();
+                c?;
                 self.loop_body(body)?;
                 Ty::Unit
             }
@@ -426,6 +433,13 @@ impl Checker<'_> {
             }
             ExprKind::Break | ExprKind::Continue => {
                 let what = if matches!(e.kind, ExprKind::Break) { "break" } else { "continue" };
+                // As Rust (E0590): which loop it would leave is not plain.
+                if self.body.while_conds.last() == Some(&self.body.loops.len()) {
+                    return self.err(
+                        line,
+                        format!("`{what}` in the condition of a `while`: put the test in the body"),
+                    );
+                }
                 let Some(broke) = self.body.loops.last_mut() else {
                     return self.err(line, format!("`{what}` outside a loop"));
                 };
