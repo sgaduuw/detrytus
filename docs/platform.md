@@ -307,7 +307,7 @@ below say what to rely on instead.
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
 | Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
-| Block and network commands | finish after their stated rounds | finish after a realistic device latency, in host time |
+| Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after a realistic device latency, in host time (by default) |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix` | yes | refused |
@@ -578,15 +578,16 @@ Page −14 is centred on `D = −275562`.
 - **Scatter list.** LIST is read without translation when the command
   starts, so the pages need not be next to each other. A kernel builds
   the list in RAM and points LIST at it.
-- **Timing.** In rounds mode a command finishes 1,000 + 100·COUNT rounds
-  after it is given, and copies everything at that moment. Eight blocks
-  in one command take 1,800 rounds instead of 8,000, much as a seek
-  dominates on a real disk, so gathering a large transfer into one
-  command pays, while a small one is still a single block. Runs stay
-  deterministic, and a kernel has a real wait to fill with other work. A
-  program that touches the pages while the command is busy sees them
-  change, or has its changes written, only when it finishes; in parallel
-  mode what it sees or writes then is not defined.
+- **Timing.** In rounds mode, with the default `--device-latency
+  realistic`, a command finishes 1,000 + 100·COUNT rounds after it is
+  given, and copies everything at that moment. Eight blocks in one
+  command take 1,800 rounds instead of 8,000, much as a seek dominates
+  on a real disk, so gathering a large transfer into one command pays,
+  while a small one is still a single block. Runs stay deterministic,
+  and a kernel has a real wait to fill with other work. A program that
+  touches the pages while the command is busy sees them change, or has
+  its changes written, only when it finishes; in parallel mode what it
+  sees or writes then is not defined.
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
@@ -776,7 +777,8 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   The send fails, and is finished at once, when there is no link,
   TX_LEN is outside `FRAME_MIN`..`FRAME_MAX`, a tryte of the frame is
   not RAM, or a tryte is not an octet. Otherwise it finishes 100 +
-  TX_LEN rounds later in rounds mode, when the frame leaves on the link.
+  TX_LEN rounds later in rounds mode with the default `--device-latency
+  realistic`, when the frame leaves on the link.
 - **Receiving.** RX_COMMAND checks the buffer: if any of its RX_SIZE
   trytes is not RAM, or RX_SIZE is below 1, the receive fails at once.
   The next frame to arrive is then written into it, RX_LEN is set and

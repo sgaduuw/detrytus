@@ -3919,7 +3919,8 @@ conforms with no code change.
 
 **Notes for stage 2** (the shared RAM):
 - A `tmove` done as a memmove of host words must clear the epoch lane
-  of every word it writes, since every store clears the stamp.
+  of every word it writes, since every store clears the stamp; so does
+  a device's copy into RAM (a block read, a received frame).
 - A write to the interrupt controller that makes an interrupt pending
   (ENABLE, ROUTE, COMPLETE) must unpark the hart it is routed to.
 - A device thread copies a received frame into RAM before it publishes
