@@ -146,7 +146,7 @@ impl Hart {
             } else {
                 max.min(room_up(src)).min(room_up(dst))
             };
-            if bus.is_ram(to) && bus.copy_trytes(&self.context, from, to, k, down) {
+            if bus.is_ram(to) && bus.copy_trytes(&mut self.context, from, to, k, down) {
                 return Ok(k);
             }
         }
@@ -188,7 +188,10 @@ impl Hart {
     ) -> Result<i64, Exception> {
         let to = self.translate(bus, dst, mmu::Access::Store)?;
         let k = max.min(room_up(dst));
-        if self.events.is_none() && bus.is_ram(to) && bus.fill_trytes(&self.context, to, k, tryte) {
+        if self.events.is_none()
+            && bus.is_ram(to)
+            && bus.fill_trytes(&mut self.context, to, k, tryte)
+        {
             return Ok(k);
         }
         bus.write(&mut self.context, to, 1, tryte).map_err(Self::bus_error(dst))?;

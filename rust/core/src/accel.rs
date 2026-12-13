@@ -14,9 +14,15 @@
 use crate::bus::Bus;
 use crate::hart::Hart;
 use crate::isa::{self, Decoded, Kind};
+use crate::ram::{Ram, TryteRam};
 
-/// Runs compiled code for a hart.
-pub trait Accelerator {
+/// Runs compiled code for a hart on a bus whose RAM is laid out as `R`.
+///
+/// Compiled code loads and stores RAM through pointers into the `i16`
+/// pages of [`TryteRam`] (`Hart::jit_page`), so the JIT implements this
+/// for `TryteRam` alone: a machine on another layout cannot be given it,
+/// which the compiler checks rather than a test at run time.
+pub trait Accelerator<R: Ram = TryteRam> {
     /// Run the hart from its pc for at most `budget` instructions,
     /// leaving pc at the next one, and say how many ran (0: the
     /// interpreter should run the next one). The machine counts the
@@ -24,7 +30,7 @@ pub trait Accelerator {
     /// instruction that broke another hart's reservation
     /// ([`Hart::reservations_broken`]), as that hart may be waiting in
     /// `wrs` and wake in this round.
-    fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64;
+    fn run(&mut self, hart: &mut Hart, bus: &mut Bus<R>, budget: u64) -> u64;
 }
 
 /// How compiled code may treat an instruction.
