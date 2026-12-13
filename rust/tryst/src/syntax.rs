@@ -1,6 +1,8 @@
 //! The Tryst syntax tree (docs/tryst.md sections 3 to 7): what the
 //! parser makes and the later passes read. Names are not resolved and
-//! nothing is checked here; every node carries the line it began on.
+//! nothing is checked here. Every node carries a line: where it began,
+//! except an operator node (binary, assignment, cast, call, index, field,
+//! method call), which carries its operator's line.
 
 /// A source file: its items in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -225,7 +227,7 @@ pub enum BinOp {
     LogOr,
 }
 
-/// A call argument: `&mut place` for an `inout` parameter, else a value.
+/// A call argument: `inout place` for an `inout` parameter, else a value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arg {
     pub inout: bool,

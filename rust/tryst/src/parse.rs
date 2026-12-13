@@ -14,7 +14,8 @@ pub fn parse(tokens: &[Token], file: &str) -> Result<Module, Error> {
 
 /// Parses one file, numbering its expressions from `first_id`.
 pub fn parse_from(tokens: &[Token], file: &str, first_id: u32) -> Result<Module, Error> {
-    let mut p = Parser { toks: tokens, pos: 0, file, next_id: first_id, no_struct: false };
+    let mut p =
+        Parser { toks: tokens, pos: 0, file, next_id: first_id, no_struct: false, depth: 0 };
     let mut items = Vec::new();
     while p.peek().is_some() {
         items.push(p.item()?);
@@ -29,6 +30,9 @@ fn reserved(word: &str) -> Option<&'static str> {
         "trait" => "traits are not supported yet (stage 2)",
         "where" => "`where` comes with generics, which are not supported yet (stage 2)",
         "type" => "`type` comes with traits, which are not supported yet (stage 2)",
+        "from" => {
+            "`from` names what a returned borrow comes from, which is not supported yet (stage 2)"
+        }
         "dyn" => "`dyn` is not planned for Tryst",
         "async" | "await" => "`async` and `await` are not planned for Tryst",
         _ => return None,
@@ -36,6 +40,11 @@ fn reserved(word: &str) -> Option<&'static str> {
 }
 
 const GENERICS: &str = "generics are not supported yet (stage 2)";
+
+/// How deep expressions, types, patterns and blocks may nest. Each
+/// level costs tens of kilobytes of stack in a debug build, so this
+/// keeps the main thread's 8 MB safe.
+const MAX_DEPTH: u32 = 128;
 
 struct Parser<'a> {
     toks: &'a [Token],
@@ -45,6 +54,7 @@ struct Parser<'a> {
     /// Set while a condition or scrutinee is parsed: `Name {` there
     /// opens the body, not a struct literal, as in Rust.
     no_struct: bool,
+    depth: u32,
 }
 
 type R<T> = Result<T, Error>;
@@ -151,13 +161,23 @@ impl<'a> Parser<'a> {
         r
     }
 
+    /// Runs `f` one level deeper, refusing a program nested past
+    /// `MAX_DEPTH` rather than overflowing the stack.
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_DEPTH {
+            return self.err("nested too deeply");
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
     fn expr_node(&mut self, kind: ExprKind, line: usize) -> Expr {
         let id = ExprId(self.next_id);
         self.next_id += 1;
         Expr { id, kind, line }
     }
-
-    // ---- items ----
 
     fn item(&mut self) -> R<Item> {
         let mut test = false;
@@ -179,6 +199,13 @@ impl<'a> Parser<'a> {
         let item = match self.peek() {
             Some(Tok::Keyword("fn")) => Item::Fn(self.fn_def(public, test, false)?),
             Some(Tok::Keyword("extern")) => {
+                if test {
+                    return Err(Error::new(
+                        self.file,
+                        attr_line,
+                        "`#[test]` applies to a function with a body".into(),
+                    ));
+                }
                 self.bump();
                 self.expect_kw("fn")?;
                 Item::Extern(self.extern_fn(public, line)?)
@@ -236,7 +263,7 @@ impl<'a> Parser<'a> {
     }
 
     fn no_generics(&self) -> R<()> {
-        if self.is_punct("<") { self.err(GENERICS) } else { Ok(()) }
+        if self.is_punct("<") || self.is_punct("[") { self.err(GENERICS) } else { Ok(()) }
     }
 
     /// `fn name(params) -> T { body }`, at `fn`.
@@ -398,6 +425,9 @@ impl<'a> Parser<'a> {
     fn path(&mut self, what: &str) -> R<Vec<String>> {
         let mut path = vec![self.ident_for(what)?];
         while self.eat_punct("::") {
+            if self.is_punct("<") {
+                return self.err(GENERICS);
+            }
             path.push(self.ident()?);
         }
         Ok(path)
@@ -405,6 +435,7 @@ impl<'a> Parser<'a> {
 
     fn impl_def(&mut self, line: usize) -> R<ImplDef> {
         self.bump();
+        self.no_generics()?;
         let target = self.path("a type name")?;
         self.no_generics()?;
         if self.is_kw("for") {
@@ -427,11 +458,13 @@ impl<'a> Parser<'a> {
         Ok(ImplDef { target, methods, line })
     }
 
-    // ---- types ----
-
     /// A type; `in_cast` leaves a following `<` alone, since `x as T < y`
     /// compares.
     fn ty(&mut self, in_cast: bool) -> R<TypeExpr> {
+        self.deeper(|p| p.ty_inner(in_cast))
+    }
+
+    fn ty_inner(&mut self, in_cast: bool) -> R<TypeExpr> {
         let line = self.line();
         let kind = match self.peek() {
             Some(Tok::Punct("(")) => {
@@ -480,9 +513,11 @@ impl<'a> Parser<'a> {
         Ok(TypeExpr { kind, line })
     }
 
-    // ---- blocks and statements ----
-
     fn block(&mut self) -> R<Block> {
+        self.deeper(Self::block_inner)
+    }
+
+    fn block_inner(&mut self) -> R<Block> {
         let line = self.line();
         self.expect_punct("{")?;
         self.nested(false, |p| {
@@ -569,6 +604,10 @@ impl<'a> Parser<'a> {
     }
 
     fn if_expr(&mut self) -> R<Expr> {
+        self.deeper(Self::if_inner)
+    }
+
+    fn if_inner(&mut self) -> R<Expr> {
         let line = self.line();
         self.bump();
         let cond = Box::new(self.nested(true, |p| p.expr())?);
@@ -595,9 +634,12 @@ impl<'a> Parser<'a> {
                 let line = p.line();
                 let pat = p.pattern()?;
                 p.expect_punct("=>")?;
-                let body = p.expr()?;
-                arms.push(Arm { pat, body: body.clone(), line });
-                if p.eat_punct(",") || p.is_punct("}") || is_block_like(&body) {
+                // As a statement ends at its closing brace, so does a
+                // block-like arm, and the next pattern may begin with `-`.
+                let body = if p.block_like_ahead() { p.block_like()? } else { p.expr()? };
+                let block_like = is_block_like(&body);
+                arms.push(Arm { pat, body, line });
+                if p.eat_punct(",") || p.is_punct("}") || block_like {
                     continue;
                 }
                 return Err(p.unexpected("`,` or `}`"));
@@ -607,9 +649,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    // ---- patterns ----
-
     fn pattern(&mut self) -> R<Pattern> {
+        self.deeper(Self::pattern_inner)
+    }
+
+    fn pattern_inner(&mut self) -> R<Pattern> {
         let line = self.line();
         let first = self.pattern_atom()?;
         if !self.is_punct("|") {
@@ -708,10 +752,12 @@ impl<'a> Parser<'a> {
         Ok(Pattern { kind, line })
     }
 
-    // ---- expressions ----
-
     /// An expression, assignments included (the loosest level).
     fn expr(&mut self) -> R<Expr> {
+        self.deeper(Self::expr_inner)
+    }
+
+    fn expr_inner(&mut self) -> R<Expr> {
         let lhs = self.range()?;
         let Some(Tok::Punct(p)) = self.peek() else { return Ok(lhs) };
         let op = match *p {
@@ -897,14 +943,21 @@ impl<'a> Parser<'a> {
     }
 
     fn unary(&mut self) -> R<Expr> {
+        self.deeper(Self::unary_inner)
+    }
+
+    fn unary_inner(&mut self) -> R<Expr> {
         let line = self.line();
         let op = match self.peek() {
             Some(Tok::Punct("-")) => UnOp::Neg,
             Some(Tok::Punct("!")) => UnOp::Not,
             Some(Tok::Punct("*")) => UnOp::Deref,
+            Some(Tok::Keyword("inout")) => {
+                return self.err("`inout` marks only a call argument: `f(inout x)`");
+            }
             Some(Tok::Punct("&" | "&&")) => {
                 return self.err(if self.is_kw_at(1, "mut") {
-                    "`&mut` is written only as an argument for an `inout` parameter"
+                    "an `inout` argument is written `inout x`, not `&mut x`"
                 } else {
                     "taking the address of a place is not supported"
                 });
@@ -949,17 +1002,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `(` arguments `)`; `&mut place` marks an `inout` argument.
+    /// `(` arguments `)`; `inout place` marks an `inout` argument.
     fn args(&mut self) -> R<Vec<Arg>> {
         self.expect_punct("(")?;
         self.nested(false, |p| {
             let mut args = Vec::new();
             while !p.is_punct(")") {
-                let inout = p.is_punct("&") && p.is_kw_at(1, "mut");
-                if inout {
-                    p.bump();
-                    p.bump();
-                }
+                let inout = p.eat_kw("inout");
                 args.push(Arg { inout, expr: p.expr()? });
                 if !p.eat_punct(",") {
                     break;
@@ -1032,7 +1081,11 @@ impl<'a> Parser<'a> {
             _ if self.block_like_ahead() => return self.block_like(),
             Some(Tok::Keyword("return")) => {
                 self.bump();
-                let value = if self.expr_ahead() { Some(Box::new(self.expr()?)) } else { None };
+                let value = if self.expr_ahead() || self.is_punct("{") {
+                    Some(Box::new(self.expr()?))
+                } else {
+                    None
+                };
                 ExprKind::Return(value)
             }
             Some(Tok::Keyword("break")) => {
@@ -1170,7 +1223,7 @@ mod tests {
         a.iter()
             .map(|a| {
                 if a.inout {
-                    format!(" &mut {}", show(&a.expr))
+                    format!(" inout {}", show(&a.expr))
                 } else {
                     format!(" {}", show(&a.expr))
                 }
@@ -1328,15 +1381,15 @@ mod tests {
 
     #[test]
     fn inout_call() {
-        assert_eq!(ex("f(&mut x, y)"), "(call f &mut x y)");
+        assert_eq!(ex("f(inout x, y)"), "(call f inout x y)");
         assert_eq!(
-            ex("num::f(a, &mut b.c, &mut d[0])"),
-            "(call num::f a &mut (. b c) &mut (index d 0))"
+            ex("num::f(a, inout b.c, inout d[0])"),
+            "(call num::f a inout (. b c) inout (index d 0))"
         );
-        assert_eq!(ex("s.m(&mut x)"), "(method s m &mut x)");
+        assert_eq!(ex("s.m(inout x)"), "(method s m inout x)");
         assert_eq!(ex("p.norm()"), "(method p norm)");
         assert_eq!(ex("builtin::abs(x)"), "(call builtin::abs x)");
-        let m = module("fn f() { g(&mut x, y) }");
+        let m = module("fn f() { g(inout x, y) }");
         let Item::Fn(f) = &m.items[0] else { panic!() };
         let ExprKind::Call { args, .. } = &f.body.tail.as_ref().unwrap().kind else { panic!() };
         assert!(args[0].inout);
@@ -1346,7 +1399,10 @@ mod tests {
     #[test]
     fn address_of_is_refused() {
         assert!(ex_err("let a = &x;").message.contains("address"));
-        assert!(ex_err("let a = &mut x;").message.contains("argument"));
+        let e = ex_err("let a = &mut x;");
+        assert!(e.message.contains("`inout x`"), "{e}");
+        assert!(ex_err("f(&mut x)").message.contains("inout x"));
+        assert!(ex_err("let a = inout x;").message.contains("argument"));
     }
 
     #[test]
@@ -1755,5 +1811,75 @@ mod tests {
         assert!(e.message.contains("expected `:`"), "{e}");
         assert!(refused("let x = 1;").message.contains("item"));
         assert_eq!(module("").items.len(), 0);
+    }
+
+    #[test]
+    fn generics_in_any_spelling_name_stage_2() {
+        for src in [
+            "impl<T> S {}",
+            "impl[T] S {}",
+            "impl S[T] {}",
+            "fn f[Q](a: Q) {}",
+            "struct S[T] { a: T }",
+            "enum E[T] { A(T) }",
+            "fn f(a: Option[V]) {}",
+            "fn f() -> Option[V] { x }",
+            "fn f() { g::<T>(); }",
+        ] {
+            let e = refused(src);
+            assert!(e.message.contains("stage 2"), "{src}: {e}");
+        }
+        // Indexing and array types are untouched.
+        module("fn f(a: [Word; 3]) { a[1]; let b: [Word] = a[..]; }");
+    }
+
+    #[test]
+    fn returned_borrow_from_is_stage_2() {
+        let e = refused("impl S { fn get(self) -> Word from self { 0 } }");
+        assert!(e.message.contains("stage 2"), "{e}");
+        let e = refused("extern fn g(a: Word) -> Word from a;");
+        assert!(e.message.contains("stage 2"), "{e}");
+    }
+
+    #[test]
+    fn test_attribute_on_extern_is_refused() {
+        let e = refused("\n#[test] extern fn t();");
+        assert!(e.message.contains("body"), "{e}");
+        assert_eq!(e.line, 2);
+    }
+
+    #[test]
+    fn return_takes_a_block() {
+        assert!(ex("return { 1 }").starts_with("Return(Some("));
+        module("fn f() { for i in 0.. { return; } }");
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        // Run with a large stack: the point is the error, not the limit.
+        let run = |src: String| {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn(move || {
+                    parse(&tokens(&src, "t.tst").unwrap(), "t.tst")
+                        .map(|_| ())
+                        .map_err(|e| e.message)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let deep = |n: usize| format!("fn f() {{ {}1{} }}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(run(deep(20)), Ok(()));
+        let e = run(deep(5000)).unwrap_err();
+        assert!(e.contains("nested too deeply"), "{e}");
+        let e = run(format!("fn f() {{ {}1 }}", "-".repeat(5000))).unwrap_err();
+        assert!(e.contains("nested too deeply"), "{e}");
+        let e = run(format!("fn f() {{ {}{} }}", "if a { ".repeat(5000), "}".repeat(5000)))
+            .unwrap_err();
+        assert!(e.contains("nested too deeply"), "{e}");
+        let e = run(format!("fn f(a: {}Word{}) {{}}", "[".repeat(5000), "; 1]".repeat(5000)))
+            .unwrap_err();
+        assert!(e.contains("nested too deeply"), "{e}");
     }
 }

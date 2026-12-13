@@ -31,7 +31,7 @@ const KEYWORDS: &[&str] = &[
     "impl", "in", "inout", "let", "loop", "match", "mod", "mut", "pub", "return", "self", "sink",
     "static", "struct", "true", "unsafe", "use", "while",
     // Reserved: stage 1 has none of these (docs/tryst.md section 12).
-    "async", "await", "dyn", "trait", "type", "where",
+    "async", "await", "dyn", "from", "trait", "type", "where",
 ];
 
 /// Longest first, so a prefix never hides a longer token. There is no
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn keywords_and_reserved() {
         assert_eq!(
-            toks("extern trait dyn async await where type"),
+            toks("extern trait dyn async await where type from"),
             vec![
                 Tok::Keyword("extern"),
                 Tok::Keyword("trait"),
@@ -440,6 +440,7 @@ mod tests {
                 Tok::Keyword("await"),
                 Tok::Keyword("where"),
                 Tok::Keyword("type"),
+                Tok::Keyword("from"),
             ]
         );
         // `test` is an ordinary name (the attribute is `#[test]`), and
