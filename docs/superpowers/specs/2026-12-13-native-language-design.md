@@ -133,7 +133,7 @@ language should not.
 
 Proposed in the conversation and not contested:
 
-- `Trit`, `Tryte` (6 trits), `Word` (27 trits, signed), `DWord` (two
+- `Trit`, `Tryte` (9 trits), `Word` (27 trits, signed), `DWord` (two
   words, for products and wide values), `Float` (the machine's ternary
   float, as trynum's).
 - No `usize`: lengths, indices and sizes are `Word`.
