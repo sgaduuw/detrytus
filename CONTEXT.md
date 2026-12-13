@@ -4801,3 +4801,54 @@ instructions than c63e27a, about 70% of the residual, and is no slower
 in cycles (MEASURED, 5 runs each). So LTO removes the cycle residual,
 not its cause. Eelco has decided: release LTO comes in a PR of its
 own.
+
+### 2026-12-13 · Release builds use fat LTO
+
+`[profile.release] lto = "fat"` in the workspace Cargo.toml, which
+applies to every member (none has a profile of its own). It makes the
+`detrytus` binary about 4 to 5% cheaper in host instructions, and it
+makes the binary's speed less dependent on which of the core's helpers
+carry `#[inline]`. #114 stage 2 showed that dependence: making the bus
+generic over its RAM moved the interpreter's cost with the inline hints
+until the interpreter was anchored in the core again.
+
+Why fat LTO saves 5% at c63e27a was not investigated. There the
+interpreter is already compiled in the core (`Hart::step::<Bus>` is
+instantiated by detrytus_core, MEASURED with `nm`), so the saving is
+not the CLI crate calling the core's helpers out of line.
+
+**Measured** at c63e27a on trylobite 9a1d1df: `/usr/bin/time -l`, 5 runs
+each, interleaved, medians, ratios against no LTO. The translated
+kernel, fsd and ipd are byte-identical for every variant, and step
+counts are unchanged (162,241,403 for the benchmark, 783,875 for boot).
+
+| variant | `--no-jit` instr | JIT instr | boot instr | `--no-jit` cycles |
+|---|---|---|---|---|
+| thin | 1.0002 | 0.9812 | 1.0004 | 0.979 |
+| fat | 0.9483 | 0.9639 | 0.9591 | 0.903 |
+| fat, `codegen-units = 1` | 0.9941 | 0.9661 | 0.9879 | 1.045 |
+
+Instruction counts were stable to about 0.3% for the benchmark and up to
+2.5% for boot. Boot's worst fat run is still below its best run without
+LTO. Cycles were noisy (the laptop was loaded; IQR up to 19% of the
+median).
+
+**Cost** (MEASURED in review, same toolchain): a clean release build
+takes 70 s instead of 63 s. Rebuilding after a core change takes 46 to
+48 s instead of 10 to 11 s. Debug builds and `cargo test` are not
+affected. Panic behaviour and debug info are unchanged.
+
+**Not the wasm module.** cargo passes no `-C lto` to detrytus-wasm,
+because its crate-type mixes `cdylib` with `rlib` (MEASURED with
+`cargo build -v`). Its size is unchanged at 593,275 bytes. Changing the
+crate-type needs a measurement first.
+
+**trylobite**: once its detrytus.rev moves past this, host instruction
+and wall-time comparisons across that bump include about 4 to 5% from
+LTO alone. Step counts are unaffected.
+
+**Rejected**: thin LTO (no gain on the interpreter), and fat LTO with
+one codegen unit (slower to build and less of a gain; why was not
+investigated). Also rejected: hunting helpers that need `#[inline]` one
+by one. That is fragile, and it has to be redone whenever a helper is
+added.
