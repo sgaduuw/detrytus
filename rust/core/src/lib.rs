@@ -29,7 +29,9 @@ pub mod machine;
 pub mod memory;
 pub mod mmu;
 pub mod net;
+pub mod packed;
 mod privileged;
+pub mod ram;
 pub mod trits;
 
 pub use machine::{Hotplug, Machine, Outcome};

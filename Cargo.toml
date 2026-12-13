@@ -7,3 +7,8 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/sgaduuw/detrytus"
 rust-version = "1.88"
+
+# Fat LTO: about 5% fewer host instructions in the interpreter, and
+# speed that depends less on inline hints (CONTEXT.md, 2026-12-13).
+[profile.release]
+lto = "fat"

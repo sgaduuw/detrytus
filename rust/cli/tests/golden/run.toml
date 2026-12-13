@@ -47,7 +47,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -71,7 +71,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -113,7 +113,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -901,7 +901,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -925,7 +925,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -949,7 +949,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1035,7 +1035,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1059,7 +1059,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1134,7 +1134,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1158,7 +1158,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1191,7 +1191,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1215,7 +1215,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1349,7 +1349,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1394,7 +1394,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1418,7 +1418,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1442,7 +1442,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1466,7 +1466,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -1475,4 +1475,76 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --net takes loop, user or udp:LOCAL,PEER
+'''
+
+[[case]]
+name = "packed RAM runs as tryte RAM does, steps included"
+args = ["run", "--ram", "packed", "--no-jit", "--stats", "{root}/examples/hello.s"]
+status = 0
+stdout = '''
+Hello from a balanced-ternary machine!
+'''
+stderr = '''
+
+detrytus: 202 steps, exit 0
+'''
+
+[[case]]
+name = "packed RAM needs --no-jit"
+args = ["run", "--ram", "packed", "{root}/examples/hello.s"]
+status = 2
+stdout = ""
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --ram packed needs --no-jit: the JIT runs on tryte RAM only
+'''
+
+[[case]]
+name = "ram takes tryte or packed"
+args = ["run", "--ram", "words", "{root}/examples/hello.s"]
+status = 2
+stdout = ""
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --ram takes tryte or packed
+'''
+
+[[case]]
+name = "tryte RAM is the default, and runs with the JIT"
+args = ["run", "--ram", "tryte", "--stats", "{root}/examples/hello.s"]
+status = 0
+stdout = '''
+Hello from a balanced-ternary machine!
+'''
+stderr = '''
+
+detrytus: 202 steps, exit 0
 '''

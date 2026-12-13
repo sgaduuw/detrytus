@@ -287,6 +287,13 @@ impl Hart {
         self.reservation
     }
 
+    /// The context the hart's accesses carry: what a tool hands the bus
+    /// to ask whether the hart's reservation still holds
+    /// (`Memory::holds_reservation`), on either RAM layout.
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+
     pub fn step_ring(&self) -> Option<i64> {
         self.step_ring
     }
@@ -584,7 +591,7 @@ impl Hart {
             ptbr: self.ptbr,
             sua: field(self.banks[0][isa::TSTATUS], isa::ST_SUA, 1) == 1,
             generation: self.mmu.generation(),
-            code_pages: bus.code_pages,
+            code_pages: bus.code_pages(),
             reserved: bus.reserved_by_others(self.context.hart),
         }
     }

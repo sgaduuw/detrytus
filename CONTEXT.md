@@ -4591,6 +4591,268 @@ RAM, which stores there (cli/tests/reservations.rs).
 
 **Goldens** are unchanged (MEASURED: cargo test --workspace).
 
+### 2026-12-13 · The bus is generic over its RAM (#114, stage 2, PR 1)
+
+Stage 2's first PR: a refactor with no change in behaviour, so that the
+next can add the packed layout (`PackedRam`) beside rounds mode's under
+the same devices. Eelco approved the shape ("as recommended", shape B
+of the stage-2 survey). Labels as above: **MEASURED**, **TRACED**,
+**REASONED**.
+
+1. **A `Ram` trait, and today's pages behind it as `TryteRam`**
+   (rust/core/src/ram.rs). `Bus<R: Ram = TryteRam>` keeps the memory
+   map, the region checks (`region`, `is_ram`, `atomic_word`) and the
+   devices, and reaches the boot page and RAM only through `R`: every
+   hart access, every device's DMA, every loader's `poke`. `TryteRam`
+   is the old code moved, method for method: the `i16` pages, the
+   reservation table, the decoded-code map and its counters. The
+   methods, and why each is there:
+   - `get`, `word`: reads, for a hart's load, the page walk, a block
+     command's page list and a send's frame;
+   - `store`: a hart's store, tryte or word, with the reservation break
+     and the code check inside it, because the packed layout clears the
+     epoch in the same host access as the store;
+   - `update`, `load_reserved`, `store_conditional`: one call each, so
+     the packed layout can make each one compare-and-swap;
+   - `holds_reservation`, `take_reservation`: the reservation lives in
+     the layout (a table here, epoch lanes there);
+   - `copy_trytes`, `fill_trytes`, `read_trytes`: the block runs; each
+     still refuses a run that is empty or leaves its page, since they
+     are safe methods (stage 1's review finding);
+   - `poke`: a loader's write, no reservation to break;
+   - `dma_page_in`, `dma_page_out`: a block command's whole pages, so
+     the page-level code check and the `memcpy` stay as they were;
+   - `dma_in`: a received frame, trytes from an address up;
+   - `mark_code`, `code_writes`: decoded code;
+   - `step`, which is not about RAM: each layout implements it as
+     `hart.step(bus)`, so the interpreter is compiled in the core
+     (item 6).
+   No constructor: `Bus::with_ram` takes the RAM built, by value, since
+   stage 3 must build a bus on a RAM others already hold a handle to;
+   PackedRam's own constructor will take the page count (a first
+   version had `Ram::new(ram_pages)`, changed in review).
+   Whether an address is RAM stays the bus's question: a `Ram` is
+   handed only boot-page and RAM addresses. The first version broke
+   that in two places (found in review): a block command's page list
+   was read through the RAM wherever it was, and `Bus::poke` passed
+   any address on. Both check the region now (`Bus::backed`): a list
+   word elsewhere fails the command, as it read 0 there before, and
+   such a poke is dropped. Nothing could read a tryte poked there but
+   such a list: the harts' accesses, `peek` and the JIT's pages check
+   the region first, and `Bus::trytes` has no caller outside bus.rs
+   (TRACED). On a test `Ram` that panics on any other address
+   (`OnlyItsOwn`, bus.rs), the two tests of this,
+   `a_block_list_off_ram_is_not_looked_up_in_the_ram` and
+   `a_poke_off_ram_is_dropped`, fail at c8b90f6 (MEASURED).
+   Methods that change memory take `&mut self` and those that look
+   take `&self`, but for `read_trytes`: `TryteRam` reads a run through
+   a pointer to its page, and getting one allocates an untouched page.
+   A layout shared between threads keeps atomics, takes `&self` in its
+   own methods and implements the trait for the handle each user
+   holds, so the trait does not force interior mutability on
+   `TryteRam` (REASONED).
+2. **`Machine<R: Ram = TryteRam>`, `Accelerator<R: Ram = TryteRam>`.**
+   The default parameter carries every existing user: `Machine::new`,
+   `Machine::with_harts`, `Bus::new` and `Bus::with_harts` are in
+   `impl Machine` and `impl Bus` (the default), so inference never needs
+   to pick a layout; `Machine::<R>::with_ram` and `Bus::<R>::with_ram`,
+   given the RAM, are the generic constructors. The CLI, the debugger,
+   the WebAssembly module, the conformance runner and the JIT crate's
+   code did not change (MEASURED: the diff). Tests did:
+   rust/core/tests/memory_runs.rs passes a mutable context (item 4),
+   and bus.rs's tests read RAM through `bus.ram` and gained five
+   (below and item 1).
+3. **The JIT on `TryteRam` only, by type.** `ram_page`,
+   `reserved_by_others`, `code_pages` and `reserve` are in `impl Bus`
+   (= `Bus<TryteRam>`); `Hart::jit_view` takes `&Bus` and
+   `Hart::jit_page` `&mut Bus`, which means that; `Jit` implements
+   `Accelerator`, which means `Accelerator<TryteRam>`. A `Machine<R>`
+   holds a `Box<dyn Accelerator<R>>`, so a machine on another layout
+   cannot be given the JIT: a compile error. The JIT crate's docs hold a
+   `compile_fail` example of it beside one that compiles for the
+   default; made to compile, the first fails with E0277, "the trait
+   bound `Jit: Accelerator<R>` is not satisfied" (MEASURED). Stable
+   rustdoc does not check the error code a `compile_fail` names
+   (MEASURED: E0308 written there passed), so the pair, not the code,
+   is what pins the reason.
+4. **`copy_trytes` and `fill_trytes` take `&mut Context`.** The bus
+   refuses a run while another hart holds a reservation, so it never
+   breaks one in a run; the packed layout will carry the run out and
+   clear epochs, and must count that in `ctx.broken` (the survey,
+   section 2). A signature change only.
+5. **Left for later.** The frame order (rounds publishes RX_STATUS
+   before copying the frame, net.rs `next_delivery`): not in this PR.
+   No hart runs inside `advance`, so rounds cannot see the order; in
+   parallel mode it matters only if a device stores outside the lock a
+   hart takes for MMIO, which is stage 3's to decide (REASONED). No
+   `walk_read` in `Ram`: the ordering a page walk needs is a parallel
+   port's, and stage 3's ports reach the packed RAM directly, not
+   through `Bus` (REASONED, from the survey's shape B).
+6. **Where the interpreter is compiled, and the wall time.** Generic
+   code is compiled in the crate that uses it. With `Machine<R>`
+   generic, `Machine::run` and the `Hart::step` it calls were compiled
+   in the CLI crate, not the core, and the core's small helpers that
+   carry no `#[inline]` (`bus::page_of`, `mmu::page_number`,
+   `Hart::record`, `Hart::aligned`, `alu::div_trunc`, ...) became calls
+   there, about a tenth of the `sample` profile of a `--no-jit` run
+   (MEASURED). `#[inline]` on every `TryteRam` method also made LLVM
+   stop inlining `Hart::execute` and `translate` into `Hart::step`
+   (MEASURED, profile). The fix (b561c78): `Ram::step`, a non-generic
+   method of `TryteRam`'s impl, which `Machine` calls for each step, so
+   the interpreter is compiled in the core again, once per layout; and
+   the inline attributes back to the bus's at c63e27a, plus one on
+   `TryteRam::store` so that it inlines into `Bus::write`, where its
+   code was. `#[inline]` on each helper instead also closed most of it
+   (MEASURED, about 3% left), but every helper the interpreter calls
+   would need one, now and later. Then (73c92ba) `#[inline]` on
+   `page_of` and `page_number`: the bus's `Memory` methods are generic,
+   so the JIT crate's calls to them are compiled there, and the JIT-mode
+   profile showed `page_of` as a call from them (MEASURED).
+
+**Binary-free.** `Ram` has no binary method: binary loads and stores
+and `bsum` reach RAM through the tryte-level `get`, `store` and
+`read_trytes`, as through `Memory` before. The one binary type at the
+interface is the frame's octets, and they stay in the network device's
+code in bus.rs, turned into trytes (one octet a tryte, as before) before
+`dma_in`; `i16` in `dma_page_in`, `dma_page_out` and `read_trytes` is
+the tryte's value type, not a binary unit (TRACED: ram.rs, bus.rs).
+
+**Evidence.** Each commit passes `cargo test --workspace` (524 tests at
+c63e27a; 528 at 73c92ba, with the two DMA tests below and two
+doctests; 532 after review, with four more in bus.rs), clippy with
+`--all-targets -D warnings` and fmt; the WebAssembly build passes
+(MEASURED). Conformance and the goldens are unchanged (in the
+workspace tests). Every example examples.toml gives, JIT on and off,
+prints the same output, step count and exit status as c63e27a (11
+cases, both modes, `cmp` of the transcripts; MEASURED at 5566165,
+b561c78 and 73c92ba). trylobite 9a1d1df (scratch worktree, since
+removed) built with each: `make benchmark` gives 162,241,403 steps, the
+boot `detrytus run --disk disk.img --no-jit --stats --clock 1767225600
+--seed 1958` gives 783,875 steps and the same console, and trykern.s,
+fsd-rust.s and ipd-rust.s are byte-identical (MEASURED, c63e27a,
+5566165, b561c78 and 73c92ba). After review the examples were run
+again (MEASURED, the same); trylobite was not, as the only change in
+behaviour is the region check of a block list and a poke, which acts
+only on a list or a loaded tryte off the boot page and RAM.
+
+**Tests first.** The workspace suite did not notice three of five
+mutants of the device stores (MEASURED): a block read over decoded code
+not counting a code write, and a received frame not breaking
+reservations or not hitting decoded code. Two tests in bus.rs pin them
+(f707272), pass on c63e27a and fail each mutant for the reason named
+(MEASURED). Review found a fourth they missed: a frame breaking
+reservations only on the trytes inside its end words
+(`break_all(addr + 1, addr + len - 2)`). A third test reserves the words
+the frame shares one tryte with; it passes on c63e27a and fails that
+mutant (MEASURED).
+
+MEASURED wall time on an Apple A18 Pro, as in stage 1: runs
+interleaved, order alternating, only the detrytus process timed, each
+on a fresh copy of its disk; "per pair" is the median of each pair's
+ratio to c63e27a (IQR in brackets; for 5566165 over all pairs), the
+first pair left out.
+
+| workload | build | pairs | c63e27a | this change | per pair | slower |
+|---|---|---|---|---|---|---|
+| `make benchmark`'s run, JIT | 5566165 | 16 | 3.732 s | 3.881 s | +3.70% (4.1) | 14/15 |
+| the same | b561c78 | 21 | 3.802 s | 3.856 s | +1.48% (2.7) | 19/20 |
+| the same | 73c92ba | 21 | 3.852 s | 3.871 s | +0.34% (3.2) | 12/20 |
+| `--no-jit` | 5566165 | 11 | 6.077 s | 6.488 s | +6.95% (1.9) | 10/10 |
+| the same | b561c78 | 15 | 6.125 s | 6.172 s | +0.71% (1.2) | 12/14 |
+| the same | 73c92ba | 15 | 6.105 s | 6.169 s | +0.89% (2.5) | 10/14 |
+| boot, JIT | 5566165 | 21 | 0.0428 s | 0.0447 s | +3.68% (5.8) | 18/20 |
+| the same | b561c78 | 31 | 0.0454 s | 0.0459 s | +0.17% (6.7) | 16/30 |
+| the same | 73c92ba | 31 | 0.0439 s | 0.0446 s | +1.67% (4.2) | 21/30 |
+
+Wall time on this laptop drifts with its background load (load
+averages of 4 to 11 during these sets), so the same binaries were also
+counted with `/usr/bin/time -l`, whose instruction count hardly drifts
+(MEASURED: runs of one binary within 0.3%, apart from a few boot runs).
+Median of 5 runs (boot: 11), ratio to c63e27a:
+
+| workload | 5566165 | b561c78 | 73c92ba |
+|---|---|---|---|
+| `--no-jit`, instructions | +10.5% | +0.34% | +0.30% |
+| `--no-jit`, cycles | +5.7% | +1.11% | +1.07% |
+| JIT, instructions | +5.8% | +0.64% | -0.18% |
+| JIT, cycles | +2.1% | +1.10% | +0.58% |
+| boot, instructions | +8.5% | +0.30% | +0.21% |
+| boot, cycles | +3.0% | +0.18% | -0.84% |
+
+What is left is about 1% on the interpreter (`--no-jit`): 0.3% more
+instructions and about 1% more cycles, in both measures. Not fixed, and
+only partly explained. The extra instructions are REASONED to be the
+calls that are new at 73c92ba, each seen in its disassembly (MEASURED,
+`otool`): `Bus`'s `copy_trytes` and `fill_trytes` call `TryteRam`'s,
+out of line; `translate` calls `TryteRam::word` for the page walk;
+`update` and `store_conditional` call `TryteRam::store` out of line,
+`#[inline]` or not; and `Bus`'s generic `Memory` methods have second
+copies in the JIT crate. `Bus::read` calling `word` is not new: it
+called `Bus::word` at c63e27a. The summed profiles of three runs each
+show no function grown beyond the noise (MEASURED). The cycles beyond
+the instructions are REASONED to be code layout: 4f81643 (`Bus`
+generic, `Machine` not) ran 2.6% slower on `--no-jit` with a profile
+shaped like c63e27a's. Keeping `mmu::walk` out of `translate`, as it
+was at c63e27a, moved it by 0.15% (MEASURED, not kept). Built with fat
+LTO (`CARGO_PROFILE_RELEASE_LTO=fat`, no crate boundary inside the
+binary), both commits run `--no-jit` about 5% fewer instructions than
+today's release build; this change then retires 0.22% more
+instructions than c63e27a, about 70% of the residual, and is no slower
+in cycles (MEASURED, 5 runs each). So LTO removes the cycle residual,
+not its cause. Eelco has decided: release LTO comes in a PR of its
+own.
+
+### 2026-12-13 · Release builds use fat LTO
+
+`[profile.release] lto = "fat"` in the workspace Cargo.toml, which
+applies to every member (none has a profile of its own). It makes the
+`detrytus` binary about 4 to 5% cheaper in host instructions, and it
+makes the binary's speed less dependent on which of the core's helpers
+carry `#[inline]`. #114 stage 2 showed that dependence: making the bus
+generic over its RAM moved the interpreter's cost with the inline hints
+until the interpreter was anchored in the core again.
+
+Why fat LTO saves 5% at c63e27a was not investigated. There the
+interpreter is already compiled in the core (`Hart::step::<Bus>` is
+instantiated by detrytus_core, MEASURED with `nm`), so the saving is
+not the CLI crate calling the core's helpers out of line.
+
+**Measured** at c63e27a on trylobite 9a1d1df: `/usr/bin/time -l`, 5 runs
+each, interleaved, medians, ratios against no LTO. The translated
+kernel, fsd and ipd are byte-identical for every variant, and step
+counts are unchanged (162,241,403 for the benchmark, 783,875 for boot).
+
+| variant | `--no-jit` instr | JIT instr | boot instr | `--no-jit` cycles |
+|---|---|---|---|---|
+| thin | 1.0002 | 0.9812 | 1.0004 | 0.979 |
+| fat | 0.9483 | 0.9639 | 0.9591 | 0.903 |
+| fat, `codegen-units = 1` | 0.9941 | 0.9661 | 0.9879 | 1.045 |
+
+Instruction counts were stable to about 0.3% for the benchmark and up to
+2.5% for boot. Boot's worst fat run is still below its best run without
+LTO. Cycles were noisy (the laptop was loaded; IQR up to 19% of the
+median).
+
+**Cost** (MEASURED in review, same toolchain): a clean release build
+takes 70 s instead of 63 s. Rebuilding after a core change takes 46 to
+48 s instead of 10 to 11 s. Debug builds and `cargo test` are not
+affected. Panic behaviour and debug info are unchanged.
+
+**Not the wasm module.** cargo passes no `-C lto` to detrytus-wasm,
+because its crate-type mixes `cdylib` with `rlib` (MEASURED with
+`cargo build -v`). Its size is unchanged at 593,275 bytes. Changing the
+crate-type needs a measurement first.
+
+**trylobite**: once its detrytus.rev moves past this, host instruction
+and wall-time comparisons across that bump include about 4 to 5% from
+LTO alone. Step counts are unaffected.
+
+**Rejected**: thin LTO (no gain on the interpreter), and fat LTO with
+one codegen unit (slower to build and less of a gain; why was not
+investigated). Also rejected: hunting helpers that need `#[inline]` one
+by one. That is fragile, and it has to be redone whenever a helper is
+added.
+
 ### 2026-12-13 · Tryst, a native ternary-first language
 
 Rust on detrytus pays a tax on every feature: rustc and LLVM think in
@@ -4646,6 +4908,211 @@ owner adopted its four consequences:
 
 The same signature reads `fn get[Q](self, key: Q) -> Option[V] from
 self`.
+
+### 2026-12-13 · `PackedRam`, and `run --ram packed` (#114, stage 2, PR 2)
+
+Stage 2's second PR: parallel mode's RAM layout, run in rounds mode as
+a diagnostic. Threads come in stage 3. Eelco approved the design (the
+stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The layout** (rust/core/src/packed.rs). Each word is one host
+   `AtomicU64`. Bits 0..15, 15..30 and 30..45 hold trytes `a - 1`, `a`
+   and `a + 1` in two's complement. Bits 45..64 hold the reservation
+   epoch, 0 for none. All-zero bits are the zero word with no epoch,
+   so a page comes from a zeroed allocation. Pages are allocated on
+   first write. They are found through a two-level directory sized to
+   `ram_pages`: chunks of 3^9 page pointers, each installed by
+   compare-and-swap, and the loser frees its own. A page past
+   `ram_pages` panics before the directory is indexed. The RAM reports
+   its count (`Ram::ram_pages`), and `Bus::with_ram` refuses a RAM
+   built for another count. That is Granny's PR 1 follow-up (d1862e5);
+   `a_ram_of_another_size_is_refused` failed before it (MEASURED). A
+   page is 6,561 words, 52,488 bytes, against `TryteRam`'s 39,366, plus
+   832 bytes of decoded-code marks (REASONED, arithmetic).
+2. **Reservations.**
+   - `lr` of a word with no epoch puts in a fresh one by
+     compare-and-swap. On a word that has one, it takes that one (A1,
+     adopt).
+   - The hart keeps the word's physical address and the host word `lr`
+     left, trytes and epoch, in its `Context` (`reserved`), beside the
+     count of fresh epochs it has made (`epochs`, A3).
+   - `sc` is one strong compare-and-swap from that host word to the new
+     trytes with no epoch. It fails at once if it reaches another
+     physical word.
+   - Every store clears the epoch in the same host access. A tryte
+     store does this by a compare-and-swap loop on its word, and a word
+     store by a plain store. Block runs, block reads and received
+     frames clear epochs the same way.
+   - AMOs and `cas` are compare-and-swap loops on the word.
+   - Hart h's n-th fresh epoch is `1 + (h + 364) + 729 n`, n modulo 719
+     (A2: 19 bits; the largest is 524,151). No two harts make the same
+     epoch, and a hart's own come round after 719 of them. The count is
+     in the hart's `Context` while it runs (A3), and the machine keeps
+     it for the hart's number when the hart stops, which every unplug
+     goes through, and gives it back when the hart starts
+     (`Machine::keep_epochs`), so a
+     restart or a replug does not begin the count again. The ABA case
+     the survey accepted with adoption remains: it needs the installing
+     hart to make 719 fresh epochs inside another hart's `lr`/`sc`
+     window, restarts and replugs included, with the value back as it
+     was (docs/platform.md, Reservations).
+3. **Decoded code.** Each page has a bitmap, one bit a word, tagged
+   with the RAM's count of code writes when it was last cleared. A
+   store to a marked word bumps the count, which makes every page's
+   marks stale at once. With one thread that is `TryteRam`'s "count
+   it, forget every mark" (REASONED). The seeded comparison (item 6)
+   checks the two counts agree after every access (MEASURED).
+4. **Rounds mode on it gives what `TryteRam` gives.** The exceptions
+   are the two places isa.md 7.9 lets an `sc` fail and only
+   `PackedRam` takes the leave: after the reserving hart's own store
+   to the word, and on a word a page table change moved
+   (reservations.rs pins the second). `ctx.broken` counts more on
+   `PackedRam`: any cleared epoch, and every successful `sc`, since
+   another hart may share the epoch. That can only end a batch of
+   rounds sooner, and steps and outcomes are unchanged on every suite
+   and program run (MEASURED, below). A block run `TryteRam` declines
+   (over decoded code, or while another hart holds a reservation)
+   `PackedRam` carries out, as `Memory::copy_trytes` allows.
+5. **`run --ram tryte|packed` (A6), and the JIT.** `--ram packed`
+   without `--no-jit` is a usage error (exit 2). The JIT compiles
+   accesses to `TryteRam`'s pages and cannot run on `PackedRam` (a
+   compile error, PR 1, item 3). Of the two choices, refusing beats
+   turning the JIT off with a note. The diagnostic is meant to compare
+   like with like, and a quiet switch would leave a timing or a
+   transcript that is not what was asked for, with only stderr to say
+   so (REASONED). `run` is generic over the layout (`run_on`). `debug`
+   and the WebAssembly module stay on `TryteRam`.
+6. **Tests.**
+   - The conformance runner runs every case on both layouts. Each run
+     must pass, and the two must end alike: outcome with steps,
+     console, ring and checks.
+   - Lockstep runs interpreted on `PackedRam` too (batched against
+     single rounds) and must end where `TryteRam` does. pace.rs and
+     idle_skip.rs run on both layouts.
+   - rust/core/tests/ram_layouts.rs drives both layouts with the same
+     seeded accesses by seven harts (200 seeds, 2,000 accesses each). It
+     compares every read, `lr`, `sc`, held reservation, code-write
+     count and tryte.
+   - packed.rs has 21 unit tests: the lanes, the epochs, adoption,
+     every kind of store breaking, the directory and the page bound.
+   - Each new test was seen to fail first, against a mutant of
+     packed.rs (MEASURED). So was each two-layout comparison:
+     conformance on a mutant whose `lr` never puts an epoch in,
+     lockstep on one whose `holds_reservation` ignores the epoch,
+     `ram_layouts` on three.
+   - One mutant is equivalent in one thread: an `sc` that checks the
+     epoch and not the trytes, since any store clears the epoch. The
+     address check in `sc` looked equivalent too, as the
+     compare-and-swap fails anyway unless the same bits recur in the
+     other word. A test now builds that case, after 719 epochs.
+   - `Hart::context` is new and public, so a tool can ask either
+     layout whether a hart's reservation holds.
+7. **Left to stage 3** (REASONED).
+   - A word store learns whether it cleared an epoch from a separate
+     load before the store. That is exact in rounds mode, but not
+     under threads. An atomic swap would make it exact, and the plain
+     store is what keeps a store free. Stage 3 decides how a store
+     tells waiters, and with it whether `broken` survives.
+   - Likewise the decoded-code check follows the store, as a separate
+     load.
+   - Orderings are Relaxed for plain accesses and SeqCst for `lr`,
+     `sc` and AMOs. Stage 3 settles them with the fences (platform.md,
+     Fences).
+
+**Binary-free.** Lanes, epochs, host words and the `u64` in
+`Context::reserved` are the host's representation of trytes and
+reservations, not the machine's. No instruction, CSR or register sees
+them, a tryte is still a value of 9 trits, and `--ram` changes no
+result a program can observe beyond what 7.9 already allows (TRACED:
+packed.rs is reached only through `Ram`). platform.md says so.
+
+**A regression this found, and its fix** (4040b32). With a second
+interpreter in the binary, `Machine<PackedRam>` for `--ram packed`,
+LLVM stopped inlining `Hart::take_interrupt`, which every step calls.
+It no longer had a single caller. `TryteRam`'s interpreter then ran
+5.6% more instructions and 8% more cycles with `--no-jit` (MEASURED:
+the commits before the CLI change, and that change with the packed
+branch removed, match or beat 978d9ff; `nm` and `sample` show
+`take_interrupt` out of line at 13% of samples). `#[inline]` did not
+bring it back (MEASURED). `#[inline(always)]` on the whole function did
+for instructions, but cost 2.4% in cycles by itself (MEASURED, against
+the same tree without a packed machine). The fix forces inline only
+the per-step part, whether any ring may have an interrupt pending,
+and moves the rest to a cold function. That is cheaper than 978d9ff,
+which inlined all of it. A new test checks the split against the whole
+computation over enables, pending trits, timers, lines, delegation,
+ring and status; five mutants of the check, two of which the suite had
+let through (a doorbell alone, ring 0 alone), fail it (MEASURED).
+
+**Evidence.** Every commit passes fmt, clippy `--workspace
+--all-targets -D warnings` and `cargo test --workspace` (557 tests at
+4040b32). The WebAssembly build passes with the rustup stable
+toolchain (MEASURED). The eleven example cases give the same output,
+step count and exit status on `--ram tryte --no-jit` and `--ram packed
+--no-jit` (`cmp`; MEASURED). On trylobite 9a1d1df (a scratch worktree,
+since removed), boot gives 783,875 steps and `make benchmark`'s run
+162,241,403 on both layouts, with the same console, in every run below
+(MEASURED). trylobite's disk image differs between two builds with the
+same binary, so images were not compared; every run used one image.
+
+MEASURED on an Apple A18 Pro, LTO against LTO (978d9ff), the method of
+PR 1 (load averages 4 to 5). Wall time: per-pair ratio, first pair
+left out (IQR in brackets).
+
+| workload | pairs | 978d9ff | 4040b32 | per pair | slower |
+|---|---|---|---|---|---|
+| `make benchmark`'s run, JIT | 15 | 3.734 s | 3.742 s | +0.05% (4.8) | 7/14 |
+| the same, `--no-jit` | 10 | 5.843 s | 5.527 s | -5.16% (2.2) | 0/9 |
+| boot, JIT | 20 | 0.0420 s | 0.0408 s | -2.73% (3.6) | 2/19 |
+
+`/usr/bin/time -l`, medians of 5 runs (boot 11), ratio to 978d9ff:
+
+| workload | instructions | cycles |
+|---|---|---|
+| `--no-jit` | 0.9436 | 0.9629 |
+| JIT | 0.9793 | 1.0166 (IQR 15% of the median) |
+| boot | 0.9583 | 0.9717 |
+
+The cost of the layout itself, 4040b32 `--ram packed --no-jit` against
+`--no-jit` on the same binary, per pair: the benchmark +4.28% (3.3),
+slower in 9 of 9 pairs, 5.512 s against 5.718 s; boot +1.96% (3.0),
+slower in 16 of 19. That is a tryte store's compare-and-swap, the
+directory's two loads and the lane shifts, in one thread (REASONED,
+not profiled).
+
+**Review fixes** (Granny, 710554d, 8f103e1, 30b6cca).
+- A restarted hart counted its epochs from 0 again, since
+  `Hart::start` builds a fresh `Context`. It could then put back the
+  host word a sharing hart's `lr` saw, and that hart's `sc` succeeded
+  after another hart's store. Two conformance cases, a restart and an
+  unplug with a replug, failed on `PackedRam` (MEASURED). The count
+  stays in the `Context` while the hart runs (A3). The machine keeps
+  the last count for each hart number when the hart stops, and seeds
+  the `Context` with it when the hart starts. A hart goes absent only
+  by stopping, so that one save covers unplugs too (TRACED); a third
+  case unplugs a hart while it runs, and without the save all three
+  cases fail (MEASURED). A carried count on `start` alone would miss
+  the unplug.
+- An `sc` of the value already there must break a sharer's
+  reservation; only the epoch tells it from no store. The suite let a
+  mutant through whose `sc` kept the epoch. sc_same_value.rs and
+  `ram_layouts`, now with a third of its `sc`s storing the current
+  value, both fail it (MEASURED).
+- `PackedRam` stored a width-1 value or a fill's tryte without
+  reducing it to the low tryte, against `Ram::store`'s contract. It
+  reduces it now. The cost on `--ram packed --no-jit`, `time -l`
+  against the tree before: instructions +0.08% on the benchmark, +0.12%
+  on boot, with cycles within noise (MEASURED).
+- At 30b6cca, `--no-jit` on `TryteRam` runs 0.9998 of 935c9b2's
+  instructions on the benchmark and 1.0002 on boot, medians of 5 and
+  11 runs (MEASURED). trylobite 9a1d1df, in a fresh scratch worktree,
+  gives 787,452 boot steps and 162,696,091 benchmark steps on both
+  layouts and both binaries. The difference is the detrytus that
+  built the image: that one was built by trylobite's pinned detrytus
+  (da5c615, older code generators) instead of the binary under test.
+  Built by 30b6cca it boots in 783,875 steps again, and no binary in
+  this PR changes the count on a given image (MEASURED, review).
 
 ### 2026-12-13 · Aggregate results come back in memory (proposal)
 

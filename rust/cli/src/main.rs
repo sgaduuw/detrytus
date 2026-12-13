@@ -9,10 +9,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use detrytus_asm::disasm::disassemble;
+use detrytus_core::accel::Accelerator;
 use detrytus_core::bus::MAX_RAM_PAGES;
 use detrytus_core::clock::Source;
 use detrytus_core::hart::Event;
 use detrytus_core::latency::DeviceLatency;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::Ram;
 use detrytus_core::trits::low;
 use detrytus_core::{Hotplug, Machine, Outcome};
 
@@ -38,7 +41,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -91,6 +94,9 @@ struct RunArgs {
     forwards: Vec<(u16, u16)>,
     /// `--no-jit`: interpret every instruction.
     no_jit: bool,
+    /// `--ram packed`: parallel mode's RAM layout, in rounds mode, as a
+    /// diagnostic (platform.md, Reservations).
+    packed: bool,
     /// Where the real-time clock's time comes from (`--clock`).
     clock: Source,
     /// What a block command and a send cost in rounds (`--device-latency`).
@@ -158,6 +164,15 @@ fn device_latency(flag: &str, value: Option<String>) -> Result<DeviceLatency, Fa
         .ok_or_else(|| usage(&format!("{flag} takes realistic or none")))
 }
 
+/// `--ram tryte|packed`: whether the run is on packed RAM.
+fn packed(flag: &str, value: Option<String>) -> Result<bool, Fail> {
+    match value.as_deref() {
+        Some("tryte") => Ok(false),
+        Some("packed") => Ok(true),
+        _ => Err(usage(&format!("{flag} takes tryte or packed"))),
+    }
+}
+
 /// `--console-size ROWSxCOLUMNS`: what the console's size registers say,
 /// as for a terminal of that size.
 fn console_size(flag: &str, value: Option<String>) -> Result<(i64, i64), Fail> {
@@ -185,6 +200,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         mac: None,
         forwards: Vec::new(),
         no_jit: false,
+        packed: false,
         clock: Source::Host,
         device_latency: DeviceLatency::default(),
         seed: None,
@@ -198,6 +214,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--max-steps" => run.max_steps = Some(number(&arg, args.next())?),
             "--live" => run.live = true,
             "--no-jit" => run.no_jit = true,
+            "--ram" => run.packed = packed(&arg, args.next())?,
             "--stats" => run.stats = true,
             "--trace" => run.trace = true,
             "--mix" => run.mix = true,
@@ -222,6 +239,11 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         }
     }
     run.disk = disk.spec()?;
+    // The JIT compiles accesses to `TryteRam`'s pages; refused rather than
+    // turned off quietly, so a packed run is never taken for a JIT one.
+    if run.packed && !run.no_jit {
+        return Err(usage("--ram packed needs --no-jit: the JIT runs on tryte RAM only"));
+    }
     if run.mac.is_some() && run.net.is_none() {
         return Err(usage("--mac needs --net"));
     }
@@ -418,7 +440,21 @@ fn sign(n: i64) -> String {
 }
 
 fn run(args: RunArgs) -> Result<u8, Fail> {
-    let mut machine = Machine::with_harts(args.ram_pages, args.seed.unwrap_or(0), args.harts);
+    let seed = args.seed.unwrap_or(0);
+    if args.packed {
+        let ram = PackedRam::new(args.ram_pages);
+        return run_on(&args, Machine::with_ram(args.ram_pages, seed, args.harts, ram), None);
+    }
+    let jit = (!args.no_jit).then(|| Box::new(detrytus_jit::Jit::new()) as Box<dyn Accelerator>);
+    run_on(&args, Machine::with_harts(args.ram_pages, seed, args.harts), jit)
+}
+
+/// Run on `machine`, with the JIT if one is given.
+fn run_on<R: Ram>(
+    args: &RunArgs,
+    mut machine: Machine<R>,
+    jit: Option<Box<dyn Accelerator<R>>>,
+) -> Result<u8, Fail> {
     if args.seed.is_none() {
         machine.use_host_entropy();
     }
@@ -463,9 +499,7 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
     if args.trace || args.mix {
         machine.record_events(true);
     }
-    if !args.no_jit {
-        machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
-    }
+    machine.set_accelerator(jit);
     let mut mix = mix::Mix::default();
     let mut stdout = std::io::stdout();
     let (mut done, mut printed) = (0u64, 0usize);

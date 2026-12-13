@@ -156,23 +156,44 @@ impl Hart {
     }
 
     /// Take the highest-priority enabled, pending interrupt, if any.
+    /// Every step asks first, and nearly always nothing can be pending:
+    /// that check is inlined into each RAM layout's interpreter, the rest
+    /// is not. (With two interpreters LLVM stopped inlining the whole of
+    /// it, and the call cost 5%; forced inline whole, it cost 2% in
+    /// cycles: CONTEXT.md, #114 stage 2 PR 2.)
+    #[inline(always)]
     pub(crate) fn take_interrupt(&mut self) -> Result<bool, Stop> {
+        if [1, 0].into_iter().any(|ring| self.may_interrupt(ring)) {
+            self.take_pending_interrupt()
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Whether ring's interrupts are enabled, it can take one, and one
+    /// may be pending: a stored ip trit, the timer due, or a line raised.
+    /// Without one of those nothing can be pending, which is checked
+    /// before `pending` builds ip trit by trit.
+    #[inline(always)]
+    fn may_interrupt(&self, ring: i64) -> bool {
+        let bank = &self.banks[bank_index(ring)];
+        bank[IE] != 0
+            && self.interruptible(ring)
+            && (bank[IP] != 0
+                || reached(self.time, timer_at(bank))
+                || self.external
+                || self.doorbell)
+    }
+
+    /// `take_interrupt` once one may be pending.
+    #[cold]
+    #[inline(never)]
+    fn take_pending_interrupt(&mut self) -> Result<bool, Stop> {
         for ring in [1, 0] {
+            if !self.may_interrupt(ring) {
+                continue;
+            }
             let enabled = self.banks[bank_index(ring)][IE];
-            if enabled == 0 || !self.interruptible(ring) {
-                continue;
-            }
-            // Nothing can be pending without a stored ip trit, the timer
-            // due, or a line raised: the common case, checked before
-            // `pending` builds ip trit by trit.
-            let bank = &self.banks[bank_index(ring)];
-            if bank[IP] == 0
-                && !reached(self.time, timer_at(bank))
-                && !self.external
-                && !self.doorbell
-            {
-                continue;
-            }
             let pending = self.pending(ring);
             for i in IRQ_PRIORITY {
                 if field(pending, i, 1) == 1 && field(enabled, i, 1) == 1 {
@@ -359,6 +380,73 @@ mod tests {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which interrupt a step should take, ring and trit, worked out the
+    /// long way: each ring that can take one, its pending trits in
+    /// priority order. What `take_interrupt` must agree with.
+    fn due(h: &Hart) -> Option<(i64, u32)> {
+        [1, 0].into_iter().find_map(|ring| {
+            let enabled = h.banks[bank_index(ring)][IE];
+            if !h.interruptible(ring) {
+                return None;
+            }
+            let pending = h.pending(ring);
+            IRQ_PRIORITY
+                .into_iter()
+                .find(|&i| field(pending, i, 1) == 1 && field(enabled, i, 1) == 1)
+                .map(|i| (ring, i))
+        })
+    }
+
+    #[test]
+    fn the_inline_check_takes_every_interrupt_the_long_way_finds() {
+        // Trit i is 3^i: 3 timer, 9 external, 27 software (the doorbell).
+        let ies = [0, 3, 9, 27, -39];
+        let ips = [0, 3, 27, -3];
+        let lines = [(false, false), (true, false), (false, true), (true, true)];
+        let mut grid = Vec::new();
+        for ie0 in ies {
+            for ie1 in ies {
+                for ip0 in ips {
+                    for ip1 in ips {
+                        grid.push((ie0, ie1, ip0, ip1));
+                    }
+                }
+            }
+        }
+        for (ie0, ie1, ip0, ip1) in grid {
+            for (c0, c1, time) in [(0, 100, 5), (100, 0, 5), (5, 5, 5), (100, 100, 5)] {
+                for (ideleg, (external, doorbell)) in
+                    [0, 9, 27].into_iter().flat_map(|d| lines.map(|l| (d, l)))
+                {
+                    for (ring, on0, on1) in [(1, 0, 1), (1, 1, 0), (0, 1, 1), (0, 1, 0), (-1, 0, 0)]
+                    {
+                        let mut h = hart([ie0, ie1], [ip0, ip1], [c0, c1], time);
+                        h.csrs.insert(isa::IDELEG, ideleg);
+                        (h.external, h.doorbell, h.ring) = (external, doorbell, ring);
+                        for (r, on) in [(0, on0), (1, on1)] {
+                            let bank = &mut h.banks[bank_index(r)];
+                            bank[TSTATUS] = set_trit(bank[TSTATUS], isa::ST_IE, on);
+                            bank[TVEC] = 3 * 81;
+                        }
+                        let want = due(&h);
+                        let took = h.take_interrupt();
+                        let case = format!(
+                            "ie {ie0},{ie1} ip {ip0},{ip1} cmp {c0},{c1} ideleg {ideleg} \
+                             ext {external} bell {doorbell} ring {ring} on {on0},{on1}"
+                        );
+                        match want {
+                            None => assert!(matches!(took, Ok(false)), "{case}: took {took:?}"),
+                            Some((r, i)) => {
+                                assert!(matches!(took, Ok(true)), "{case}: took {took:?}");
+                                assert_eq!(h.banks[bank_index(r)][TCAUSE], -(i as i64), "{case}");
                             }
                         }
                     }

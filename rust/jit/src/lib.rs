@@ -25,6 +25,25 @@
 //! another hart's reservation ends the run after it, as that hart may
 //! be waiting in `wrs`. Such a store never takes the inline path: no
 //! page qualifies for stores while another hart holds a reservation.
+//!
+//! Those inline accesses go straight to the `i16` pages of rounds mode's
+//! RAM layout, `TryteRam`, so the JIT is an `Accelerator<TryteRam>` and
+//! nothing else. A machine on its default RAM takes it:
+//!
+//! ```
+//! let mut machine = detrytus_core::Machine::new(1, 1);
+//! machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
+//! ```
+//!
+//! and a machine on any other layout cannot be given it; the compiler
+//! refuses, as here for any `R`:
+//!
+//! ```compile_fail,E0277
+//! use detrytus_core::{Machine, ram::Ram};
+//! fn give<R: Ram>(machine: &mut Machine<R>) {
+//!     machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
+//! }
+//! ```
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Type, Value, types};

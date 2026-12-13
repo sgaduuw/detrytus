@@ -5,10 +5,12 @@
 //! The hart, its page walk and its block operations are written against
 //! the trait and compiled for each implementation, so rounds mode keeps
 //! its own code paths. Rounds mode's implementation is the bus
-//! (`bus.rs`): one `i16` per tryte, reservations in a table. Parallel
-//! mode (#114) is to add a second, shared between host threads, with
-//! each word packed in one host atomic; the operations below that must
-//! be one access there (an AMO, `lr`, `sc`) are one call here.
+//! (`bus.rs`) on its default RAM, `TryteRam` (`ram.rs`): one `i16` per
+//! tryte, reservations in a table. The bus is generic over its RAM
+//! layout (`Ram`), and parallel mode (#114) is to add a second layout,
+//! shared between host threads, with each word packed in one host
+//! atomic; the operations below that must be one access there (an AMO,
+//! `lr`, `sc`) are one call here.
 //!
 //! The trait's contract is the ISA's and platform.md's (Rounds and
 //! parallel mode), which every implementation keeps. Where the bus gives
@@ -81,18 +83,21 @@ pub trait Memory {
     // A run is at least one tryte and lies within one page. These are
     // safe methods, so an implementation checks that itself and refuses
     // (does nothing, says false) a run that is empty or leaves its page;
-    // the caller then goes a unit at a time.
+    // the caller then goes a unit at a time. A run that breaks another
+    // hart's reservation counts in `ctx.broken`, as a store does: the
+    // bus refuses such a run, but a layout that keeps reservations
+    // beside the words may carry it out.
 
     /// Copy k trytes from `from` to `to`, both in RAM and each run within
     /// its page, upward from each, or downward (`down`, both then the
     /// highest), exactly as one tryte at a time in that order would. Or,
     /// where only single accesses will do (the run's store would do more
     /// than write), do nothing and say false.
-    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool;
+    fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool;
 
     /// Store tryte k times from `to` up, a run in RAM within its page; or
     /// do nothing and say false, as `copy_trytes`.
-    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool;
+    fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool;
 
     /// Hand `each` the trytes from `first` up, `chunks` runs of N, all in
     /// RAM within one page; or do nothing and say false.
@@ -172,10 +177,11 @@ pub trait Memory {
 /// `Memory` value is the means of access and holds no hart's state: in
 /// rounds mode the one bus; in parallel mode a handle per hart thread
 /// onto the shared RAM and the devices' lock. So the reservation as the
-/// hart saw it (in parallel mode the epoch and the trytes `lr` read, for
-/// `sc`'s compare-and-swap) is to come here, beside the hart's number;
-/// rounds mode keeps reservations in the bus's table, where another
-/// hart's store finds them, and needs nothing more here.
+/// hart saw it, on parallel mode's layout (`PackedRam`), comes here,
+/// beside the hart's number: the word and what `lr` left in it, for
+/// `sc`'s compare-and-swap, and the hart's count of epochs. `TryteRam`
+/// keeps reservations in its table, where another hart's store finds
+/// them, and leaves these fields alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// The hart making the accesses: the devices with a register per
@@ -193,6 +199,16 @@ pub struct Context {
     /// reservation: a hart waiting in `wrs` may wake, so a batch of
     /// rounds, or a run of compiled code, ends after one.
     pub(crate) broken: u64,
+    /// On `PackedRam`: the word the hart's last `lr` reserved, by
+    /// physical address, and the host word `lr` left there, trytes and
+    /// epoch, which `sc` swaps only if they are still there. A host
+    /// representation, not the ISA's (packed.rs).
+    pub(crate) reserved: Option<(i64, u64)>,
+    /// On `PackedRam`: how many fresh epochs the hart's `lr`s have put
+    /// in words, modulo the epochs a hart has (packed.rs, `epoch_for`).
+    /// The machine keeps it across the hart's stops, starts and hot-plug
+    /// (`Machine::keep_epochs`).
+    pub(crate) epochs: u32,
 }
 
 impl Context {

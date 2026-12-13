@@ -354,8 +354,8 @@ word clears the stamp as part of the same host access. So a store to the
 reserved word between `lr` and `sc` by any hart or device, the reserving
 hart's own store included, makes the `sc` fail, as isa.md 7.9 allows,
 and a plain store pays nothing extra for it. Rounds mode keeps a
-reservation across the hart's own stores, which do not break it there;
-code must not depend on that.
+reservation across the hart's own stores, which do not break it there,
+except on `--ram packed` (Options, below); code must not depend on that.
 
 `lr`, `sc` and the AMOs (`cas` included) work on RAM only (isa.md 7.9): on the boot page
 or a device page they raise an access fault in both modes, before the
@@ -364,29 +364,39 @@ changes its registers without any store to compare against. An `sc` is
 also one compare-and-swap of the word its `lr` reserved, so in parallel
 mode it fails when it reaches another physical word (a page table
 change moved the address in between); rounds mode stores to the new
-word, which isa.md 7.9 allows. An `sc` that fails never faults, in
+word, which isa.md 7.9 allows, except on `--ram packed`, where it fails
+as parallel mode's does. An `sc` that fails never faults, in
 either mode (isa.md 7.9): parallel mode meets it as rounds mode does,
 by comparing the `sc`'s virtual address with its `lr`'s, then checking
 the epoch at the physical word the `lr` recorded, both before it
 translates the `sc`'s address. The epoch check works because an `lr`
 reserves only RAM.
 
-An epoch is not reused anywhere on the machine until the epoch space
-wraps: an implementation that keeps a counter per hart folds the hart's
-number into each epoch. The width is not settled (16 bits in the planned
-layout). An `sc` could then succeed in error, after another hart's or a
-device's store, only if within one `lr`/`sc` window the epoch space
-wrapped, the same epoch came back on that word, and the word again held
-the trytes `lr` read. At a high rate of `lr`s the space wraps within
-milliseconds, and nothing bounds how long a hart stays between its `lr`
-and its `sc` (a long run of instructions between them, or its host
-thread descheduled), so what keeps this rare is that the epoch and the
-value must recur together: closed in practice, not provably. It is
+The layout (`PackedRam`) keeps each word in one 64-bit host word:
+three 15-bit tryte lanes and a 19-bit epoch, 0 for none. These bits are
+the host's, not the machine's: a tryte is still 9 trits, and no epoch is
+visible to a program. Hart h's n-th fresh epoch is `1 + (h + 364) +
+729 n`, n counted modulo 719. The count goes on across the hart's stops
+and starts, and across an unplug and a replug of its number, so no two
+harts make the same epoch and a hart's own come round only after 719
+of its `lr`s, however often it is restarted.
+An `lr` of a word that already carries an epoch takes that one rather
+than putting a fresh one in: two harts reserving one word share it, and
+the first `sc` defeats the other (CONTEXT.md, #114). An `sc` could
+then succeed in error, after another hart's or a device's store, only
+if within one `lr`/`sc` window the hart that put the epoch in made 719
+fresh ones, the same epoch came back on that word, and the word again
+held the trytes `lr` read. At a high rate of `lr`s the space wraps
+within milliseconds, and nothing bounds how long a hart stays between
+its `lr` and its `sc` (a long run of instructions between them, or its
+host thread descheduled), so what keeps this rare is that the epoch and
+the value must recur together: closed in practice, not provably. It is
 harmless wherever a value compare-and-swap would be correct (locks,
 counters, flags) and matters only to `lr`/`sc` algorithms that are
 ABA-sensitive; the one `lr`/`sc` user known today, trylobite's kernel
 lock, is not. The same case can let a `wrs` on the word sleep through
-the store (Waiting, below). Rounds mode has no such case.
+the store (Waiting, below). Rounds mode on the default layout has no
+such case; on `--ram packed` it has, as rarely.
 
 ### Time and devices
 
@@ -476,6 +486,20 @@ its condition comes to hold or the next one (Time, above).
   only: the debugger is worth most as a session that repeats a run
   exactly, and the module runs on a page's one thread.
 - **Rounds stay the default**, and stay deterministic.
+
+`run --ram tryte|packed` picks the RAM layout a rounds run uses.
+`tryte`, the default, keeps a tryte to a host 16-bit value and the
+reservations in a table beside them. `packed` is parallel mode's layout
+(Reservations, above), here run one round at a time: a diagnostic, so
+that the layout is tried on every program before any thread shares it.
+A run on it gives what the default gives, output, steps and exit status
+alike, except where isa.md 7.9 lets an `sc` fail and only `packed`
+takes the leave: after the reserving hart's own store to the word, and
+on a word a page table change moved. It needs `--no-jit`, and is
+refused without it: the JIT compiles its accesses to the default
+layout's pages, and turning it off quietly would pass a packed run off
+as a JIT one, or the other way round. `debug` and the WebAssembly
+module run on the default layout only.
 
 `run --device-latency realistic|none`, in either mode, sets how long a
 block command or a network send takes. `realistic`, the default, is
