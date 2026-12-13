@@ -78,7 +78,9 @@ taken, at the first instruction of the handler.
 
 A step is a round of the machine (`docs/platform.md`, Time): every
 running hart runs one instruction. `step 3` is three rounds, whichever
-hart is in focus.
+hart is in focus. The debugger always runs rounds, so a session repeats
+a run exactly; it has no parallel mode (`docs/platform.md`, Rounds and
+parallel mode).
 
 One hart is **in focus**: `regs`, `csr`, `print` (`$pc`, `$a0`),
 `examine`, `disas`, `watch` values and `next` use it, and addresses are
