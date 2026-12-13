@@ -29,9 +29,12 @@ use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 /// to give the harts, the devices and loaders their accesses.
 ///
 /// Methods that change memory take `&mut self`, and those that only look
-/// take `&self`. A layout to be shared between host threads keeps its
-/// state in atomics, takes `&self` in its own methods, and implements
-/// this trait for whatever handle each user of it holds.
+/// take `&self`, but for `read_trytes`, which looks and takes `&mut self`:
+/// `TryteRam` reads a run through a pointer to its page, and getting one
+/// allocates a page not yet touched (`page_ptr`). A layout to be shared
+/// between host threads keeps its state in atomics, takes `&self` in its
+/// own methods, and implements this trait for whatever handle each user
+/// of it holds.
 ///
 /// Stores keep the contract of isa.md 7.9 and platform.md (Reservations):
 /// a hart's store breaks every other hart's reservation on a word it
@@ -81,6 +84,8 @@ pub trait Ram {
 
     /// A hart's block read, as
     /// [`Memory::read_trytes`](crate::memory::Memory::read_trytes).
+    /// `&mut self`, though it changes no tryte: `TryteRam` may allocate
+    /// the page it reads (the trait's docs).
     fn read_trytes<const N: usize>(
         &mut self,
         first: i64,
@@ -119,7 +124,14 @@ pub trait Ram {
     /// core's small helpers (`page_of`, `Hart::record`, ...) are calls,
     /// not inlined: `--no-jit` ran about 7% slower that way (CONTEXT.md,
     /// #114 stage 2). A non-generic method of each layout's impl is
-    /// compiled here, in the core, with the interpreter as before.
+    /// compiled where the layout is defined, here in the core, with the
+    /// interpreter as before.
+    ///
+    /// The hazard: implement it as exactly `hart.step(bus)`, and give it
+    /// no `#[inline]`. That is also why the trait has no default body: a
+    /// default body, or an inline one, is compiled in the crate that
+    /// calls it, which brings the interpreter, and the 7%, back there.
+    /// Nothing checks this but the wall time.
     fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop>
     where
         Self: Sized;
