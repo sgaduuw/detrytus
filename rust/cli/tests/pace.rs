@@ -2,6 +2,8 @@
 //! console does so that a sleeping program sleeps in real time.
 
 use detrytus_asm::assemble;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::{Ram, TryteRam};
 use detrytus_core::{Machine, Outcome};
 
 /// Waits (wrs) until a deadline 100000 ticks away, then powers off with
@@ -23,17 +25,40 @@ const SLEEPER: &str = "
         sw    a0, 0(t6)
 ";
 
-fn machine() -> Machine {
-    let mut m = Machine::new(729, 1);
-    for (addr, tryte) in assemble(SLEEPER, None).unwrap().trytes {
-        m.bus.poke(addr, tryte);
+/// A RAM layout, fresh for 729 pages: each test runs on both, since
+/// `SLEEPER` waits on a reservation and the disk and the link move
+/// trytes in and out of RAM.
+trait Layout: Ram + Sized {
+    fn fresh() -> Self;
+}
+
+impl Layout for TryteRam {
+    fn fresh() -> Self {
+        TryteRam::default()
     }
-    m
+}
+
+impl Layout for PackedRam {
+    fn fresh() -> Self {
+        PackedRam::new(729)
+    }
+}
+
+/// Run a test's body on each layout.
+macro_rules! on_both {
+    ($body:ident) => {
+        $body::<TryteRam>();
+        $body::<PackedRam>();
+    };
+}
+
+fn machine<R: Layout>() -> Machine<R> {
+    loaded(SLEEPER)
 }
 
 /// Runs to the end in chunks, as `run` does: the outcome, and how many
 /// chunks ended on a paced skip.
-fn run_out(m: &mut Machine) -> (Outcome, u32) {
+fn run_out<R: Ram>(m: &mut Machine<R>) -> (Outcome, u32) {
     let mut paced = 0;
     loop {
         let (outcome, _) = m.run_until_stalled(1000);
@@ -49,19 +74,25 @@ fn run_out(m: &mut Machine) -> (Outcome, u32) {
 
 #[test]
 fn without_a_pace_idle_time_is_skipped_at_once() {
-    let mut m = machine();
-    let (outcome, paced) = run_out(&mut m);
-    assert!(matches!(outcome, Outcome::Exit { code: 1, .. }));
-    assert_eq!(paced, 0);
+    on_both!(body);
+    fn body<R: Layout>() {
+        let mut m = machine::<R>();
+        let (outcome, paced) = run_out(&mut m);
+        assert!(matches!(outcome, Outcome::Exit { code: 1, .. }));
+        assert_eq!(paced, 0);
+    }
 }
 
 #[test]
 fn a_pace_breaks_a_skip_into_steps_the_caller_can_wait_between() {
-    let mut m = machine();
-    m.set_pace(Some(10_000));
-    let (outcome, paced) = run_out(&mut m);
-    assert!(matches!(outcome, Outcome::Exit { code: 1, .. }));
-    assert_eq!(paced, 9); // 100000 ticks, 10000 at a time; the last reaches it
+    on_both!(body);
+    fn body<R: Layout>() {
+        let mut m = machine::<R>();
+        m.set_pace(Some(10_000));
+        let (outcome, paced) = run_out(&mut m);
+        assert!(matches!(outcome, Outcome::Exit { code: 1, .. }));
+        assert_eq!(paced, 9); // 100000 ticks, 10000 at a time; the last reaches it
+    }
 }
 
 /// A link from the outside world that never brings anything: frames
@@ -80,18 +111,18 @@ impl detrytus_core::net::Link for Quiet {
 
 #[test]
 fn short_skips_to_look_at_a_link_add_up_to_a_paced_one() {
-    let mut m = Machine::new(729, 1);
-    for (addr, tryte) in assemble("1: wfi\n j 1b\n", None).unwrap().trytes {
-        m.bus.poke(addr, tryte);
+    on_both!(body);
+    fn body<R: Layout>() {
+        let mut m = loaded::<R>("1: wfi\n j 1b\n");
+        m.bus.net.link = Some(Box::new(Quiet));
+        m.set_pace(Some(10_000));
+        let (outcome, _) = m.run_until_stalled(1000);
+        assert!(matches!(outcome, Outcome::StepLimit));
+        assert!(m.take_paced(), "ten skips of 1,000 ticks make one pace");
+        // 10,000 ticks skipped, and a few steps run between the skips.
+        assert!((10_000..10_100).contains(&m.time), "time {}", m.time);
+        assert!(!m.take_stalled(), "a link that may bring a frame never stalls the machine");
     }
-    m.bus.net.link = Some(Box::new(Quiet));
-    m.set_pace(Some(10_000));
-    let (outcome, _) = m.run_until_stalled(1000);
-    assert!(matches!(outcome, Outcome::StepLimit));
-    assert!(m.take_paced(), "ten skips of 1,000 ticks make one pace");
-    // 10,000 ticks skipped, and a few steps run between the skips.
-    assert!((10_000..10_100).contains(&m.time), "time {}", m.time);
-    assert!(!m.take_stalled(), "a link that may bring a frame never stalls the machine");
 }
 
 /// Reads ten blocks into pages 2 to 11 (1,000 + 10 × 100 = 2,000 rounds),
@@ -155,8 +186,8 @@ impl detrytus_core::net::Link for Sink {
     }
 }
 
-fn loaded(source: &str) -> Machine {
-    let mut m = Machine::new(729, 1);
+fn loaded<R: Layout>(source: &str) -> Machine<R> {
+    let mut m = Machine::with_ram(729, 1, 1, R::fresh());
     for (addr, tryte) in assemble(source, None).unwrap().trytes {
         m.bus.poke(addr, tryte);
     }
@@ -165,41 +196,54 @@ fn loaded(source: &str) -> Machine {
 
 #[test]
 fn waiting_for_the_disk_is_never_paced() {
-    let mut m = loaded(DISK_READER);
-    m.bus.block.disk = Some(Box::new(detrytus_core::block::MemoryDisk::new(20)));
-    m.set_pace(Some(1_000));
-    let (outcome, paced) = run_out(&mut m);
-    assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
-    assert_eq!(paced, 0, "2,000 rounds of disk, paced 1,000 at a time, but not real time");
+    on_both!(body);
+    fn body<R: Layout>() {
+        let mut m = loaded::<R>(DISK_READER);
+        m.bus.block.disk = Some(Box::new(detrytus_core::block::MemoryDisk::new(20)));
+        m.set_pace(Some(1_000));
+        let (outcome, paced) = run_out(&mut m);
+        assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+        assert_eq!(paced, 0, "2,000 rounds of disk, paced 1,000 at a time, but not real time");
+    }
 }
 
 #[test]
 fn waiting_for_a_send_is_never_paced() {
-    let mut m = loaded(SENDER);
-    m.bus.net.link = Some(Box::new(Sink));
-    m.set_pace(Some(1_000));
-    let (outcome, paced) = run_out(&mut m);
-    assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
-    assert_eq!(paced, 0, "1,614 rounds of send, paced 1,000 at a time, but not real time");
+    on_both!(body);
+    fn body<R: Layout>() {
+        let mut m = loaded::<R>(SENDER);
+        m.bus.net.link = Some(Box::new(Sink));
+        m.set_pace(Some(1_000));
+        let (outcome, paced) = run_out(&mut m);
+        assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+        assert_eq!(paced, 0, "1,614 rounds of send, paced 1,000 at a time, but not real time");
+    }
 }
 
 #[test]
 fn the_link_s_polls_during_a_send_are_not_paced_either() {
-    // A link the outside world may send on is looked at every 1,000
-    // rounds; the send's 1,614 rounds cross one of those, and neither
-    // stretch takes real time while the send is in flight.
-    // Quiet never lets the hart stall, so the run goes on after the send
-    // with paced polls; the first of them must come after the send.
-    let mut m = loaded(SENDER);
-    m.bus.net.link = Some(Box::new(Quiet));
-    m.set_pace(Some(500));
-    for _ in 0..100 {
-        m.run_until_stalled(100);
-        if m.take_paced() {
-            assert!(m.bus.net.done_at().is_none(), "paced at {} with the send in flight", m.time);
-            assert!(m.time > 1614, "paced at {}, before the send could finish", m.time);
-            return;
+    on_both!(body);
+    fn body<R: Layout>() {
+        // A link the outside world may send on is looked at every 1,000
+        // rounds; the send's 1,614 rounds cross one of those, and neither
+        // stretch takes real time while the send is in flight.
+        // Quiet never lets the hart stall, so the run goes on after the send
+        // with paced polls; the first of them must come after the send.
+        let mut m = loaded::<R>(SENDER);
+        m.bus.net.link = Some(Box::new(Quiet));
+        m.set_pace(Some(500));
+        for _ in 0..100 {
+            m.run_until_stalled(100);
+            if m.take_paced() {
+                assert!(
+                    m.bus.net.done_at().is_none(),
+                    "paced at {} with the send in flight",
+                    m.time
+                );
+                assert!(m.time > 1614, "paced at {}, before the send could finish", m.time);
+                return;
+            }
         }
+        panic!("never paced");
     }
-    panic!("never paced");
 }

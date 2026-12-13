@@ -287,6 +287,13 @@ impl Hart {
         self.reservation
     }
 
+    /// The context the hart's accesses carry: what a tool hands the bus
+    /// to ask whether the hart's reservation still holds
+    /// (`Memory::holds_reservation`), on either RAM layout.
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+
     pub fn step_ring(&self) -> Option<i64> {
         self.step_ring
     }
