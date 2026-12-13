@@ -365,9 +365,11 @@ also one compare-and-swap of the word its `lr` reserved, so in parallel
 mode it fails when it reaches another physical word (a page table
 change moved the address in between); rounds mode stores to the new
 word, which isa.md 7.9 allows. An `sc` that fails never faults, in
-either mode (isa.md 7.9): parallel mode meets it by checking its
-reservation against the physical word the `lr` recorded before it
-translates the `sc`'s address.
+either mode (isa.md 7.9): parallel mode meets it as rounds mode does,
+by comparing the `sc`'s virtual address with its `lr`'s, then checking
+the epoch at the physical word the `lr` recorded, both before it
+translates the `sc`'s address. The epoch check works because an `lr`
+reserves only RAM.
 
 An epoch is not reused anywhere on the machine until the epoch space
 wraps: an implementation that keeps a counter per hart folds the hart's
