@@ -693,7 +693,7 @@ fn reuse(lines: &mut [Line]) {
             held.forget(d);
         }
         if let Line::Op { op, args } = &line
-            && (op == "sw" || op == "st" || op == "bst")
+            && ["sw", "st", "bst", "tmove", "tfill"].contains(&op.as_str())
         {
             held.forget_loads();
             // A word stored to a global is what loading it gives.
@@ -1857,6 +1857,37 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
     }
 
+    /// `tfill` moves its address on and counts its count down, but only
+    /// reads its tryte (isa.md 7.14): an address read after it gets a
+    /// register of its own, while a copy of the tryte may share the
+    /// original's register.
+    #[test]
+    fn a_block_fill_reads_its_tryte() {
+        let body = [
+            "mv    %v, a0",
+            "mv    %to, a1",
+            "li    %n, 9",
+            "mv    %c, %v",
+            "mv    %d, %to",
+            "tfill %d, %c, %n",
+            "add   a0, %v, %to",
+        ]
+        .map(|l| format!("        {l}"))
+        .to_vec();
+        let out =
+            finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body }).unwrap();
+        let operands = |op: &str| -> Vec<String> {
+            let line =
+                out.iter().find(|l| l.trim_start().starts_with(&format!("{op} "))).expect(op);
+            line.trim().trim_start_matches(op).split(',').map(|a| a.trim().to_string()).collect()
+        };
+        let (fill, add) = (operands("tfill"), operands("add"));
+        assert_ne!(fill[0], add[2], "the address read after is the one tfill moves: {out:#?}");
+        assert_ne!(fill[2], add[2], "the count shares the address's register: {out:#?}");
+        assert_eq!(fill[1], add[1], "the tryte was copied to another register: {out:#?}");
+        assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
+    }
+
     /// Coalescing keeps each class's count of busy neighbours as merges
     /// go, rather than counting for every Briggs test. Random graphs,
     /// with few colours so classes cross the busy line often, merged at
@@ -1931,7 +1962,15 @@ mod tests {
         }
         let load = ("lw %5, G", "lw %6, G");
         assert_eq!(third(load.0, "li %7, 1", load.1), "mv    %6, %5");
-        for changes in ["sw %7, H", "st %7, 0(%8)", "bst %7, H", "li %5, 9"] {
+        // A block operation writes memory too (isa.md 7.14).
+        for changes in [
+            "sw %7, H",
+            "st %7, 0(%8)",
+            "bst %7, H",
+            "li %5, 9",
+            "tmove %7, %8, %9",
+            "tfill %7, %8, %9",
+        ] {
             assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
         }
         assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
