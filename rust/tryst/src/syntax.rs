@@ -241,6 +241,14 @@ pub struct FieldInit {
     pub line: usize,
 }
 
+/// One condition and its block in an `if` chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IfLink {
+    pub cond: Expr,
+    pub then: Block,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pat: Pattern,
@@ -313,11 +321,12 @@ pub enum ExprKind {
         elem: Box<Expr>,
         count: Box<Expr>,
     },
-    /// `otherwise` is a block or another `if`.
+    /// `if c { } else if d { } else { }`: the chain is a list, so a long
+    /// one is flat for every pass that walks the tree.
     If {
-        cond: Box<Expr>,
-        then: Block,
-        otherwise: Option<Box<Expr>>,
+        /// The `if` and each `else if`, in order; never empty.
+        links: Vec<IfLink>,
+        otherwise: Option<Block>,
     },
     While {
         cond: Box<Expr>,

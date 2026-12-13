@@ -607,33 +607,26 @@ impl<'a> Parser<'a> {
         Ok(self.expr_node(kind, line))
     }
 
-    /// An `if` with its `else if` links read as a list, so a long chain
-    /// costs no depth; the tree is built from the last link back.
+    /// An `if` with its `else if` links, kept as a list.
     fn if_expr(&mut self) -> R<Expr> {
+        let first = self.line();
         let mut links = Vec::new();
         let mut otherwise = None;
         loop {
             let line = self.line();
             self.bump();
-            let cond = Box::new(self.nested(true, |p| p.expr())?);
+            let cond = self.nested(true, |p| p.expr())?;
             let then = self.block()?;
-            links.push((line, cond, then));
+            links.push(IfLink { cond, then, line });
             if !self.eat_kw("else") {
                 break;
             }
             if !self.is_kw("if") {
-                let bline = self.line();
-                let b = self.block()?;
-                otherwise = Some(Box::new(self.expr_node(ExprKind::Block(b), bline)));
+                otherwise = Some(self.block()?);
                 break;
             }
         }
-        let mut tail = otherwise;
-        while let Some((line, cond, then)) = links.pop() {
-            let e = self.expr_node(ExprKind::If { cond, then, otherwise: tail }, line);
-            tail = Some(Box::new(e));
-        }
-        Ok(*tail.expect("an if has a first link"))
+        Ok(self.expr_node(ExprKind::If { links, otherwise }, first))
     }
 
     fn arms(&mut self) -> R<Vec<Arm>> {
@@ -1730,10 +1723,9 @@ mod tests {
             .iter()
             .map(|s| match s {
                 Stmt::Expr { expr, .. } => match &expr.kind {
-                    ExprKind::If { otherwise, .. } => {
-                        let Some(o) = otherwise else { panic!() };
-                        let ExprKind::If { otherwise: Some(o2), .. } = &o.kind else { panic!() };
-                        assert!(matches!(o2.kind, ExprKind::Block(_)));
+                    ExprKind::If { links, otherwise } => {
+                        assert_eq!(links.len(), 2);
+                        assert!(otherwise.is_some());
                         "if".into()
                     }
                     ExprKind::While { .. } => "while".into(),

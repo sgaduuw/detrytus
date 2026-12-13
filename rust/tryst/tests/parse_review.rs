@@ -96,3 +96,15 @@ fn long_else_if_chain_parses() {
         .unwrap();
     r.expect("a 3000-long else-if chain was refused");
 }
+
+/// A very long `else if` chain parses and drops on the default test
+/// thread: the tree holds the chain as a list, not as nested nodes.
+#[test]
+fn huge_else_if_chain_parses_and_drops() {
+    let src = format!(
+        "fn f() -> Word {{ if a {{ 0 }}{} else {{ 1 }} }}",
+        " else if a { 0 }".repeat(50_000)
+    );
+    let m = parsed(&src).expect("a 50000-link else-if chain was refused");
+    drop(m);
+}
