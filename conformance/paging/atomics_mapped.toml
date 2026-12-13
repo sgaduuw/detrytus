@@ -1,0 +1,41 @@
+# Atomics through a page table onto memory that is not RAM (docs/isa.md
+# 7.9, 9.6): the access fault reports the virtual address, and an `sc`
+# whose reservation holds faults when a page table change has moved its
+# word onto a device page. Ring 0 from kernel.s; virtual page 50 maps to
+# RAM page 60, and page 103 (the leaf table) maps to itself.
+
+[[case]]
+name = "an AMO on a mapped device page faults with the virtual address"
+program = '''
+        .include "kernel.s"
+        li    t0, 50 * PAGE + 3
+        li    a3, 5
+        amoadd a2, a3, (t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + W + A + D - PAGE
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 984153 }  # 50 * PAGE + 3
+
+[[case]]
+name = "an sc whose word moved onto a device page faults"
+program = '''
+        .include "kernel.s"
+        li    t0, 50 * PAGE + 3
+        li    t2, 5
+        lr    a2, (t0)
+        li    t1, LEAF0 + 3 * 50
+        li    t3, LEAF + R + W + A + D - PAGE
+        sw    t3, 0(t1)
+        fence.vm zero, zero
+        li    a4, 9
+        sc    a4, t2, (t0)
+        sys
+        .org  LEAF0 + 3 * 50
+        .word LEAF + R + W + A + D + 60 * PAGE
+        .org  LEAF0 + 3 * 103
+        .word LEAF + R + W + A + D + 103 * PAGE
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 984153, a4 = 9 }  # rd untouched
