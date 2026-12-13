@@ -71,8 +71,9 @@ pub fn net_addr(offset: i64) -> i64 {
     CENTRE + offset
 }
 
-/// Where frames go and come from: the wire.
-pub trait Link {
+/// Where frames go and come from: the wire. `Send`, so that a device
+/// thread can own it (parallel mode, platform.md).
+pub trait Link: Send {
     /// A frame leaves the interface.
     fn send(&mut self, frame: &[u8]);
     /// The next frame that has arrived, if any; never waits.

@@ -734,6 +734,22 @@ mod tests {
         assert_eq!(bus.next_event(5), crate::net::POLL_ROUNDS);
     }
 
+    /// Parallel mode will move the devices to a thread of their own
+    /// (platform.md, Rounds and parallel mode): a disk or link that
+    /// could not go there fails to build here.
+    #[test]
+    fn the_devices_can_move_to_another_thread() {
+        fn can_move<T: Send>() {}
+        can_move::<Console>();
+        can_move::<HartController>();
+        can_move::<InterruptController>();
+        can_move::<BlockDevice>();
+        can_move::<Fpu>();
+        can_move::<NetDevice>();
+        can_move::<Clock>();
+        can_move::<Bus>();
+    }
+
     #[test]
     fn words_are_centred_low_tryte_first() {
         let mut bus = Bus::new(10);

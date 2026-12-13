@@ -46,8 +46,9 @@ pub fn block_addr(offset: i64) -> i64 {
 }
 
 /// Where the blocks live. Trytes come and go a run of whole blocks at a
-/// time, in address order within each block.
-pub trait Disk {
+/// time, in address order within each block. `Send`, so that a device
+/// thread can own it (parallel mode, platform.md).
+pub trait Disk: Send {
     fn blocks(&self) -> i64;
     /// `count` blocks from `first`: `count × BLOCK_TRYTES` trytes.
     fn read(&mut self, first: i64, count: i64) -> Vec<i16>;
