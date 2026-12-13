@@ -754,14 +754,40 @@ fn dword_shifts() {
         }
     };
     let counts = [0, 1, 2, 26, 27, 28, 53, 54, 100, h, -1, -2, -26, -27, -28, -53, -54, -h];
+    // Every case in one program, numbered: it exits with the number of
+    // the first that disagrees, or 0. The count goes through a function
+    // so that it is not a constant where the shift is made.
+    let mut cases = Vec::new();
     for x in [1, -1, 5 * w + 4, -5 * w - 4, h, -h, top, -top, 123_456_789_012_345_678] {
         for n in counts {
             for (op, by) in [("<<", n), (">>", -n)] {
-                let want = shift(x, by);
-                let src = dword_check(op, dword(x), &format!("({n} as Word)"), dword(want));
-                assert_eq!(exit(&src), 1, "{x} {op} {n} should be {want}");
+                cases.push((x, op, n, shift(x, by)));
             }
         }
+    }
+    let mut body = String::new();
+    for (k, (x, op, n, want)) in cases.iter().enumerate() {
+        let (x, want) = (dword(*x), dword(*want));
+        body.push_str(&format!(
+            "if make({}, {}) {op} count({n}) != make({}, {}) {{ return {}; }}\n",
+            x.0,
+            x.1,
+            want.0,
+            want.1,
+            k + 1
+        ));
+    }
+    let src = format!(
+        "fn word() -> DWord {{ (3812798742493 as DWord) * 2 + 1 }}
+         fn make(hi: Word, lo: Word) -> DWord {{ (hi as DWord) * word() + lo as DWord }}
+         fn count(n: Word) -> Word {{ n }}
+         fn main() -> Word {{ {body} 0 }}"
+    );
+    assert_eq!(cases.len(), 9 * 18 * 2);
+    let failed = exit(&src);
+    if failed != 0 {
+        let (x, op, n, want) = cases[failed as usize - 1];
+        panic!("{x} {op} {n} should be {want}");
     }
 }
 
