@@ -24,6 +24,7 @@ pub mod harts;
 pub mod image;
 pub mod irq;
 pub mod isa;
+pub mod latency;
 pub mod machine;
 pub mod memory;
 pub mod mmu;

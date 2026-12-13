@@ -22,6 +22,7 @@ use crate::clock::Clock;
 use crate::fpu::{FPU_PAGE, Fpu};
 use crate::harts::{HartController, LOCAL_PAGE, SLOTS_PAGE};
 use crate::irq::{BLOCK_SOURCE, CONSOLE_SOURCE, IRQ_PAGE, InterruptController, Lines, NET_SOURCE};
+use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
@@ -168,6 +169,8 @@ pub struct Bus {
     /// machine before each step, and the same for every hart in a
     /// round, so it is the devices' clock rather than a hart's.
     pub now: i64,
+    /// What the devices that take time cost in rounds.
+    pub latency: DeviceLatency,
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
     /// Words some hart has decoded and cached, by page: one bit per
@@ -210,6 +213,7 @@ impl Bus {
             net: NetDevice::default(),
             clock: Clock::default(),
             now: 0,
+            latency: DeviceLatency::default(),
             reservations: HashMap::default(),
             code: HashMap::default(),
             code_writes: 0,
@@ -242,7 +246,7 @@ impl Bus {
                 command,
                 first,
                 pages,
-                done_at: self.now + SETUP_ROUNDS + ROUNDS_PER_BLOCK * count,
+                done_at: self.now + self.latency.rounds(SETUP_ROUNDS + ROUNDS_PER_BLOCK * count),
             }),
             None => self.block.fail(),
         }
@@ -293,9 +297,10 @@ impl Bus {
             None
         };
         match frame {
-            Some(frame) => {
-                self.net.begin_send(Sending { frame, done_at: self.now + TX_SETUP_ROUNDS + len })
-            }
+            Some(frame) => self.net.begin_send(Sending {
+                frame,
+                done_at: self.now + self.latency.rounds(TX_SETUP_ROUNDS + len),
+            }),
             None => self.net.fail_send(),
         }
     }
@@ -997,6 +1002,60 @@ mod tests {
         assert!(bus.block.finished);
         assert!(!bus.holds_reservation(&Context::new(1)), "its page was overwritten");
         assert!(bus.holds_reservation(&Context::new(2)), "another page");
+    }
+
+    /// Stores a one-block read of page 3 at round `now`, as a guest would.
+    fn start_read(bus: &mut Bus, now: i64) {
+        use crate::block::{MemoryDisk, block_addr};
+        let ctx = &mut Context::new(0);
+        bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
+        bus.write(ctx, PAGE, 3, 3).unwrap(); // the list: page 3
+        bus.write(ctx, block_addr(0), 3, PAGE).unwrap(); // LIST
+        bus.write(ctx, block_addr(-3), 3, 1).unwrap(); // COUNT
+        bus.now = now;
+        bus.write(ctx, block_addr(3), 3, BLOCK_READ).unwrap(); // COMMAND
+    }
+
+    /// Stores a send of 14 octets at round `now`, as a guest would.
+    fn start_frame(bus: &mut Bus, now: i64) {
+        use crate::net::{Loopback, net_addr};
+        let ctx = &mut Context::new(0);
+        bus.net.link = Some(Box::new(Loopback::default()));
+        bus.write(ctx, net_addr(-12), 3, PAGE).unwrap(); // TX_ADDR
+        bus.write(ctx, net_addr(-9), 3, 14).unwrap(); // TX_LEN
+        bus.now = now;
+        bus.write(ctx, net_addr(-6), 3, net::NET_SEND).unwrap(); // TX_COMMAND
+    }
+
+    #[test]
+    fn realistic_latency_keeps_the_stated_rounds() {
+        let (mut bus, mut send) = (Bus::new(5), Bus::new(5));
+        assert_eq!(bus.latency, DeviceLatency::Realistic);
+        start_read(&mut bus, 7);
+        start_frame(&mut send, 7);
+        assert_eq!(bus.block.done_at(), Some(7 + SETUP_ROUNDS + ROUNDS_PER_BLOCK));
+        assert_eq!(send.net.done_at(), Some(7 + TX_SETUP_ROUNDS + 14));
+    }
+
+    #[test]
+    fn no_latency_finishes_a_block_command_and_a_send_in_the_next_round() {
+        let (mut bus, mut send) = (Bus::new(5), Bus::new(5));
+        bus.latency = DeviceLatency::Dropped;
+        send.latency = DeviceLatency::Dropped;
+        start_read(&mut bus, 7);
+        start_frame(&mut send, 7);
+        for b in [&mut bus, &mut send] {
+            b.advance();
+        }
+        assert!(!bus.block.finished && !send.net.tx_finished, "not in the round it was stored");
+        assert_eq!(bus.block.done_at(), Some(8));
+        assert_eq!(send.net.done_at(), Some(8));
+        for b in [&mut bus, &mut send] {
+            b.now = 8;
+            b.advance();
+        }
+        assert!(bus.block.finished, "done the next round");
+        assert!(send.net.tx_finished, "done the next round");
     }
 
     #[test]
