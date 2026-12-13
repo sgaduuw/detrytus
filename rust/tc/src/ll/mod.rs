@@ -290,6 +290,14 @@ pub fn translate_text_with(
     translate_module(&m, "input.ll", includes, options)
 }
 
+/// A `Lower` for `m` with what `options` set on it: the one place, for
+/// the program and for the wide-integer helpers lowered with it.
+fn lowerer<'m>(m: &'m ir::Module, options: &Options) -> lower::Lower<'m> {
+    let mut low = lower::Lower::new(m);
+    low.signed_ptrs = options.signed_pointers;
+    low
+}
+
 fn translate_module(
     m: &ir::Module,
     shown: &str,
@@ -305,8 +313,7 @@ fn translate_module(
             return Err(Error::new(shown, 0, format!("no function {r}")));
         }
     }
-    let mut low = lower::Lower::new(m);
-    low.signed_ptrs = options.signed_pointers;
+    let mut low = lowerer(m, options);
     let (funcs, globals, external) = low.reachable(&roots);
     if options.no_binary_float {
         refuse_binary_float(m, &funcs)?;
@@ -314,16 +321,13 @@ fn translate_module(
     // The word state of every local function's i64 parameters and
     // returns, decided once for the module (lower/abi.rs).
     low.abi = low.word_abi(&roots, &funcs, &globals);
-    let muls = funcs
-        .iter()
-        .flat_map(|f| &m.funcs[f].blocks)
-        .flat_map(|b| &b.instrs)
-        .filter(|i| {
-            matches!(&i.op, ir::Op::Bin { op, ty: ir::Ty::Int(64), a, b, .. }
-                if op == "mul" && matches!(a, ir::Val::Local(_)) && matches!(b, ir::Val::Local(_)))
-        })
-        .count();
-    low.mul_helper = muls > 1;
+    // A full 64-bit multiply goes to ll$mul64 only if the module has
+    // another (#147). Lowering is what knows which multiplies are full
+    // (an operand may be a limb with a zero high limb, not only a
+    // zext), so lower with the helper on, and lower the one function
+    // again without it if exactly one full multiply came up.
+    low.mul_helper = true;
+
     let mut out =
         vec![format!("# Translated by detrytus ll from {shown}: docs/rust.md, docs/abi.md.")];
     for i in includes {
@@ -337,8 +341,23 @@ fn translate_module(
         out.push(format!("        .section {code}"));
     }
     out.push("        .compress".into());
+    // Each function with the module-level state it made (the helpers
+    // it calls), so that one can be lowered again and replace its
+    // contribution whole.
+    let mut lowered = Vec::new();
     for f in &funcs {
-        out.extend(low.function(&m.funcs[f])?);
+        lowered.push(low.lower_function(&m.funcs[f])?);
+    }
+    if lowered.iter().map(|l| l.full_muls).sum::<usize>() == 1
+        && let Some(i) = lowered.iter().position(|l| l.full_muls == 1)
+    {
+        low.mul_helper = false;
+        lowered[i] = low.lower_function(&m.funcs[&funcs[i]])?;
+    }
+    for l in &lowered {
+        out.extend(l.body.iter().cloned());
+        low.helpers.extend(&l.helpers);
+        low.wide_calls.extend(&l.wide_calls);
     }
     out.push(String::new());
     // The wide-integer helper functions used, and those they use.
@@ -346,9 +365,8 @@ fn translate_module(
         let mut hm = ir::Module::default();
         ir::parse(lower::WIDE_IR, "lower/wide.ll", 0, &mut hm)?;
         let roots: Vec<&str> = low.wide_calls.iter().copied().collect();
-        let mut wl = lower::Lower::new(&hm);
+        let mut wl = lowerer(&hm, options);
         wl.inline_wide = true;
-        wl.signed_ptrs = options.signed_pointers;
         let (hfuncs, _, _) = wl.reachable(&roots);
         for f in &hfuncs {
             out.extend(wl.function(&hm.funcs[f])?);
