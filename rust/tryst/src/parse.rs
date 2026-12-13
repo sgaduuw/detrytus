@@ -14,8 +14,16 @@ pub fn parse(tokens: &[Token], file: &str) -> Result<Module, Error> {
 
 /// Parses one file, numbering its expressions from `first_id`.
 pub fn parse_from(tokens: &[Token], file: &str, first_id: u32) -> Result<Module, Error> {
-    let mut p =
-        Parser { toks: tokens, pos: 0, file, next_id: first_id, no_struct: false, depth: 0 };
+    let mut p = Parser {
+        toks: tokens,
+        pos: 0,
+        file,
+        next_id: first_id,
+        first_id,
+        heights: Vec::new(),
+        no_struct: false,
+        depth: 0,
+    };
     let mut items = Vec::new();
     while p.peek().is_some() {
         items.push(p.item()?);
@@ -46,11 +54,20 @@ const GENERICS: &str = "generics are not supported yet (stage 2)";
 /// keeps the main thread's 8 MB safe.
 const MAX_DEPTH: u32 = 128;
 
+/// The tallest expression tree the parser makes: later passes recurse
+/// on it, a left-nested chain included. A stopgap for detrytus issue
+/// #164 (deep expressions overflow the stack in the passes and in
+/// `Drop`); the issue lists the long-lived fixes.
+const MAX_EXPR_HEIGHT: u32 = 1000;
+
 struct Parser<'a> {
     toks: &'a [Token],
     pos: usize,
     file: &'a str,
     next_id: u32,
+    first_id: u32,
+    /// Each node's height, by id (0 for a node that is not an expression).
+    heights: Vec<u32>,
     /// Set while a condition or scrutinee is parsed: `Name {` there
     /// opens the body, not a struct literal, as in Rust.
     no_struct: bool,
@@ -178,12 +195,78 @@ impl<'a> Parser<'a> {
     fn fresh_id(&mut self) -> ExprId {
         let id = ExprId(self.next_id);
         self.next_id += 1;
+        self.heights.push(0);
         id
     }
 
-    fn expr_node(&mut self, kind: ExprKind, line: usize) -> Expr {
+    /// Makes an expression node. Each node's height (the longest path
+    /// down to a leaf) is tracked, and one past `MAX_EXPR_HEIGHT` is
+    /// refused, so every later pass may recurse on expression depth even
+    /// down a left-nested chain such as `1 + 1 + 1 + ...`.
+    fn expr_node(&mut self, kind: ExprKind, line: usize) -> R<Expr> {
+        let height = 1 + self.child_height(&kind);
+        if height > MAX_EXPR_HEIGHT {
+            return Err(Error::new(self.file, line, "expression nested too deeply".into()));
+        }
         let id = self.fresh_id();
-        Expr { id, kind, line }
+        let at = self.slot(id);
+        self.heights[at] = height;
+        Ok(Expr { id, kind, line })
+    }
+
+    fn slot(&self, id: ExprId) -> usize {
+        (id.0 - self.first_id) as usize
+    }
+
+    fn h(&self, e: &Expr) -> u32 {
+        self.heights[self.slot(e.id)]
+    }
+
+    fn block_height(&self, b: &Block) -> u32 {
+        let stmts = b.stmts.iter().map(|s| match s {
+            Stmt::Let { init, .. } => init.as_ref().map_or(0, |e| self.h(e)),
+            Stmt::Expr { expr, .. } => self.h(expr),
+        });
+        stmts.chain(b.tail.iter().map(|e| self.h(e))).max().unwrap_or(0)
+    }
+
+    /// The tallest child of a node about to be made.
+    fn child_height(&self, kind: &ExprKind) -> u32 {
+        let one = |e: &Expr| self.h(e);
+        let args = |a: &[Arg]| a.iter().map(|x| self.h(&x.expr)).max().unwrap_or(0);
+        match kind {
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Cast { expr, .. }
+            | ExprKind::Field { expr, .. } => one(expr),
+            ExprKind::Binary { lhs, rhs, .. } => one(lhs).max(one(rhs)),
+            ExprKind::Assign { target, value, .. } => one(target).max(one(value)),
+            ExprKind::Call { callee, args: a } => one(callee).max(args(a)),
+            ExprKind::MethodCall { recv, args: a, .. } => one(recv).max(args(a)),
+            ExprKind::Index { expr, index } => one(expr).max(one(index)),
+            ExprKind::Range { lo, hi } => {
+                lo.iter().chain(hi.iter()).map(|e| one(e)).max().unwrap_or(0)
+            }
+            ExprKind::StructLit { fields, .. } => {
+                fields.iter().map(|f| one(&f.value)).max().unwrap_or(0)
+            }
+            ExprKind::Array(v) => v.iter().map(one).max().unwrap_or(0),
+            ExprKind::Repeat { elem, count } => one(elem).max(one(count)),
+            ExprKind::If { links, otherwise } => links
+                .iter()
+                .map(|l| one(&l.cond).max(self.block_height(&l.then)))
+                .chain(otherwise.iter().map(|b| self.block_height(b)))
+                .max()
+                .unwrap_or(0),
+            ExprKind::While { cond, body } => one(cond).max(self.block_height(body)),
+            ExprKind::Loop { body } => self.block_height(body),
+            ExprKind::For { iter, body, .. } => one(iter).max(self.block_height(body)),
+            ExprKind::Match { scrutinee, arms } => {
+                arms.iter().map(|a| one(&a.body)).chain([one(scrutinee)]).max().unwrap_or(0)
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_height(b),
+            ExprKind::Return(v) => v.as_ref().map_or(0, |e| one(e)),
+            _ => 0,
+        }
     }
 
     fn item(&mut self) -> R<Item> {
@@ -612,7 +695,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.unexpected("an expression")),
         };
-        Ok(self.expr_node(kind, line))
+        self.expr_node(kind, line)
     }
 
     /// An `if` with its `else if` links, kept as a list.
@@ -634,7 +717,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok(self.expr_node(ExprKind::If { links, otherwise }, first))
+        self.expr_node(ExprKind::If { links, otherwise }, first)
     }
 
     fn arms(&mut self) -> R<Vec<Arm>> {
@@ -794,10 +877,7 @@ impl<'a> Parser<'a> {
         if self.at_assign_op() {
             return self.err("assignments do not chain; write them as separate statements");
         }
-        Ok(self.expr_node(
-            ExprKind::Assign { op, target: Box::new(lhs), value: Box::new(value) },
-            line,
-        ))
+        self.expr_node(ExprKind::Assign { op, target: Box::new(lhs), value: Box::new(value) }, line)
     }
 
     fn at_assign_op(&self) -> bool {
@@ -850,10 +930,10 @@ impl<'a> Parser<'a> {
         if self.is_punct("..") {
             return self.err("ranges do not chain");
         }
-        Ok(self.expr_node(ExprKind::Range { lo, hi }, line))
+        self.expr_node(ExprKind::Range { lo, hi }, line)
     }
 
-    fn binary(&mut self, op: BinOp, lhs: Expr, rhs: Expr, line: usize) -> Expr {
+    fn binary(&mut self, op: BinOp, lhs: Expr, rhs: Expr, line: usize) -> R<Expr> {
         self.expr_node(ExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) }, line)
     }
 
@@ -863,7 +943,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump();
             let rhs = self.and()?;
-            lhs = self.binary(BinOp::LogOr, lhs, rhs, line);
+            lhs = self.binary(BinOp::LogOr, lhs, rhs, line)?;
         }
         Ok(lhs)
     }
@@ -874,7 +954,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump();
             let rhs = self.comparison()?;
-            lhs = self.binary(BinOp::LogAnd, lhs, rhs, line);
+            lhs = self.binary(BinOp::LogAnd, lhs, rhs, line)?;
         }
         Ok(lhs)
     }
@@ -901,7 +981,7 @@ impl<'a> Parser<'a> {
         if self.cmp_op().is_some() {
             return self.err("comparisons do not chain; add parentheses");
         }
-        Ok(self.binary(op, lhs, rhs, line))
+        self.binary(op, lhs, rhs, line)
     }
 
     /// `<=>` binds tighter than the comparisons, as in trice.md, and is
@@ -917,7 +997,7 @@ impl<'a> Parser<'a> {
         if self.is_punct("<=>") {
             return self.err("comparisons do not chain; add parentheses");
         }
-        Ok(self.binary(BinOp::Cmp, lhs, rhs, line))
+        self.binary(BinOp::Cmp, lhs, rhs, line)
     }
 
     /// The left-associative levels below `<=>`, loosest first: `|`,
@@ -942,7 +1022,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump();
             let rhs = self.arith(level + 1)?;
-            lhs = self.binary(*op, lhs, rhs, line);
+            lhs = self.binary(*op, lhs, rhs, line)?;
         }
     }
 
@@ -952,7 +1032,7 @@ impl<'a> Parser<'a> {
             let line = self.line();
             self.bump();
             let ty = self.ty(true)?;
-            e = self.expr_node(ExprKind::Cast { expr: Box::new(e), ty }, line);
+            e = self.expr_node(ExprKind::Cast { expr: Box::new(e), ty }, line)?;
         }
         Ok(e)
     }
@@ -981,7 +1061,7 @@ impl<'a> Parser<'a> {
         };
         self.bump();
         let expr = Box::new(self.unary()?);
-        Ok(self.expr_node(ExprKind::Unary { op, expr }, line))
+        self.expr_node(ExprKind::Unary { op, expr }, line)
     }
 
     fn is_kw_at(&self, n: usize, k: &str) -> bool {
@@ -994,22 +1074,24 @@ impl<'a> Parser<'a> {
             let line = self.line();
             if self.is_punct("(") {
                 let args = self.args()?;
-                e = self.expr_node(ExprKind::Call { callee: Box::new(e), args }, line);
+                e = self.expr_node(ExprKind::Call { callee: Box::new(e), args }, line)?;
             } else if self.is_punct("[") {
                 self.bump();
                 let index = self.nested(false, |p| p.expr())?;
                 self.expect_punct("]")?;
-                e = self
-                    .expr_node(ExprKind::Index { expr: Box::new(e), index: Box::new(index) }, line);
+                e = self.expr_node(
+                    ExprKind::Index { expr: Box::new(e), index: Box::new(index) },
+                    line,
+                )?;
             } else if self.is_punct(".") {
                 self.bump();
                 let name = self.ident_for("a field or method name")?;
                 if self.is_punct("(") {
                     let args = self.args()?;
                     e = self
-                        .expr_node(ExprKind::MethodCall { recv: Box::new(e), name, args }, line);
+                        .expr_node(ExprKind::MethodCall { recv: Box::new(e), name, args }, line)?;
                 } else {
-                    e = self.expr_node(ExprKind::Field { expr: Box::new(e), name }, line);
+                    e = self.expr_node(ExprKind::Field { expr: Box::new(e), name }, line)?;
                 }
             } else {
                 return Ok(e);
@@ -1113,7 +1195,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.unexpected("an expression")),
         };
-        Ok(self.expr_node(kind, line))
+        self.expr_node(kind, line)
     }
 
     /// At `{` after a path: a struct literal, unless a condition is

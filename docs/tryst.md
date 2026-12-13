@@ -595,6 +595,9 @@ approximated:
 Some are not planned at all: lifetimes, `dyn`, `async` and `await`,
 unions and procedural macros. The design says why.
 
+The compiler refuses an expression nested deeper than 1,000 levels,
+a limit of this compiler and not of the language (detrytus #164).
+
 ### 12.1 Syntax already fixed for later stages
 
 Tryst prefers words to sigils and gives each symbol one meaning (the

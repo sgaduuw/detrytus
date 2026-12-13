@@ -214,7 +214,9 @@ fn a_use_names_its_path_from_the_root() {
         ("b.tst", "pub fn leaf() -> Word { 1 }"),
     ];
     let e = refused(&files);
-    assert!(e.file.ends_with("a.tst") && e.message.contains('b'), "{e}");
+    assert!(e.file.ends_with("a.tst"), "{e}");
+    assert_eq!(e.line, 1);
+    assert!(e.message.contains("`b`: there is no `b` in the root module"), "{e}");
     let p = loaded(&[
         ("main.tst", "mod a; fn main() -> Word { a::go() }"),
         ("a.tst", "pub mod b; use a::b::leaf; pub fn go() -> Word { leaf() }"),
@@ -336,7 +338,8 @@ fn or_patterns_bind_one_local() {
         "enum E { A(Word), B(Word) }
         fn f(e: E) -> Word { match e { E::A(n) | E::B(m) => 0 } }",
     );
-    assert!(e.message.contains('n') || e.message.contains('m'), "{e}");
+    assert_eq!(e.line, 2);
+    assert!(e.message.contains("`m` is not bound in the first alternative of this pattern"), "{e}");
 }
 
 #[test]
@@ -350,7 +353,7 @@ fn for_variable_and_params_are_locals() {
     assert_eq!(p.uses[&value.id], Def::Local(i));
     // A for variable does not outlive its loop.
     let e = one_refused("fn f() -> Word { for i in 0..3 {} i }");
-    assert!(e.message.contains('i'), "{e}");
+    assert_eq!(e.message, "unknown name `i`");
 }
 
 trait StmtExt {
@@ -461,4 +464,207 @@ fn locals_are_listed_with_their_names() {
     let a: LocalId = p.bindings[&f.params[0].id];
     assert_eq!(p.locals[a.0 as usize].name, "a");
     assert_eq!(p.locals[a.0 as usize].line, 1);
+}
+
+// --- fix round 1 (Granny's review and rulings R30, R31) ----------------------
+
+#[test]
+fn capitalised_names_are_not_register_names() {
+    one("enum Sign { Neg, Zero, Pos }\nstruct S1 { v: Word }\nfn T0() {}\nfn main() {}");
+}
+
+#[test]
+fn two_modules_may_declare_the_same_extern_fn() {
+    loaded(&[
+        ("main.tst", "mod io;\nextern fn putc(c: Word);\nfn main() {}"),
+        ("io.tst", "extern fn putc(c: Word);\npub fn nl() { unsafe { putc(10); } }"),
+    ]);
+    // Declared in two submodules, too.
+    loaded(&[
+        ("main.tst", "mod a; mod b; fn main() {}"),
+        ("a.tst", "extern fn putc(c: Word);"),
+        ("b.tst", "extern fn putc(c: Word);"),
+    ]);
+}
+
+#[test]
+fn extern_declarations_of_one_symbol_must_agree() {
+    let e = refused(&[
+        ("main.tst", "mod io;\nextern fn putc(c: Word);"),
+        ("io.tst", "\nextern fn putc(c: Tryte);"),
+    ]);
+    assert_eq!(e.line, 2);
+    assert!(e.file.ends_with("io.tst"), "{e}");
+    assert!(
+        e.message.contains("`extern fn putc` is declared at")
+            && e.message.contains("different signature"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_definition_may_not_share_a_symbol() {
+    let e = refused(&[("main.tst", "mod a; fn thing() {}"), ("a.tst", "pub extern fn thing();")]);
+    assert!(e.message.contains("`thing` is the assembly symbol `thing`"), "{e}");
+    assert!(e.message.contains("main.tst:1"), "{e}");
+}
+
+#[test]
+fn an_extern_fn_may_share_a_name_with_a_root_struct() {
+    loaded(&[
+        ("main.tst", "mod a;\nstruct Thing {}\nconst K: Word = 1;\nfn main() {}"),
+        ("a.tst", "pub extern fn Thing(); pub extern fn K();"),
+    ]);
+}
+
+#[test]
+fn names_that_have_no_symbol_may_be_the_start_codes() {
+    one("struct putc {}\nenum tryst_panic { A }\nfn main() {}");
+    loaded(&[("main.tst", "mod putc;\nfn main() {}"), ("putc.tst", "")]);
+    // A function may be called Word (the type namespace is the type's),
+    // but a type may not, and `panic` is taken as a function.
+    one("fn Word() {}");
+    let e = one_refused("fn panic() {}");
+    assert_eq!(e.message, "`panic` is a built-in name and may not be redeclared");
+    let e = one_refused("struct Word {}");
+    assert_eq!(e.message, "`Word` is a built-in name and may not be redeclared");
+}
+
+#[test]
+fn reloading_the_root_names_the_root() {
+    let e = refused(&[("main.tst", "mod main;\nfn main() {}")]);
+    assert!(e.message.contains("already loaded as the root module"), "{e}");
+}
+
+#[test]
+fn a_repeated_mod_is_a_repeated_declaration() {
+    let e = refused(&[("main.tst", "mod a;\nmod a;"), ("a.tst", "")]);
+    assert_eq!(e.line, 2);
+    assert_eq!(e.message, "`a` is already declared in this module, on line 1");
+}
+
+#[test]
+fn a_primitive_has_no_members() {
+    let e = one_refused("fn f() -> Word { Word::max }");
+    assert_eq!(e.message, "`Word` has no associated items, so `Word::max` is not a path");
+}
+
+#[test]
+fn use_of_a_variant() {
+    let p = loaded(&[
+        (
+            "main.tst",
+            "mod shapes; use shapes::Shape; use shapes::Shape::Dot;
+            fn f() -> Shape { Dot }
+            fn g(s: Shape) -> Word { match s { Dot => 1, _ => 0 } }",
+        ),
+        ("shapes.tst", "pub enum Shape { Dot, Big }"),
+    ]);
+    let (shape, _) = item(&p, "shapes.Shape");
+    assert_eq!(p.uses[&tail(func(&p, "f")).id], Def::Variant(shape, 0));
+    // A lone name in a pattern that is a unit variant in scope matches it
+    // and binds nothing.
+    let ExprKind::Match { arms, .. } = &tail(func(&p, "g")).kind else { panic!() };
+    assert_eq!(p.uses[&arms[0].pat.id], Def::Variant(shape, 0));
+    assert!(!p.bindings.contains_key(&arms[0].pat.id));
+    // A method cannot be imported.
+    let e = refused(&[
+        ("main.tst", "mod a;\nuse a::T::make;"),
+        ("a.tst", "pub struct T {} impl T { pub fn make() {} }"),
+    ]);
+    assert_eq!(e.line, 2);
+    assert!(e.message.contains("cannot import `a::T::make`"), "{e}");
+}
+
+#[test]
+fn names_in_patterns_match_constants_and_bind_otherwise() {
+    let p = one("const K: Word = 1;
+        fn f(n: Word) -> Word { match n { K => 10, other => other } }");
+    let ExprKind::Match { arms, .. } = &tail(func(&p, "f")).kind else { panic!() };
+    let (k, _) = item(&p, "K");
+    assert_eq!(p.uses[&arms[0].pat.id], Def::Const(k));
+    let other = p.bindings[&arms[1].pat.id];
+    assert_eq!(p.uses[&arms[1].body.id], Def::Local(other));
+    // A field shorthand binds even where a constant has the field's name.
+    let p = one("const w: Word = 1; enum S { R { w: Word } }
+        fn f(s: S) -> Word { match s { S::R { w } => w } }");
+    let ExprKind::Match { arms, .. } = &tail(func(&p, "f")).kind else { panic!() };
+    let PatKind::Struct { fields, .. } = &arms[0].pat.kind else { panic!() };
+    assert!(p.bindings.contains_key(&fields[0].pat.id));
+    let e = one_refused("enum E { A(Word) } use E::A;\nfn f(e: E) { match e { A => {} } }");
+    assert_eq!(e.line, 2);
+    assert_eq!(e.message, "`A` is a variant with data: write its fields, as `A(..)`");
+}
+
+#[test]
+fn a_function_and_a_type_may_share_a_name() {
+    let p = one("struct S {} fn S() -> Word { 1 } impl S { fn m(self) {} }
+        fn g(x: S) -> Word { S() }");
+    let (s_struct, _) = item(&p, "S");
+    // `item` finds the first: the struct, written first.
+    assert!(matches!(p.items[s_struct.0].1, Item::Struct(_)));
+    let g = func(&p, "g");
+    assert_eq!(p.uses[&g.params[0].ty.id], Def::Struct(s_struct));
+    let ExprKind::Call { callee, .. } = &tail(g).kind else { panic!() };
+    let Def::Fn(f) = p.uses[&callee.id] else { panic!("{:?}", p.uses[&callee.id]) };
+    assert!(matches!(p.items[f.0].1, Item::Fn(_)));
+    // The impl records its type, though a fn has the same path.
+    let imp = p.items.iter().position(|(_, i)| matches!(i, Item::Impl(_))).unwrap();
+    assert_eq!(p.impl_type[&ItemId(imp)], s_struct);
+    let e = one_refused("struct S {} enum S {}");
+    assert!(e.message.contains("already"), "{e}");
+}
+
+#[test]
+fn an_array_length_is_a_constant() {
+    let e = one_refused("fn f(n: Word) { let a: [Word; n] = [0; 3]; }");
+    assert_eq!(e.message, "an array length must be a constant");
+    let e = one_refused("fn f(n: Word) { let a = [0; n]; }");
+    assert_eq!(e.message, "an array length must be a constant");
+    one("const N: Word = 3; fn f(n: Word) { let a: [Word; N] = [0; N]; }");
+}
+
+#[test]
+fn private_associated_functions_and_impls_in_other_modules() {
+    let files = [
+        ("main.tst", "mod a; fn main() { a::T::hidden(); }"),
+        ("a.tst", "pub struct T {} impl T { fn hidden() {} pub fn open() {} }"),
+    ];
+    let e = refused(&files);
+    assert_eq!(e.message, "`a::T::hidden` is private to module `a`");
+    // An impl may sit in a module other than its type's.
+    let p = loaded(&[
+        ("main.tst", "mod a; mod b; fn main() { a::T::go(); }"),
+        ("a.tst", "pub struct T {}"),
+        ("b.tst", "use a::T; impl T { pub fn go() {} }"),
+    ]);
+    let (t, _) = item(&p, "a.T");
+    assert!(p.method(t, "go").is_some());
+    let imp = p.items.iter().position(|(_, i)| matches!(i, Item::Impl(_))).unwrap();
+    assert_eq!(p.impl_type[&ItemId(imp)], t);
+    assert_eq!(p.items[imp].0, vec!["a".to_string(), "T".to_string()]);
+}
+
+#[test]
+fn a_module_can_be_imported() {
+    let p = loaded(&[
+        ("main.tst", "mod a; mod b;"),
+        ("a.tst", "pub fn g() {}"),
+        ("b.tst", "use a; pub fn f() { a::g(); }"),
+    ]);
+    item(&p, "a.g");
+    // But not twice.
+    let e = refused(&[("main.tst", "mod a; mod b;"), ("a.tst", ""), ("b.tst", "use a; use a;")]);
+    assert!(e.message.contains("already declared"), "{e}");
+}
+
+#[test]
+fn an_error_in_a_child_file_names_that_file_and_line() {
+    let e = refused(&[
+        ("main.tst", "mod a; fn main() {}"),
+        ("a.tst", "pub fn f() -> Word {\n    1\n    + missing\n}"),
+    ]);
+    assert!(e.file.ends_with("a.tst"), "{e}");
+    assert_eq!(e.line, 3);
+    assert_eq!(e.message, "unknown name `missing`");
 }

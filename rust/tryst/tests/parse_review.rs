@@ -108,3 +108,17 @@ fn huge_else_if_chain_parses_and_drops() {
     let m = parsed(&src).expect("a 50000-link else-if chain was refused");
     drop(m);
 }
+
+/// R30 (1): the parser caps an expression tree's height, a left-nested
+/// chain included, so later passes may recurse on it (detrytus #164).
+#[test]
+fn deep_chains_are_refused_not_a_crash() {
+    let sum = |n: usize| format!("fn f() -> Word {{ {} }}", vec!["1"; n].join(" + "));
+    parsed(&sum(900)).unwrap_or_else(|e| panic!("refused: {e}"));
+    let e = parsed(&sum(20_000)).unwrap_err();
+    assert_eq!(e.message, "expression nested too deeply");
+    let calls = format!("fn f() {{ x{} }}", ".m()".repeat(20_000));
+    assert_eq!(parsed(&calls).unwrap_err().message, "expression nested too deeply");
+    let fields = format!("fn f() {{ x{} }}", ".m".repeat(20_000));
+    assert_eq!(parsed(&fields).unwrap_err().message, "expression nested too deeply");
+}

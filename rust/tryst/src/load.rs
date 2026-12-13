@@ -52,8 +52,12 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
                 &o.file,
                 o.line,
                 format!(
-                    "{file} is already loaded as module `{}`: each file is one module",
-                    first.join("::")
+                    "{file} is already loaded as {}: each file is one module",
+                    if first.is_empty() {
+                        "the root module".to_string()
+                    } else {
+                        format!("module `{}`", first.join("::"))
+                    }
                 ),
             ));
         }
@@ -61,8 +65,16 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
         let ast: Module = parse_from(&tokens(&source, &file)?, &file, next_id)?;
         next_id = ast.next_expr_id;
         let dir = fs.parent().map(FsPath::to_path_buf).unwrap_or_default();
+        let mut declared: HashMap<&str, usize> = HashMap::new();
         for item in &ast.items {
             if let Item::Mod { name, line, .. } = item {
+                if let Some(first) = declared.insert(name, *line) {
+                    return Err(Error::new(
+                        &file,
+                        *line,
+                        format!("`{name}` is already declared in this module, on line {first}"),
+                    ));
+                }
                 let mut child = module.clone();
                 child.push(name.clone());
                 pending.push(Pending {

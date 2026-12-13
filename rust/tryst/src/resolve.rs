@@ -85,11 +85,16 @@ pub struct Program {
     pub meta: Vec<ItemMeta>,
     /// What each name stands for, by the node that holds it: a path
     /// expression, a struct literal, a type, a path or variant pattern.
+    /// A `Bind` pattern has an entry too when its name is a unit variant
+    /// or a `const` in scope: it then matches that value and binds
+    /// nothing (it has no entry in `bindings`).
     pub uses: HashMap<ExprId, Def>,
     /// The local each binding site declares, by the site's id: a
     /// parameter, `self`, a `let`, a loop variable, a name in a pattern.
     pub bindings: HashMap<ExprId, LocalId>,
     pub locals: Vec<LocalInfo>,
+    /// The struct or enum each `impl` item adds methods to.
+    pub impl_type: HashMap<ItemId, ItemId>,
     /// Methods and associated functions by type and name.
     pub(crate) methods: HashMap<(ItemId, String), Def>,
 }
@@ -111,23 +116,39 @@ const BUILTINS: &[&str] = &[
 
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9).
-fn prelude(name: &str) -> Option<Def> {
-    Some(match name {
-        "bool" => Def::Prim(Prim::Bool),
-        "Trit" => Def::Prim(Prim::Trit),
-        "Tryte" => Def::Prim(Prim::Tryte),
-        "Word" => Def::Prim(Prim::Word),
-        "DWord" => Def::Prim(Prim::DWord),
-        "Float" => Def::Prim(Prim::Float),
-        "panic" => Def::Builtin("panic"),
-        "assert" => Def::Builtin("assert"),
-        "assert_eq" => Def::Builtin("assert_eq"),
+fn prelude(name: &str, ns: Ns) -> Option<Def> {
+    Some(match (ns, name) {
+        (Ns::Type, "bool") => Def::Prim(Prim::Bool),
+        (Ns::Type, "Trit") => Def::Prim(Prim::Trit),
+        (Ns::Type, "Tryte") => Def::Prim(Prim::Tryte),
+        (Ns::Type, "Word") => Def::Prim(Prim::Word),
+        (Ns::Type, "DWord") => Def::Prim(Prim::DWord),
+        (Ns::Type, "Float") => Def::Prim(Prim::Float),
+        (Ns::Value, "panic") => Def::Builtin("panic"),
+        (Ns::Value, "assert") => Def::Builtin("assert"),
+        (Ns::Value, "assert_eq") => Def::Builtin("assert_eq"),
         _ => return None,
     })
 }
 
-/// Symbols the start code defines (section 6): a root item may not take
-/// them, unless it is the `extern fn` that declares one.
+/// A module has two namespaces, as in Rust: types (struct, enum, module)
+/// and values (fn, extern fn, const, static). An enum variant imported
+/// with `use` is in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Ns {
+    Type,
+    Value,
+}
+
+fn ns_of(target: Target) -> Ns {
+    match target {
+        Target::Module(_) | Target::Def(Def::Struct(_) | Def::Enum(_) | Def::Prim(_)) => Ns::Type,
+        Target::Def(_) => Ns::Value,
+    }
+}
+
+/// Symbols the start code defines (section 6): a root definition may
+/// not take them; an `extern fn` may declare one.
 const START_SYMBOLS: &[&str] = &["_start", "putc", "tryst_panic"];
 
 #[derive(Debug, Clone, Copy)]
@@ -152,9 +173,9 @@ struct ModuleScope {
     file: String,
     /// Items and submodules the module declares: what a path through
     /// the module reaches.
-    names: HashMap<String, Decl>,
+    names: HashMap<(Ns, String), Decl>,
     /// Names its `use` items bring in: seen from inside the module only.
-    imports: HashMap<String, Decl>,
+    imports: HashMap<(Ns, String), Decl>,
 }
 
 struct MethodDecl {
@@ -190,7 +211,11 @@ struct Resolver {
     mods: Vec<ModuleScope>,
     /// The name of each item, for messages.
     item_names: Vec<String>,
-    enum_variants: HashMap<ItemId, Vec<String>>,
+    /// Each variant's name, and whether it carries no data.
+    enum_variants: HashMap<ItemId, Vec<(String, bool)>>,
+    impl_type: HashMap<ItemId, ItemId>,
+    /// Set while an array length is walked: no local may be read.
+    const_ctx: bool,
     methods: HashMap<(ItemId, String), MethodDecl>,
     uses: HashMap<ExprId, Def>,
     bindings: HashMap<ExprId, LocalId>,
@@ -208,7 +233,6 @@ struct Declared {
     item_mod: Vec<usize>,
     uses: Vec<(usize, Vec<String>, usize)>,
     impls: Vec<(ItemId, usize)>,
-    externs: Vec<(usize, String, usize)>,
 }
 
 pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
@@ -216,6 +240,8 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         mods: Vec::new(),
         item_names: Vec::new(),
         enum_variants: HashMap::new(),
+        impl_type: HashMap::new(),
+        const_ctx: false,
         methods: HashMap::new(),
         uses: HashMap::new(),
         bindings: HashMap::new(),
@@ -225,7 +251,6 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         scopes: Vec::new(),
     };
     let d = r.declare(modules)?;
-    r.check_extern_symbols(&d.externs)?;
     r.import(&d.uses)?;
     let mut items = d.items;
     r.collect_impls(&mut items, &d.impls)?;
@@ -234,13 +259,22 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         r.file = r.mods[r.cur_mod].file.clone();
         r.item(item)?;
     }
+    r.check_symbols(&items, &d.item_mod)?;
     let meta = d
         .item_mod
         .iter()
         .map(|&m| ItemMeta { file: r.mods[m].file.clone(), module: r.mods[m].path.clone() })
         .collect();
     let methods = r.methods.into_iter().map(|(k, m)| (k, m.def)).collect();
-    Ok(Program { items, meta, uses: r.uses, bindings: r.bindings, locals: r.locals, methods })
+    Ok(Program {
+        items,
+        meta,
+        uses: r.uses,
+        bindings: r.bindings,
+        locals: r.locals,
+        impl_type: r.impl_type,
+        methods,
+    })
 }
 
 impl Resolver {
@@ -251,29 +285,27 @@ impl Resolver {
     /// Identifiers may not be register names: a root item's name is its
     /// assembly symbol (section 2).
     fn check_ident(&self, name: &str, line: usize) -> R<()> {
-        if Operands::reg(name).is_ok() {
+        // Exact case, as Trice's rule is: `Zero` and `S1` are names.
+        if name.bytes().all(|b| !b.is_ascii_uppercase()) && Operands::reg(name).is_ok() {
             return self
                 .err(line, format!("`{name}` is a register name, so it cannot name anything"));
         }
         Ok(())
     }
 
-    fn check_item_name(&self, name: &str, line: usize, extern_fn: bool) -> R<()> {
+    fn check_item_name(&self, name: &str, line: usize, target: Target) -> R<()> {
         self.check_ident(name, line)?;
         if name == "builtin" {
             return self
                 .err(line, "`builtin` names the builtins and may not name an item or a module");
         }
-        if prelude(name).is_some() {
-            return self.err(line, format!("`{name}` is a built-in name and may not name an item"));
-        }
-        if self.cur_mod == 0 && !extern_fn && START_SYMBOLS.contains(&name) {
-            return self.err(
-                line,
-                format!(
-                    "`{name}` is a symbol of the start code: only an `extern fn` may declare it"
-                ),
-            );
+        // A primitive type's name may not name a type, nor a builtin
+        // function's a function.
+        let is_fn = matches!(target, Target::Def(Def::Fn(_)));
+        let ns = ns_of(target);
+        if prelude(name, ns).is_some() && (ns == Ns::Type || is_fn) {
+            return self
+                .err(line, format!("`{name}` is a built-in name and may not be redeclared"));
         }
         Ok(())
     }
@@ -306,19 +338,18 @@ impl Resolver {
             item_mod: Vec::new(),
             uses: Vec::new(),
             impls: Vec::new(),
-            externs: Vec::new(),
         };
         for (mi, m) in modules.into_iter().enumerate() {
             self.cur_mod = mi;
             self.file = m.file;
             for item in m.ast.items {
                 let id = ItemId(d.items.len());
-                let (name, public, line, def, extern_fn) = match &item {
+                let (name, public, line, def) = match &item {
                     Item::Mod { name, public, line } => {
                         let mut child = m.path.clone();
                         child.push(name.clone());
                         let target = Target::Module(index[&child]);
-                        self.add_name(name, target, *public, *line, false)?;
+                        self.add_name(name, target, *public, *line)?;
                         continue;
                     }
                     Item::Use { path, line } => {
@@ -332,28 +363,29 @@ impl Resolver {
                         d.items.push((m.path.clone(), item));
                         continue;
                     }
-                    Item::Fn(f) => (f.name.clone(), f.public, f.line, Def::Fn(id), false),
-                    Item::Extern(f) => {
-                        d.externs.push((mi, f.name.clone(), f.line));
-                        (f.name.clone(), f.public, f.line, Def::Fn(id), true)
-                    }
+                    Item::Fn(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
+                    Item::Extern(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
                     Item::Struct(s) => {
                         self.check_unique(
                             "field",
                             s.fields.iter().map(|f| (f.name.as_str(), f.line)),
                         )?;
-                        (s.name.clone(), s.public, s.line, Def::Struct(id), false)
+                        (s.name.clone(), s.public, s.line, Def::Struct(id))
                     }
                     Item::Enum(e) => {
                         self.check_variants(e)?;
-                        let names = e.variants.iter().map(|v| v.name.clone()).collect();
+                        let names = e
+                            .variants
+                            .iter()
+                            .map(|v| (v.name.clone(), matches!(v.kind, VariantKind::Unit)))
+                            .collect();
                         self.enum_variants.insert(id, names);
-                        (e.name.clone(), e.public, e.line, Def::Enum(id), false)
+                        (e.name.clone(), e.public, e.line, Def::Enum(id))
                     }
-                    Item::Const(c) => (c.name.clone(), c.public, c.line, Def::Const(id), false),
-                    Item::Static(s) => (s.name.clone(), s.public, s.line, Def::Static(id), false),
+                    Item::Const(c) => (c.name.clone(), c.public, c.line, Def::Const(id)),
+                    Item::Static(s) => (s.name.clone(), s.public, s.line, Def::Static(id)),
                 };
-                self.add_name(&name, Target::Def(def), public, line, extern_fn)?;
+                self.add_name(&name, Target::Def(def), public, line)?;
                 let mut path = m.path.clone();
                 path.push(name.clone());
                 self.item_names.push(name);
@@ -374,18 +406,11 @@ impl Resolver {
         Ok(())
     }
 
-    fn add_name(
-        &mut self,
-        name: &str,
-        target: Target,
-        public: bool,
-        line: usize,
-        extern_fn: bool,
-    ) -> R<()> {
-        self.check_item_name(name, line, extern_fn)?;
+    fn add_name(&mut self, name: &str, target: Target, public: bool, line: usize) -> R<()> {
+        self.check_item_name(name, line, target)?;
         let here = self.cur_mod;
         let decl = Decl { target, public, module: here, line };
-        if let Some(old) = self.mods[here].names.insert(name.to_string(), decl) {
+        if let Some(old) = self.mods[here].names.insert((ns_of(target), name.to_string()), decl) {
             return self.err(
                 line,
                 format!("`{name}` is already declared in this module, on line {}", old.line),
@@ -394,40 +419,20 @@ impl Resolver {
         Ok(())
     }
 
-    /// An `extern fn` is its bare assembly symbol wherever it is written,
-    /// which a root item of that name would share (section 6).
-    fn check_extern_symbols(&mut self, externs: &[(usize, String, usize)]) -> R<()> {
-        for (mi, name, line) in externs {
-            if *mi == 0 {
-                continue;
-            }
-            if let Some(root) = self.mods[0].names.get(name) {
-                self.file = self.mods[*mi].file.clone();
-                return self.err(
-                    *line,
-                    format!(
-                        "`extern fn {name}` is the assembly symbol `{name}`, which the root \
-                         item on line {} has too",
-                        root.line
-                    ),
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Phase two: `use` items, each a path from the root to a declared
     /// name. Only declared names can be reached, so `use` items never
-    /// depend on each other and may form cycles between modules.
+    /// depend on each other and may form cycles between modules. The
+    /// last segment may also be a variant of an enum (`use shapes::Shape::Dot`).
     fn import(&mut self, uses: &[(usize, Vec<String>, usize)]) -> R<()> {
         for (mi, path, line) in uses {
             self.cur_mod = *mi;
             self.file = self.mods[*mi].file.clone();
+            let (name, init) = path.split_last().expect("a use path has a segment");
             let mut cur = Cursor::Module(0);
-            for (i, seg) in path.iter().enumerate() {
+            for (i, seg) in init.iter().enumerate() {
                 let shown = path[..=i].join("::");
                 cur = match cur {
-                    Cursor::Module(m) => self.in_module(m, seg, &shown, *line)?,
+                    Cursor::Module(m) => self.in_module(m, seg, Ns::Type, &shown, *line)?,
                     Cursor::Def(_) => {
                         return self.err(
                             *line,
@@ -438,21 +443,55 @@ impl Resolver {
                     }
                 };
             }
-            let name = path.last().expect("a use path has a segment");
-            let target = match cur {
-                Cursor::Module(m) => Target::Module(m),
-                Cursor::Def(d) => Target::Def(d),
+            let shown = path.join("::");
+            let found: Vec<(Ns, Target)> = match cur {
+                Cursor::Module(m) => {
+                    let mut found = Vec::new();
+                    for ns in [Ns::Type, Ns::Value] {
+                        match self.lookup_in_module(m, name, ns, &shown, *line)? {
+                            Some(Cursor::Module(x)) => found.push((ns, Target::Module(x))),
+                            Some(Cursor::Def(d)) => found.push((ns, Target::Def(d))),
+                            None => {}
+                        }
+                    }
+                    if found.is_empty() {
+                        return self.err(
+                            *line,
+                            format!("`{shown}`: there is no `{name}` in {}", self.module_name(m)),
+                        );
+                    }
+                    found
+                }
+                Cursor::Def(Def::Enum(t)) => {
+                    let Some(i) = self.variant_index(t, name) else {
+                        return self.err(
+                            *line,
+                            format!("cannot import `{shown}`: only a variant of an enum can be imported from it"),
+                        );
+                    };
+                    let v = Target::Def(Def::Variant(t, i));
+                    vec![(Ns::Type, v), (Ns::Value, v)]
+                }
+                Cursor::Def(_) => {
+                    return self.err(
+                        *line,
+                        format!("cannot import `{shown}`: only items of modules can be imported"),
+                    );
+                }
             };
-            let decl = Decl { target, public: false, module: *mi, line: *line };
-            let scope = &mut self.mods[*mi];
-            if let Some(old) = scope.names.get(name).or_else(|| scope.imports.get(name)) {
-                let old_line = old.line;
-                return self.err(
-                    *line,
-                    format!("`{name}` is already declared in this module, on line {old_line}"),
-                );
+            for (ns, target) in found {
+                let decl = Decl { target, public: false, module: *mi, line: *line };
+                let scope = &mut self.mods[*mi];
+                let key = (ns, name.clone());
+                if let Some(old) = scope.names.get(&key).or_else(|| scope.imports.get(&key)) {
+                    let old_line = old.line;
+                    return self.err(
+                        *line,
+                        format!("`{name}` is already declared in this module, on line {old_line}"),
+                    );
+                }
+                scope.imports.insert(key, decl);
             }
-            scope.imports.insert(name.clone(), decl);
         }
         Ok(())
     }
@@ -481,6 +520,7 @@ impl Resolver {
             }
             let path = items[target.0].0.clone();
             items[id.0].0 = path;
+            self.impl_type.insert(id, target);
         }
         Ok(())
     }
@@ -494,7 +534,7 @@ impl Resolver {
         public: bool,
         line: usize,
     ) -> R<()> {
-        if self.enum_variants.get(&ty).is_some_and(|v| v.iter().any(|n| n == name)) {
+        if self.variant_index(ty, name).is_some() {
             return self.err(
                 line,
                 format!(
@@ -533,41 +573,65 @@ impl Resolver {
         public || self.mods[self.cur_mod].path.starts_with(&self.mods[decl_module].path)
     }
 
-    /// `seg` in module `m`, as a path through the module reaches it.
-    fn in_module(&self, m: usize, seg: &str, shown: &str, line: usize) -> R<Cursor> {
-        let Some(decl) = self.mods[m].names.get(seg) else {
-            return self
-                .err(line, format!("`{shown}`: there is no `{seg}` in {}", self.module_name(m)));
+    /// `seg` in module `m`'s namespace `ns`, as a path through the
+    /// module reaches it: `None` when it has no such name, an error when
+    /// the name is private.
+    fn lookup_in_module(
+        &self,
+        m: usize,
+        seg: &str,
+        ns: Ns,
+        shown: &str,
+        line: usize,
+    ) -> R<Option<Cursor>> {
+        let Some(decl) = self.mods[m].names.get(&(ns, seg.to_string())) else {
+            return Ok(None);
         };
         if !self.visible(decl.public, decl.module) {
             return self
                 .err(line, format!("`{shown}` is private to {}", self.module_name(decl.module)));
         }
-        Ok(match decl.target {
+        Ok(Some(match decl.target {
             Target::Module(m) => Cursor::Module(m),
             Target::Def(d) => Cursor::Def(d),
-        })
+        }))
     }
 
-    /// A name with no path before it: this module's own, then what it
-    /// imports, then the prelude.
-    fn head(&self, name: &str, line: usize) -> R<Cursor> {
+    fn in_module(&self, m: usize, seg: &str, ns: Ns, shown: &str, line: usize) -> R<Cursor> {
+        match self.lookup_in_module(m, seg, ns, shown, line)? {
+            Some(c) => Ok(c),
+            None => {
+                self.err(line, format!("`{shown}`: there is no `{seg}` in {}", self.module_name(m)))
+            }
+        }
+    }
+
+    /// A name with no path before it, in the first of `nss` that has it:
+    /// this module's own, then what it imports, then the prelude.
+    fn head_def(&self, name: &str, nss: &[Ns]) -> Option<Cursor> {
         let scope = &self.mods[self.cur_mod];
-        if let Some(decl) = scope.names.get(name).or_else(|| scope.imports.get(name)) {
-            return Ok(match decl.target {
-                Target::Module(m) => Cursor::Module(m),
-                Target::Def(d) => Cursor::Def(d),
-            });
+        for &ns in nss {
+            let key = (ns, name.to_string());
+            if let Some(decl) = scope.names.get(&key).or_else(|| scope.imports.get(&key)) {
+                return Some(match decl.target {
+                    Target::Module(m) => Cursor::Module(m),
+                    Target::Def(d) => Cursor::Def(d),
+                });
+            }
+            if let Some(d) = prelude(name, ns) {
+                return Some(Cursor::Def(d));
+            }
         }
-        match prelude(name) {
-            Some(d) => Ok(Cursor::Def(d)),
-            None => self.err(line, format!("unknown name `{name}`")),
-        }
+        None
+    }
+
+    fn variant_index(&self, ty: ItemId, name: &str) -> Option<usize> {
+        self.enum_variants.get(&ty)?.iter().position(|(n, _)| n == name)
     }
 
     /// The variant or function `seg` of a struct or enum.
     fn member(&self, ty: ItemId, seg: &str, shown: &str, line: usize) -> R<Def> {
-        if let Some(i) = self.enum_variants.get(&ty).and_then(|v| v.iter().position(|n| n == seg)) {
+        if let Some(i) = self.variant_index(ty, seg) {
             return Ok(Def::Variant(ty, i));
         }
         match self.methods.get(&(ty, seg.to_string())) {
@@ -593,6 +657,9 @@ impl Resolver {
             && want == Want::Value
         {
             if let Some(l) = self.lookup_local(name) {
+                if self.const_ctx {
+                    return self.err(line, "an array length must be a constant");
+                }
                 return Ok(Def::Local(l));
             }
             if name == "self" {
@@ -602,11 +669,45 @@ impl Resolver {
         if path[0] == "builtin" {
             return self.builtin(path, want, line);
         }
-        let mut cur = self.head(&path[0], line)?;
+        let nss = want_ns(want);
+        let first_nss: &[Ns] = if path.len() == 1 { nss } else { &[Ns::Type] };
+        let Some(mut cur) = self.head_def(&path[0], first_nss) else {
+            return self.err(line, format!("unknown name `{}`", path[0]));
+        };
         for (i, seg) in path.iter().enumerate().skip(1) {
             let so_far = path[..=i].join("::");
+            let last = i + 1 == path.len();
             cur = match cur {
-                Cursor::Module(m) => self.in_module(m, seg, &so_far, line)?,
+                Cursor::Module(m) => {
+                    let mut found = None;
+                    for &ns in if last { nss } else { &[Ns::Type][..] } {
+                        found = self.lookup_in_module(m, seg, ns, &so_far, line)?;
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(c) => c,
+                        None => {
+                            return self.err(
+                                line,
+                                format!(
+                                    "`{so_far}`: there is no `{seg}` in {}",
+                                    self.module_name(m)
+                                ),
+                            );
+                        }
+                    }
+                }
+                Cursor::Def(Def::Prim(p)) if p != Prim::Trit => {
+                    return self.err(
+                        line,
+                        format!(
+                            "`{}` has no associated items, so `{so_far}` is not a path",
+                            path[i - 1]
+                        ),
+                    );
+                }
                 Cursor::Def(Def::Struct(t) | Def::Enum(t)) => {
                     Cursor::Def(self.member(t, seg, &so_far, line)?)
                 }
@@ -659,6 +760,94 @@ impl Resolver {
         match BUILTINS.iter().find(|b| **b == path[1]) {
             Some(b) => Ok(Def::Builtin(b)),
             None => self.err(line, format!("unknown builtin `{shown}`")),
+        }
+    }
+
+    // --- symbols -------------------------------------------------------------
+
+    /// A symbol is a root `fn` or `static`'s name, or any `extern fn`'s:
+    /// the assembly name. A definition may share it with nothing; two
+    /// `extern fn` may share it only with identical signatures, since
+    /// they declare one thing (section 6).
+    fn check_symbols(&mut self, items: &[(Path, Item)], item_mod: &[usize]) -> R<()> {
+        // symbol -> (the definition or declaration's item, is a definition)
+        let mut seen: HashMap<&str, (usize, bool)> = HashMap::new();
+        for (i, (_, item)) in items.iter().enumerate() {
+            let (name, line, is_def) = match item {
+                Item::Fn(f) if item_mod[i] == 0 => (&f.name, f.line, true),
+                Item::Static(st) if item_mod[i] == 0 => (&st.name, st.line, true),
+                Item::Extern(f) => (&f.name, f.line, false),
+                _ => continue,
+            };
+            self.cur_mod = item_mod[i];
+            self.file = self.mods[item_mod[i]].file.clone();
+            if is_def && START_SYMBOLS.contains(&name.as_str()) {
+                return self.err(
+                    line,
+                    format!(
+                        "`{name}` is a symbol of the start code: only an `extern fn` may declare it"
+                    ),
+                );
+            }
+            let Some(&(j, was_def)) = seen.get(name.as_str()) else {
+                seen.insert(name, (i, is_def));
+                continue;
+            };
+            let there = format!("{}:{}", self.mods[item_mod[j]].file, item_line(&items[j].1));
+            if is_def || was_def {
+                return self.err(
+                    line,
+                    format!("`{name}` is the assembly symbol `{name}`, which the item at {there} has too"),
+                );
+            }
+            let (Item::Extern(a), Item::Extern(b)) = (&items[j].1, item) else { unreachable!() };
+            if !self.same_signature(a, b) {
+                return self.err(
+                    line,
+                    format!("`extern fn {name}` is declared at {there} with a different signature"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn same_signature(&self, a: &ExternFnDef, b: &ExternFnDef) -> bool {
+        a.params.len() == b.params.len()
+            && a.params.iter().zip(&b.params).all(|(x, y)| {
+                x.mode == y.mode && x.mutable == y.mutable && self.same_type(&x.ty, &y.ty)
+            })
+            && match (&a.ret, &b.ret) {
+                (None, None) => true,
+                (Some(x), Some(y)) => self.same_type(x, y),
+                _ => false,
+            }
+    }
+
+    fn same_type(&self, a: &TypeExpr, b: &TypeExpr) -> bool {
+        match (&a.kind, &b.kind) {
+            (TypeKind::Unit, TypeKind::Unit) => true,
+            (TypeKind::Path(_), TypeKind::Path(_)) => {
+                self.uses.get(&a.id).is_some() && self.uses.get(&a.id) == self.uses.get(&b.id)
+            }
+            (TypeKind::Array(x, n), TypeKind::Array(y, m)) => {
+                self.same_type(x, y) && self.same_length(n, m)
+            }
+            (TypeKind::Slice(x), TypeKind::Slice(y)) => self.same_type(x, y),
+            (TypeKind::Ptr { mutable: p, to: x }, TypeKind::Ptr { mutable: q, to: y }) => {
+                p == q && self.same_type(x, y)
+            }
+            _ => false,
+        }
+    }
+
+    /// Two array lengths written as the same number or the same constant.
+    fn same_length(&self, a: &Expr, b: &Expr) -> bool {
+        match (&a.kind, &b.kind) {
+            (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+            (ExprKind::Path(_), ExprKind::Path(_)) => {
+                self.uses.get(&a.id).is_some() && self.uses.get(&a.id) == self.uses.get(&b.id)
+            }
+            _ => false,
         }
     }
 
@@ -739,16 +928,21 @@ impl Resolver {
             }
             TypeKind::Array(elem, len) => {
                 self.ty(elem)?;
-                // A length is a constant: no local is in scope for it.
-                let saved = std::mem::take(&mut self.scopes);
-                let r = self.expr(len);
-                self.scopes = saved;
-                r?;
+                self.const_expr(len)?;
             }
             TypeKind::Slice(elem) => self.ty(elem)?,
             TypeKind::Ptr { to, .. } => self.ty(to)?,
         }
         Ok(())
+    }
+
+    /// An array length or repeat count: a constant, so no local may be
+    /// read in it.
+    fn const_expr(&mut self, e: &Expr) -> R<()> {
+        let saved = std::mem::replace(&mut self.const_ctx, true);
+        let r = self.expr(e);
+        self.const_ctx = saved;
+        r
     }
 
     fn block(&mut self, b: &Block) -> R<()> {
@@ -829,10 +1023,7 @@ impl Resolver {
             ExprKind::Array(elems) => elems.iter().try_for_each(|x| self.expr(x))?,
             ExprKind::Repeat { elem, count } => {
                 self.expr(elem)?;
-                let saved = std::mem::take(&mut self.scopes);
-                let r = self.expr(count);
-                self.scopes = saved;
-                r?;
+                self.const_expr(count)?;
             }
             ExprKind::If { links, otherwise } => {
                 // A chain is a list: a loop, so a long one costs no stack.
@@ -878,34 +1069,58 @@ impl Resolver {
         Ok(())
     }
 
+    /// A lone name in a pattern. As in Rust, one that names a unit
+    /// variant or a `const` in scope matches that value; any other
+    /// binds. A field shorthand (`Rect { w }`) always binds.
+    fn bind_name(&mut self, p: &Pattern, name: &str, b: &mut Binder, shorthand: bool) -> R<()> {
+        if !shorthand && let Some(Cursor::Def(def)) = self.head_def(name, &[Ns::Value]) {
+            match def {
+                Def::Const(_) => {
+                    self.uses.insert(p.id, def);
+                    return Ok(());
+                }
+                Def::Variant(t, i) if self.enum_variants[&t][i].1 => {
+                    self.uses.insert(p.id, def);
+                    return Ok(());
+                }
+                Def::Variant(..) => {
+                    return self.err(
+                        p.line,
+                        format!(
+                            "`{name}` is a variant with data: write its fields, as `{name}(..)`"
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if b.introduced.iter().any(|(n, _)| n == name) {
+            return self.err(p.line, format!("`{name}` is bound more than once in this pattern"));
+        }
+        let local = match &b.reuse {
+            // A later alternative binds what the first did.
+            Some(known) => match known.get(name) {
+                Some(l) => {
+                    self.bindings.insert(p.id, *l);
+                    *l
+                }
+                None => {
+                    return self.err(
+                        p.line,
+                        format!("`{name}` is not bound in the first alternative of this pattern"),
+                    );
+                }
+            },
+            None => self.bind(name, p.id, p.line)?,
+        };
+        b.introduced.push((name.to_string(), local));
+        Ok(())
+    }
+
     fn pattern(&mut self, p: &Pattern, b: &mut Binder) -> R<()> {
         match &p.kind {
             PatKind::Wild | PatKind::Bool(_) | PatKind::Int(_) | PatKind::Range { .. } => {}
-            PatKind::Bind(name) => {
-                if b.introduced.iter().any(|(n, _)| n == name) {
-                    return self
-                        .err(p.line, format!("`{name}` is bound more than once in this pattern"));
-                }
-                let local = match &b.reuse {
-                    // A later alternative binds what the first did.
-                    Some(known) => {
-                        match known.get(name) {
-                            Some(l) => {
-                                self.bindings.insert(p.id, *l);
-                                *l
-                            }
-                            None => {
-                                return self.err(
-                                p.line,
-                                format!("`{name}` is not bound in the first alternative of this pattern"),
-                            );
-                            }
-                        }
-                    }
-                    None => self.bind(name, p.id, p.line)?,
-                };
-                b.introduced.push((name.clone(), local));
-            }
+            PatKind::Bind(name) => self.bind_name(p, name, b, false)?,
             PatKind::Path(path) => {
                 let def = self.resolve_path(path, Want::UnitPattern, p.line)?;
                 self.uses.insert(p.id, def);
@@ -918,7 +1133,15 @@ impl Resolver {
             PatKind::Struct { path, fields, .. } => {
                 let def = self.resolve_path(path, Want::Adt, p.line)?;
                 self.uses.insert(p.id, def);
-                fields.iter().try_for_each(|f| self.pattern(&f.pat, b))?;
+                for f in fields {
+                    // `Rect { w }` always binds `w`, as in Rust.
+                    match &f.pat.kind {
+                        PatKind::Bind(n) if *n == f.name => {
+                            self.bind_name(&f.pat, n, b, true)?;
+                        }
+                        _ => self.pattern(&f.pat, b)?,
+                    }
+                }
             }
             PatKind::Or(alts) => {
                 let base = b.introduced.len();
@@ -954,6 +1177,15 @@ struct Binder {
     introduced: Vec<(String, LocalId)>,
 }
 
+/// The namespaces a path's last segment is looked up in.
+fn want_ns(want: Want) -> &'static [Ns] {
+    match want {
+        Want::Value | Want::Variant | Want::UnitPattern => &[Ns::Value],
+        Want::Type => &[Ns::Type],
+        Want::Adt => &[Ns::Type, Ns::Value],
+    }
+}
+
 fn describe(want: Want) -> &'static str {
     match want {
         Want::Value => "a value",
@@ -961,5 +1193,14 @@ fn describe(want: Want) -> &'static str {
         Want::Adt => "a struct or an enum variant",
         Want::Variant => "an enum variant",
         Want::UnitPattern => "an enum variant or a Trit value",
+    }
+}
+
+fn item_line(item: &Item) -> usize {
+    match item {
+        Item::Fn(f) => f.line,
+        Item::Extern(f) => f.line,
+        Item::Static(s) => s.line,
+        _ => 0,
     }
 }
