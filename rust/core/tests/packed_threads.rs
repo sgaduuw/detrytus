@@ -1,7 +1,8 @@
 //! Threads racing on one `PackedRam` (#114, stage 2): what parallel mode
-//! will rely on, shown on whatever host runs the tests. Each thread is a
-//! hart with its own `Context` and its own clone of an `Arc<PackedRam>`,
-//! which is a `Ram` too (packed.rs).
+//! will rely on, shown on whatever host runs the tests, and one property
+//! of this layout that it must not rely on, named as such. Each thread is
+//! a hart with its own `Context` and its own clone of an
+//! `Arc<PackedRam>`, which is a `Ram` too (packed.rs).
 //!
 //! The counts are fixed, so what each test asserts does not depend on how
 //! the threads interleave; only how likely a broken layout is to be
@@ -9,7 +10,8 @@
 //! packed.rs (CONTEXT.md, #114 stage 2, PR 3).
 
 use std::hint::spin_loop;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +25,12 @@ use detrytus_core::trits::TRYTE_MOD;
 /// Page 2's centre: a word's address, its middle tryte. W + 3 and W + 6
 /// are the next words.
 const W: i64 = 2 * PAGE;
+
+/// How long a hart waits for another before the test fails. It only
+/// turns a hang into a failure: a correct layout keeps a hart waiting
+/// for a few accesses, or for as long as another hart's thread is
+/// descheduled.
+const GIVE_UP: Duration = Duration::from_secs(20);
 
 /// The word of trytes `lo`, `mid`, `hi`.
 const fn word(lo: i64, mid: i64, hi: i64) -> i64 {
@@ -86,21 +94,22 @@ fn harts_storing_neighbouring_trytes_lose_no_update() {
     }
 }
 
-/// A word store is one host store: a hart reading the word while another
-/// stores it, by each way a whole word is stored, sees the old word or
-/// the new one, never trytes of both.
-#[test]
-fn readers_never_see_a_word_half_stored() {
+/// Two words whose trytes all differ, and where to copy each from.
+const A: i64 = word(1_000, -2_000, 3_000);
+const B: i64 = word(-1_000, 2_000, -3_000);
+const FROM_A: i64 = W + PAGE;
+const FROM_B: i64 = W + PAGE + 3;
+
+/// Hart 0 stores the word at W 150,000 times, A and B in turn, by
+/// `write(ram, ctx, i)`; harts 1 and 2 read it, by load and by `lr`,
+/// until it is done, and must find A or B every time.
+fn readers_see_a_or_b(write: impl Fn(&mut Arc<PackedRam>, &mut Context, i64) + Sync) {
     const STORES: i64 = 150_000;
-    const A: i64 = word(1_000, -2_000, 3_000);
-    const B: i64 = word(-1_000, 2_000, -3_000);
     let ram = Arc::new(PackedRam::new(5));
     let (mut ram0, ctx0) = (Arc::clone(&ram), &mut Context::new(9));
     ram0.store(ctx0, W, 3, A);
-    // Sources for the copies, on another page.
-    let (from_a, from_b) = (W + PAGE, W + PAGE + 3);
-    ram0.store(ctx0, from_a, 3, A);
-    ram0.store(ctx0, from_b, 3, B);
+    ram0.store(ctx0, FROM_A, 3, A);
+    ram0.store(ctx0, FROM_B, 3, B);
     let done = AtomicBool::new(false);
     let reads = harts(3, &ram, |h, mut ram, mut ctx| {
         if h == 0 {
@@ -108,12 +117,7 @@ fn readers_never_see_a_word_half_stored() {
             // readers stop too.
             let _done = Stopped(&done);
             for i in 0..STORES {
-                let (v, from) = if i % 2 == 0 { (B, from_b) } else { (A, from_a) };
-                match i % 6 / 2 {
-                    0 => ram.store(&mut ctx, W, 3, v),
-                    1 => _ = ram.update(&mut ctx, W, |_| v),
-                    _ => assert!(ram.copy_trytes(&mut ctx, from - 1, W - 1, 3, false)),
-                }
+                write(&mut ram, &mut ctx, i);
             }
             return 0;
         }
@@ -135,22 +139,56 @@ fn readers_never_see_a_word_half_stored() {
     eprintln!("reads while the writer stored: {:?}", &reads[1..]);
 }
 
+/// An aligned word is single-copy atomic (isa.md 5.5): a hart reading the
+/// word while another stores it, by word store or by swap, sees the old
+/// word or the new one, never trytes of both.
+#[test]
+fn readers_never_see_a_word_half_stored() {
+    readers_see_a_or_b(|ram, ctx, i| {
+        let v = if i % 2 == 0 { B } else { A };
+        if i % 4 < 2 {
+            ram.store(ctx, W, 3, v);
+        } else {
+            ram.update(ctx, W, |_| v);
+        }
+    });
+}
+
+/// A property of `PackedRam`, not of the machine: a block run that covers
+/// a whole word stores it in one host store (`store_run`), so a reader
+/// sees the old word or the new one. isa.md 5.5 makes a block operation
+/// single-copy atomic per tryte only, so parallel mode and programs may
+/// not rely on this; it is here to keep the layout's whole-word path one
+/// store, as its doc says.
+#[test]
+fn a_run_covering_a_whole_word_stores_it_in_one_host_store() {
+    readers_see_a_or_b(|ram, ctx, i| {
+        let from = if i % 2 == 0 { FROM_B } else { FROM_A };
+        assert!(ram.copy_trytes(ctx, from - 1, W - 1, 3, false));
+    });
+}
+
 /// Counters made by `lr`/`sc` retried until it succeeds, and by an
-/// atomic add, on neighbouring words: every increment counts once.
+/// atomic add, on neighbouring words: every increment counts once. A
+/// hart's retries are bounded in time (`GIVE_UP`), which only turns a
+/// hang into a failure: a correct `sc` fails only when another hart's
+/// succeeded.
 #[test]
 fn lr_sc_and_amoadd_counters_sum_exactly() {
     const HARTS: i64 = 4;
     const ADDS: i64 = 25_000;
     let (by_sc, by_add) = (W, W + 3);
     let ram = Arc::new(PackedRam::new(5));
-    let retries = harts(HARTS, &ram, |_, mut ram, mut ctx| {
+    let retries = harts(HARTS, &ram, |h, mut ram, mut ctx| {
         let mut retries = 0_u64;
-        for _ in 0..ADDS {
+        for add in 0..ADDS {
+            let since = Instant::now();
             loop {
                 let v = ram.load_reserved(&mut ctx, by_sc);
                 if ram.store_conditional(&mut ctx, by_sc, v + 1) {
                     break;
                 }
+                assert!(since.elapsed() < GIVE_UP, "hart {h}, add {add}: no sc succeeds");
                 retries += 1;
             }
             ram.update(&mut ctx, by_add, |v| v + 1);
@@ -167,16 +205,20 @@ fn lr_sc_and_amoadd_counters_sum_exactly() {
 /// hart at a time holds it. Each holder names itself in one word and adds
 /// to another by a plain load and store.
 ///
+/// It relies on `update` being SeqCst, as `PackedRam`'s AMOs are: that
+/// orders the holder's plain accesses between the `cas` that takes the
+/// lock and the swap that gives it back. The ISA promises less (an AMO
+/// orders other accesses only with `aq`, `rl` or a fence, isa.md 5.5), and
+/// a relaxed `update` still passes every test here, so relaxing it needs
+/// fences with it (CONTEXT.md).
+///
 /// A broken `cas` can also store 1 over a release, and then no hart
-/// holds the lock and none can take it. The 20-second bound on the wait
-/// only turns that hang into a failure: it asserts nothing a correct
-/// lock could miss, since one is held for a few accesses, or for as long
-/// as its holder's thread is descheduled.
+/// holds the lock and none can take it. The wait is bounded in time
+/// (`GIVE_UP`), which only turns that hang into a failure.
 #[test]
 fn a_cas_lock_lets_one_hart_in_at_a_time() {
     const HARTS: i64 = 4;
     const TURNS: i64 = 10_000;
-    const GIVE_UP: Duration = Duration::from_secs(20);
     let (lock, count, owner) = (W, W + 3, W + 6);
     let ram = Arc::new(PackedRam::new(5));
     harts(HARTS, &ram, |h, mut ram, mut ctx| {
@@ -216,18 +258,20 @@ impl Drop for Stopped<'_> {
 ///
 /// Hart 1 stores the word's own value to it, by each way a store is
 /// made, in runs of one kind so that whole windows see only one, and
-/// counts each store in another word. Hart 0 reserves the
-/// word, reads the count, waits until it has gone up by two and makes
-/// its `sc`, which must fail. The count is read and added to by atomic
-/// updates (SeqCst read-modify-writes), so the store before the second
-/// addition comes after the `lr` and before the `sc`, in any host's
-/// ordering, whatever the timing.
+/// counts each store in a host atomic of the test's own. Hart 0 reserves
+/// the word, reads the count, waits until it has gone up by two and
+/// makes its `sc`, which must fail. Hart 0 reads the count by adding 0,
+/// a read-modify-write, and hart 1 adds 1 after each store, both SeqCst:
+/// hart 1's next add synchronizes with hart 0's read, and hart 0's last
+/// read with hart 1's add. So the store before the second add happens
+/// after the `lr` and before the `sc`, whatever the timing, and the test
+/// rests on nothing about how the RAM orders its own accesses.
 #[test]
 fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
     const WINDOWS: i64 = 2_000;
     // A fill or a tryte store of 5 stores this word's value too.
     const V: i64 = word(5, 5, 5);
-    let (count, from) = (W + PAGE, W + PAGE + 3);
+    let (count, from) = (AtomicU64::new(0), W + PAGE + 3);
     let ram = Arc::new(PackedRam::new(5));
     let (mut ram0, ctx0) = (Arc::clone(&ram), &mut Context::new(9));
     ram0.store(ctx0, W, 3, V);
@@ -245,15 +289,15 @@ fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
                     3 => assert!(ram.fill_trytes(&mut ctx, W - 1, 3, 5)),
                     _ => ram.poke(W - 1, 5),
                 }
-                ram.update(&mut ctx, count, |n| n + 1);
+                count.fetch_add(1, SeqCst);
                 i += 1;
             }
             return;
         }
         for window in 0..WINDOWS {
             assert_eq!(ram.load_reserved(&mut ctx, W), V);
-            let seen = ram.update(&mut ctx, count, |n| n);
-            while ram.update(&mut ctx, count, |n| n) < seen + 2 {
+            let seen = count.fetch_add(0, SeqCst);
+            while count.fetch_add(0, SeqCst) < seen + 2 {
                 assert!(!stopped.load(Relaxed), "the storing hart stopped");
                 spin_loop();
             }
