@@ -4919,13 +4919,13 @@ stage-2 survey) and decisions A1 to A3 and A6. Labels as above:
    `PackedRam` carries out, as `Memory::copy_trytes` allows.
 5. **`run --ram tryte|packed` (A6), and the JIT.** `--ram packed`
    without `--no-jit` is a usage error (exit 2). The JIT compiles
-   accesses to `TryteRam`'s pages and cannot run on `PackedRam` (a compile error,
-   PR 1, item 3). Of the two choices, refusing beats turning the JIT
-   off with a note. The diagnostic is meant to compare like with like,
-   and a quiet switch would leave a timing or a transcript that is not
-   what was asked for, with only stderr to say so (REASONED). `run` is
-   generic over the layout (`run_on`). `debug` and the WebAssembly
-   module stay on `TryteRam`.
+   accesses to `TryteRam`'s pages and cannot run on `PackedRam` (a
+   compile error, PR 1, item 3). Of the two choices, refusing beats
+   turning the JIT off with a note. The diagnostic is meant to compare
+   like with like, and a quiet switch would leave a timing or a
+   transcript that is not what was asked for, with only stderr to say
+   so (REASONED). `run` is generic over the layout (`run_on`). `debug`
+   and the WebAssembly module stay on `TryteRam`.
 6. **Tests.**
    - The conformance runner runs every case on both layouts. Each run
      must pass, and the two must end alike: outcome with steps,
@@ -5023,3 +5023,30 @@ slower in 9 of 9 pairs, 5.512 s against 5.718 s; boot +1.96% (3.0),
 slower in 16 of 19. That is a tryte store's compare-and-swap, the
 directory's two loads and the lane shifts, in one thread (REASONED,
 not profiled).
+
+**Review fixes** (Granny, 710554d, 8f103e1, 30b6cca).
+- A restarted hart counted its epochs from 0 again, since
+  `Hart::start` builds a fresh `Context`. It could then put back the
+  host word a sharing hart's `lr` saw, and that hart's `sc` succeeded
+  after another hart's store. Two conformance cases, a restart and an
+  unplug with a replug, failed on `PackedRam` (MEASURED). The count
+  stays in the `Context` while the hart runs (A3). The machine keeps
+  the last count for each hart number when the hart stops or is
+  unplugged, and seeds the `Context` with it when the hart starts.
+  A carried count on `start` alone would miss the unplug.
+- An `sc` of the value already there must break a sharer's
+  reservation; only the epoch tells it from no store. The suite let a
+  mutant through whose `sc` kept the epoch. sc_same_value.rs and
+  `ram_layouts`, now with a third of its `sc`s storing the current
+  value, both fail it (MEASURED).
+- `PackedRam` stored a width-1 value or a fill's tryte without
+  reducing it to the low tryte, against `Ram::store`'s contract. It
+  reduces it now. The cost on `--ram packed --no-jit`, `time -l`
+  against the tree before: instructions +0.08% on the benchmark, +0.12%
+  on boot, with cycles within noise (MEASURED).
+- At 30b6cca, `--no-jit` on `TryteRam` runs 0.9998 of 935c9b2's
+  instructions on the benchmark and 1.0002 on boot, medians of 5 and
+  11 runs (MEASURED). trylobite 9a1d1df, in a fresh scratch worktree,
+  gives 787,452 boot steps and 162,696,091 benchmark steps on both
+  layouts and both binaries. That is a rebuilt image: the counts above
+  came from another (MEASURED).
