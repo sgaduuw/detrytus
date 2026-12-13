@@ -4188,8 +4188,8 @@ global i20 -1`, loaded and zero-extended, gave 16,777,215, not
   (a test puts @y at an alignment of 2^20, red before). Pointers and
   integers of 32 bits or more are unchanged.
 - **Output:** MEASURED on trylobite 9a1d1df, release builds of detrytus
-  at 5ea1122 and at the address fix's commit: trykern.s, fsd-rust.s and ipd-rust.s are
-  byte for byte the same (no odd-width globals, as the issue said),
+  at 5ea1122 and at the address fix's commit: trykern.s, fsd-rust.s
+  and ipd-rust.s are byte for byte the same (no odd-width globals, as the issue said),
   and so are all 64 programs at f78ddea, compared one by one (Granny's
   review; the program cache pairs, plus four .dti translated directly).
   The address fix was measured again on the three .s files, and on the
