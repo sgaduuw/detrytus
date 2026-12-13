@@ -9,6 +9,10 @@
 //! mode (#114) is to add a second, shared between host threads, with
 //! each word packed in one host atomic; the operations below that must
 //! be one access there (an AMO, `lr`, `sc`) are one call here.
+//!
+//! The trait's contract is the ISA's and platform.md's (Rounds and
+//! parallel mode), which every implementation keeps. Where the bus gives
+//! more, the docs say "rounds mode": software must not rely on it.
 
 use crate::bus::{Access, BusError};
 
@@ -31,7 +35,10 @@ pub trait Memory {
     ) -> Result<i64, BusError>;
 
     /// Write a tryte (width 1, the low tryte of value) or a word. A store
-    /// to RAM breaks other harts' reservations on any word it touches.
+    /// to RAM breaks every other hart's reservation on any word it
+    /// touches, and may break the storing hart's own (isa.md 7.9,
+    /// platform.md Reservations). Rounds mode keeps the storing hart's
+    /// own; parallel mode will not.
     fn write(
         &mut self,
         ctx: &mut Context,
@@ -96,13 +103,29 @@ pub trait Memory {
     ) -> bool;
 
     // --- reservations (isa.md 7.9) ------------------------------------
+    //
+    // A hart holds at most one reservation. It ends when the hart uses it
+    // up (`sc`, `take_reservation`), takes another, or a store breaks it
+    // (`write`). Which physical word it was on is the implementation's to
+    // keep.
 
-    /// `lr`: read the word and reserve it for `ctx`'s hart, as one access.
+    /// `lr`: read the word and reserve it for `ctx`'s hart, as one access,
+    /// in place of any reservation the hart held.
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError>;
 
-    /// `sc`: store the word if `ctx`'s hart still holds its reservation,
-    /// as one access; whether it stored. The reservation is used up
-    /// either way.
+    /// `sc`: store the word at `addr` if `ctx`'s hart still holds its
+    /// reservation, as one access; whether it stored. The reservation is
+    /// used up either way.
+    ///
+    /// `addr` is where the `sc` translated to, which the hart has not
+    /// compared with the word its `lr` reserved; it compares only the
+    /// virtual addresses. Rounds mode does not compare them either: after
+    /// `lr` of x, a change of page table that moves x, and `sc` of x, it
+    /// stores to the new physical word. An implementation by one
+    /// compare-and-swap of the reserved word (parallel mode, platform.md
+    /// Reservations) fails that `sc` instead, as the new word never had
+    /// the reservation. isa.md does not say which is right (CONTEXT.md,
+    /// #114 stage 1).
     fn store_conditional(
         &mut self,
         ctx: &mut Context,
@@ -150,7 +173,8 @@ pub struct Context {
     /// The hart making the accesses: the devices with a register per
     /// hart (the hart controller's own slot, the interrupt controller's
     /// CLAIM, the floating point coprocessor, the clock's latches)
-    /// answer for it, and its own stores keep its reservation.
+    /// answer for it, and in rounds mode its own stores keep its
+    /// reservation.
     pub(crate) hart: i64,
     /// Set by an access to a device page that may change what the
     /// machine looks at between steps (interrupt lines, harts started
