@@ -584,7 +584,7 @@ impl Hart {
             ptbr: self.ptbr,
             sua: field(self.banks[0][isa::TSTATUS], isa::ST_SUA, 1) == 1,
             generation: self.mmu.generation(),
-            code_pages: bus.code_pages,
+            code_pages: bus.code_pages(),
             reserved: bus.reserved_by_others(self.context.hart),
         }
     }

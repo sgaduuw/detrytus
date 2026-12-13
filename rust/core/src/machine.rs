@@ -18,6 +18,7 @@ use crate::harts::{self, RUNNING};
 use crate::image::Segment;
 use crate::memory::Memory;
 use crate::privileged::{advance, reached};
+use crate::ram::{Ram, TryteRam};
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,8 +40,10 @@ pub enum Hotplug {
     Remove(i64),
 }
 
-pub struct Machine {
-    pub bus: Bus,
+/// The machine, on RAM laid out as `R`: rounds mode's [`TryteRam`] unless
+/// named.
+pub struct Machine<R: Ram = TryteRam> {
+    pub bus: Bus<R>,
     /// Every hart that has run, by number, including stopped ones, whose
     /// last state stays here for tools to read.
     harts: BTreeMap<i64, Hart>,
@@ -60,7 +63,7 @@ pub struct Machine {
     /// Set when a skip stopped at that limit, short of the wake-up.
     paced: bool,
     /// Compiled code, if a compiler is attached (`set_accelerator`).
-    accel: Option<Box<dyn Accelerator>>,
+    accel: Option<Box<dyn Accelerator<R>>>,
     /// Ticks skipped since the last skip stopped at the limit: short
     /// skips add up to a paced one, so a link polled every few ticks is
     /// paced too.
@@ -74,7 +77,7 @@ const DECLINED_STEPS: u32 = 8;
 /// Whether a hart, waiting, may run: an interrupt pending and enabled
 /// ends `wfi` and `wrs`; a lost reservation or a deadline reached also
 /// ends `wrs`.
-fn can_wake(hart: &Hart, bus: &Bus) -> bool {
+fn can_wake<R: Ram>(hart: &Hart, bus: &Bus<R>) -> bool {
     hart.wakeable()
         || hart.watching
             && (!bus.holds_reservation(&hart.context)
@@ -103,11 +106,19 @@ impl Machine {
     /// A machine with `n` harts present (1 to 729), numbered outward
     /// from 0. Hart 0 runs; the others wait to be started.
     pub fn with_harts(ram_pages: i64, seed: u32, n: i64) -> Self {
+        Self::with_ram(ram_pages, seed, n, TryteRam::default())
+    }
+}
+
+impl<R: Ram> Machine<R> {
+    /// As `with_harts`, on `ram`, which holds the boot page and
+    /// `ram_pages` pages of RAM (`Bus::with_ram`).
+    pub fn with_ram(ram_pages: i64, seed: u32, n: i64, ram: R) -> Self {
         assert!((1..=harts::HARTS).contains(&n), "a machine has 1 to 729 harts");
         let mut harts = BTreeMap::new();
         harts.insert(0, Hart::new(seed));
         Machine {
-            bus: Bus::with_harts(ram_pages, &hart_numbers(n)),
+            bus: Bus::with_ram(ram_pages, &hart_numbers(n), ram),
             harts,
             time: 0,
             seeds: Entropy::new(seed.wrapping_add(1)),
@@ -188,7 +199,7 @@ impl Machine {
 
     /// Run compiled code where it can stand in for the interpreter
     /// (accel.rs), or with None, interpret everything.
-    pub fn set_accelerator(&mut self, accel: Option<Box<dyn Accelerator>>) {
+    pub fn set_accelerator(&mut self, accel: Option<Box<dyn Accelerator<R>>>) {
         self.accel = accel;
     }
 
@@ -308,7 +319,7 @@ impl Machine {
             self.bus.now = self.time;
             hart.time = self.time;
             done += 1;
-            if let Err(stop) = hart.step(&mut self.bus) {
+            if let Err(stop) = R::step(hart, &mut self.bus) {
                 self.sat_out(&order, h);
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
@@ -465,7 +476,7 @@ impl Machine {
             return None;
         }
         wake(hart);
-        if let Err(stop) = hart.step(&mut self.bus) {
+        if let Err(stop) = R::step(hart, &mut self.bus) {
             return Some(Self::outcome(h, stop, steps));
         }
         self.start_and_stop();
