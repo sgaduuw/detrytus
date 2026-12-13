@@ -373,8 +373,19 @@ impl Ram for TryteRam {
         if !in_page(from, k, down) || !in_page(to, k, down) {
             return false;
         }
-        let Some(s) = self.page_ptr(page_of(from), None) else { return false };
+        // The target first, with its store check; on the same page the
+        // source is that one pointer. A second `page_ptr` there would
+        // make a fresh `&mut` to the page and leave the first pointer
+        // invalid, so reading through it was undefined behaviour
+        // (tests/tryte_ram_copy.rs, under Miri). On another page the
+        // second `page_ptr` touches only that page's allocation.
         let Some(t) = self.page_ptr(page_of(to), Some(ctx.hart)) else { return false };
+        let s = if page_of(from) == page_of(to) {
+            t
+        } else {
+            let Some(s) = self.page_ptr(page_of(from), None) else { return false };
+            s
+        };
         // SAFETY: both runs of k trytes, at least one, lie within their
         // pages (`in_page`, above), which live as long as this RAM.
         unsafe { copy(s.offset(from_centre(from)), t.offset(from_centre(to)), k as usize, down) };
