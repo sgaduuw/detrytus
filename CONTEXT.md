@@ -4166,10 +4166,13 @@ mode stores to the new word if nothing broke the reservation on the
 old one (TRACED: hart.rs `Sc`, bus.rs `store_conditional`, which takes
 the reservation by hart and does not compare addresses). A
 compare-and-swap of the reserved word, as parallel mode plans, fails
-that `sc`: the new word never had the epoch. isa.md 7.9 does not say
-which is right. Saying that an `sc` fails, or may fail, when it reaches
-a physical word other than the one its `lr` reserved would make both
-conform; rounds mode could then keep its behaviour as a "may". The
+that `sc`: the new word never had the epoch. isa.md 7.9 fails an `sc`
+when the hart holds no reservation "on its word". Read as the physical
+word, rounds mode does not conform here; read as the virtual address,
+both do. So the question is which reading 7.9 means. Saying that an
+`sc` fails, or may fail, when it reaches a physical word other than the
+one its `lr` reserved would make both conform; rounds mode could then
+keep its behaviour as a "may". The behaviour predates stage 1. The
 Memory trait's docs name the case.
 
 A comment was wrong on the way: the interpreter's no-op fences said

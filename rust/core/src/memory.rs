@@ -105,8 +105,11 @@ pub trait Memory {
     // --- reservations (isa.md 7.9) ------------------------------------
     //
     // A hart holds at most one reservation. It ends when the hart uses it
-    // up (`sc`, `take_reservation`), takes another, or a store breaks it
-    // (`write`). Which physical word it was on is the implementation's to
+    // up (`sc`, `take_reservation`), takes another, or a store breaks it:
+    // a hart's (`write`, the block runs) or a device's into RAM (a block
+    // read, a received frame), which comes through the devices, not this
+    // trait. A trap ends it at the hart; the hart then never asks for it
+    // again. Which physical word it was on is the implementation's to
     // keep.
 
     /// `lr`: read the word and reserve it for `ctx`'s hart, as one access,
@@ -124,8 +127,10 @@ pub trait Memory {
     /// stores to the new physical word. An implementation by one
     /// compare-and-swap of the reserved word (parallel mode, platform.md
     /// Reservations) fails that `sc` instead, as the new word never had
-    /// the reservation. isa.md does not say which is right (CONTEXT.md,
-    /// #114 stage 1).
+    /// the reservation. isa.md 7.9 fails an `sc` when the hart holds no
+    /// reservation "on its word"; read as the physical word, rounds mode
+    /// is the one out of line here. Which reading is meant is open
+    /// (CONTEXT.md, #114 stage 1).
     fn store_conditional(
         &mut self,
         ctx: &mut Context,
