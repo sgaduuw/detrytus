@@ -44,11 +44,21 @@ const STACK: usize = 256 << 20;
 /// the bare machine: load, check, exhaustiveness, moves, exclusivity,
 /// then lowering, on a thread with room for the deepest expression.
 pub fn compile(path: &Path) -> Result<Output, Error> {
+    build(path, false)
+}
+
+/// The same program as a test image (section 11): its start runs each
+/// `#[test]` function in source order and `main` is not needed.
+pub fn compile_tests(path: &Path) -> Result<Output, Error> {
+    build(path, true)
+}
+
+fn build(path: &Path, tests: bool) -> Result<Output, Error> {
     let owned = path.to_path_buf();
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned))
+        .spawn(move || pipeline(&owned, tests))
         .map_err(|e| {
             let file = path.display().to_string();
             Error::new(&file, 0, format!("cannot start the compiler's thread: {e}"))
@@ -56,13 +66,13 @@ pub fn compile(path: &Path) -> Result<Output, Error> {
     worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn pipeline(path: &Path) -> Result<Output, Error> {
+fn pipeline(path: &Path, tests: bool) -> Result<Output, Error> {
     let typed = check::check(load(path)?)?;
     let warnings = exhaust::check_matches(&typed)?;
     // Stage 1 has no drops, so lowering needs nothing from the move
     // check but its verdict.
     moves::check_moves(&typed)?;
     exclusive::check_exclusive(&typed)?;
-    let assembly = emit::module(&typed)?;
+    let assembly = emit::module(&typed, tests)?;
     Ok(Output { assembly, warnings })
 }

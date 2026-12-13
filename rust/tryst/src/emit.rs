@@ -85,20 +85,25 @@ pub(crate) fn symbol(t: &Typed, def: Def) -> String {
     }
 }
 
-/// The whole program, start code first.
-pub(crate) fn module(t: &Typed) -> Result<String, Error> {
+/// The symbol of the function a test image's start calls in place of
+/// `main`: it runs the tests (section 11).
+const TESTS: &str = "tryst$tests";
+
+/// The whole program, start code first. A test image (`tests`) needs no
+/// `main` and runs the tests instead of it.
+pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     let root = &t.program.meta[0].file;
     let has_main = t.program.items.iter().zip(&t.program.meta).any(|((_, item), meta)| {
         meta.module.is_empty() && matches!(item, Item::Fn(f) if f.name == "main")
     });
-    if !has_main {
+    if !has_main && !tests {
         return Err(Error::new(root, 0, "a program needs `fn main()` in its root module".into()));
     }
     let mut data = Data::default();
     let mut vregs = 0;
     let mut code = vec![
         format!("# Compiled by detrytus tryst from {root}: docs/tryst.md, docs/abi.md."),
-        START.trim_end().to_string(),
+        start(tests),
         String::new(),
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
@@ -112,7 +117,7 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
         let root = t.program.meta[i].module.is_empty();
         match item {
             // A normal build checks tests and leaves them out (section 11).
-            Item::Fn(f) if !f.test => fns.push(Fn {
+            Item::Fn(f) if tests || !f.test => fns.push(Fn {
                 def: Def::Fn(id),
                 f,
                 file,
@@ -171,6 +176,11 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
         code.push(format!("# {sym}: DWord {what}"));
         code.extend(lower::helper(&mut m, root, sym)?);
     }
+    if tests {
+        code.push(String::new());
+        code.push("# The tests, in source order".to_string());
+        code.extend(run_tests(t, &fns));
+    }
     for (id, s) in statics {
         statics::static_data(t, id, s, m.data)?;
     }
@@ -182,6 +192,62 @@ pub(crate) fn module(t: &Typed) -> Result<String, Error> {
     }
     out.push_str("        .nocompress\n");
     Ok(out)
+}
+
+/// The start code, calling the test runner when `tests`.
+fn start(tests: bool) -> String {
+    let start = START.trim_end();
+    if !tests {
+        return start.to_string();
+    }
+    assert!(start.contains(CALL_MAIN), "start.s calls main as `{CALL_MAIN}`");
+    start.replacen(CALL_MAIN, &format!("call  {TESTS}"), 1)
+}
+
+/// How start.s calls the program's entry.
+const CALL_MAIN: &str = "call  main";
+
+/// The test runner: for each test, in source order, `test NAME ... `,
+/// the test, then `ok`. A panic inside a test never returns, so the
+/// ones after it do not run. It gives 0, which `_start` powers off with.
+fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
+    let put = |text: &str, out: &mut Vec<String>| {
+        for c in text.chars() {
+            out.push(format!("        li    a0, {}", u32::from(c)));
+            out.push("        call  putc".to_string());
+        }
+    };
+    let mut out = vec![
+        format!("{TESTS}:"),
+        "        addi  sp, sp, -3".to_string(),
+        "        sw    ra, 0(sp)".to_string(),
+    ];
+    // Where a test stands in the source: the lines of its modules' `mod`
+    // items from the root down, then its own line. A module's tests
+    // thus run where its `mod` item stands.
+    let place = |u: &Fn| {
+        let Def::Fn(id) = u.def else { unreachable!("a test is a function") };
+        let module = &t.program.meta[id.0].module;
+        let mut at: Vec<usize> =
+            (1..=module.len()).map(|n| t.program.mod_lines[&module[..n].to_vec()]).collect();
+        at.push(u.f.line);
+        at
+    };
+    let mut tests: Vec<&Fn> = fns.iter().filter(|u| u.f.test).collect();
+    tests.sort_by_key(|u| place(u));
+    for u in tests {
+        let Def::Fn(id) = u.def else { unreachable!("a test is a function") };
+        put(&format!("test {} ... ", t.program.items[id.0].0.join("::")), &mut out);
+        out.push(format!("        call  {}", symbol(t, u.def)));
+        put("ok\n", &mut out);
+    }
+    out.extend([
+        "        lw    ra, 0(sp)".to_string(),
+        "        addi  sp, sp, 3".to_string(),
+        "        li    a0, 0".to_string(),
+        "        ret".to_string(),
+    ]);
+    out
 }
 
 /// A function or method to lower.

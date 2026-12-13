@@ -221,6 +221,7 @@ dependencies = [
  "detrytus-core",
  "detrytus-jit",
  "detrytus-tc",
+ "detrytus-tryst",
  "toml",
 ]
 

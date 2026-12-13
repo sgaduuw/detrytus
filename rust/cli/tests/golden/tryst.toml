@@ -1,0 +1,39 @@
+[[case]]
+args = ["run", "{tmp}/hello.dti"]
+name = "a Tryst program prints through the console"
+setup = [["tryst", "{here}/programs/hello.tst", "-o", "{tmp}/hello.dti"]]
+status = 0
+stderr = ""
+stdout = """
+hi
+"""
+
+[[case]]
+args = ["tryst", "{here}/programs/bad.tst"]
+name = "a Tryst error names its file and line"
+status = 65
+stderr = """
+detrytus: {here}/programs/bad.tst:2: expected `Word`, found `bool`
+"""
+stdout = ""
+
+[[case]]
+args = ["run", "{tmp}/pass.dti"]
+name = "passing tests print ok"
+setup = [["tryst", "--test", "{here}/programs/pass_tests.tst", "-o", "{tmp}/pass.dti"]]
+status = 0
+stderr = ""
+stdout = """
+test a ... ok
+test b ... ok
+"""
+
+[[case]]
+args = ["run", "{tmp}/fail.dti"]
+name = "a failing test ends the run"
+setup = [["tryst", "--test", "{here}/programs/fail_tests.tst", "-o", "{tmp}/fail.dti"]]
+status = 1
+stderr = ""
+stdout = """
+test a ... ok
+test b ... panicked: assert_eq failed"""

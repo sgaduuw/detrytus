@@ -56,6 +56,8 @@ pub enum Def {
 pub(crate) struct LoadedModule {
     pub path: Path,
     pub file: String,
+    /// The line of its `mod` item in the parent's file; 0 for the root.
+    pub mod_line: usize,
     pub ast: Module,
 }
 
@@ -83,6 +85,10 @@ pub struct Program {
     pub items: Vec<(Path, Item)>,
     /// One per item.
     pub meta: Vec<ItemMeta>,
+    /// The line of each module's `mod` item in its parent's file, which
+    /// puts a module's items where the item stands (tests run in that
+    /// order, section 11). The root has none.
+    pub mod_lines: HashMap<Path, usize>,
     /// What each name stands for, by the node that holds it: a path
     /// expression, a struct literal, a type, a path or variant pattern.
     /// A `Bind` pattern has an entry too when its name is a unit variant
@@ -250,6 +256,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         file: String::new(),
         scopes: Vec::new(),
     };
+    let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
     r.import(&d.uses)?;
     let mut items = d.items;
@@ -269,6 +276,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
     Ok(Program {
         items,
         meta,
+        mod_lines,
         uses: r.uses,
         bindings: r.bindings,
         locals: r.locals,

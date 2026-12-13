@@ -84,7 +84,12 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
                 });
             }
         }
-        loaded.push(LoadedModule { path: module, file, ast });
+        loaded.push(LoadedModule {
+            path: module,
+            file,
+            mod_line: origin.as_ref().map_or(0, |o| o.line),
+            ast,
+        });
     }
     Ok(loaded)
 }

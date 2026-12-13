@@ -89,3 +89,20 @@ pub fn exit(src: &str) -> i64 {
 pub const H27: i64 = 3_812_798_742_493;
 
 pub const PUTC: &str = "extern fn putc(c: Word);\nfn put(c: Word) { unsafe { putc(c); } }\n";
+
+/// The exit status and console output of running the tests of `files`
+/// (the first the root), built as `detrytus tryst --test` builds them.
+pub fn run_tests(files: &[(&str, &str)]) -> (i64, String) {
+    let output = with_files(files, |p| detrytus_tryst::compile_tests(p))
+        .unwrap_or_else(|e| panic!("does not compile: {e}"));
+    let image = detrytus_asm::assemble(&output.assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{}", output.assembly));
+    let mut machine = Machine::with_harts(10, 1, 1);
+    for (addr, tryte) in image.trytes {
+        machine.bus.poke(addr, tryte);
+    }
+    match machine.run(STEPS) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}\n{}", output.assembly),
+    }
+}
