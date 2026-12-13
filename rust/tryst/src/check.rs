@@ -1211,8 +1211,6 @@ impl Checker<'_> {
     }
 }
 
-/// An expression whose type comes from where it is used: an integer or
-/// character literal, or arithmetic on them.
 /// The parameters and result of a float builtin (section 9): one
 /// signature each, not overloads of the `Word` ones.
 fn float_builtin(b: &str) -> Option<(&'static [Ty], Ty)> {
@@ -1226,6 +1224,8 @@ fn float_builtin(b: &str) -> Option<(&'static [Ty], Ty)> {
     })
 }
 
+/// An expression whose type comes from where it is used: an integer or
+/// character literal, or arithmetic on them.
 fn flexible(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Char(_) => true,
