@@ -211,8 +211,10 @@ where RVWMO's extra freedom buys little: loads from the same address are
 always ordered, and only three plain kinds of dependency carry order.
 
 **Definitions.** A memory operation is a load, a store, or both at once
-(an AMO, or an `sc` that succeeds), on a set of trytes. Program order is
-the order of one hart's operations. An execution is legal when a
+(an AMO, or an `sc` that succeeds), on a set of trytes. A device's
+write into RAM (a block read, a received frame) is a store in global
+memory order too. Program order is the order of one hart's
+operations. An execution is legal when a
 **global memory order** exists: one total order over every memory
 operation of every hart, satisfying the rules below.
 
@@ -268,7 +270,8 @@ harts one instruction at a time with no store buffering conforms
 without further work. detrytus's rounds mode is such an emulator
 (platform.md, Rounds and parallel mode): it is sequentially consistent,
 which the ISA does not promise. Its parallel mode (planned) gives only
-what this section says, so software needs every `fence` and `aq` or
+what this section says (with one known shortfall, platform.md
+Reservations), so software needs every `fence` and `aq` or
 `rl` the rules above call for, even where rounds mode runs it correctly
 without them.
 
@@ -709,8 +712,8 @@ the value it read, breaking reservations on that word. Until 0.17
 these were left unsaid. detrytus's rounds mode keeps
 the reservation across the hart's own stores; its parallel mode
 (planned) will not, because there an `sc` is one host compare-and-swap
-that any store to the word defeats (platform.md, Rounds and parallel
-mode).
+that any store to the word defeats (with one known shortfall,
+platform.md Reservations).
 
 **Waiting on a reservation.** `wrs rs1, rs2` (format S with `imm` zero,
 `rs2` in the `rd` slot as a store's, no ordering trits) lets a hart
@@ -965,15 +968,15 @@ for drivers that share buffers with devices.
 later instruction fetches. A store, by any hart or device, is ordered
 before it when the store is one of those operations or precedes one of
 them in global memory order, and the fetches after the `fence.i` see
-what it wrote. So a loader or JIT runs it before executing code it
-just wrote. A hart runs it before executing code another hart wrote,
-after a load or AMO of its own has seen the hand-over: a flag the
-writer stored with `rl` or after `fence w, w`, or a lock it released
-with `rl`, puts the writer's code stores before that load or AMO in
-global memory order (5.5, rules 2 and 4, and the load value axiom). An
-implementation may show new code sooner, without `fence.i`, as
-detrytus does (platform.md, Rounds and parallel mode); software must
-not rely on that.
+that store or a later one to the same trytes. So a loader or JIT runs it
+before executing code it just wrote. A hart runs it before executing
+code another hart wrote, after a load or AMO of its own has seen the
+hand-over: a flag the writer stored with `rl` or after `fence w, w`, a
+lock it released with `rl`, or a message sent as 5.6 describes puts the
+writer's code stores before that load or AMO in global memory order
+(5.5, rules 2 and 4, and the load value axiom). An implementation may
+show new code sooner, without `fence.i`, as detrytus does (platform.md,
+Rounds and parallel mode); software must not rely on that.
 
 ### 7.13 Pseudo-instructions
 

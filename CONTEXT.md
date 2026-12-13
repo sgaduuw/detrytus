@@ -3816,7 +3816,11 @@ across the hart's own stores, and waits that end within a round.
    `lr`/`sc` algorithms; the one `lr`/`sc` user known today, trylobite's
    kernel lock, is not one (REASONED). The same case can let a `wrs` on
    the word sleep through the store, until the next store, an interrupt
-   or its deadline (REASONED). Rejected: a value-only CAS, QEMU's way,
+   or its deadline (REASONED). isa.md stays absolute and the shortfall
+   is named where conformance is claimed (platform.md Reservations,
+   isa.md 5.5 and 7.9), not permitted by the ISA: a permission there
+   would be forever, while a platform's shortfall can be closed later
+   by wider epochs. Rejected: a value-only CAS, QEMU's way,
    under which a store and a store back go unnoticed, against 5.5's
    atomicity axiom, and `wrs` cannot see a same-value store; a side
    table with line locks, exact but needing a full fence on every

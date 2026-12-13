@@ -292,8 +292,10 @@ it.
 **Parallel mode is planned (#114), not built.** `run --threads` will run
 each running hart on a host thread of its own. This section is its
 contract: what a guest may rely on in either mode, and what rounds mode
-gives beyond the ISA that parallel mode will not. Code written to
-isa.md runs in both. Code that leans on one of rounds mode's extras may
+gives beyond the ISA that parallel mode will not. Code written to isa.md
+runs in both, except the epoch case under Reservations, where parallel
+mode falls short of isa.md 5.5's atomicity axiom and 7.9's `wrs` rule,
+in practice only. Code that leans on one of rounds mode's extras may
 fail in parallel mode, rarely and not reproducibly, so the parts below
 say what to rely on instead.
 
@@ -397,8 +399,8 @@ wait added there would be a limit of the emulator's own making
 isa.md 7.12: `fence.i` orders every earlier memory operation of its
 hart before its later fetches, so the hart then sees code written by
 any store, by any hart or device, that precedes one of those
-operations in global memory order. That is the contract in both
-modes.
+operations in global memory order, or a later store to the same
+trytes. That is the contract in both modes.
 
 detrytus also notes every word a hart has decoded, and a store over
 one makes every hart drop its decoded and compiled code before its next
