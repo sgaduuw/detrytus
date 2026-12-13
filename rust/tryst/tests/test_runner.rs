@@ -62,9 +62,9 @@ fn a_test_with_parameters_or_a_result_is_refused() {
     assert!(r.unwrap_err().message.contains("a test takes no parameters"));
 }
 
-/// docs/tryst.md section 11: a normal build leaves tests out. The
-/// existing test only runs the image, which never calls a test, so it
-/// passes even when tests are compiled in.
+/// docs/tryst.md section 11: a normal build leaves tests out. A test
+/// that only ran the image would not show it, since a normal image never
+/// calls a test, so this looks for the test's symbol in the assembly.
 #[test]
 fn a_normal_build_has_no_code_for_its_tests() {
     let src = "fn main() { } #[test] fn only_a_test() { assert(false); }";

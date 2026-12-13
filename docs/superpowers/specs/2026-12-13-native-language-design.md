@@ -235,9 +235,13 @@ Each stage pays off before the next, and each is proven by porting a
 real crate and passing its tests:
 
 1. **Core language:** primitives, functions, structs, enums, `match`,
-   modules, `unsafe`, builtins. Proven on trynum.
-2. **Generics and traits**, monomorphised; `Option`, `Result`, `?`;
-   the exclusivity checker. Proven on trystd and tryfs.
+   modules, `unsafe`, builtins, and the move and exclusivity
+   checkers. Proven on trynum's behaviour: its model tests,
+   `floats.txt` and `decimal.rs`, re-expressed in Tryst (its code uses
+   `u8`, closures and `Option`, which come later). `binary.rs` waits
+   for stage 2.
+2. **Generics and traits**, monomorphised; `Option`, `Result`, `?`.
+   Proven on trystd and tryfs, and on trynum's `binary.rs`.
 3. **Closures, iterators, `Vec`/`String`/`Box`**, a heap through
    trystd. Proven on a server (fsd).
 4. **Kernel features:** `no_std` equivalents, named sections, signed

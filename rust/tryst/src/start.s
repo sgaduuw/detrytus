@@ -39,8 +39,8 @@ putc:   li    t0, CONSOLE_OUT
         ret
 
 # tryst_panic(msg: [Tryte]): print `panicked: ` and the message and a
-# newline, then
-# power off with exit status 1. It never returns, so it keeps nothing.
+# newline, then power off with exit status 1. It never returns, so it
+# keeps nothing.
 tryst_panic:
         mv    s1, a0
         mv    s2, a1

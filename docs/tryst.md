@@ -529,8 +529,8 @@ panics with `assert_eq failed` when two values of one primitive type
 differ. A failed bounds check panics with `index out of bounds`. A
 panic calls `tryst_panic(msg: [Tryte])`, which the start code provides
 and which never returns: the bare-machine start code prints
-`panicked: ` and the message, and stops the machine with exit status 1.
-Nothing is unwound.
+`panicked: ` and the message and ends the line with a newline, then
+stops the machine with exit status 1. Nothing is unwound.
 
 ## 10. Strings
 

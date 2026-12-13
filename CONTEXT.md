@@ -5144,3 +5144,80 @@ back in `a0`, ahead of a method's receiver.
   `a1` (rust.md, Calls and frames). Trice returns no struct values yet
   (trice.md 11); its functions return pointers to structs, which are
   scalars.
+
+### 2026-12-13 · Tryst stage 1, built and proven
+
+Stage 1 of Tryst (`docs/tryst.md`, `rust/tryst/`, `detrytus tryst`) is
+done: the core language, `unsafe` and builtins, and the move and
+exclusivity checkers, compiled by a new front end onto Trice's back end.
+Labels as above: **MEASURED**, **TRACED**, **REASONED**.
+
+1. **A string character is one tryte or two, never three.** The design
+   said "two or three" and left the layout to the spec. A character up
+   to 9,841 is its own tryte. Above that, `c' = c - 9,842` goes as a
+   lead `-(1 + c' / 9,842)` and a tail `c' % 9,842`. The largest code
+   point, U+10FFFF, gives a lead of -113, so a lead in -1 to -113 always
+   suffices and the space for a third tryte is never needed (REASONED).
+   The two-tryte form has one rule for boundaries: a tryte starts a
+   character exactly when it is the first or the one before it is not
+   negative. Decoding takes no look-ahead beyond the next tryte, and
+   `tryst_panic` and `putc` need only that. A three-tryte form would
+   have bought no code points and cost a second rule.
+2. **The proof is trynum's behaviour, not its code.** trynum is written
+   in Rust: `u8` buffers, closures, `Option`, `checked_*`, `i128`. Stage
+   1 has none of them (they are stages 2 and 3). A line-by-line port
+   would have meant leaving most of the crate out, or putting stage 2
+   and 3 features into stage 1. So the proof re-expresses what trynum
+   promises as Tryst: its model tests (Word, Tryte, DWord, Trit,
+   spellings), `floats.txt` unchanged, and `decimal.rs`'s shortest
+   round-trip printing. Where the Rust used something stage 1 lacks, the
+   Tryst test says so in its comments (the `Option` returning
+   `checked_*` methods, binary integer types and `i128` are left out).
+   `binary.rs` waits for stage 2, where generics and `Option` exist. The figures: 4,733
+   `floats.txt` cases all checked (2,874 through Tryst operators, 1,051
+   through `extern fn` shims, 808 `show` lines character for
+   character), the model tests at 34M emulator steps and `show` at
+   28M over 5 images, and 7 deliberate breaks of the compiler or the
+   port each turned a test red (MEASURED). No compiler bug surfaced in
+   the port; the review rounds on Tasks 1 to 10 found and closed them
+   before it.
+3. **Exclusivity is checked from stage 1.** The design put the
+   exclusivity checker in stage 2. It is in stage 1: `inout` and
+   `sink` are in the language from the first function, and a borrow
+   that is not checked in stage 1 would be a rule that programs written
+   in stage 1 break and stage 2 then has to refuse (REASONED). The
+   checker is local to a function (`exclusive.rs`, reading `flow.rs`'s
+   graph, as `moves.rs` does), so it needed no generics.
+4. **Four decisions of how stage 1 behaves.**
+   - `let x = place` of a non-`Copy` type moves, as in Rust. Only
+     slices and matches on a borrowed place make block-local borrows.
+   - Arithmetic wraps in every build. **The overflow trap in test
+     builds is deferred to stage 2.**
+   - A panic ends its line with a newline, as a console expects.
+   - The parser caps an expression's depth at 1,000, and the pipeline
+     runs on a thread with a 256 MB reserved stack so a debug build
+     passes that depth (detrytus #164 remains for the long-lived fix).
+
+**Proposals awaiting the owner**
+
+- abi.md 2.3, aggregate results in caller memory (its entry above).
+- **Builtins for `sqrt`, `fma`, `min`, `max`, `class`, `towr` and
+  reading a Word's bits as a Float.** Tryst has none, so 1,051 of the
+  `floats.txt` cases (sqrt 108, fma 231, min 316, max 316, class 20,
+  towr 60) run through `extern fn` shims of one instruction each. They
+  test the emulator and the `extern fn` Float ABI, not a Tryst
+  operator. This is a language change, so it is the owner's call.
+- Whether `detrytus ll` should return the struct-return address in `a0`
+  (found in Task 9, as the abi.md 2.3 proposal does for Tryst).
+
+**Deferred**
+
+- The room for code and data is 32.8k trytes (between page 2 and the
+  stack reserve in `start.s`), which is why `show` runs as 5 images.
+  Stage 2's memory map decides it.
+- Aggregate-valued `if`, `match` and block expressions and whole
+  assignments make an extra copy, and an enum `match` tests tags arm by
+  arm (a jump table or a `br3` tree later). Performance, stage 2.
+- A `br3` with a far `Trit` arm fails loudly instead of branching
+  through a jump island.
+- Stack depth in debug builds (#164), as above.
