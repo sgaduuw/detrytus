@@ -5114,15 +5114,15 @@ not profiled).
   Built by 30b6cca it boots in 783,875 steps again, and no binary in
   this PR changes the count on a given image (MEASURED, review).
 
-### 2026-12-13 · Aggregate results come back in memory (proposal)
+### 2026-12-13 · Aggregate results come back in memory
 
 abi.md 2.3 had rules for results of one word and of two, and for
 "larger" ones in memory the caller provides, but did not say where a
 struct, enum or array of one or two words goes. Tryst's lowering needed
-an answer, so abi.md 2.3 now proposes one, for the owner to accept or
-change: an aggregate result, whatever its size, is written to memory
-the caller provides, its address a hidden first argument that comes
-back in `a0`, ahead of a method's receiver.
+an answer, so abi.md 2.3 proposed one, which the owner accepted after
+stage 1: an aggregate result, whatever its size, is written to memory
+the caller provides, its address a hidden first argument ahead of a
+method's receiver.
 
 - **One rule, matching the arguments.** abi.md 2.2 passes every struct,
   enum or array argument as a pointer to a copy, whatever its size. The
@@ -5214,6 +5214,9 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
   (found while lowering struct returns, as the abi.md 2.3 proposal does
   for Tryst).
 
+The owner settled these and the staging after the stage ("Tryst stage
+1's open items, settled", below).
+
 **Deferred**
 
 - The room for code and data is 32.8k trytes (between page 2 and the
@@ -5255,3 +5258,23 @@ case runs took fewer steps, sqrt 7,268 to 4,566, fma 22,641 to 12,931,
 min and max 25,743 to 15,309 each, and add 28,813 to 18,682 (every
 case reads its operands through `float`); `show` and the model are
 about the same (MEASURED).
+
+### 2026-12-13 · Tryst stage 1's open items, settled
+
+The stage 1 entry above left four proposals for the owner. The float
+builtins were settled in the entry before this one. The other three
+were settled together:
+
+- **Aggregate results stay in memory.** abi.md 2.3 is kept as proposed:
+  a struct, enum or array result, whatever its size, comes back in
+  memory the caller provides. The cost of a store and a load per small
+  result is accepted until a measurement says otherwise.
+- **The hidden result address is not handed back.** 2.3 first said the
+  address comes back in `a0`. `detrytus ll` never did that, and no
+  caller, Tryst's or ll's, read it. Rather than make ll add a move that
+  nothing uses, 2.3 now says the callee need not hand it back and the
+  caller may not rely on `a0` after the call, as RISC-V's ABI says of
+  its own. abi.md goes to 0.3 for it; no code changes.
+- **The move and exclusivity checkers are stage 1.** The design first
+  put exclusivity in stage 2; stage 1 built both checkers, and the
+  spec's staging, edited in #168 to say so, is confirmed.

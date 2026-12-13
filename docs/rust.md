@@ -459,7 +459,7 @@ those scalars, so they follow abi.md 2.3's rules for scalars, and its
 rule for aggregate results, which returns them in memory, does not
 apply. A larger Rust result comes back through the pointer rustc passes
 as an ordinary first argument (`sret`), which ll does not hand back in
-`a0`. (An `i64` that is a word, passed to or returned from a
+`a0`, as abi.md 2.3 allows. (An `i64` that is a word, passed to or returned from a
 function only called directly, takes one register, or a trunc-only
 parameter its low limb alone: Words across calls to local functions.) A call through a function pointer (a trait object's vtable, a
 `fn` value) is `jalr ra`. An `alloca` gets room in the frame, below

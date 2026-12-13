@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.2, **draft**. How compiled code lays out data and calls
+Version 0.3, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -146,7 +146,9 @@ pointer and a length. A double word comes back as its low word in
 `a0` and its high word in `a1`, and a slice as its address in `a0` and
 its length in `a1`. A larger result is written to memory the caller
 provides: its address is passed as a hidden first argument in `a0`,
-which moves the visible arguments along by one, and comes back in `a0`.
+which moves the visible arguments along by one. The callee need not
+hand that address back: after the call `a0` holds nothing the caller
+may rely on.
 
 A struct, enum or array result, whatever its size, is returned the
 same way, in memory the caller provides, never in registers: the
