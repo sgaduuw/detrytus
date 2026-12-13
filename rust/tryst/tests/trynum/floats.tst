@@ -2,54 +2,44 @@
 // them from floats.txt): trynum's Float operations as Tryst has them,
 // and a check that names the case it fails on.
 //
-// floats.txt gives every float as the word that encodes it. Tryst stage
-// 1 has no way to read a Word's trits as a Float (trynum's from_trits
-// and to_trits), so floats.s gives two `extern fn`s that do. The same
-// file gives the operations Tryst has no operator or builtin for.
+// floats.txt gives every float as the word that encodes it, and
+// builtin::float and builtin::trits read a word's trits as a Float and
+// back (trynum's from_trits and to_trits). The operations Tryst has no
+// operator for are builtins too, one instruction each (docs/tryst.md
+// section 9); these name them as trynum does.
 
 extern fn putc(c: Word);
-extern fn float_from_trits(w: Word) -> Float;
-extern fn float_to_trits(x: Float) -> Word;
-extern fn float_sqrt(x: Float) -> Float;
-extern fn float_mul_add(x: Float, a: Float, b: Float) -> Float;
-extern fn float_min(x: Float, y: Float) -> Float;
-extern fn float_max(x: Float, y: Float) -> Float;
-extern fn float_class(x: Float) -> Word;
-extern fn float_to_word_round(x: Float) -> Word;
-
-// SAFETY, for every `unsafe` below: each extern fn is one instruction
-// in floats.s on registers it is given, and touches no memory.
 
 pub fn float(w: Word) -> Float {
-    unsafe { float_from_trits(w) }
+    builtin::float(w)
 }
 
 pub fn bits(x: Float) -> Word {
-    unsafe { float_to_trits(x) }
+    builtin::trits(x)
 }
 
 pub fn sqrt(x: Float) -> Float {
-    unsafe { float_sqrt(x) }
+    builtin::fsqrt(x)
 }
 
 pub fn mul_add(x: Float, a: Float, b: Float) -> Float {
-    unsafe { float_mul_add(x, a, b) }
+    builtin::fma(x, a, b)
 }
 
 pub fn min(x: Float, y: Float) -> Float {
-    unsafe { float_min(x, y) }
+    builtin::fmin(x, y)
 }
 
 pub fn max(x: Float, y: Float) -> Float {
-    unsafe { float_max(x, y) }
+    builtin::fmax(x, y)
 }
 
 pub fn class(x: Float) -> Word {
-    unsafe { float_class(x) }
+    builtin::fclass(x)
 }
 
 pub fn to_word_round(x: Float) -> Word {
-    unsafe { float_to_word_round(x) }
+    builtin::fround(x)
 }
 
 // trynum's partial_cmp, built from flt and feq as trynum builds it:
@@ -99,6 +89,8 @@ pub fn eq(x: Float, y: Float) -> Word {
 }
 
 fn put(c: Word) {
+    // SAFETY: putc, in the start code, stores c to the console's
+    // register and touches no other memory.
     unsafe { putc(c); }
 }
 

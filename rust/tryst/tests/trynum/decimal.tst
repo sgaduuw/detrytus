@@ -20,8 +20,6 @@
 // trynum's `Big` has 16-bit limbs; here a limb is a Word holding a
 // digit of base 3^18.
 
-extern fn float_to_trits(x: Float) -> Word;
-
 // 25 limbs of 3^18 pass 10^214, more than trynum's 44 limbs of 16 bits
 // (past 10^211).
 const LIMBS: Word = 25;
@@ -324,8 +322,7 @@ pub fn write_float(x: Float, inout buf: [Tryte; LONGEST]) -> Word {
     if x == 0.0 {
         return put("0", inout buf);
     }
-    // SAFETY: float_to_trits only moves a register; every float is a word.
-    let f = fields(unsafe { float_to_trits(x) });
+    let f = fields(builtin::trits(x));
     let q = if f.e == E_SUBNORMAL { Q_MIN } else { f.e - 20 };
     let negative = f.m < 0;
     let digits = shortest(if negative { -f.m } else { f.m }, q);

@@ -216,6 +216,108 @@ fn float_ops() {
     assert_eq!(exit(src), 10);
 }
 
+/// What the float builtins' tests name: a float's word is E × 3^21 + M
+/// (isa.md 7.11), built with `builtin::float`.
+const FLOAT_WORDS: &str = "
+    const P20: Word = 3486784401;
+    const P21: Word = 10460353203;
+    fn f(e: Word, m: Word) -> Float { builtin::float(e * P21 + m) }
+    fn inf() -> Float { f(364, P20) }
+    fn nan() -> Float { let z = 0.0; z / z }
+";
+
+/// `body`'s value, run with FLOAT_WORDS beside it.
+fn float_exit(body: &str) -> i64 {
+    exit(&format!("{FLOAT_WORDS} fn main() -> Word {{ {body} }}"))
+}
+
+const P20: i64 = 3_486_784_401;
+const P21: i64 = 10_460_353_203;
+const INF: i64 = 364 * P21 + P20;
+/// The sign is the significand's: E stays +364.
+const NEG_INF: i64 = 364 * P21 - P20;
+/// The default NaN: E = +364, M = 0.
+const NAN: i64 = 364 * P21;
+
+#[test]
+fn float_trits_are_the_word() {
+    assert_eq!(float_exit("builtin::trits(1.0)"), P20);
+    assert_eq!(float_exit("builtin::trits(-1.0)"), -P20);
+    assert_eq!(float_exit("builtin::trits(inf())"), INF);
+    assert_eq!(float_exit("builtin::trits(builtin::float(12345))"), 12345);
+    assert_eq!(float_exit("if builtin::float(P20) == 1.0 { 1 } else { 0 }"), 1);
+    // Unlike `as`, which converts the value.
+    assert_eq!(float_exit("builtin::float(P20) as Word"), 1);
+    assert_eq!(float_exit("builtin::trits(1 as Float)"), P20);
+    // No instruction: the word is moved, not converted.
+    let asm = compiled("fn main() -> Word { builtin::trits(builtin::float(7)) }").assembly;
+    assert!(!asm.contains("fcvt"), "{asm}");
+}
+
+#[test]
+fn float_builtins() {
+    assert_eq!(float_exit("builtin::fsqrt(9.0) as Word"), 3);
+    assert_eq!(float_exit("builtin::trits(builtin::fsqrt(-1.0))"), NAN);
+    assert_eq!(float_exit("builtin::trits(builtin::fsqrt(inf()))"), INF);
+    assert_eq!(float_exit("builtin::trits(builtin::fsqrt(0.0))"), 0);
+    // fma rounds once: (1 + 3^-20)^2 - (1 + 2 * 3^-20) is 3^-40, which
+    // `*` then `-` round away (the product truncates to 1 + 2 * 3^-20).
+    let a = "let a = f(0, P20 + 1); let b = f(0, -(P20 + 2));";
+    assert_eq!(float_exit(&format!("{a} builtin::trits(builtin::fma(a, a, b))")), -40 * P21 + P20);
+    assert_eq!(float_exit(&format!("{a} builtin::trits(a * a + b)")), 0);
+    // fmin and fmax ignore one NaN; two give the default NaN.
+    assert_eq!(float_exit("builtin::fmin(1.0, 2.0) as Word"), 1);
+    assert_eq!(float_exit("builtin::fmax(1.0, 2.0) as Word"), 2);
+    assert_eq!(float_exit("builtin::fmin(nan(), 2.0) as Word"), 2);
+    assert_eq!(float_exit("builtin::fmin(2.0, nan()) as Word"), 2);
+    assert_eq!(float_exit("builtin::fmax(-3.0, nan()) as Word"), -3);
+    assert_eq!(float_exit("builtin::fmax(nan(), -3.0) as Word"), -3);
+    assert_eq!(float_exit("builtin::trits(builtin::fmax(nan(), f(364, 5)))"), NAN);
+    assert_eq!(float_exit("builtin::trits(builtin::fmin(-inf(), 5.0))"), NEG_INF);
+}
+
+#[test]
+fn fclass_codes() {
+    for (x, class) in [
+        ("-inf()", -4),
+        ("-1.0", -3),
+        ("f(-364, -1)", -2),
+        ("0.0", 0),
+        ("f(-364, 1)", 2),
+        ("1.0", 3),
+        ("inf()", 4),
+        ("nan()", 1),
+        ("f(364, 5)", 1),
+    ] {
+        assert_eq!(float_exit(&format!("builtin::fclass({x})")), class, "{x}");
+    }
+}
+
+/// fround rounds to nearest and `as Word` truncates toward zero. No
+/// float lies exactly half way between words (½ has no finite ternary
+/// expansion), so ties toward zero cannot arise; the floats either side
+/// of 2.5, M = 2.5 × 3^19 ∓ ½ at E = 1, part the two.
+#[test]
+fn fround_rounds_to_nearest() {
+    for (x, round, truncate) in [
+        ("f(1, 2905653667)", 2, 2),
+        ("f(1, 2905653668)", 3, 2),
+        ("f(1, -2905653667)", -2, -2),
+        ("f(1, -2905653668)", -3, -2),
+        ("0.6", 1, 0),
+        ("-0.6", -1, 0),
+        ("0.4", 0, 0),
+    ] {
+        assert_eq!(float_exit(&format!("builtin::fround({x})")), round, "fround {x}");
+        assert_eq!(float_exit(&format!("{x} as Word")), truncate, "{x} as Word");
+    }
+    // Saturating; a NaN gives 0.
+    assert_eq!(float_exit("builtin::fround(inf())"), H27);
+    assert_eq!(float_exit("builtin::fround(-inf())"), -H27);
+    assert_eq!(float_exit("builtin::fround(f(100, P20))"), H27);
+    assert_eq!(float_exit("builtin::fround(nan())"), 0);
+}
+
 #[test]
 fn slices_of_arrays() {
     let src = "

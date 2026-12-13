@@ -844,6 +844,13 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        if let Some((params, ret)) = float_builtin(b) {
+            count(self, params.len())?;
+            for (a, ty) in args.iter().zip(params) {
+                self.expect(&a.expr, ty)?;
+            }
+            return Ok(ret);
+        }
         // Positions that must be constants: tlut's table, tex's and
         // tins's position and length.
         let (arity, constant): (std::ops::RangeInclusive<usize>, &[usize]) = match b {
@@ -1202,6 +1209,19 @@ impl Checker<'_> {
         self.set_local(self.p.bindings[&id], LocalTy { ty, kind: LocalKind::Let, mutable });
         Ok(init_ty)
     }
+}
+
+/// The parameters and result of a float builtin (section 9): one
+/// signature each, not overloads of the `Word` ones.
+fn float_builtin(b: &str) -> Option<(&'static [Ty], Ty)> {
+    Some(match b {
+        "fsqrt" => (&[Ty::Float], Ty::Float),
+        "fma" => (&[Ty::Float, Ty::Float, Ty::Float], Ty::Float),
+        "fmin" | "fmax" => (&[Ty::Float, Ty::Float], Ty::Float),
+        "fclass" | "fround" | "trits" => (&[Ty::Float], Ty::Word),
+        "float" => (&[Ty::Word], Ty::Float),
+        _ => return None,
+    })
 }
 
 /// An expression whose type comes from where it is used: an integer or

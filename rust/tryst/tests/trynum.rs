@@ -20,7 +20,6 @@ const FLOATS: &str = include_str!("trynum/floats.txt");
 const FLOATS_TST: &str = include_str!("trynum/floats.tst");
 const IEEE_TST: &str = include_str!("trynum/ieee.tst");
 const DECIMAL_TST: &str = include_str!("trynum/decimal.tst");
-const SHIMS: &str = include_str!("trynum/floats.s");
 
 /// Enough for the longest run here with room to spare; a run that
 /// needs more fails on the limit rather than passing.
@@ -236,12 +235,12 @@ fn show_source(k: usize) -> String {
     )
 }
 
-/// Runs `root` with floats.tst and decimal.tst beside it and the shims,
-/// and expects `name`'s test to pass having checked `count` cases, as
-/// it prints. A failure names the case's line.
+/// Runs `root` with floats.tst and decimal.tst beside it, and expects
+/// `name`'s test to pass having checked `count` cases, as it prints. A
+/// failure names the case's line.
 fn run_floats(root: &str, name: &str, count: usize, line_of: impl Fn(usize) -> String) {
     let files = [("main.tst", root), ("floats.tst", FLOATS_TST), ("decimal.tst", DECIMAL_TST)];
-    let (code, text, steps) = run_tests_with(&files, SHIMS, MAX_STEPS);
+    let (code, text, steps) = run_tests_with(&files, "", MAX_STEPS);
     eprintln!("{name}: {steps} steps");
     if code != 0 {
         let case = text
@@ -319,7 +318,7 @@ fn every_line_is_checked() {
 #[test]
 fn floats_compare_as_ieee() {
     let files = [("main.tst", IEEE_TST), ("floats.tst", FLOATS_TST)];
-    let (code, text, _) = run_tests_with(&files, SHIMS, MAX_STEPS);
+    let (code, text, _) = run_tests_with(&files, "", MAX_STEPS);
     assert_eq!((code, text.as_str()), (0, "test operators_compare_as_ieee ... ok\n"));
 }
 
