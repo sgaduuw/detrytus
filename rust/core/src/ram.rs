@@ -39,9 +39,6 @@ use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 /// every reservation on a word it touches. Every store over a decoded
 /// word moves `code_writes`.
 pub trait Ram {
-    /// The RAM of a machine with `ram_pages` pages of it, every tryte 0.
-    fn new(ram_pages: i64) -> Self;
-
     /// The tryte at addr.
     fn get(&self, addr: i64) -> i64;
 
@@ -267,10 +264,6 @@ impl TryteRam {
 }
 
 impl Ram for TryteRam {
-    fn new(_ram_pages: i64) -> Self {
-        TryteRam::default()
-    }
-
     fn get(&self, addr: i64) -> i64 {
         let page = page_of(addr);
         self.pages.get(&page).map_or(0, |p| p[(addr - page * PAGE + HALF_PAGE) as usize] as i64)

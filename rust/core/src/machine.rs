@@ -106,18 +106,19 @@ impl Machine {
     /// A machine with `n` harts present (1 to 729), numbered outward
     /// from 0. Hart 0 runs; the others wait to be started.
     pub fn with_harts(ram_pages: i64, seed: u32, n: i64) -> Self {
-        Self::with_ram(ram_pages, seed, n)
+        Self::with_ram(ram_pages, seed, n, TryteRam::default())
     }
 }
 
 impl<R: Ram> Machine<R> {
-    /// As `with_harts`, on RAM laid out as `R`.
-    pub fn with_ram(ram_pages: i64, seed: u32, n: i64) -> Self {
+    /// As `with_harts`, on `ram`, which holds the boot page and
+    /// `ram_pages` pages of RAM (`Bus::with_ram`).
+    pub fn with_ram(ram_pages: i64, seed: u32, n: i64, ram: R) -> Self {
         assert!((1..=harts::HARTS).contains(&n), "a machine has 1 to 729 harts");
         let mut harts = BTreeMap::new();
         harts.insert(0, Hart::new(seed));
         Machine {
-            bus: Bus::with_ram(ram_pages, &hart_numbers(n)),
+            bus: Bus::with_ram(ram_pages, &hart_numbers(n), ram),
             harts,
             time: 0,
             seeds: Entropy::new(seed.wrapping_add(1)),

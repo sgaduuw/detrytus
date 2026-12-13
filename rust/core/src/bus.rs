@@ -191,7 +191,7 @@ impl Bus {
 
     /// A bus whose hart controller has the harts in `present`.
     pub fn with_harts(ram_pages: i64, present: &[i64]) -> Self {
-        Self::with_ram(ram_pages, present)
+        Self::with_ram(ram_pages, present, TryteRam::default())
     }
 
     /// Reserve the word at a physical address for hart h.
@@ -235,12 +235,15 @@ impl Bus {
 }
 
 impl<R: Ram> Bus<R> {
-    /// A bus whose hart controller has the harts in `present`, on RAM
-    /// laid out as `R`.
-    pub fn with_ram(ram_pages: i64, present: &[i64]) -> Self {
+    /// A bus whose hart controller has the harts in `present`, on `ram`,
+    /// which holds the boot page and `ram_pages` pages of RAM. The RAM
+    /// comes built, and by value, so that it can be a handle to a RAM
+    /// that others hold too (parallel mode's harts); how a layout is
+    /// built is its own constructor's business.
+    pub fn with_ram(ram_pages: i64, present: &[i64], ram: R) -> Self {
         Bus {
             ram_pages,
-            ram: R::new(ram_pages),
+            ram,
             console: Console::default(),
             harts: HartController::new(present),
             irq: InterruptController::default(),
@@ -996,6 +999,11 @@ mod tests {
     }
 
     impl OnlyItsOwn {
+        /// A bus of `pages` pages of RAM, on this RAM.
+        fn bus(pages: i64) -> Bus<OnlyItsOwn> {
+            Bus::with_ram(pages, &[0], OnlyItsOwn { ram: TryteRam::default(), pages })
+        }
+
         fn check(&self, addr: i64) {
             let page = page_of(addr);
             assert!((0..=self.pages).contains(&page), "the bus handed its RAM {addr}, page {page}");
@@ -1003,9 +1011,6 @@ mod tests {
     }
 
     impl Ram for OnlyItsOwn {
-        fn new(ram_pages: i64) -> Self {
-            OnlyItsOwn { ram: TryteRam::new(ram_pages), pages: ram_pages }
-        }
         fn get(&self, addr: i64) -> i64 {
             self.check(addr);
             self.ram.get(addr)
@@ -1100,7 +1105,7 @@ mod tests {
     fn a_block_list_off_ram_is_not_looked_up_in_the_ram() {
         use crate::block::{MemoryDisk, block_addr};
         for list in [CONSOLE_PAGE * PAGE, 6 * PAGE] {
-            let mut bus = Bus::<OnlyItsOwn>::with_ram(5, &[0]);
+            let mut bus = OnlyItsOwn::bus(5);
             let ctx = &mut Context::new(0);
             bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
             bus.write(ctx, block_addr(0), 3, list).unwrap(); // LIST
@@ -1114,7 +1119,7 @@ mod tests {
     /// the bus drops it rather than hand the address to its RAM.
     #[test]
     fn a_poke_off_ram_is_dropped() {
-        let mut bus = Bus::<OnlyItsOwn>::with_ram(5, &[0]);
+        let mut bus = OnlyItsOwn::bus(5);
         for addr in [CONSOLE_PAGE * PAGE, 6 * PAGE, -40 * PAGE] {
             bus.poke(addr, 1);
         }
