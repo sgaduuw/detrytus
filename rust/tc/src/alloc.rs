@@ -1581,9 +1581,11 @@ pub fn inline_cost(body: &[String], slots: i128, stack_params: bool) -> Option<u
     Some(cost)
 }
 
-/// `line` with each register or label name passed through `f`.
+/// `line` with each register or label name passed through `f`. A name
+/// takes the characters the assembler's do, `.` included, so a dotted
+/// symbol (Tryst's `num.add`, its label `num.add$3`) is one name.
 fn retoken(line: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
-    let token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '%';
+    let token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '%' | '.');
     let mut s = String::new();
     let mut word = String::new();
     let mut flush = |word: &mut String, s: &mut String| {
@@ -1711,6 +1713,34 @@ pub fn inline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A callee whose symbol has dots keeps its labels its own when it is
+    /// copied in: `num.abs$1` becomes `num.abs$1_1`, and the other
+    /// copy's `_2`, so the two copies' labels never meet.
+    #[test]
+    fn inlining_renames_dotted_labels_whole() {
+        let callee = Inline {
+            body: vec![
+                format!("        mv    {}, a0", vreg(1)),
+                format!("        bgez  {}, num.abs$1", vreg(1)),
+                format!("        neg   {}, {}", vreg(1), vreg(1)),
+                "num.abs$1:".to_string(),
+                format!("        mv    a0, {}", vreg(1)),
+            ],
+        };
+        let callees = BTreeMap::from([("num.abs".to_string(), callee)]);
+        let body =
+            vec!["        call  num.abs, 1".to_string(), "        call  num.abs, 1".to_string()];
+        let (mut count, mut n) = (0, 100);
+        let out = inline(body, &callees, &mut count, &mut || {
+            n += 1;
+            vreg(n)
+        });
+        let labels: Vec<&String> = out.iter().filter(|l| l.ends_with(':')).collect();
+        assert_eq!(labels, ["num.abs$1_1:", "num.abs$ret_1:", "num.abs$1_2:", "num.abs$ret_2:"]);
+        assert!(out.iter().any(|l| l.ends_with("num.abs$1_2")), "{out:#?}");
+        assert!(!out.iter().any(|l| l.contains("call")), "{out:#?}");
+    }
 
     /// core's `fmt_inner` for u128 as `detrytus ll` lowered it inside one
     /// trylobite program (its first line: results, slots, stack_params).
