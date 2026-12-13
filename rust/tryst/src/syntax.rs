@@ -36,6 +36,8 @@ pub enum Mode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
+    /// Names this binding for the resolver (see `ExprId`).
+    pub id: ExprId,
     pub name: String,
     pub mode: Mode,
     /// `sink mut name: T` (section 7); false for every other mode.
@@ -47,6 +49,8 @@ pub struct Param {
 /// A method's `self`, `inout self`, `sink self` or `sink mut self`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Receiver {
+    /// Names the `self` binding.
+    pub id: ExprId,
     pub mode: Mode,
     pub mutable: bool,
     pub line: usize,
@@ -144,6 +148,9 @@ pub struct ImplDef {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeExpr {
+    /// Names this type for the resolver, which records what a path in it
+    /// stands for.
+    pub id: ExprId,
     pub kind: TypeKind,
     pub line: usize,
 }
@@ -173,14 +180,23 @@ pub struct Block {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     /// `let [mut] name [: T] [= init];`
-    Let { name: String, mutable: bool, ty: Option<TypeExpr>, init: Option<Expr>, line: usize },
+    Let {
+        id: ExprId,
+        name: String,
+        mutable: bool,
+        ty: Option<TypeExpr>,
+        init: Option<Expr>,
+        line: usize,
+    },
     /// An expression statement. `semi` says whether a `;` followed; a
     /// block-like expression (`if`, `match`, a loop, a block) needs none.
     Expr { expr: Expr, semi: bool },
 }
 
-/// Names an expression for the type pass, which records each one's
-/// type under it. Unique across a program when the loader chains
+/// Names a node: an expression (the type pass records its type under
+/// it), a binding (parameter, `let`, loop variable, pattern name), a
+/// type or a pattern (the resolver records what a path in it stands
+/// for). Unique across a program when the loader chains
 /// `Module::next_expr_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExprId(pub u32);
@@ -338,6 +354,8 @@ pub enum ExprKind {
     /// `for var in iter { body }`; `iter` is a range in stage 1.
     For {
         var: String,
+        /// Names the loop variable's binding.
+        var_id: ExprId,
         iter: Box<Expr>,
         body: Block,
     },
@@ -354,6 +372,9 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
+    /// Names this pattern: a binding's own id, and the key for what a
+    /// path in it stands for.
+    pub id: ExprId,
     pub kind: PatKind,
     pub line: usize,
 }

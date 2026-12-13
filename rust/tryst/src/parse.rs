@@ -173,9 +173,16 @@ impl<'a> Parser<'a> {
         r
     }
 
-    fn expr_node(&mut self, kind: ExprKind, line: usize) -> Expr {
+    /// The next node id. Expressions, bindings, types and patterns draw
+    /// from one counter, so an id names one node in the whole program.
+    fn fresh_id(&mut self) -> ExprId {
         let id = ExprId(self.next_id);
         self.next_id += 1;
+        id
+    }
+
+    fn expr_node(&mut self, kind: ExprKind, line: usize) -> Expr {
+        let id = self.fresh_id();
         Expr { id, kind, line }
     }
 
@@ -321,12 +328,12 @@ impl<'a> Parser<'a> {
                     return self.err("`self` must be the first parameter");
                 }
                 self.bump();
-                receiver = Some(Receiver { mode, mutable, line });
+                receiver = Some(Receiver { id: self.fresh_id(), mode, mutable, line });
             } else {
                 let name = self.ident_for("a parameter name")?;
                 self.expect_punct(":")?;
                 let ty = self.ty(false)?;
-                params.push(Param { name, mode, mutable, ty, line });
+                params.push(Param { id: self.fresh_id(), name, mode, mutable, ty, line });
             }
             if !self.eat_punct(",") {
                 break;
@@ -510,7 +517,7 @@ impl<'a> Parser<'a> {
                 TypeKind::Path(path)
             }
         };
-        Ok(TypeExpr { kind, line })
+        Ok(TypeExpr { id: self.fresh_id(), kind, line })
     }
 
     fn block(&mut self) -> R<Block> {
@@ -555,7 +562,7 @@ impl<'a> Parser<'a> {
         let ty = if self.eat_punct(":") { Some(self.ty(false)?) } else { None };
         let init = if self.eat_punct("=") { Some(self.expr()?) } else { None };
         self.expect_punct(";")?;
-        Ok(Stmt::Let { name, mutable, ty, init, line })
+        Ok(Stmt::Let { id: self.fresh_id(), name, mutable, ty, init, line })
     }
 
     /// At a token that begins an `if`, loop, `match` or block, which as
@@ -593,9 +600,10 @@ impl<'a> Parser<'a> {
             Some(Tok::Keyword("for")) => {
                 self.bump();
                 let var = self.ident_for("a loop variable")?;
+                let var_id = self.fresh_id();
                 self.expect_kw("in")?;
                 let iter = Box::new(self.nested(true, |p| p.expr())?);
-                ExprKind::For { var, iter, body: self.block()? }
+                ExprKind::For { var, var_id, iter, body: self.block()? }
             }
             Some(Tok::Keyword("match")) => {
                 self.bump();
@@ -666,7 +674,7 @@ impl<'a> Parser<'a> {
         while self.eat_punct("|") {
             alts.push(self.pattern_atom()?);
         }
-        Ok(Pattern { kind: PatKind::Or(alts), line })
+        Ok(Pattern { id: self.fresh_id(), kind: PatKind::Or(alts), line })
     }
 
     /// A literal pattern's value: an integer or a character, signed.
@@ -733,7 +741,11 @@ impl<'a> Parser<'a> {
                         let pat = if self.eat_punct(":") {
                             self.pattern()?
                         } else {
-                            Pattern { kind: PatKind::Bind(name.clone()), line: fline }
+                            Pattern {
+                                id: self.fresh_id(),
+                                kind: PatKind::Bind(name.clone()),
+                                line: fline,
+                            }
                         };
                         fields.push(FieldPat { name, pat, line: fline });
                         if !self.eat_punct(",") {
@@ -752,7 +764,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.unexpected("a pattern")),
         };
-        Ok(Pattern { kind, line })
+        Ok(Pattern { id: self.fresh_id(), kind, line })
     }
 
     /// An expression, assignments included (the loosest level).
