@@ -244,10 +244,10 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
 
 /// Whether the assembler's `.float`, which converts a float literal
 /// (section 3), reads `text`. It reads every literal the lexer takes but
-/// those with an exponent too large for it; asking it keeps the two in
-/// step.
+/// those with an exponent too large for it; using its own conversion
+/// keeps the two in step.
 fn readable(text: &str) -> bool {
-    detrytus_asm::assemble(&format!("        .float {text}\n"), None).is_ok()
+    detrytus_asm::float_literal(text).is_ok()
 }
 
 /// One character of a literal at `i`, with Trice's escapes.
