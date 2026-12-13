@@ -211,15 +211,21 @@ where RVWMO's extra freedom buys little: loads from the same address are
 always ordered, and only three plain kinds of dependency carry order.
 
 **Definitions.** A memory operation is a load, a store, or both at once
-(an AMO, or an `sc` that succeeds), on a set of trytes. A device's write
-into RAM (a block read, a received frame) is a store in global memory
-order too, and a device's writes for a command precede every read of its
-registers or interrupt claim that shows the command done, and its reads
-of RAM for a command see every store that precedes, in global memory
-order, the store that gave the command. Program order is the order of
-one hart's operations. An execution is legal when a **global memory
-order** exists: one total order over every memory operation of every
-hart and every device write into RAM, satisfying the rules below.
+(an AMO, or an `sc` that succeeds), on a set of trytes. Program order is
+the order of one hart's operations. An execution is legal when a
+**global memory order** exists: one total order over every memory
+operation of every hart and every device access to RAM, satisfying the
+rules below.
+
+**Device accesses.** A device's reads and writes of RAM for a command
+are memory operations in global memory order, so the load value axiom
+says what its reads see. A read it makes when the command is given (a
+block command's scatter list, a frame to send) comes right after the
+store that gave the command, before any operation ordered after that
+store. Its other accesses for the command (a block command's pages, a
+received frame) come after the store that gave the command and before
+every read of its registers or interrupt claim that shows the command
+done.
 
 **Preserved program order.** If `a` comes before `b` in program order,
 `a` also comes before `b` in the global memory order when any of these

@@ -576,7 +576,7 @@ Page −14 is centred on `D = −275562`.
   deterministic, and a kernel has a real wait to fill with other work. A
   program that touches the pages while the command is busy sees them
   change, or has its changes written, only when it finishes; in parallel
-  mode which of its changes are written is not defined.
+  mode what it sees or writes then is not defined.
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
@@ -592,8 +592,9 @@ Page −14 is centred on `D = −275562`.
   command does not overwrite pages the hart is still using. After the
   STATUS read or interrupt claim that shows the command done, it runs
   `fence i, rw` before it reads the pages a read filled or stores into
-  pages a write took. Rounds mode orders all of this anyway; the fences
-  are what parallel mode needs.
+  pages a write took. The scatter list may be reused after a `fence o,
+  w` that follows COMMAND. Rounds mode orders all of this anyway; the
+  fences are what parallel mode needs.
 
 **The backing file.** `run --disk FILE` and `debug --disk FILE` attach
 a disk. Each tryte is two bytes, a little-endian signed 16-bit number
