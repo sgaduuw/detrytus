@@ -185,6 +185,34 @@ fn binary_is_builtin() {
     refused("fn f(a: Word, n: Word) -> Word { builtin::tex(a, n, 3) }", "not a constant");
 }
 
+/// The float builtins have one signature each, and none needs `unsafe`.
+#[test]
+fn float_builtins_are_typed() {
+    for (src, ty) in [
+        ("fn f(x: Float) -> Float { builtin::fsqrt(x) }", Ty::Float),
+        ("fn f(x: Float) -> Float { builtin::fma(x, x, x) }", Ty::Float),
+        ("fn f(x: Float) -> Float { builtin::fmin(x, x) }", Ty::Float),
+        ("fn f(x: Float) -> Float { builtin::fmax(x, x) }", Ty::Float),
+        ("fn f(x: Float) -> Word { builtin::fclass(x) }", Ty::Word),
+        ("fn f(x: Float) -> Word { builtin::fround(x) }", Ty::Word),
+        ("fn f(x: Float) -> Word { builtin::trits(x) }", Ty::Word),
+        ("fn f(w: Word) -> Float { builtin::float(w) }", Ty::Float),
+    ] {
+        assert_eq!(tail_ty(&checked(src), "f"), ty, "{src}");
+    }
+    refused("fn f(w: Word) -> Float { builtin::fsqrt(w) }", "expected `Float`");
+    refused("fn f(x: Float) -> Float { builtin::fma(x, x) }", "takes 3 arguments");
+    refused("fn f(x: Float) -> Float { builtin::fmin(x, 1) }", "expected `Float`");
+    refused("fn f(x: Float) -> Word { builtin::fclass(x, x) }", "takes 1 arguments");
+    refused("fn f(x: Float) -> Float { builtin::fround(x) }", "expected `Float`");
+    refused("fn f(x: Float) -> Word { builtin::float(x) }", "expected `Word`");
+    refused("fn f(w: Word) -> Word { builtin::trits(w) }", "expected `Float`");
+    refused("fn f(x: Float) -> Word { builtin::trits(inout x) }", "no `inout` argument");
+    // Not overloaded: the Word builtins stay Word's.
+    refused("fn f(x: Float) -> Float { builtin::min(x, x) }", "expected `Word`");
+    refused("fn f(x: Float) -> Float { builtin::abs(x) }", "expected `Word`");
+}
+
 #[test]
 fn methods_resolve() {
     let t = checked(

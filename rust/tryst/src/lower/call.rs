@@ -194,11 +194,26 @@ impl Lower<'_, '_> {
             if constant.contains(&i) {
                 consts.push(self.const_arg(&a.expr)?);
             } else {
+                // Every argument, Word or Float, is one word.
                 vals.push(self.value_as(&a.expr, &Ty::Word)?[0]);
             }
         }
         Ok(vec![match b {
-            "abs" | "tabs" | "lzt" | "tzt" | "nzt" => self.op2(b, vals[0]),
+            "abs" | "tabs" | "lzt" | "tzt" | "nzt" | "fsqrt" | "fclass" => self.op2(b, vals[0]),
+            // Rounding to nearest, the all-zero mode field (isa.md 7.11);
+            // `as Word` is `fcvt.i.f.rtz`.
+            "fround" => self.op2("fcvt.i.f", vals[0]),
+            // The same trits read as the other type: no instruction.
+            "trits" | "float" => {
+                let r = self.vreg();
+                self.emit(format!("mv    {r}, {}", vals[0]));
+                r
+            }
+            "fma" => {
+                let r = self.vreg();
+                self.emit(format!("fma   {r}, {}, {}, {}", vals[0], vals[1], vals[2]));
+                r
+            }
             "tlut" => {
                 let r = self.vreg();
                 self.emit(format!("tlut  {r}, {}, {}, {}", vals[0], vals[1], consts[0]));

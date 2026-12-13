@@ -1,6 +1,6 @@
 # Tryst
 
-Version 0.1, **draft**. This page is stage 1 of the language: what the
+Version 0.2, **draft**. This page is stage 1 of the language: what the
 first compiler will build and check. Later stages add to it (section
 12) and may change it as the compiler meets real programs.
 
@@ -193,7 +193,9 @@ for a `DWord`) gives 0 (isa.md 7.3).
 zero does not trap: a nonzero value over zero is an infinity, and
 `0.0 / 0.0` is a NaN (isa.md 7.11). A comparison with a NaN is
 `false`, except `!=`, which is `true`; `<=>` on floats is `fcmp`'s
-total order, NaNs included.
+total order, NaNs included. Square root, `fma`, `fmin`, `fmax`,
+`fclass`, rounding to the nearest `Word` and a float's trits are
+builtins (section 9).
 
 `&` and `|` take two integers of one type or two `Trit`s; on `bool`s
 they are refused, with an error pointing to `&&` and `||`, since Kleene
@@ -510,7 +512,8 @@ sound, as trylobite's code does; the compiler does not check that.
 
 **Builtins** are `builtin::NAME(...)`. Each is one instruction or a
 few, named after it, so [`isa.md`](isa.md) is its manual, as Trice's
-builtins are (trice.md section 8). They take and give `Word`s:
+builtins are (trice.md section 8). Each has one signature; none is
+overloaded. Those for integers and trits take and give `Word`s:
 
 | Builtin | Gives |
 |---------|-------|
@@ -522,6 +525,23 @@ builtins are (trice.md section 8). They take and give `Word`s:
 | `lzt(x)`, `tzt(x)`, `nzt(x)` | trit counts (7.4) |
 | `band(a, b)`, `bor(a, b)`, `bxor(a, b)`, `bsh(a, n)` | binary operations for binary data (7.6) |
 | `sys(a0, ...)` | up to six arguments in `a0` onward, `sys`, the result from `a0`; `unsafe` |
+
+The float builtins round to nearest (7.11):
+
+| Builtin | Gives |
+|---------|-------|
+| `fsqrt(x: Float) -> Float` | `fsqrt` |
+| `fma(a: Float, b: Float, c: Float) -> Float` | `fma`: `a × b + c`, rounded once |
+| `fmin(a: Float, b: Float) -> Float`, `fmax(a: Float, b: Float) -> Float` | `fmin`, `fmax`: a NaN operand is ignored |
+| `fclass(x: Float) -> Word` | `fclass`'s class code |
+| `fround(x: Float) -> Word` | `fcvt.i.f`: the nearest `Word`, ties toward zero, saturating; a NaN gives 0 |
+| `trits(x: Float) -> Word`, `float(w: Word) -> Float` | the same 27 trits read as the other type |
+
+`trits` and `float` emit no instruction: a `Float` is a word, and every
+word is some float, so neither needs `unsafe`. They differ from `as`,
+which converts the value: `1.0 as Word` is 1, `builtin::trits(1.0)` is
+3^20, the word that encodes 1.0. Likewise `x as Word` truncates toward
+zero, where `builtin::fround(x)` rounds to nearest.
 
 The binary operations are builtins, never operators: binary data is a
 library's business, and when the ISA drops an instruction a library

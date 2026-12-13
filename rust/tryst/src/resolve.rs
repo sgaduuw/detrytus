@@ -123,7 +123,8 @@ impl Program {
 /// The builtins `builtin::NAME` reaches (docs/tryst.md section 9).
 const BUILTINS: &[&str] = &[
     "abs", "min", "max", "divr", "remr", "tmul", "tsum", "tcons", "tany", "tabs", "tlut", "tex",
-    "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys",
+    "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
+    "fmax", "fclass", "fround", "trits", "float",
 ];
 
 /// Names in scope everywhere, below a module's own: the primitive types
