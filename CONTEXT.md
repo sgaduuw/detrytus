@@ -5117,10 +5117,12 @@ not profiled).
 ### 2026-12-13 · Threads on one `PackedRam` (#114, stage 2, PR 3)
 
 Stage 2's third PR: stress tests that race host threads on one
-`PackedRam` (survey item 5). They show on any multicore host what
+`PackedRam` (survey item 5). Six show on any multicore host what
 parallel mode will rely on: no lost tryte update, no torn word, exact
-atomic counts, exclusion, and a reservation that every store breaks.
-Labels: **MEASURED**, **TRACED**, **REASONED**.
+atomic counts, exclusion, a reservation that every store breaks, and
+pages installed once. A seventh pins a property of this layout that
+parallel mode must not rely on, and says so. Labels: **MEASURED**,
+**TRACED**, **REASONED**.
 
 1. **A handle threads share** (5a575cc). `Ram` takes `&mut self`, and
    every `PackedRam` operation needs only `&self` (TRACED), so the
@@ -5128,41 +5130,60 @@ Labels: **MEASURED**, **TRACED**, **REASONED**.
    name). `Ram` is implemented on `PackedRam` and on `Arc<PackedRam>`
    by the same delegation (the `ram_through` macro), and each thread
    holds its own clone. There is no new type, and `PackedRam`'s API and
-   rounds mode are unchanged. This is PR 1's "a shared layout
-   implements the trait on a handle", and stage 3's direction. The
-   packed.rs unit tests go through `Ram`, as before: with the trait's
-   names the inherent methods shadowed it, which clippy caught as
-   unused `mut`s.
+   rounds mode are unchanged. PR 1 said a layout shared between threads
+   "implements the trait for the handle each user holds"; this is
+   that, and stage 3's direction. The packed.rs unit tests go through
+   `Ram`, as before: with the trait's names the inherent methods
+   shadowed it, which clippy caught as unused `mut`s. `Ram::step` on
+   `Arc<PackedRam>` compiles a third copy of the interpreter into the
+   core; nothing calls it yet, and fat LTO strips it from the CLI
+   (REASONED, review).
 2. **The tests** (rust/core/tests/packed_threads.rs). They use std
    threads only, each a hart with its own `Context`, started together.
    Counts are fixed, so what a test asserts does not depend on how the
    threads interleave; only how likely a broken layout is to be caught
-   does.
+   does. A hart that waits on another does so for at most 20 seconds,
+   which only turns a hang into a failure.
    1. Three harts store neighbouring trytes of one word, by store,
       fill, poke and copy. Before each store, each finds its tryte as
       it left it (#115's obligation, above: a tryte store is an atomic
       update of its word).
    2. A writer alternates a word between two whose trytes all differ,
-      by word store, swap and whole-word copy. Two readers, by load and
-      by `lr`, see one or the other, never a mix.
+      by word store and swap. Two readers, by load and by `lr`, see one
+      or the other, never a mix (an aligned word is single-copy atomic,
+      isa.md 5.5).
    3. An `lr`/`sc` counter and an `amoadd` counter on neighbouring
-      words sum exactly.
+      words sum exactly. The `lr`/`sc` retries are bounded in time.
    4. A lock taken by `cas` and given back by swap lets one hart in at
       a time: an owner check, and a counter added to by plain load and
       store. A broken `cas` can store 1 over a release and leave the
-      lock held by no hart. The wait is bounded at 20 seconds, which
-      only turns that hang into a failure.
+      lock held by no hart; the wait is bounded in time. The plain
+      accesses are ordered by the lock only because `update` is
+      SeqCst (below).
    5. A store between `lr` and `sc` breaks the reservation, even one of
       the value already there. Hart 1 stores the word's own value, by
       word store, tryte store, copy, fill and poke in runs of 50 of a
-      kind, and counts each store by an atomic add. Hart 0, 2,000
-      times: `lr`, read the count, wait until it is up by two, `sc`,
-      which must fail. The count's read and adds are SeqCst
-      read-modify-writes, so the store before the second add happens
-      after the `lr` and before the `sc` in C11's terms (REASONED), and
-      the assertion does not depend on timing.
+      kind, and adds 1 to a host `AtomicU64` after each. Hart 0, 2,000
+      times: `lr`, read the count by adding 0, wait until it is up by
+      two, `sc`, which must fail. Both are SeqCst read-modify-writes,
+      so hart 1's next add synchronizes with hart 0's read and hart 0's
+      last read with hart 1's add: the store before the second add
+      happens after the `lr` and before the `sc` in C11's terms
+      (REASONED), whatever the timing, and the test rests on nothing
+      about how the RAM orders its accesses.
+   6. Harts that first touch a page together keep their stores (from
+      the review): four harts store, behind a barrier, each to its own
+      word of an untouched page, 300 pages, then every store is
+      checked. It covers the directory's install race (`installed`).
+   7. A block run covering a whole word stores it in one host store: a
+      writer copies the two words of test 2 in turn and the readers see
+      one or the other. This is `PackedRam`'s property, not the
+      machine's. isa.md 5.5 makes a block operation single-copy atomic
+      per tryte only, so parallel mode and programs may not rely on
+      it; the test keeps the layout's whole-word path one store.
 3. **Each test seen to fail** against a broken packed.rs, not kept as
-   code (MEASURED; 5 runs each, the debug build, as CI runs it):
+   code (MEASURED; the debug build, as CI runs it; every row against
+   the seven tests, c87acad, except the install row, against cb2919f):
 
    | broken variant | fails | runs |
    |---|---|---|
@@ -5170,23 +5191,42 @@ Labels: **MEASURED**, **TRACED**, **REASONED**.
    | an aligned word store as three tryte stores (added) | 2 | 5 of 5 |
    | an update as load then store (added) | 3, 4 | 5 of 5 |
    | `sc` as load, compare, store (added) | 3 | 5 of 5 |
+   | `sc` that never succeeds (added) | 3, at the bound, 20.4 s | 2 of 2 |
    | `sc` as a value compare-and-swap | 5 | 5 of 5 |
    | a block store (copy, fill) that keeps the epoch | 5 | 5 of 5 |
+   | the directory installed by a plain store (review) | 6 | 20 of 20 |
+   | a whole-word run stored lane by lane (added) | 7 | 5 of 5 |
+   | every copy refused (review) | 1, 5, 7, none hangs | 5 of 5 |
+   | `update` Relaxed instead of SeqCst (review) | none | 0 of 5 |
 
-   The survey listed the first, the fifth and the sixth. The added
-   ones are there because none of the listed variants reaches tests 2
-   to 4.
-4. **Why tests 1 to 4 cannot see the last two** (REASONED, and
-   MEASURED: both passed all four, 5 of 5 runs). A value
-   compare-and-swap is correct wherever a counter or a lock needs it
-   (platform.md:394, Reservations): a counter's new value depends only
-   on its old one, and a store that keeps the epoch differs from a
-   correct one only when it writes the value already there. Only an
-   `sc` after a store of the same value can tell, which is test 5.
-   Test 5 first stored the kinds in turn, one store each. A window then
-   rarely held only copies and fills, and the block-store variant
-   passed 5 of 5 (MEASURED). Runs of one kind fixed that.
-5. **CI** (REASONED). The x86-64 job runs these as they are. What
+   The survey listed the first, the sixth and the seventh rows; the
+   others are there because none of those reaches the rest of the
+   tests. Against the install variant tests 1, 3 and 4 failed too, 9,
+   6 and 12 times in the 20 runs; before test 6 only test 1 could see
+   it, about once in 15 (review). The refused copies are the review's
+   check that a writer that panics no longer leaves its readers
+   waiting: before the `Stopped` guard in test 2's writer, the run hung
+   (review).
+4. **Why tests 1 to 4 cannot see a value-CAS `sc` or a store that
+   keeps the epoch** (REASONED, and MEASURED: both passed all four, 5
+   of 5 runs). A value compare-and-swap is correct wherever a counter
+   or a lock needs it (platform.md:394, Reservations): a counter's new
+   value depends only on its old one, and a store that keeps the epoch
+   differs from a correct one only when it writes the value already
+   there. Only an `sc` after a store of the same value can tell, which
+   is test 5. Test 5 first stored the kinds in turn, one store each. A
+   window then rarely held only copies and fills, and the block-store
+   variant passed 5 of 5 (MEASURED). Runs of one kind fixed that.
+5. **For stage 3: `update`'s ordering** (REASONED). `PackedRam`'s AMOs
+   are SeqCst, stronger than the ISA (an AMO orders other accesses only
+   with `aq`, `rl` or a fence, isa.md 5.5). Test 4 assumes it: its
+   plain accesses inside the lock are ordered by the `cas` and the swap
+   only because `update` is SeqCst. A Relaxed `update` passes all seven
+   tests (MEASURED, above), so no test catches the change. Relaxing it
+   in stage 3 must come with the fences that `aq` and `rl` map to
+   (platform.md, Fences), and test 4 must then take and give back its
+   lock as a program would, with them.
+6. **CI** (REASONED). The x86-64 job runs these as they are. What
    they assert never depends on timing, but whether a broken layout is
    caught does: it needs the threads to run at once, and a runner with
    fewer cores than this Mac interleaves them less. A regression could
@@ -5194,22 +5234,22 @@ Labels: **MEASURED**, **TRACED**, **REASONED**.
    does not prove the atomics right. x86's TSO hides weak-ordering
    bugs, but stage 2 has no fences to get wrong (the survey).
 
-**Evidence.** Every commit passes fmt, clippy `--workspace
---all-targets -D warnings` and `cargo test --workspace` (565 tests at
-619f68e). The WebAssembly build passes with rustup's stable toolchain,
-with no `cfg`: the threads are in a test, and `Arc` and `AtomicU64`
-build for wasm32 (MEASURED). On this arm64 Mac (Apple A18 Pro), the
-debug build, load average 4: 20 runs of the test binary, all passing,
-0.14 to 0.19 s each; each test alone, 3 runs, 0.08 to 0.09 s (1 and
-2), 0.05 to 0.06 s (3 and 4), and under 0.01 s (5) (MEASURED). The
-cost of the handle, `time -l`
-against 80d2d03 on trylobite 9a1d1df (a scratch worktree, since
-removed), medians of 5 benchmark runs and 11 boot runs: `--no-jit` on
-`TryteRam` runs 0.9996 and 0.9994 of the instructions; `--ram packed`
-runs 1.0061 and 1.0227 of `TryteRam`'s, where 80d2d03 gives 1.0046 and
-1.0224, inside the runs' spread. Steps are the same in every run
-(MEASURED). The battery ran flat mid-session (load average 34): every
-timing above was taken again after it.
+**Evidence.** Every commit passes fmt, clippy `--workspace --all-targets
+-D warnings` and `cargo test --workspace` (567 tests at c87acad). The
+WebAssembly build passes with rustup's stable toolchain, with no `cfg`:
+the threads are in a test, and `Arc` and `AtomicU64` build for wasm32
+(MEASURED). On this arm64 Mac (Apple A18 Pro), the debug build, load
+average 4: 20 runs of the test binary, all passing, 0.23 to 0.37 s each;
+each test alone, 3 runs: 0.09 to 0.10 s (1), 0.06 to 0.07 s (2), 0.07 to
+0.36 s (3), 0.06 s (4), 0.15 to 0.18 s (7), and under 0.01 s (5, 6)
+(MEASURED). The cost of the handle, `time -l` against 80d2d03 on
+trylobite 9a1d1df (a scratch worktree, since removed), medians of 5
+benchmark runs and 11 boot runs: `--no-jit` on `TryteRam` runs 0.9996
+and 0.9994 of the instructions; `--ram packed` runs 1.0061 and 1.0227 of
+`TryteRam`'s, where 80d2d03 gives 1.0046 and 1.0224, inside the runs'
+spread. Steps are the same in every run (MEASURED). The battery ran flat
+mid-session (load average 34): every timing above was taken again after
+it.
 
 **Open: Miri** (survey item 6). Not run: no nightly toolchain is
 installed, and installing one waits on Eelco.

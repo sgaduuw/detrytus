@@ -559,11 +559,13 @@ impl PackedRam {
     }
 }
 
-/// `Ram` on `$t`, which reaches a `PackedRam` by deref, each method the
-/// `&self` one above (`shared_` and its name). On `PackedRam` itself, rounds mode's; on an `Arc` of
-/// one, a handle that threads share, each its own clone, since `Ram`
-/// takes `&mut self` and the RAM needs only `&self` (stage 3's direction;
-/// rust/core/tests/packed_threads.rs uses it now).
+/// Implements `Ram` on `$t`, a type that derefs to a `PackedRam`: each
+/// method calls the `&self` method above whose name is `shared_` and its
+/// own. It is used twice. On `PackedRam`, it is the layout rounds mode
+/// runs on. On `Arc<PackedRam>`, it is a handle that threads share, each
+/// holding its own clone: `Ram` takes `&mut self`, and the RAM needs only
+/// `&self`. That is stage 3's direction, and packed_threads.rs uses it
+/// now.
 macro_rules! ram_through {
     ($t:ty) => {
         impl Ram for $t {
