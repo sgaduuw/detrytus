@@ -5497,8 +5497,10 @@ and decisions D1 to D13 as recommended. Labels: **MEASURED**,
      which rereads the count, so a page's tag never goes back. A page
      already current takes no lock; its tag load is Acquire, paired
      with the retag's Release, so a bit is set after the clear that
-     made the page current (REASONED). The lock is taken once a page
-     per code write. One mutex for the RAM, not one a page: a page
+     made the page current (REASONED). A page is cleared once per code
+     write; harts that see it stale before the retag each wait on the
+     lock once, so it is taken up to harts x pages per code write. It
+     is a leaf lock, held for one page's clear (REASONED). One mutex for the RAM, not one a page: a page
      comes from a zeroed allocation, and std does not promise a zeroed
      `Mutex` is valid.
    - A bit set after a later code write cleared the page is a spare
@@ -5521,7 +5523,11 @@ and decisions D1 to D13 as recommended. Labels: **MEASURED**,
      | the fix | 0 of 20 | 0 |
 
      A test run takes 0.14 to 0.6 s, longer while the host is loaded.
-     The Acquire on the fast path was not seen to fail as Relaxed.
+     The Acquire on the fast path was not seen to fail as Relaxed:
+     the review's Relaxed mutant passed 20 of 20 natively and 32 of 32
+     Miri seeds (MEASURED). Under Miri, at its cut count, the test
+     also passed the unfixed code on all 32 seeds, so the Miri run
+     checks for undefined behaviour only, not the race (MEASURED).
 2. **Hooks** (bb3a537). `Memory` gains `fence(pred, succ)`,
    `fence_i() -> bool` (whether the hart drops its decoded code) and
    `time(cached)`, which `csr_op` calls for `time` and `timeh`. On

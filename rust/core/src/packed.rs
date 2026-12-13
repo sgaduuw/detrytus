@@ -194,8 +194,9 @@ pub struct PackedRam {
     chunks: Box<[AtomicPtr<Chunk>]>,
     /// How many stores have hit a decoded word.
     code_writes: AtomicU64,
-    /// Held to clear a page's stale marks and tag it with the count: rare,
-    /// once a page a code write (`shared_mark_code`).
+    /// Held to clear a page's stale marks and tag it with the count
+    /// (`shared_mark_code`): a page is cleared once per code write, and
+    /// each hart that sees it stale before then waits once. A leaf lock.
     clearing: Mutex<()>,
 }
 
