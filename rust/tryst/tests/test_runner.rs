@@ -24,7 +24,7 @@ fn a_panic_ends_the_run_with_status_one() {
     let (code, text) = run_tests(&[("main.tst", src)]);
     assert_eq!(code, 1);
     // `c` never runs: a panic aborts.
-    assert_eq!(text, "test a ... ok\ntest b ... panicked: assert_eq failed");
+    assert_eq!(text, "test a ... ok\ntest b ... panicked: assert_eq failed\n");
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn no_tests_print_nothing() {
 }
 
 #[test]
-fn main_is_optional_and_runs_for_neither() {
+fn main_is_not_called_in_a_test_image() {
     // With `main` present it is compiled but not called.
     let src = "fn main() { assert(false); }
                #[test] fn t() { }";
@@ -52,10 +52,7 @@ fn names_carry_the_module_path_and_follow_source_order() {
 }
 
 #[test]
-fn a_normal_build_leaves_tests_out_and_needs_main() {
-    // The test would panic, but is not built; `main` is required.
-    let src = "#[test] fn t() { assert(false); } fn main() { }";
-    assert_eq!(exit(src), 0);
+fn a_normal_build_needs_main() {
     assert!(refused("#[test] fn t() { }").contains("fn main()"));
 }
 
@@ -63,4 +60,40 @@ fn a_normal_build_leaves_tests_out_and_needs_main() {
 fn a_test_with_parameters_or_a_result_is_refused() {
     let r = with_file("#[test] fn t(x: Word) { }", |p| detrytus_tryst::compile_tests(p));
     assert!(r.unwrap_err().message.contains("a test takes no parameters"));
+}
+
+/// docs/tryst.md section 11: a normal build leaves tests out. The
+/// existing test only runs the image, which never calls a test, so it
+/// passes even when tests are compiled in.
+#[test]
+fn a_normal_build_has_no_code_for_its_tests() {
+    let src = "fn main() { } #[test] fn only_a_test() { assert(false); }";
+    let out = with_file(src, |p| detrytus_tryst::compile(p)).unwrap();
+    assert!(!out.assembly.contains("only_a_test"), "the test is in a normal build");
+    let with = with_file(src, |p| detrytus_tryst::compile_tests(p)).unwrap();
+    assert!(with.assembly.contains("only_a_test"), "precondition: --test builds it");
+}
+
+/// A module's tests run where its `mod` item stands, at every depth:
+/// m::n's `mod` item stands between m's two tests, and n's own test is
+/// on a later line than both of them (lines of different files must
+/// not be compared).
+#[test]
+fn nested_modules_order_by_every_mod_item_on_the_way() {
+    let root = "mod m;\n#[test] fn last() { }";
+    let m = "#[test] fn first() { }\nmod n;\n#[test] fn second() { }";
+    let n = "\n\n\n\n#[test] fn deep() { }";
+    let (code, text) = run_tests(&[("main.tst", root), ("m.tst", m), ("n.tst", n)]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        text,
+        "test m::first ... ok\ntest m::n::deep ... ok\ntest m::second ... ok\ntest last ... ok\n"
+    );
+}
+
+/// An empty file has no tests: the image prints nothing and exits 0
+/// (it must not crash the compiler).
+#[test]
+fn an_empty_file_has_no_tests() {
+    assert_eq!(run_tests(&[("main.tst", "")]), (0, String::new()));
 }

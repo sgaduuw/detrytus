@@ -1,39 +1,60 @@
+# detrytus tryst: compiling Tryst (docs/tryst.md), and running its images.
+
 [[case]]
-args = ["run", "{tmp}/hello.dti"]
 name = "a Tryst program prints through the console"
 setup = [["tryst", "{here}/programs/hello.tst", "-o", "{tmp}/hello.dti"]]
+args = ["run", "{tmp}/hello.dti"]
 status = 0
-stderr = ""
-stdout = """
+stdout = '''
 hi
-"""
+'''
+stderr = ''
 
 [[case]]
+name = "an error names its file and line"
 args = ["tryst", "{here}/programs/bad.tst"]
-name = "a Tryst error names its file and line"
 status = 65
-stderr = """
+stdout = ''
+stderr = '''
 detrytus: {here}/programs/bad.tst:2: expected `Word`, found `bool`
-"""
-stdout = ""
+'''
 
 [[case]]
-args = ["run", "{tmp}/pass.dti"]
 name = "passing tests print ok"
 setup = [["tryst", "--test", "{here}/programs/pass_tests.tst", "-o", "{tmp}/pass.dti"]]
+args = ["run", "{tmp}/pass.dti"]
 status = 0
-stderr = ""
-stdout = """
+stdout = '''
 test a ... ok
 test b ... ok
-"""
+'''
+stderr = ''
 
 [[case]]
-args = ["run", "{tmp}/fail.dti"]
 name = "a failing test ends the run"
 setup = [["tryst", "--test", "{here}/programs/fail_tests.tst", "-o", "{tmp}/fail.dti"]]
+args = ["run", "{tmp}/fail.dti"]
 status = 1
-stderr = ""
-stdout = """
+stdout = '''
 test a ... ok
-test b ... panicked: assert_eq failed"""
+test b ... panicked: assert_eq failed
+'''
+stderr = ''
+
+[[case]]
+name = "a warning goes to stderr, the status stays 0, with -o X.s"
+args = ["tryst", "{here}/programs/warn.tst", "-o", "{tmp}/warn.s"]
+status = 0
+stdout = ''
+stderr = '''
+{here}/programs/warn.tst:5: warning: this arm is unreachable: earlier arms cover it
+'''
+
+[[case]]
+name = "an unwritable output is no input"
+args = ["tryst", "{here}/programs/hello.tst", "-o", "/nonexistent/hello.s"]
+status = 66
+stdout = ''
+stderr = '''
+detrytus: /nonexistent/hello.s: No such file or directory
+'''

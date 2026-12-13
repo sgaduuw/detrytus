@@ -29,7 +29,7 @@
         .words STACK_RESERVE / 3
 
         .section program, 2 * 19683
-_start: call  main
+_start: call  tryst$entry
         li    t0, POWER_OFF
         sw    a0, 0(t0)
 
@@ -38,7 +38,8 @@ putc:   li    t0, CONSOLE_OUT
         sw    a0, 0(t0)
         ret
 
-# tryst_panic(msg: [Tryte]): print `panicked: ` and the message, then
+# tryst_panic(msg: [Tryte]): print `panicked: ` and the message and a
+# newline, then
 # power off with exit status 1. It never returns, so it keeps nothing.
 tryst_panic:
         mv    s1, a0
@@ -49,6 +50,9 @@ tryst_panic:
         mv    a0, s1
         mv    a1, s2
         call  tryst_panic$print
+        li    t0, CONSOLE_OUT
+        li    a0, 10
+        sw    a0, 0(t0)
         li    t0, POWER_OFF
         li    a0, 1
         sw    a0, 0(t0)

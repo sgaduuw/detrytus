@@ -85,14 +85,14 @@ pub(crate) fn symbol(t: &Typed, def: Def) -> String {
     }
 }
 
-/// The symbol of the function a test image's start calls in place of
-/// `main`: it runs the tests (section 11).
-const TESTS: &str = "tryst$tests";
+/// The symbol start.s calls: `main` in a normal build, the test runner
+/// (section 11) in a test image.
+const ENTRY: &str = "tryst$entry";
 
 /// The whole program, start code first. A test image (`tests`) needs no
 /// `main` and runs the tests instead of it.
 pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
-    let root = &t.program.meta[0].file;
+    let root = &t.program.root_file;
     let has_main = t.program.items.iter().zip(&t.program.meta).any(|((_, item), meta)| {
         meta.module.is_empty() && matches!(item, Item::Fn(f) if f.name == "main")
     });
@@ -103,7 +103,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     let mut vregs = 0;
     let mut code = vec![
         format!("# Compiled by detrytus tryst from {root}: docs/tryst.md, docs/abi.md."),
-        start(tests),
+        START.trim_end().to_string(),
         String::new(),
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
@@ -176,10 +176,13 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         code.push(format!("# {sym}: DWord {what}"));
         code.extend(lower::helper(&mut m, root, sym)?);
     }
+    code.push(String::new());
     if tests {
-        code.push(String::new());
         code.push("# The tests, in source order".to_string());
         code.extend(run_tests(t, &fns));
+    } else {
+        code.push("# The entry".to_string());
+        code.push(format!("{ENTRY}: j     main"));
     }
     for (id, s) in statics {
         statics::static_data(t, id, s, m.data)?;
@@ -194,20 +197,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     Ok(out)
 }
 
-/// The start code, calling the test runner when `tests`.
-fn start(tests: bool) -> String {
-    let start = START.trim_end();
-    if !tests {
-        return start.to_string();
-    }
-    assert!(start.contains(CALL_MAIN), "start.s calls main as `{CALL_MAIN}`");
-    start.replacen(CALL_MAIN, &format!("call  {TESTS}"), 1)
-}
-
-/// How start.s calls the program's entry.
-const CALL_MAIN: &str = "call  main";
-
-/// The test runner: for each test, in source order, `test NAME ... `,
+/// The test runner, defined as the entry: for each test, in source order, `test NAME ... `,
 /// the test, then `ok`. A panic inside a test never returns, so the
 /// ones after it do not run. It gives 0, which `_start` powers off with.
 fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
@@ -218,7 +208,7 @@ fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
         }
     };
     let mut out = vec![
-        format!("{TESTS}:"),
+        format!("{ENTRY}:"),
         "        addi  sp, sp, -3".to_string(),
         "        sw    ra, 0(sp)".to_string(),
     ];

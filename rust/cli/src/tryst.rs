@@ -2,7 +2,8 @@
 //! assembly, or straight to an image; with `--test`, the image of its
 //! tests.
 
-use crate::{BAD_INPUT, Fail, NO_INPUT, usage};
+use crate::program::{write_file, write_image};
+use crate::{BAD_INPUT, Fail, usage};
 use std::path::Path;
 
 pub(crate) fn cmd_tryst(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
@@ -28,21 +29,10 @@ pub(crate) fn cmd_tryst(args: impl Iterator<Item = String>) -> Result<u8, Fail> 
     for w in &compiled.warnings {
         eprintln!("{w}");
     }
-    let write = |path: &str, bytes: &[u8]| {
-        std::fs::write(path, bytes)
-            .map_err(|e| Fail::new(format!("{path}: {}", crate::program::strerror(&e)), NO_INPUT))
-    };
     match output {
         None => print!("{}", compiled.assembly),
-        Some(out) if out.ends_with(".dti") => {
-            // Assembled as if it were the .s beside the image, so its
-            // messages read the same.
-            let shown = format!("{}.s", out.trim_end_matches(".dti"));
-            let image = detrytus_asm::assemble(&compiled.assembly, Some(&shown))
-                .map_err(|e| Fail::new(e.to_string(), BAD_INPUT))?;
-            write(&out, &image.to_bytes())?;
-        }
-        Some(out) => write(&out, compiled.assembly.as_bytes())?,
+        Some(out) if out.ends_with(".dti") => write_image(&compiled.assembly, &out)?,
+        Some(out) => write_file(&out, compiled.assembly.as_bytes())?,
     }
     Ok(0)
 }

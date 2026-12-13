@@ -151,11 +151,11 @@ fn bounds_check_panics() {
     let src = "
         fn at(a: [Word; 3], i: Word) -> Word { a[i] }
         fn main() -> Word { let a = [1, 2, 3]; at(a, 2) + at(a, 3) }";
-    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    assert_eq!(run(src), (1, "panicked: index out of bounds\n".to_string()));
     let src = "
         fn at(a: [Word; 3], i: Word) -> Word { a[i] }
         fn main() -> Word { let a = [1, 2, 3]; at(a, -1) }";
-    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    assert_eq!(run(src), (1, "panicked: index out of bounds\n".to_string()));
     // In range, no panic.
     let src = "fn main() -> Word { let a = [4, 5, 6]; a[0] + a[2] }";
     assert_eq!(run(src), (10, String::new()));
@@ -164,11 +164,11 @@ fn bounds_check_panics() {
 #[test]
 fn panics_print_their_message() {
     let src = "fn main() -> Word { panic(\"no €𝄞\"); }";
-    assert_eq!(run(src), (1, "panicked: no €𝄞".to_string()));
+    assert_eq!(run(src), (1, "panicked: no €𝄞\n".to_string()));
     let src = "fn main() { assert(1 + 1 == 3); }";
-    assert_eq!(run(src), (1, "panicked: assert failed".to_string()));
+    assert_eq!(run(src), (1, "panicked: assert failed\n".to_string()));
     let src = "fn main() { assert_eq(2, 2); assert_eq(1, 2); }";
-    assert_eq!(run(src), (1, "panicked: assert_eq failed".to_string()));
+    assert_eq!(run(src), (1, "panicked: assert_eq failed\n".to_string()));
 }
 
 #[test]
@@ -230,9 +230,9 @@ fn slices_of_arrays() {
     assert_eq!(exit(src), (9 + 1500) * 1000 + 6);
     // Out of range ends panic.
     let src = "fn main() -> Word { let a = [1, 2, 3]; let v = a[2..4]; v.len() }";
-    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    assert_eq!(run(src), (1, "panicked: index out of bounds\n".to_string()));
     let src = "fn main() -> Word { let a = [1, 2, 3]; let j = 1; let v = a[2..j]; v.len() }";
-    assert_eq!(run(src), (1, "panicked: index out of bounds".to_string()));
+    assert_eq!(run(src), (1, "panicked: index out of bounds\n".to_string()));
 }
 
 #[test]

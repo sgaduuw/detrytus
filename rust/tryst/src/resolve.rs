@@ -83,6 +83,9 @@ pub struct Program {
     /// `use` are consumed by loading and resolving, so they are not
     /// here. An `impl` has its type's path.
     pub items: Vec<(Path, Item)>,
+    /// The root module's file, which a program with no items has no
+    /// item to name it by.
+    pub root_file: String,
     /// One per item.
     pub meta: Vec<ItemMeta>,
     /// The line of each module's `mod` item in its parent's file, which
@@ -256,6 +259,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         file: String::new(),
         scopes: Vec::new(),
     };
+    let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
     r.import(&d.uses)?;
@@ -275,6 +279,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
     let methods = r.methods.into_iter().map(|(k, m)| (k, m.def)).collect();
     Ok(Program {
         items,
+        root_file,
         meta,
         mod_lines,
         uses: r.uses,
