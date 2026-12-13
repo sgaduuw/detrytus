@@ -61,3 +61,24 @@ fn a_copy_within_one_page_of_code_is_refused_and_changes_nothing() {
         assert_eq!(t.get(a), a % 9000, "at {a}");
     }
 }
+
+/// Across pages, from a source page not yet allocated: its `page_ptr`,
+/// taken after the target's, inserts into the page map, through every
+/// size from 1 to 16 pages, and the target pointer stays valid (Miri).
+#[test]
+fn a_copy_from_a_new_page_after_the_target_pointer_is_taken() {
+    for n in 1..=16i64 {
+        let ctx = &mut Context::new(0);
+        let mut t = TryteRam::default();
+        for p in 1..=n {
+            t.store(ctx, p * PAGE, 1, p);
+        }
+        assert!(t.copy_trytes(ctx, 100 * PAGE - 5, PAGE - 5, 11, false), "n={n}");
+        for a in PAGE - 5..PAGE + 6 {
+            assert_eq!(t.get(a), 0, "n={n} at {a}");
+        }
+        t.store(ctx, 100 * PAGE, 1, 77);
+        assert!(t.copy_trytes(ctx, 100 * PAGE + 3, n * PAGE + 3, 4, true));
+        assert_eq!(t.get(n * PAGE), 77, "n={n}");
+    }
+}
