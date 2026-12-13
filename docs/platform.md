@@ -586,6 +586,12 @@ Page −14 is centred on `D = −275562`.
 - **Finished state.** A command that finishes, by success or failure,
   sets the finished state; source 2 is pending until ACK. STATUS keeps
   the outcome until the next command.
+- **Ordering.** A read command's writes to the pages precede the STATUS
+  read or interrupt claim that shows it done (isa.md 5.5). The registers
+  are MMIO, so a driver then runs `fence i, r` before it reads the
+  pages, as with the mailbox; for a write command it runs `fence w, o`
+  before the COMMAND store. Rounds mode orders all of this anyway; the
+  fences are what parallel mode needs.
 
 **The backing file.** `run --disk FILE` and `debug --disk FILE` attach
 a disk. Each tryte is two bytes, a little-endian signed 16-bit number
@@ -777,6 +783,11 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   failure, sets its channel's finished state; source 3 is pending while
   either channel's is set. The status keeps the outcome until the
   channel's next command.
+- **Ordering.** A received frame's writes to the buffer precede the
+  RX_STATUS read or interrupt claim that shows it done (isa.md 5.5), so
+  a driver runs `fence i, r` after that read and before it reads the
+  frame; a sender runs `fence w, o` before TX_COMMAND. Rounds mode
+  orders all of this anyway; the fences are what parallel mode needs.
 
 **The link.** `run --net loop` attaches a loopback link, which hands
 every frame sent straight back, as a cable from the interface to

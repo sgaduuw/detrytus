@@ -3916,6 +3916,14 @@ conforms with no code change.
   of every word it writes, since every store clears the stamp.
 - A write to the interrupt controller that makes an interrupt pending
   (ENABLE, ROUTE, COMPLETE) must unpark the hart it is routed to.
+- A device thread copies a received frame into RAM before it publishes
+  RX_STATUS, RX_LEN and the line under the device lock. Rounds sets the
+  status first (net.rs:273-276, then bus.rs:358-365), harmless only
+  because no hart steps inside `bus.advance()`; kept as is, that order
+  would break isa.md 5.5's command ordering (TRACED).
+- Drivers in trylobite have no plain `fence` (TRACED, round 1 of the
+  review), so its block and network drivers lean on rounds mode's
+  sequential consistency for the data they read after a command is done.
 
 **Not decided:**
 - Device locking: one lock for every device plus one device thread
