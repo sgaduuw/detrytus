@@ -4484,12 +4484,10 @@ Parallel mode's half waits for its own stages. Labels as above:
 9. **The default is unchanged.** With `realistic`, every existing
    conformance case, golden and test passes untouched apart from the
    usage text (MEASURED: cargo test across the workspace). At trylobite
-   9a1d1df (a scratch clone, since removed) with this branch's release
-   binary, `make benchmark` counts 162,241,403 steps, the recorded
-   figure (MEASURED). Booting to the shell and `exit` counts the same
-   on this branch as on origin/main 8a665da in three variants: 906,358
-   (default RAM), 906,208 (`--ram-pages 6561`) and 901,418 (shell.s on
-   the disk), so the idle-skip fix moved no step there (MEASURED; I did
-   not find how the recorded 783,875 boot figure was taken, so that
-   number itself was not reproduced).
-
+   9a1d1df (a scratch clone, since removed), with release builds of
+   origin/main 8a665da and of this branch after merging #159:
+   `make benchmark` counts 162,241,403 steps on the branch, the
+   recorded figure, and boot to the prompt (`detrytus run --disk
+   disk.img --no-jit --stats --clock 1767225600 --seed 1958 <
+   /dev/null`) counts 783,875 steps on both, the recorded figure
+   (MEASURED). So the idle-skip fix moved no step there.
