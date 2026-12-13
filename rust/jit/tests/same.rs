@@ -8,6 +8,7 @@ use std::rc::Rc;
 use detrytus_core::accel::Accelerator;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
+use detrytus_core::memory::{Context, Memory};
 use detrytus_core::{Machine, Outcome};
 use detrytus_jit::Jit;
 
@@ -442,18 +443,17 @@ fn a_compiled_store_breaks_another_harts_reservation() {
     }
     let mut hart = Hart::new(1);
     let mut jit = Jit::with_threshold(1);
-    let reserve = |bus: &mut Bus| {
-        bus.current = 1;
-        bus.reserve(19683);
-        bus.current = 0;
-    };
+    let reserve = |bus: &mut Bus| bus.reserve(1, 19683);
     let second = image.labels["second"] as i64;
     for run in 0..2 {
         reserve(&mut bus);
         hart.pc = 0;
         let ran = jit.run(&mut hart, &mut bus, 20);
         assert!(ran >= 3, "run {run}: the first store ran compiled ({ran})");
-        assert!(!bus.holds_reservation(1), "run {run}: the store broke hart 1's reservation");
+        assert!(
+            !bus.holds_reservation(&Context::new(1)),
+            "run {run}: the store broke hart 1's reservation"
+        );
         assert_eq!(hart.pc, second, "run {run}: the run ended after the store");
     }
 }
