@@ -673,14 +673,17 @@ impl Memory for Bus {
         Ok(old)
     }
 
+    #[inline]
     fn check(&self, addr: i64, access: Access) -> Result<(), BusError> {
         self.region(addr, access).map(|_| ())
     }
 
+    #[inline]
     fn is_ram(&self, addr: i64) -> bool {
         (1..=self.ram_pages).contains(&page_of(addr))
     }
 
+    #[inline]
     fn is_memory(&self, addr: i64, store: bool) -> bool {
         let page = page_of(addr);
         (if store { 1 } else { 0 }..=self.ram_pages).contains(&page) || page == FPU_PAGE
@@ -754,10 +757,12 @@ impl Memory for Bus {
         Ok(held)
     }
 
+    #[inline]
     fn holds_reservation(&self, ctx: &Context) -> bool {
         self.reservations.contains_key(&ctx.hart)
     }
 
+    #[inline]
     fn take_reservation(&mut self, ctx: &mut Context) -> bool {
         self.reservations.remove(&ctx.hart).is_some()
     }
@@ -771,6 +776,7 @@ impl Memory for Bus {
         bits[i / 64] |= 1 << (i % 64);
     }
 
+    #[inline]
     fn code_writes(&self) -> u64 {
         self.code_writes
     }
