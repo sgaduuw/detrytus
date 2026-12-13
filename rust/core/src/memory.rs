@@ -162,6 +162,29 @@ pub trait Memory {
     /// How many stores have hit decoded code: code decoded before the
     /// count last moved may be stale.
     fn code_writes(&self) -> u64;
+
+    // --- ordering and time (platform.md, Fences) -----------------------
+    //
+    // Rounds mode is sequentially consistent and has one clock, which the
+    // machine sets before each step, so on the bus these do nothing. They
+    // are where parallel mode puts its host barriers and reads the host
+    // clock.
+
+    /// `fence pred, succ`: order the accesses in `pred` before those in
+    /// `succ`. Each set is four trits, RAM reads, RAM writes, MMIO input
+    /// and MMIO output, `+` to include (isa.md 7.12); `fence.vm` orders
+    /// every set (`isa::FENCE_ALL`).
+    fn fence(&mut self, pred: i64, succ: i64);
+
+    /// `fence.i`, after the hart's earlier accesses: whether the hart must
+    /// drop the code it decoded. False where a store over decoded code is
+    /// seen at once (`code_writes`), so nothing can be stale.
+    fn fence_i(&mut self) -> bool;
+
+    /// The clock for a read of `time` or `timeh`, given the hart's copy,
+    /// which the machine set before the step: so two harts' reads keep
+    /// the order of real time (isa.md 5.6).
+    fn time(&self, cached: i64) -> i64;
 }
 
 /// One hart's side of its accesses. The hart owns it and passes it to

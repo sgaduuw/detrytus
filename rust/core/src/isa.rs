@@ -416,6 +416,11 @@ pub fn by_name(name: &str) -> Option<&'static Op> {
     OPS.iter().find(|op| op.name == name)
 }
 
+/// A `fence` set holding every kind of access: RAM reads, RAM writes,
+/// MMIO input and output, each trit `+` (7.12). A bare `fence` has it as
+/// both `pred` and `succ`.
+pub const FENCE_ALL: i64 = 40;
+
 // --- trap causes (8.5) -------------------------------------------------------
 
 pub const ILLEGAL: i64 = 1;

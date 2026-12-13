@@ -378,16 +378,14 @@ impl<R: Ram> Bus<R> {
     }
 
     /// Move frames: finish the send in flight onto the link, take what
-    /// has arrived from the link, and fill the armed buffer.
-    fn advance_net(&mut self) {
+    /// has arrived from the link if `poll`, and fill the armed buffer.
+    fn advance_net(&mut self, poll: bool) {
         if let Some(frame) = self.net.end_send(self.now)
             && let Some(link) = &mut self.net.link
         {
             link.send(&frame);
         }
-        if self.now.rem_euclid(POLL_ROUNDS) == 0
-            && let Some(link) = &mut self.net.link
-        {
+        if poll && let Some(link) = &mut self.net.link {
             let mut frames = Vec::new();
             while let Some(frame) = link.receive() {
                 frames.push(frame);
@@ -418,10 +416,19 @@ impl<R: Ram> Bus<R> {
         poll.into_iter().chain(block).chain(send).min().unwrap_or(i64::MAX)
     }
 
-    /// Let the devices that take time move on to `now`.
+    /// Let the devices that take time move on to `now`, looking at the
+    /// link once every `POLL_ROUNDS` rounds.
     pub fn advance(&mut self) {
+        self.advance_devices(self.now.rem_euclid(POLL_ROUNDS) == 0);
+    }
+
+    /// Let the devices that take time move on to `now`, taking frames
+    /// from the link if `poll`: rounds mode polls by the round number
+    /// (`advance`); parallel mode, whose `now` is host time, on a
+    /// schedule of its own (#114).
+    pub(crate) fn advance_devices(&mut self, poll: bool) {
         self.advance_block();
-        self.advance_net();
+        self.advance_net(poll);
     }
 
     /// Finish the block command in flight if its time has come: copy its
@@ -661,6 +668,19 @@ impl<R: Ram> Memory for Bus<R> {
     fn code_writes(&self) -> u64 {
         self.ram.code_writes()
     }
+
+    #[inline]
+    fn fence(&mut self, _pred: i64, _succ: i64) {}
+
+    #[inline]
+    fn fence_i(&mut self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn time(&self, cached: i64) -> i64 {
+        cached
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +713,34 @@ mod tests {
         }
         bus.net.link = Some(Box::new(Open));
         assert_eq!(bus.next_event(5), crate::net::POLL_ROUNDS);
+    }
+
+    /// Rounds mode looks at the link in rounds that are a multiple of
+    /// `POLL_ROUNDS`; under that, whether to look is the caller's, so
+    /// parallel mode can poll on host time.
+    #[test]
+    fn the_link_is_polled_on_poll_rounds_or_when_the_caller_says() {
+        use crate::net::{Link, Loopback};
+        let mut bus = Bus::new(1);
+        let mut link = Loopback::default();
+        for _ in 0..4 {
+            link.send(&[7; FRAME_MIN]);
+        }
+        bus.net.link = Some(Box::new(link));
+        let arrived = |bus: &Bus| bus.net.arrived.len();
+        bus.now = POLL_ROUNDS + 1;
+        bus.advance();
+        assert_eq!(arrived(&bus), 0, "not a poll round");
+        bus.advance_devices(false);
+        assert_eq!(arrived(&bus), 0, "not asked to poll");
+        bus.advance_devices(true);
+        assert_eq!(arrived(&bus), 4, "asked to poll, in any round");
+        let mut link = Loopback::default();
+        link.send(&[7; FRAME_MIN]);
+        bus.net.link = Some(Box::new(link));
+        bus.now = 2 * POLL_ROUNDS;
+        bus.advance();
+        assert_eq!(arrived(&bus), 5, "a poll round");
     }
 
     /// Parallel mode will move the devices to a thread of their own

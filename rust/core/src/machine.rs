@@ -83,7 +83,7 @@ const DECLINED_STEPS: u32 = 8;
 /// Whether a hart, waiting, may run: an interrupt pending and enabled
 /// ends `wfi` and `wrs`; a lost reservation or a deadline reached also
 /// ends `wrs`.
-fn can_wake<R: Ram>(hart: &Hart, bus: &Bus<R>) -> bool {
+fn can_wake(hart: &Hart, bus: &impl Memory) -> bool {
     hart.wakeable()
         || hart.watching
             && (!bus.holds_reservation(&hart.context)

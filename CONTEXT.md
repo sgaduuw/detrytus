@@ -5476,3 +5476,119 @@ not exploit the aliasing; LTO or a newer rustc could (REASONED).
   tryte_ram_copy`, 12 s). Miri is not in CI; this is a hand check.
 - **Cost:** one compare of two page numbers per block copy, and a
   `page_ptr` saved on in-page copies (REASONED; not measured).
+
+### 2026-12-13 · Hooks for parallel mode, and marks kept under threads (#114, stage 3, PR 1)
+
+Stage 3's first PR: what parallel mode needs from code rounds mode
+runs, with rounds mode unchanged, and the fix of a race in
+`PackedRam`'s decoded-code marks. Eelco approved the stage 3 survey
+and decisions D1 to D13 as recommended. Labels: **MEASURED**,
+**TRACED**, **REASONED**.
+
+1. **Marks lost under threads** (1d52645). `shared_mark_code` checked a
+   page's tag against `code_writes`, cleared the bitmap and retagged it
+   as separate steps (TRACED, packed.rs). Two harts marking one page
+   after a code write could clear each other's fresh bits, and a hart
+   that read the count before a concurrent code write could tag the
+   page with the older count. A store over the lost word then bumped
+   nothing, and a hart could run stale code until some other code
+   write; trylobite runs no `fence.i` (REASONED, survey finding 5).
+   - The fix: the clear and retag run under one mutex in the RAM,
+     which rereads the count, so a page's tag never goes back. A page
+     already current takes no lock; its tag load is Acquire, paired
+     with the retag's Release, so a bit is set after the clear that
+     made the page current (REASONED). A page is cleared once per code
+     write; harts that see it stale before the retag each wait on the
+     lock once, so it is taken up to harts x pages per code write. It
+     is a leaf lock, held for one page's clear (REASONED). One mutex for the RAM, not one a page: a page
+     comes from a zeroed allocation, and std does not promise a zeroed
+     `Mutex` is valid.
+   - A bit set after a later code write cleared the page is a spare
+     mark, one code write counted too many; a bit cleared after it was
+     set means the count passed what the hart read before decoding
+     (hart.rs `fetch` reads it first), so the hart drops its code
+     anyway (REASONED).
+   - The test, packed_threads.rs
+     `marks_made_together_after_a_code_write_are_all_kept`: four harts
+     at a spin barrier each mark a word of one page while hart 0 makes
+     a code write on another; then hart 0 stores over a word whose
+     hart read the count as it still is, a different hart each round
+     where it can, and that store must count. Debug build, load
+     average 20 to 35 (MEASURED):
+
+     | packed.rs | runs failing | rounds losing a mark, of 20,000 |
+     |---|---|---|
+     | 45c0172 | 10 of 10 | 60 to 179 |
+     | lock, count read before it | 10 of 10 | 18,915 to 19,791 |
+     | the fix | 0 of 20 | 0 |
+
+     A test run takes 0.14 to 0.6 s, longer while the host is loaded.
+     The Acquire on the fast path was not seen to fail as Relaxed:
+     the review's Relaxed mutant passed 20 of 20 natively and 32 of 32
+     Miri seeds (MEASURED). Under Miri, at its cut count, the test
+     also passed the unfixed code on all 32 seeds, so the Miri run
+     checks for undefined behaviour only, not the race (MEASURED).
+2. **Hooks** (bb3a537). `Memory` gains `fence(pred, succ)`,
+   `fence_i() -> bool` (whether the hart drops its decoded code) and
+   `time(cached)`, which `csr_op` calls for `time` and `timeh`. On
+   `Bus` they are inlined no-ops: no barrier, false, the hart's copy.
+   `Hart::system` and `csr_op` take the memory; `fence.vm` calls
+   `fence` with every set (`isa::FENCE_ALL`, now shared with the
+   assembler and disassembler). `can_wake` takes any `Memory`; a const
+   assert keeps `Hart` `Send`. Only `Bus` implements the hooks until
+   the `Port` (PR 2), so they are exercised as no-ops only.
+3. **A regression this found, and its fix.** Generic, `Hart::system`
+   was inlined; `execute` then no longer inlined into `step`, and
+   `make benchmark`'s run with `--no-jit` took 3.2% more instructions
+   and 6.5% more cycles (MEASURED, two pairs). `system` is
+   `#[inline(never)]`, as it was out of line before. `step<Bus>` is
+   then 3,530 instructions with the same calls as 45c0172's, but for
+   `system`, which LTO folds with its `PackedRam` copy (MEASURED,
+   `otool`). `take_interrupt` stays inlined in both (MEASURED, `nm`).
+   The `Port`'s interpreter copy (survey risk 4.5) will need the same
+   check.
+4. **The link poll** (b14b91f). `advance` polled the link when `now`
+   was a multiple of `POLL_ROUNDS`, which host microseconds will
+   almost never be. `advance_devices(poll)` does `advance`'s work with
+   the poll decided by the caller, and `advance` passes the same test
+   as before. The survey proposed three functions (finish the send,
+   poll, deliver); one with a flag keeps their order in one place,
+   and its `false` is the untimed part the survey's "advance on touch"
+   needs (REASONED). A test checks both; it failed with the flag
+   ignored and with `advance` always polling (MEASURED).
+
+**Evidence** (MEASURED, at b14b91f). fmt, clippy `--workspace
+--all-targets -D warnings` and `cargo test --workspace` pass, each by
+its own exit status; the tests include conformance on both RAM
+layouts and the goldens. The WebAssembly build passes with rustup's
+stable toolchain. Every example (11 runs: `harts` with 3 harts and 1,
+`net` on `--net loop`, `echo` with input; `--seed 1958 --clock
+1767225600`), with the JIT, without it, and on `--ram packed
+--no-jit`, prints the same output, step count and exit status as
+45c0172 (`cmp`, 33 of 33).
+
+trylobite 9a1d1df (a scratch worktree, since removed), its image built
+by this PR's binary: boot (`run --disk`, the boot ROM, `--no-jit
+--stats --seed 1958 --clock 1767225600`, stdin /dev/null) 783,875
+steps and `make benchmark`'s run 162,241,403 on both binaries, every
+run, with the same console. `run shell.s --disk` instead boots in
+779,085 steps on both: it skips the boot ROM.
+
+`/usr/bin/time -l`, release builds (fat LTO), runs interleaved with
+45c0172, order alternating, load average 4 to 16; this PR's
+instructions against 45c0172's, median of per-pair ratios [range]:
+
+| workload | pairs | instructions | pairs higher |
+|---|---|---|---|
+| boot, `--no-jit` | 11 | 0.9994 [0.9957..1.0021] | 4 |
+| `make benchmark`'s run, `--no-jit` | 5 | 1.0021 [0.9992..1.0032] | 4 |
+| the same, JIT | 5 | 1.0004 [0.9997..1.0015] | 3 |
+| boot, `--ram packed --no-jit` | 11 | 0.9942 [0.9893..0.9965] | 0 |
+| benchmark, `--ram packed --no-jit` | 3 | 0.9926 [0.9926..0.9930] | 0 |
+
+Cycles in those sets came out 6 to 12% higher on the benchmark, but
+not from the code: a byte-identical copy of 45c0172's binary, run in
+the same rotation, took 6% more cycles than the original in 4 of 4
+rounds, at the same instructions, while this PR's matched the original
+in 3 of 4 (MEASURED). Other work shared the host throughout; wall time
+and cycles from this session do not separate the builds.
