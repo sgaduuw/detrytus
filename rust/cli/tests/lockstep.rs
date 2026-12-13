@@ -13,6 +13,7 @@ use detrytus_core::accel::Accelerator;
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
+use detrytus_core::latency::DeviceLatency;
 use detrytus_core::machine::hart_numbers;
 use detrytus_core::memory::{Context, Memory};
 use detrytus_core::net::Loopback;
@@ -889,6 +890,21 @@ fn a_block_read_onto_a_watched_word_wakes_its_watcher() {
         assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
     }
     assert_batched(DMA, disk);
+}
+
+/// The same reads with `--device-latency none`: each finishes in the
+/// round after its store, so the batch before it is one round long, and
+/// hart +1 is still woken by every read.
+#[test]
+fn a_block_read_with_no_device_latency_wakes_its_watcher_the_same_batched_or_not() {
+    fn quick_disk(m: &mut Machine) {
+        m.bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
+        m.bus.latency = DeviceLatency::Dropped;
+    }
+    for m in &check(DMA, quick_disk) {
+        assert_eq!(reg(m, 1, "s5"), 5, "every read woke hart +1");
+    }
+    assert_batched(DMA, quick_disk);
 }
 
 /// Harts +1 and −1 wait in `wrs` with a deadline `ticks` after the time
