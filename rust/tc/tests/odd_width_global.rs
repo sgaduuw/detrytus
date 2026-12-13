@@ -1,8 +1,10 @@
 //! An integer whose width is not a whole number of bytes, loaded from a
-//! global it was initialised in: LLVM's load gives the value in the
-//! type's own bits (LangRef, `load`: the bits past the width are not
-//! part of the value). `bytes` writes a negative initializer
-//! sign-extended to the whole bytes, and the load keeps those bits.
+//! global it was initialised in, is the value in the type's own bits
+//! (LangRef, `load`: the bits past the width are not part of the value).
+//! A load does not mask, so a global's bytes must be canonical in the
+//! width, as a store writes them. `bytes` once wrote a negative
+//! initializer sign-extended to the whole bytes, and the load kept the
+//! bits above the width.
 
 use std::path::Path;
 
@@ -136,4 +138,89 @@ fn a_past_128_odd_width_integer_initialised_negative_has_no_bits_above_its_width
         }
     }
     assert!(wrong.is_empty(), "bits above the width set: {}", wrong.join(", "));
+}
+
+#[test]
+fn an_odd_width_integer_between_64_and_128_bits_initialised_negative_has_no_bits_above_its_width() {
+    let mut wrong = Vec::new();
+    for w in [65u32, 100, 127, 128] {
+        let src = format!(
+            "@g = global i{w} -1\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n\
+             \x20 %v = load i{w}, ptr @g\n  %z = zext i{w} %v to i256\n\
+             \x20 %h = lshr i256 %z, {w}\n  %ok = icmp eq i256 %h, 0\n\
+             \x20 %r = zext i1 %ok to i32\n  ret i32 %r\n}}\n"
+        );
+        if run_ir(&src) != 1 {
+            wrong.push(format!("i{w}"));
+        }
+    }
+    assert!(wrong.is_empty(), "bits above the width set: {}", wrong.join(", "));
+}
+
+#[test]
+fn an_odd_width_initializer_other_than_minus_one_loads_as_its_value() {
+    let cases = [
+        ("i20", "74565", "i32", "74565"),
+        ("i20", "-74565", "i32", "974011"),
+        ("i44", "-4886718345", "i64", "17587299326071"),
+    ];
+    let mut wrong = Vec::new();
+    for (t, v, wide, want) in cases {
+        let src = format!(
+            "@g = global {t} {v}\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n\
+             \x20 %v = load {t}, ptr @g\n  %z = zext {t} %v to {wide}\n\
+             \x20 %ok = icmp eq {wide} %z, {want}\n\
+             \x20 %r = zext i1 %ok to i32\n  ret i32 %r\n}}\n"
+        );
+        if run_ir(&src) != 1 {
+            wrong.push(format!("{t} {v}"));
+        }
+    }
+    assert!(wrong.is_empty(), "loads wrong: {}", wrong.join(", "));
+}
+
+#[test]
+fn a_past_128_integer_initialised_positive_has_no_bits_above_the_i128() {
+    // 3 * 2^120 in i130 and 2^126 in i150: every bit from 128 up is zero.
+    let cases = [
+        ("i130", "3987683987354747618711421180841033728", 120, 3),
+        ("i150", "85070591730234615865843651857942052864", 126, 1),
+    ];
+    let mut wrong = Vec::new();
+    for (t, v, at, want) in cases {
+        let src = format!(
+            "@g = global {t} {v}\n\
+             define i32 @main(i32 %argc, ptr %argv) {{\nstart:\n\
+             \x20 %v = load {t}, ptr @g\n  %z = zext {t} %v to i256\n\
+             \x20 %h = lshr i256 %z, {at}\n  %ok = icmp eq i256 %h, {want}\n\
+             \x20 %r = zext i1 %ok to i32\n  ret i32 %r\n}}\n"
+        );
+        if run_ir(&src) != 1 {
+            wrong.push(format!("{t} {v}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong bits: {}", wrong.join(", "));
+}
+
+#[test]
+fn a_ptrtoint_initializer_to_an_odd_width_has_no_bits_above_the_width() {
+    // `ptrtoint (ptr @y to i20)` keeps the low 20 bits of the address,
+    // so the byte holding bits 16 to 23 needs the mask too.
+    let src = "\
+@y = global i32 0, align 1048576
+@g = global i20 ptrtoint (ptr @y to i20)
+define i32 @main(i32 %argc, ptr %argv) {
+start:
+  %v = load i20, ptr @g
+  %z = zext i20 %v to i32
+  %a = ptrtoint ptr @y to i32
+  %m = and i32 %a, 1048575
+  %ok = icmp eq i32 %z, %m
+  %r = zext i1 %ok to i32
+  ret i32 %r
+}
+";
+    assert_eq!(run_ir(src), 1);
 }

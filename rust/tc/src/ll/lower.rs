@@ -2777,12 +2777,18 @@ impl<'m> Lower<'m> {
                     } else {
                         format!("({a})")
                     };
+                    // An integer narrower than the address keeps its low
+                    // bits only, canonical in its width like any other.
+                    let w = if let Ty::Int(w) = t { w } else { 8 * size as u32 };
                     let mut div = 1i128;
-                    for _ in 0..size {
-                        out.push(if div == 1 {
-                            format!("{u} % 256")
+                    for k in 0..size as u32 {
+                        let m = 1i128 << w.saturating_sub(8 * k).min(8);
+                        out.push(if m == 1 {
+                            "0".to_string()
+                        } else if div == 1 {
+                            format!("{u} % {m}")
                         } else {
-                            format!("{u} / {div} % 256")
+                            format!("{u} / {div} % {m}")
                         });
                         div *= 256;
                     }
