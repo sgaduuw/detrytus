@@ -307,7 +307,7 @@ below say what to rely on instead.
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
 | Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
-| Block and network commands | finish after their stated rounds | proposed: finish when the host's work is done |
+| Block and network commands | finish after their stated rounds | finish after a realistic device latency, in host time |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix` | yes | refused |
@@ -386,14 +386,12 @@ keeps its runs deterministic. Timer compares, `wrs` deadlines and
 `--plug` and `--unplug` times are ticks in both modes, so microseconds
 in parallel mode.
 
-Proposed, not yet decided: in parallel mode a block command or a
-network send finishes when the host has done its work, with no added
-latency. The block device's
-1,000 + 100 rounds per block and a send's 100 + one round per octet are
-rounds mode's: they keep a run deterministic and give a kernel a real
-wait to fill. A parallel run has nothing to keep deterministic, and a
-wait added there would be a limit of the emulator's own making
-(CONTEXT.md, #103).
+In parallel mode a block command or a network send also takes a
+realistic device latency, measured in the host's time: it finishes no
+sooner than that latency after it is given, or when the host's work is
+done if that is later. Each device section states its latency; a kernel
+has a real wait to fill in either mode. The figures for parallel mode
+are not settled yet (CONTEXT.md, #114).
 
 ### Code written at run time
 

@@ -3928,9 +3928,13 @@ conforms with no code change.
 **Not decided:**
 - Device locking: one lock for every device plus one device thread
   (the survey's proposal), or finer.
-- Device latency: whether a block command or a send finishes when the
-  host's work is done, with no added latency, in parallel mode
-  (proposed in platform.md; #103's direction; awaiting the owner).
+- Device latency figures for parallel mode. The owner decided
+  (2026-12-13) that detrytus's devices keep realistic delays in parallel
+  mode too, not "done when the host is". Open: the figures. Rounds
+  mode's formulas read as microseconds give a block read 1.1 ms and a
+  send 1 µs per octet, about 1 MB/s, the cap #103 called a
+  self-inflicted slowdown; realistic figures for a disk and a link
+  of the era the ISA imagines are still to be chosen.
 
 **Open questions:**
 - The `wrs` re-check timeout, and whether platform.md states a bound
