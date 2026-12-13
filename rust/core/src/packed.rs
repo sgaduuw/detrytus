@@ -352,7 +352,7 @@ impl Ram for PackedRam {
         // included, or one no hart holds now: `broken` counts more than
         // `TryteRam` would, which ends a batch of rounds early, never late.
         let broke = if width == 1 {
-            self.store_tryte(addr, value)
+            self.store_tryte(addr, low(value, TRYTE_TRITS))
         } else if aligned(addr) {
             let (page, w, _) = at(addr);
             let pg = self.page_or_new(page);
@@ -467,6 +467,7 @@ impl Ram for PackedRam {
         if !in_page(to, k, false) {
             return false;
         }
+        let tryte = low(tryte, TRYTE_TRITS);
         if self.store_run(to, k, |_| tryte) {
             ctx.broken += 1;
         }
@@ -857,6 +858,16 @@ mod tests {
         assert!(!p.fill_trytes(ctx, W, 0, 1));
         assert!(!p.read_trytes::<2>(top - 2, 2, |_| {}));
         assert_eq!(p.get(top + 1), 0);
+    }
+
+    /// A fill stores the low tryte of what it is handed, as a tryte
+    /// store does (tryte_store_low.rs).
+    #[test]
+    fn a_fill_stores_the_low_tryte() {
+        let mut p = ram();
+        assert!(p.fill_trytes(&mut Context::new(0), W, 4, 19_683 + 5));
+        let got: Vec<i64> = (W..W + 4).map(|a| p.get(a)).collect();
+        assert_eq!(got, [5; 4]);
     }
 
     #[test]
