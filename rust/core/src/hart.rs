@@ -25,7 +25,7 @@ use crate::compressed;
 use crate::entropy::Entropy;
 use crate::float::{self, Rounding};
 use crate::isa::{self, Decoded, Kind};
-use crate::memory::Context;
+use crate::memory::{Context, Memory};
 use crate::mmu::{self, Mmu, Ptbr};
 use crate::trits::{TRYTE_TRITS, WORD_TRITS, field, low, pow3, set_trit, wrap};
 
@@ -323,7 +323,7 @@ impl Hart {
 
     /// Where the instruction at pc is in physical memory, if a fetch
     /// would succeed in reaching it: the key compiled code is kept by.
-    pub fn code_address(&mut self, bus: &mut Bus, pc: i64) -> Option<i64> {
+    pub fn code_address(&mut self, bus: &mut impl Memory, pc: i64) -> Option<i64> {
         let slot = low(pc, 1);
         if slot == -1 {
             return None;
@@ -335,7 +335,7 @@ impl Hart {
 
     /// The instruction at pc, for compiling, or None where a fetch
     /// would trap.
-    pub fn jit_fetch(&mut self, bus: &mut Bus, pc: i64) -> Option<crate::accel::Insn> {
+    pub fn jit_fetch(&mut self, bus: &mut impl Memory, pc: i64) -> Option<crate::accel::Insn> {
         let slot = low(pc, 1);
         if slot == -1 {
             return None;
@@ -366,7 +366,7 @@ impl Hart {
     /// so compiled code returns to it next.
     pub fn jit_system(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         d: &Decoded,
         pc: i64,
         next: i64,
@@ -425,7 +425,7 @@ impl Hart {
 
     /// A load as compiled code makes it: None, changing nothing the
     /// interpreter would not, where it would trap or reach a device.
-    pub fn jit_load(&mut self, bus: &mut Bus, addr: i64, width: u32) -> Option<i64> {
+    pub fn jit_load(&mut self, bus: &mut impl Memory, addr: i64, width: u32) -> Option<i64> {
         Self::aligned(addr, width).ok()?;
         let physical = self.translate(bus, addr, mmu::Access::Load).ok()?;
         if !bus.is_memory(physical, false) {
@@ -437,7 +437,13 @@ impl Hart {
     /// A store as compiled code makes it: None, having stored nothing,
     /// where it would trap or reach a device. Stores the low tryte of
     /// value for width 1.
-    pub fn jit_store(&mut self, bus: &mut Bus, addr: i64, width: u32, value: i64) -> Option<()> {
+    pub fn jit_store(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+        width: u32,
+        value: i64,
+    ) -> Option<()> {
         Self::aligned(addr, width).ok()?;
         let physical = self.translate(bus, addr, mmu::Access::Store).ok()?;
         if !bus.is_memory(physical, true) {
@@ -452,7 +458,7 @@ impl Hart {
     /// or reach a device.
     fn jit_span<const N: usize>(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         store: bool,
     ) -> Option<[i64; N]> {
@@ -469,20 +475,30 @@ impl Hart {
 
     /// `bld` (or `blds`, `signed`) as compiled code makes it: None where
     /// it would trap or reach a device.
-    pub fn jit_binary_load(&mut self, bus: &mut Bus, addr: i64, signed: bool) -> Option<i64> {
+    pub fn jit_binary_load(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+        signed: bool,
+    ) -> Option<i64> {
         let t = self.jit_binary_read::<{ isa::BINARY_TRYTES }>(bus, addr)?;
         Some(alu::binary_join(t, signed))
     }
 
     /// `bst` as compiled code makes it: None, having stored nothing,
     /// where it would trap or reach a device.
-    pub fn jit_binary_store(&mut self, bus: &mut Bus, addr: i64, value: i64) -> Option<()> {
+    pub fn jit_binary_store(&mut self, bus: &mut impl Memory, addr: i64, value: i64) -> Option<()> {
         self.jit_binary_write(bus, addr, alu::binary_split(value))
     }
 
     /// `bldn` (4 trytes) or `bldnh` (2) as compiled code makes it: None
     /// where it would trap or reach a device.
-    pub fn jit_network_load(&mut self, bus: &mut Bus, addr: i64, trytes: usize) -> Option<i64> {
+    pub fn jit_network_load(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+        trytes: usize,
+    ) -> Option<i64> {
         Some(match trytes {
             2 => alu::network_join(&self.jit_binary_read::<2>(bus, addr)?),
             _ => alu::network_join(&self.jit_binary_read::<4>(bus, addr)?),
@@ -493,7 +509,7 @@ impl Hart {
     /// having stored nothing, where it would trap or reach a device.
     pub fn jit_network_store(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         trytes: usize,
         value: i64,
@@ -504,7 +520,11 @@ impl Hart {
         }
     }
 
-    fn jit_binary_read<const N: usize>(&mut self, bus: &mut Bus, addr: i64) -> Option<[i64; N]> {
+    fn jit_binary_read<const N: usize>(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+    ) -> Option<[i64; N]> {
         let span = self.jit_span::<N>(bus, addr, false)?;
         let mut t = [0; N];
         for (tryte, &physical) in t.iter_mut().zip(&span) {
@@ -515,7 +535,7 @@ impl Hart {
 
     fn jit_binary_write<const N: usize>(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         bytes: [i64; N],
     ) -> Option<()> {
@@ -532,7 +552,7 @@ impl Hart {
     /// block operation) not finish in one step. Every page it would
     /// touch is translated and checked first, which has no effect the
     /// interpreter's run would not have.
-    pub fn jit_memory(&mut self, bus: &mut Bus, d: &Decoded, pc: i64) -> bool {
+    pub fn jit_memory(&mut self, bus: &mut impl Memory, d: &Decoded, pc: i64) -> bool {
         let Some(ranges) = self.memory_ranges(d) else { return false };
         for (lo, len, store) in ranges.into_iter().flatten() {
             let walk = if store { mmu::Access::Store } else { mmu::Access::Load };
@@ -582,7 +602,7 @@ impl Hart {
     pub fn jit_page(&mut self, bus: &mut Bus, addr: i64, store: bool) -> Option<*mut i16> {
         let access = if store { mmu::Access::Store } else { mmu::Access::Load };
         let physical = self.translate(bus, addr, access).ok()?;
-        bus.ram_page(self.context.hart, page_of(physical), store)
+        bus.ram_page(page_of(physical), store.then_some(self.context.hart))
     }
 
     /// Count instructions compiled code ran.
@@ -594,7 +614,7 @@ impl Hart {
 
     /// Run one instruction, or take an interrupt, at the time the
     /// machine has set.
-    pub fn step(&mut self, bus: &mut Bus) -> Result<(), Stop> {
+    pub fn step(&mut self, bus: &mut impl Memory) -> Result<(), Stop> {
         let stepping = self.step_ring.take();
         if self.take_interrupt()? {
             return Ok(());
@@ -622,7 +642,7 @@ impl Hart {
     /// Fetch and run the instruction at pc. pc's low trit picks the slot
     /// of a bundle: 0 is a full instruction or slot A, `+` slot B of the
     /// word at pc - 1, and `-` is reserved (docs/isa.md 6.1).
-    fn execute(&mut self, bus: &mut Bus, pc: i64) -> Exec {
+    fn execute(&mut self, bus: &mut impl Memory, pc: i64) -> Exec {
         let slot = low(pc, 1);
         if slot == -1 {
             return Err(trap(isa::MISALIGNED, pc));
@@ -638,11 +658,11 @@ impl Hart {
     /// The instruction at pc, from the code cache when it holds it.
     /// Faults are never cached: a fetch that faults takes the full path
     /// each time.
-    fn fetch(&mut self, bus: &mut Bus, pc: i64, slot: i64) -> Result<Fetched, Exception> {
+    fn fetch(&mut self, bus: &mut impl Memory, pc: i64, slot: i64) -> Result<Fetched, Exception> {
         let code = &mut self.code;
-        if code.writes != bus.code_writes || code.fetched.len() >= CODE_CACHE_MAX {
+        if code.writes != bus.code_writes() || code.fetched.len() >= CODE_CACHE_MAX {
             code.clear();
-            code.writes = bus.code_writes;
+            code.writes = bus.code_writes();
         }
         let vpn = page_of(pc);
         let offset = (pc - vpn * PAGE + PAGE / 2) as usize;
@@ -685,7 +705,7 @@ impl Hart {
     /// Read and decode the instruction at a physical address.
     fn fetch_slow(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         physical: i64,
         slot: i64,
     ) -> Result<Fetched, Exception> {
@@ -740,7 +760,7 @@ impl Hart {
     /// Virtual to physical. Ring +1 is never translated (docs/isa.md 8.1).
     fn translate(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         access: mmu::Access,
     ) -> Result<i64, Exception> {
@@ -772,22 +792,17 @@ impl Hart {
         }
     }
 
-    fn load(&mut self, bus: &mut Bus, addr: i64, width: u32) -> Result<i64, Exception> {
-        Ok(self.load_at(bus, addr, width)?.0)
-    }
-
-    /// A load's value and the physical address it read.
-    fn load_at(&mut self, bus: &mut Bus, addr: i64, width: u32) -> Result<(i64, i64), Exception> {
+    fn load(&mut self, bus: &mut impl Memory, addr: i64, width: u32) -> Result<i64, Exception> {
         Self::aligned(addr, width)?;
         let physical = self.translate(bus, addr, mmu::Access::Load)?;
         let value = bus
             .read(&mut self.context, physical, width, Access::Load)
             .map_err(Self::bus_error(addr))?;
         self.record(Event::Access { addr, width, kind: AccessKind::Read });
-        Ok((value, physical))
+        Ok(value)
     }
 
-    fn store(&mut self, bus: &mut Bus, addr: i64, width: u32, value: i64) -> Exec {
+    fn store(&mut self, bus: &mut impl Memory, addr: i64, width: u32, value: i64) -> Exec {
         Self::aligned(addr, width)?;
         let physical = self.translate(bus, addr, mmu::Access::Store)?;
         bus.write(&mut self.context, physical, width, value).map_err(Self::bus_error(addr))?;
@@ -801,7 +816,7 @@ impl Hart {
     /// names the lowest tryte that fails (isa.md 7.8, 9.6).
     fn binary_span<const N: usize>(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         store: bool,
     ) -> Result<[i64; N], Exception> {
@@ -822,7 +837,7 @@ impl Hart {
     /// The N trytes of a binary load from addr, lowest address first.
     fn binary_read<const N: usize>(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
     ) -> Result<[i64; N], Exception> {
         let span = self.binary_span::<N>(bus, addr, false)?;
@@ -837,7 +852,12 @@ impl Hart {
     }
 
     /// Store the N bytes of a binary store at addr, lowest address first.
-    fn binary_write<const N: usize>(&mut self, bus: &mut Bus, addr: i64, bytes: [i64; N]) -> Exec {
+    fn binary_write<const N: usize>(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+        bytes: [i64; N],
+    ) -> Exec {
         let span = self.binary_span::<N>(bus, addr, true)?;
         for (byte, &physical) in bytes.into_iter().zip(&span) {
             bus.write(&mut self.context, physical, 1, byte).map_err(Self::bus_error(addr))?;
@@ -849,7 +869,7 @@ impl Hart {
     /// `lwm` and `swm` (isa.md 7.8): every word translated and checked,
     /// lowest first, before any moves, so a fault names the lowest word
     /// that fails and changes nothing.
-    fn multiple(&mut self, bus: &mut Bus, d: &Decoded) -> Exec {
+    fn multiple(&mut self, bus: &mut impl Memory, d: &Decoded) -> Exec {
         let base = self.x(d.rs1);
         if low(base, 1) != 0 {
             return Err(trap(isa::MISALIGNED, base));
@@ -894,7 +914,7 @@ impl Hart {
     /// Where addr points for the current ring, without side effects: no
     /// permission check, nothing cached, None where nothing is mapped.
     /// For debuggers.
-    pub fn probe(&self, bus: &mut Bus, addr: i64) -> Option<i64> {
+    pub fn probe(&self, bus: &mut impl Memory, addr: i64) -> Option<i64> {
         if self.ring > 0 || self.ptbr.mode != 1 {
             return Some(addr);
         }
@@ -906,18 +926,39 @@ impl Hart {
     /// permission, so a read-only page faults as a store would.
     fn rmw(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         addr: i64,
         update: impl Fn(i64) -> i64,
     ) -> Result<i64, Exception> {
         Self::aligned(addr, 3)?;
         let physical = self.translate(bus, addr, mmu::Access::Amo)?;
-        let old = bus
-            .read(&mut self.context, physical, 3, Access::Load)
-            .map_err(Self::bus_error(addr))?;
-        bus.write(&mut self.context, physical, 3, update(old)).map_err(Self::bus_error(addr))?;
+        let old = bus.update(&mut self.context, physical, update).map_err(Self::bus_error(addr))?;
         self.record(Event::Access { addr, width: 3, kind: AccessKind::Update });
         Ok(old)
+    }
+
+    /// `sc`'s store, to the word its reservation still holds: whether
+    /// it stored. The reservation is used up either way, by a fault too.
+    fn store_conditional(
+        &mut self,
+        bus: &mut impl Memory,
+        addr: i64,
+        value: i64,
+    ) -> Result<bool, Exception> {
+        let physical = match self.translate(bus, addr, mmu::Access::Store) {
+            Ok(physical) => physical,
+            Err(e) => {
+                bus.take_reservation(self.context.hart);
+                return Err(e);
+            }
+        };
+        let stored = bus
+            .store_conditional(&mut self.context, physical, value)
+            .map_err(Self::bus_error(addr))?;
+        if stored {
+            self.record(Event::Access { addr, width: 3, kind: AccessKind::Write });
+        }
+        Ok(stored)
     }
 
     fn amo_addr(&self, d: &Decoded) -> Result<i64, Exception> {
@@ -930,7 +971,7 @@ impl Hart {
 
     // --- instructions ------------------------------------------------------
 
-    fn run(&mut self, bus: &mut Bus, d: &Decoded) -> Exec {
+    fn run(&mut self, bus: &mut impl Memory, d: &Decoded) -> Exec {
         match self.compute(d) {
             Some(done) => done,
             None => {
@@ -1072,7 +1113,7 @@ impl Hart {
         Ok((pos as u32, len as u32))
     }
 
-    fn memory_or_control(&mut self, bus: &mut Bus, d: &Decoded, a: i64, b: i64) -> Exec {
+    fn memory_or_control(&mut self, bus: &mut impl Memory, d: &Decoded, a: i64, b: i64) -> Exec {
         let addr = wrap(a + d.imm);
         match d.op.kind {
             Kind::Lt => {
@@ -1133,7 +1174,7 @@ impl Hart {
         Ok(())
     }
 
-    fn atomic(&mut self, bus: &mut Bus, d: &Decoded, src: i64) -> Exec {
+    fn atomic(&mut self, bus: &mut impl Memory, d: &Decoded, src: i64) -> Exec {
         let update: fn(i64, i64, i64) -> i64 = match d.op.kind {
             Kind::Amoswap => |_, src, _| src,
             Kind::Amoadd => |old, src, _| wrap(old + src),
@@ -1149,23 +1190,29 @@ impl Hart {
         Ok(())
     }
 
-    fn reserved_or_system(&mut self, bus: &mut Bus, d: &Decoded, src: i64) -> Exec {
+    fn reserved_or_system(&mut self, bus: &mut impl Memory, d: &Decoded, src: i64) -> Exec {
         match d.op.kind {
             Kind::Lr => {
                 let addr = self.amo_addr(d)?;
-                let (v, physical) = self.load_at(bus, addr, 3)?;
+                let physical = self.translate(bus, addr, mmu::Access::Load)?;
+                let v = bus
+                    .load_reserved(&mut self.context, physical)
+                    .map_err(Self::bus_error(addr))?;
+                self.record(Event::Access { addr, width: 3, kind: AccessKind::Read });
                 self.set_x(d.rd, v);
                 self.reservation = Some(addr);
-                bus.reserve(self.context.hart, physical);
             }
             Kind::Sc => {
                 let addr = self.amo_addr(d)?;
-                let held = bus.take_reservation(self.context.hart);
-                let ok = self.reservation == Some(addr) && held;
-                self.reservation = None;
-                if ok {
-                    self.store(bus, addr, 3, src)?;
-                }
+                let h = self.context.hart;
+                // Only a reservation that still holds is worth translating
+                // for, so a failing `sc` never faults.
+                let ok = if self.reservation.take() == Some(addr) && bus.holds_reservation(h) {
+                    self.store_conditional(bus, addr, src)?
+                } else {
+                    bus.take_reservation(h);
+                    false
+                };
                 self.set_x(d.rd, if ok { 0 } else { 1 });
             }
             Kind::Wrs => {

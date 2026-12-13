@@ -14,6 +14,7 @@ use detrytus_core::block::MemoryDisk;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
 use detrytus_core::machine::hart_numbers;
+use detrytus_core::memory::Memory;
 use detrytus_core::net::Loopback;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use detrytus_jit::Jit;

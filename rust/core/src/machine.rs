@@ -16,6 +16,7 @@ use crate::entropy::Entropy;
 use crate::hart::{Event, Hart, Stop};
 use crate::harts::{self, RUNNING};
 use crate::image::Segment;
+use crate::memory::Memory;
 use crate::privileged::{advance, reached};
 
 /// How a run ended.

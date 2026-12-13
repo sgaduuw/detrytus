@@ -22,7 +22,7 @@ use crate::clock::Clock;
 use crate::fpu::{FPU_PAGE, Fpu};
 use crate::harts::{HartController, LOCAL_PAGE, SLOTS_PAGE};
 use crate::irq::{BLOCK_SOURCE, CONSOLE_SOURCE, IRQ_PAGE, InterruptController, Lines, NET_SOURCE};
-use crate::memory::Context;
+use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
 use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low, split_high};
@@ -427,16 +427,6 @@ impl Bus {
         self.reservations.insert(h, addr);
     }
 
-    /// Whether hart h still holds a reservation, without using it up.
-    pub fn holds_reservation(&self, h: i64) -> bool {
-        self.reservations.contains_key(&h)
-    }
-
-    /// Whether hart h's reservation survives; it is used up either way.
-    pub fn take_reservation(&mut self, h: i64) -> bool {
-        self.reservations.remove(&h).is_some()
-    }
-
     /// Break other harts' reservations on any word a store by
     /// `ctx.hart` touches, counting the store in `ctx.broken` if it
     /// broke one.
@@ -468,36 +458,22 @@ impl Bus {
         }
     }
 
-    /// Whether an access to a physical address would reach anything,
-    /// without making it: for an access that must check every tryte
-    /// before it moves any (a binary load or store, isa.md 7.8).
-    pub(crate) fn check(&self, addr: i64, access: Access) -> Result<(), BusError> {
-        self.region(addr, access).map(|_| ())
-    }
-
-    /// Whether compiled code may load (or store) at a physical address:
-    /// RAM, the boot page for a load, and the binary floating point
-    /// coprocessor, which only computes for the hart using it. Never
-    /// another device.
-    pub(crate) fn is_memory(&self, addr: i64, store: bool) -> bool {
-        let page = page_of(addr);
-        (if store { 1 } else { 0 }..=self.ram_pages).contains(&page) || page == FPU_PAGE
-    }
-
     /// Where a RAM page's trytes live in host memory, for compiled code
     /// to load and store directly: a pointer to the tryte at the page's
     /// centre, so tryte `addr` is at `addr - page * PAGE` from it. The
     /// page is allocated if it was not yet; pages are never freed, so
     /// the pointer stays valid as long as the bus.
     ///
-    /// For a store by hart h, None where the page holds decoded code or
-    /// another hart holds a reservation, as such a store must do more
-    /// than write (`write`).
-    pub(crate) fn ram_page(&mut self, h: i64, page: i64, store: bool) -> Option<*mut i16> {
+    /// For a store, by hart `store_by`, None where the page holds decoded
+    /// code or another hart holds a reservation, as such a store must do
+    /// more than write (`write`).
+    pub(crate) fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
         if !(1..=self.ram_pages).contains(&page) {
             return None;
         }
-        if store && (self.code.contains_key(&page) || self.reserved_by_others(h)) {
+        if let Some(h) = store_by
+            && (self.code.contains_key(&page) || self.reserved_by_others(h))
+        {
             return None;
         }
         let (mem, _) = self.page_mut(page * PAGE);
@@ -505,21 +481,9 @@ impl Bus {
         Some(unsafe { mem.as_mut_ptr().add(HALF_PAGE as usize) })
     }
 
-    /// Whether a physical address is in RAM, where an access has no
-    /// effect but on memory.
-    pub(crate) fn is_ram(&self, addr: i64) -> bool {
-        (1..=self.ram_pages).contains(&page_of(addr))
-    }
-
     /// Whether a hart other than hart h holds a reservation.
     pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
         self.reservations.keys().any(|&r| r != h)
-    }
-
-    /// How many stores have hit decoded code (`code_store`): compiled
-    /// code made before the count last moved may be stale.
-    pub fn code_writes(&self) -> u64 {
-        self.code_writes
     }
 
     fn get(&self, addr: i64) -> i64 {
@@ -548,17 +512,6 @@ impl Bus {
             .collect();
         out.sort_unstable();
         out
-    }
-
-    /// Note that a hart has decoded the word centred on `addr` (aligned,
-    /// in RAM or the boot page), so that a store to it is seen.
-    pub(crate) fn mark_code(&mut self, addr: i64) {
-        let (page, i) = word_index(addr);
-        let bits = self.code.entry(page).or_insert_with(|| {
-            self.code_pages += 1;
-            vec![0; PAGE_WORDS.div_ceil(64)].into()
-        });
-        bits[i / 64] |= 1 << (i % 64);
     }
 
     /// A store or copy is about to change trytes lo..=hi: if any is
@@ -604,11 +557,10 @@ impl Bus {
             self.pages.entry(page).or_insert_with(|| vec![0; PAGE as usize].into_boxed_slice());
         (mem, (addr - page * PAGE + HALF_PAGE) as usize)
     }
+}
 
-    /// Read a tryte (width 1) or the word centred on addr (width 3), for
-    /// the hart `ctx` belongs to. A word's alignment is the caller's to
-    /// check.
-    pub fn read(
+impl Memory for Bus {
+    fn read(
         &mut self,
         ctx: &mut Context,
         addr: i64,
@@ -641,9 +593,7 @@ impl Bus {
         }
     }
 
-    /// Write a tryte (width 1) or the word centred on addr (width 3),
-    /// for the hart `ctx` belongs to.
-    pub fn write(
+    fn write(
         &mut self,
         ctx: &mut Context,
         addr: i64,
@@ -702,8 +652,144 @@ impl Bus {
         }
         Ok(())
     }
+
+    fn update(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        f: impl Fn(i64) -> i64,
+    ) -> Result<i64, BusError> {
+        // One hart runs at a time, so a read and a write are one access.
+        let old = self.read(ctx, addr, 3, Access::Load)?;
+        self.write(ctx, addr, 3, f(old))?;
+        Ok(old)
+    }
+
+    fn check(&self, addr: i64, access: Access) -> Result<(), BusError> {
+        self.region(addr, access).map(|_| ())
+    }
+
+    fn is_ram(&self, addr: i64) -> bool {
+        (1..=self.ram_pages).contains(&page_of(addr))
+    }
+
+    fn is_memory(&self, addr: i64, store: bool) -> bool {
+        let page = page_of(addr);
+        (if store { 1 } else { 0 }..=self.ram_pages).contains(&page) || page == FPU_PAGE
+    }
+
+    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool {
+        let Some(s) = self.ram_page(page_of(from), None) else { return false };
+        let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
+        // SAFETY: both runs of k trytes lie within their pages, which
+        // live as long as the bus.
+        unsafe { copy(s.offset(from_centre(from)), t.offset(from_centre(to)), k as usize, down) };
+        true
+    }
+
+    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool {
+        let Some(t) = self.ram_page(page_of(to), Some(ctx.hart)) else { return false };
+        // SAFETY: the run lies within the page, which lives as long as
+        // the bus.
+        unsafe {
+            let t = t.offset(from_centre(to));
+            std::slice::from_raw_parts_mut(t, k as usize).fill(tryte as i16);
+        }
+        true
+    }
+
+    fn read_trytes<const N: usize>(
+        &mut self,
+        first: i64,
+        chunks: i64,
+        mut each: impl FnMut(&[i16; N]),
+    ) -> bool {
+        let Some(p) = self.ram_page(page_of(first), None) else { return false };
+        // SAFETY: the run lies within the page, which lives as long as
+        // the bus.
+        let run = unsafe {
+            std::slice::from_raw_parts(p.offset(from_centre(first)), N * chunks as usize)
+        };
+        for chunk in run.as_chunks::<N>().0 {
+            each(chunk);
+        }
+        true
+    }
+
+    fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError> {
+        let value = self.read(ctx, addr, 3, Access::Load)?;
+        self.reserve(ctx.hart, addr);
+        Ok(value)
+    }
+
+    fn store_conditional(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        value: i64,
+    ) -> Result<bool, BusError> {
+        let held = self.take_reservation(ctx.hart);
+        if held {
+            self.write(ctx, addr, 3, value)?;
+        }
+        Ok(held)
+    }
+
+    fn holds_reservation(&self, h: i64) -> bool {
+        self.reservations.contains_key(&h)
+    }
+
+    fn take_reservation(&mut self, h: i64) -> bool {
+        self.reservations.remove(&h).is_some()
+    }
+
+    fn mark_code(&mut self, addr: i64) {
+        let (page, i) = word_index(addr);
+        let bits = self.code.entry(page).or_insert_with(|| {
+            self.code_pages += 1;
+            vec![0; PAGE_WORDS.div_ceil(64)].into()
+        });
+        bits[i / 64] |= 1 << (i % 64);
+    }
+
+    fn code_writes(&self) -> u64 {
+        self.code_writes
+    }
 }
 
+/// Where a physical address is from its page's centre, which is where
+/// `Bus::ram_page` points.
+fn from_centre(physical: i64) -> isize {
+    (physical - page_of(physical) * PAGE) as isize
+}
+
+/// Copy k trytes from s to t, upward from each, or downward (`down`,
+/// s and t then the highest), one at a time in that order where the
+/// two overlap in host memory, as they do when two virtual pages map
+/// to one physical page; so the copy is exactly the one a tryte at a
+/// time would make.
+///
+/// # Safety
+///
+/// Both runs must lie within live memory.
+unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
+    unsafe {
+        let (s0, t0) = if down { (s.sub(k - 1), t.sub(k - 1)) } else { (s, t) };
+        let (a, b) = (s0 as usize, t0 as usize);
+        let bytes = 2 * k;
+        if a + bytes <= b || b + bytes <= a {
+            std::ptr::copy_nonoverlapping(s0, t0, k);
+        } else if down {
+            for j in 0..k {
+                *t.sub(j) = *s.sub(j);
+            }
+        } else {
+            for j in 0..k {
+                *t.add(j) = *s.add(j);
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

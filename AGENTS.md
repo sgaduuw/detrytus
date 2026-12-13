@@ -69,7 +69,8 @@ and hides a failure.
 | `rust/core/src/hart/block_ops.rs` | the block operations (`tmove`, `tfill`, `bsum`, `wsum`): a step's work, progress in the registers, and the fast path on RAM pages |
 | `rust/core/src/privileged.rs` | traps, interrupts, CSRs, `tret`, `wfi` |
 | `rust/core/src/mmu.rs` | paged virtual memory: the walk, permission checks, the TLB |
-| `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers |
+| `rust/core/src/memory.rs` | the `Memory` trait, how a hart reaches physical memory and the devices (rounds mode's is the bus), and the `Context` each hart's accesses carry |
+| `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory` |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
 | `rust/core/src/net.rs` | the network device: its registers, the frame in flight, frames waiting for a buffer, and the `Link` trait with the loopback link |

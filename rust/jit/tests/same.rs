@@ -8,6 +8,7 @@ use std::rc::Rc;
 use detrytus_core::accel::Accelerator;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
+use detrytus_core::memory::Memory;
 use detrytus_core::{Machine, Outcome};
 use detrytus_jit::Jit;
 

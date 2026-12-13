@@ -5,16 +5,20 @@
 //!
 //! One step does at most a page of trytes (platform.md), so the machine
 //! looks for interrupts at least that often. Within a step, runs of
-//! units in plain RAM, in pages with no decoded code and while no other
-//! hart holds a reservation, are done straight on the pages' memory
-//! (`Bus::ram_page`); any other unit goes through translation and the
-//! bus one access at a time, exactly as single loads and stores would.
+//! units in plain RAM within a page are handed to memory whole
+//! (`Memory::copy_trytes`, `fill_trytes`, `read_trytes`), which does
+//! them straight on the page where a single access would do no more
+//! than move trytes (the bus: no decoded code in the page, and no other
+//! hart holding a reservation); any other unit goes through translation
+//! and memory one access at a time, exactly as single loads and stores
+//! would.
 //! Translation and the bus's regions are the same for every tryte of a
 //! page, so a run that starts in a page never faults part-way.
 
 use super::{AccessKind, Event, Exception, Hart, trap};
-use crate::bus::{Access, Bus, PAGE, page_of};
+use crate::bus::{Access, PAGE, page_of};
 use crate::isa::{self, Decoded, Kind};
+use crate::memory::Memory;
 use crate::mmu;
 use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low, wrap};
 
@@ -38,12 +42,6 @@ fn room_down(addr: i64) -> i64 {
     addr - (page_of(addr) * PAGE - HALF_PAGE) + 1
 }
 
-/// Where a physical address is from its page's centre, which is where
-/// `Bus::ram_page` points.
-fn from_centre(physical: i64) -> isize {
-    (physical - page_of(physical) * PAGE) as isize
-}
-
 /// A sum folded to 16 bits with the end-around carry. Folding at every
 /// pair or once after many gives the same value: 0 only for a sum of
 /// 0, otherwise the one in 1..=65,535 congruent to it modulo 65,535.
@@ -63,7 +61,11 @@ impl Hart {
     /// Run a block operation for one step: true once it is complete,
     /// false if it stopped part-way, its progress in its registers. A
     /// trap leaves the progress up to the failing unit in them too.
-    pub(super) fn block_op(&mut self, bus: &mut Bus, d: &Decoded) -> Result<bool, Exception> {
+    pub(super) fn block_op(
+        &mut self,
+        bus: &mut impl Memory,
+        d: &Decoded,
+    ) -> Result<bool, Exception> {
         let count = self.x(d.rs2);
         if count <= 0 {
             return Ok(true);
@@ -100,7 +102,7 @@ impl Hart {
 
     /// `tmove`: the direction from `wrap(rd - rs1)` alone, so a resumed
     /// copy runs the same way.
-    fn tmove(&mut self, bus: &mut Bus, d: &Decoded, count: i64) -> Result<bool, Exception> {
+    fn tmove(&mut self, bus: &mut impl Memory, d: &Decoded, count: i64) -> Result<bool, Exception> {
         let (dst, src) = (self.x(d.rd), self.x(d.rs1));
         // From the top: rd and rs1 stay, and only the count falls.
         let down = wrap(dst - src) > 0;
@@ -129,7 +131,7 @@ impl Hart {
     /// first, having copied nothing.
     fn copy_run(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         src: i64,
         dst: i64,
         max: i64,
@@ -138,21 +140,13 @@ impl Hart {
         let from = self.translate(bus, src, mmu::Access::Load)?;
         if self.events.is_none() && bus.is_ram(from) {
             let to = self.translate(bus, dst, mmu::Access::Store)?;
-            if bus.is_ram(to)
-                && let Some(s) = bus.ram_page(self.context.hart, page_of(from), false)
-                && let Some(t) = bus.ram_page(self.context.hart, page_of(to), true)
-            {
-                let k = if down {
-                    max.min(room_down(src)).min(room_down(dst))
-                } else {
-                    max.min(room_up(src)).min(room_up(dst))
-                };
-                // SAFETY: both runs of k trytes lie within their pages
-                // (room_up, room_down), which live as long as the bus.
-                unsafe {
-                    let (s, t) = (s.offset(from_centre(from)), t.offset(from_centre(to)));
-                    copy(s, t, k as usize, down);
-                }
+            // Both runs of k trytes lie within their pages.
+            let k = if down {
+                max.min(room_down(src)).min(room_down(dst))
+            } else {
+                max.min(room_up(src)).min(room_up(dst))
+            };
+            if bus.is_ram(to) && bus.copy_trytes(&self.context, from, to, k, down) {
                 return Ok(k);
             }
         }
@@ -165,7 +159,7 @@ impl Hart {
     }
 
     /// `tfill`.
-    fn tfill(&mut self, bus: &mut Bus, d: &Decoded, count: i64) -> Result<bool, Exception> {
+    fn tfill(&mut self, bus: &mut impl Memory, d: &Decoded, count: i64) -> Result<bool, Exception> {
         let (dst, tryte) = (self.x(d.rd), low(self.x(d.rs1), TRYTE_TRITS));
         let n = count.min(STEP_TRYTES);
         let mut done = 0;
@@ -187,23 +181,14 @@ impl Hart {
     /// stored, at least one, or the trap of the first.
     fn fill_run(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         dst: i64,
         max: i64,
         tryte: i64,
     ) -> Result<i64, Exception> {
         let to = self.translate(bus, dst, mmu::Access::Store)?;
-        if self.events.is_none()
-            && bus.is_ram(to)
-            && let Some(t) = bus.ram_page(self.context.hart, page_of(to), true)
-        {
-            let k = max.min(room_up(dst));
-            // SAFETY: the run lies within the page, which lives as long
-            // as the bus.
-            unsafe {
-                let t = t.offset(from_centre(to));
-                std::slice::from_raw_parts_mut(t, k as usize).fill(tryte as i16);
-            }
+        let k = max.min(room_up(dst));
+        if self.events.is_none() && bus.is_ram(to) && bus.fill_trytes(&self.context, to, k, tryte) {
             return Ok(k);
         }
         bus.write(&mut self.context, to, 1, tryte).map_err(Self::bus_error(dst))?;
@@ -213,7 +198,7 @@ impl Hart {
 
     /// `bsum`: a byte pair is one unit, so a step does an even number of
     /// bytes unless it reaches the last, odd one.
-    fn bsum(&mut self, bus: &mut Bus, d: &Decoded, count: i64) -> Result<bool, Exception> {
+    fn bsum(&mut self, bus: &mut impl Memory, d: &Decoded, count: i64) -> Result<bool, Exception> {
         let (start, src) = (self.x(d.rd), self.x(d.rs1));
         let mut sum = start.rem_euclid(1 << 32) as u64;
         let n = count.min(STEP_TRYTES - 1);
@@ -241,7 +226,7 @@ impl Hart {
     /// least one unit, or the trap of the first, having added nothing.
     fn sum_run(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         src: i64,
         max: i64,
         sum: &mut u64,
@@ -249,20 +234,14 @@ impl Hart {
         let from = self.translate(bus, src, mmu::Access::Load)?;
         // Whole pairs within the page; one across its end goes the slow way.
         let k = max.min(room_up(src)) & !1;
+        let mut pairs = 0;
         if k > 0
             && self.events.is_none()
             && bus.is_ram(from)
-            && let Some(p) = bus.ram_page(self.context.hart, page_of(from), false)
+            && bus.read_trytes::<2>(from, k / 2, |pair| {
+                pairs += byte(pair[0] as i64) << 8 | byte(pair[1] as i64);
+            })
         {
-            let mut pairs = 0;
-            // SAFETY: the run lies within the page, which lives as long
-            // as the bus.
-            unsafe {
-                let p = p.offset(from_centre(from));
-                for pair in std::slice::from_raw_parts(p, k as usize).as_chunks::<2>().0 {
-                    pairs += byte(pair[0] as i64) << 8 | byte(pair[1] as i64);
-                }
-            }
             *sum = fold(*sum + pairs);
             return Ok(k);
         }
@@ -285,7 +264,7 @@ impl Hart {
     }
 
     /// `wsum`: `rd = 2 × rd + w` for each word.
-    fn wsum(&mut self, bus: &mut Bus, d: &Decoded, count: i64) -> Result<bool, Exception> {
+    fn wsum(&mut self, bus: &mut impl Memory, d: &Decoded, count: i64) -> Result<bool, Exception> {
         let (start, src) = (self.x(d.rd), self.x(d.rs1));
         if low(src, 1) != 0 {
             return Err(trap(isa::MISALIGNED, src));
@@ -314,29 +293,23 @@ impl Hart {
     /// many it folded, at least one, or the trap of the first.
     fn word_run(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         src: i64,
         max: i64,
         sum: &mut i64,
     ) -> Result<i64, Exception> {
         let from = self.translate(bus, src, mmu::Access::Load)?;
+        // A page starts one tryte below a word's centre, so words never
+        // cross into the next: the run's words lie within the page.
+        let k = max.min((room_up(src) + 1) / 3);
+        let mut s = *sum;
         if self.events.is_none()
             && bus.is_ram(from)
-            && let Some(p) = bus.ram_page(self.context.hart, page_of(from), false)
+            && bus.read_trytes::<3>(from - 1, k, |w| {
+                let word = (w[2] as i64 * TRYTE_MOD + w[1] as i64) * TRYTE_MOD + w[0] as i64;
+                s = wrap(2 * s + word);
+            })
         {
-            // A page starts one tryte below a word's centre, so words
-            // never cross into the next.
-            let k = max.min((room_up(src) + 1) / 3);
-            let mut s = *sum;
-            // SAFETY: the run's words lie within the page, which lives
-            // as long as the bus.
-            unsafe {
-                let first = p.offset(from_centre(from) - 1);
-                for w in std::slice::from_raw_parts(first, 3 * k as usize).as_chunks::<3>().0 {
-                    let word = (w[2] as i64 * TRYTE_MOD + w[1] as i64) * TRYTE_MOD + w[0] as i64;
-                    s = wrap(2 * s + word);
-                }
-            }
             *sum = s;
             return Ok(k);
         }
@@ -345,33 +318,5 @@ impl Hart {
         self.record(Event::Access { addr: src, width: 3, kind: AccessKind::Read });
         *sum = wrap(2 * *sum + word);
         Ok(1)
-    }
-}
-
-/// Copy k trytes from s to t, upward from each, or downward (`down`,
-/// s and t then the highest), one at a time in that order where the
-/// two overlap in host memory, as they do when two virtual pages map
-/// to one physical page; so the copy is exactly the one a tryte at a
-/// time would make.
-///
-/// # Safety
-///
-/// Both runs must lie within live memory.
-unsafe fn copy(s: *mut i16, t: *mut i16, k: usize, down: bool) {
-    unsafe {
-        let (s0, t0) = if down { (s.sub(k - 1), t.sub(k - 1)) } else { (s, t) };
-        let (a, b) = (s0 as usize, t0 as usize);
-        let bytes = 2 * k;
-        if a + bytes <= b || b + bytes <= a {
-            std::ptr::copy_nonoverlapping(s0, t0, k);
-        } else if down {
-            for j in 0..k {
-                *t.sub(j) = *s.sub(j);
-            }
-        } else {
-            for j in 0..k {
-                *t.add(j) = *s.add(j);
-            }
-        }
     }
 }

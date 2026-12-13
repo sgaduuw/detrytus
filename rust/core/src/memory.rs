@@ -1,5 +1,120 @@
-//! What a hart's accesses carry to memory and the devices, and bring
-//! back: [`Context`].
+//! Physical memory and the devices as a hart reaches them: the
+//! [`Memory`] trait, and what each hart's accesses carry with them,
+//! [`Context`].
+//!
+//! The hart, its page walk and its block operations are written against
+//! the trait and compiled for each implementation, so rounds mode keeps
+//! its own code paths. Rounds mode's implementation is the bus
+//! (`bus.rs`): one `i16` per tryte, reservations in a table. Parallel
+//! mode (#114) is to add a second, shared between host threads, with
+//! each word packed in one host atomic; the operations below that must
+//! be one access there (an AMO, `lr`, `sc`) are one call here.
+
+use crate::bus::{Access, BusError};
+
+/// Tryte-addressed physical memory with the devices behind it, as one
+/// hart reaches it. Addresses are physical; translation is the hart's.
+///
+/// A word is the three trytes centred on its address, and its alignment
+/// is the caller's to check. Accesses that `ctx` comes with are made for
+/// that hart: devices with a register per hart answer for it, and what
+/// the access did that the machine must see is recorded in it.
+pub trait Memory {
+    /// Read a tryte (width 1) or a word (width 3): RAM, the boot page, or
+    /// a device register for a load.
+    fn read(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        access: Access,
+    ) -> Result<i64, BusError>;
+
+    /// Write a tryte (width 1, the low tryte of value) or a word. A store
+    /// to RAM breaks other harts' reservations on any word it touches.
+    fn write(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        value: i64,
+    ) -> Result<(), BusError>;
+
+    /// Read a word and write `f` of it back, as one access: an AMO. The
+    /// old value. `f` may be called more than once.
+    fn update(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        f: impl Fn(i64) -> i64,
+    ) -> Result<i64, BusError>;
+
+    /// Whether an access would reach anything, without making it.
+    fn check(&self, addr: i64, access: Access) -> Result<(), BusError>;
+
+    /// Whether addr is in RAM, where an access has no effect but on
+    /// memory.
+    fn is_ram(&self, addr: i64) -> bool;
+
+    /// Whether compiled code may load (or store) at addr: RAM, the boot
+    /// page for a load, and the binary floating point coprocessor, which
+    /// only computes for the hart using it. Never another device.
+    fn is_memory(&self, addr: i64, store: bool) -> bool;
+
+    // --- block operations (isa.md 7.14) -------------------------------
+
+    /// Copy k trytes from `from` to `to`, both in RAM and each run within
+    /// its page, upward from each, or downward (`down`, both then the
+    /// highest), exactly as one tryte at a time in that order would. Or,
+    /// where only single accesses will do (the run's store would do more
+    /// than write), do nothing and say false.
+    fn copy_trytes(&mut self, ctx: &Context, from: i64, to: i64, k: i64, down: bool) -> bool;
+
+    /// Store tryte k times from `to` up, a run in RAM within its page; or
+    /// do nothing and say false, as `copy_trytes`.
+    fn fill_trytes(&mut self, ctx: &Context, to: i64, k: i64, tryte: i64) -> bool;
+
+    /// Hand `each` the trytes from `first` up, `chunks` runs of N, all in
+    /// RAM within one page; or do nothing and say false.
+    fn read_trytes<const N: usize>(
+        &mut self,
+        first: i64,
+        chunks: i64,
+        each: impl FnMut(&[i16; N]),
+    ) -> bool;
+
+    // --- reservations (isa.md 7.9) ------------------------------------
+
+    /// `lr`: read the word and reserve it for `ctx`'s hart, as one access.
+    fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError>;
+
+    /// `sc`: store the word if `ctx`'s hart still holds its reservation,
+    /// as one access; whether it stored. The reservation is used up
+    /// either way.
+    fn store_conditional(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        value: i64,
+    ) -> Result<bool, BusError>;
+
+    /// Whether hart h's reservation has not been broken, without using it
+    /// up.
+    fn holds_reservation(&self, h: i64) -> bool;
+
+    /// Use hart h's reservation up: whether it still held.
+    fn take_reservation(&mut self, h: i64) -> bool;
+
+    // --- decoded code -------------------------------------------------
+
+    /// Note that a hart has decoded the word centred on `addr` (aligned,
+    /// in RAM or the boot page), so that a store to it is seen.
+    fn mark_code(&mut self, addr: i64);
+
+    /// How many stores have hit decoded code: code decoded before the
+    /// count last moved may be stale.
+    fn code_writes(&self) -> u64;
+}
 
 /// One hart's side of its accesses. The hart owns it and passes it to
 /// every access, so memory and the devices keep no notion of whose turn

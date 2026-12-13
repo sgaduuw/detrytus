@@ -39,6 +39,7 @@ use detrytus_core::bus::{Bus, PAGE, page_of};
 use detrytus_core::fastmap::FastMap;
 use detrytus_core::hart::Hart;
 use detrytus_core::isa::{self, Kind};
+use detrytus_core::memory::Memory;
 use detrytus_core::trits::{TRYTE_MOD, WORD_MAX, WORD_MOD, low, pow3, wrap};
 
 /// The most instructions in one compiled function.

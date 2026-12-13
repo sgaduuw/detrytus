@@ -10,9 +10,9 @@
 
 use crate::fastmap::FastMap as HashMap;
 
-use crate::bus::{Access as BusAccess, Bus, PAGE_TRITS};
+use crate::bus::{Access as BusAccess, PAGE_TRITS};
 use crate::isa;
-use crate::memory::Context;
+use crate::memory::{Context, Memory};
 use crate::trits::{field, low, pow3, split_high};
 
 const LEVEL_TRITS: u32 = 8;
@@ -144,7 +144,7 @@ impl Mmu {
 
     pub fn translate(
         &mut self,
-        bus: &mut Bus,
+        bus: &mut impl Memory,
         va: i64,
         access: Access,
         ring: i64,
@@ -197,11 +197,11 @@ impl Mmu {
 
 /// Translate without checking permissions or touching the TLB: for
 /// debuggers. None where nothing is mapped.
-pub fn probe(bus: &mut Bus, va: i64, ptbr: Ptbr) -> Option<i64> {
+pub fn probe(bus: &mut impl Memory, va: i64, ptbr: Ptbr) -> Option<i64> {
     walk(bus, va, Access::Load, ptbr).ok().map(|leaf| leaf.page_centre + low(va, PAGE_TRITS))
 }
 
-fn walk(bus: &mut Bus, va: i64, access: Access, ptbr: Ptbr) -> Result<Leaf, Fault> {
+fn walk(bus: &mut impl Memory, va: i64, access: Access, ptbr: Ptbr) -> Result<Leaf, Fault> {
     let fault = (access.fault_cause(), va);
     // A walk reads page tables in RAM or the boot page, never a device,
     // so it is no hart's access to record.

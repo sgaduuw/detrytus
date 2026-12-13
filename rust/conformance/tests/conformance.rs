@@ -15,7 +15,7 @@ use detrytus_asm::{AsmError, assemble, assemble_object};
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::bus::Access;
 use detrytus_core::image;
-use detrytus_core::memory::Context;
+use detrytus_core::memory::{Context, Memory};
 use detrytus_core::net::Loopback;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use toml::{Table, Value};
