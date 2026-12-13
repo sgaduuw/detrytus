@@ -328,6 +328,12 @@ impl Bus {
         })
     }
 
+    /// The round before the block command in flight finishes, if one is,
+    /// and no earlier than `now`: the device's own work, as a send's.
+    pub fn block_wake(&self, now: i64) -> Option<i64> {
+        self.block.done_at().map(|t| (t - 1).max(now))
+    }
+
     /// The round before the send in flight finishes, if one is: the
     /// device's own work, which a paced machine need not wait for.
     pub fn send_wake(&self, now: i64) -> Option<i64> {
