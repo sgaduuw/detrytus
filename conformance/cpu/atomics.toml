@@ -1,0 +1,251 @@
+# Atomics on memory that is not RAM (docs/isa.md 7.9). `lr`, `sc` and every
+# AMO, `cas` included, are RAM-only: on a device page or the boot page they
+# raise an access fault (cause +3, the one cause loads and stores share)
+# before the device sees anything. Console input is the probe: a read of
+# it takes a character, so the handler reading it back as 97 shows that
+# the faulting access never reached the device.
+
+[defaults]
+prelude = '''
+        la    t0, handler
+        csrw  mtvec, t0
+'''
+postlude = '''
+handler:
+        csrr  a0, mtcause
+        li    t5, -19680
+        lw    a1, 0(t5)
+        li    t6, -39366
+        sw    a0, 0(t6)
+'''
+
+[[case]]
+name = "lr on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        lr    a2, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "lr on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        lr    a2, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "lr on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        lr    a2, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoswap on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        amoswap a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoswap on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        amoswap a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoswap on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        amoswap a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoadd on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        amoadd a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoadd on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        amoadd a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amoadd on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        amoadd a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomin on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        amomin a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomin on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        amomin a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomin on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        amomin a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomax on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        amomax a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomax on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        amomax a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amomax on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        amomax a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amotlut on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        amotlut a2, a3, (t0), 0
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amotlut on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        amotlut a2, a3, (t0), 0
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "amotlut on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        amotlut a2, a3, (t0), 0
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "cas on console input is an access fault"
+input = "a"
+program = '''
+        li    t0, -19680
+        li    a3, 5
+        cas   a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "cas on the FPU page is an access fault"
+input = "a"
+program = '''
+        li    t0, -295245
+        li    a3, 5
+        cas   a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }
+
+[[case]]
+name = "cas on the boot page is an access fault"
+input = "a"
+program = '''
+        li    t0, 3
+        li    a3, 5
+        cas   a2, a3, (t0)
+'''
+expect.exit_code = 3
+expect.registers = { a1 = 97 }

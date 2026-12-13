@@ -499,6 +499,15 @@ impl Bus {
         Some(unsafe { mem.as_mut_ptr().add(HALF_PAGE as usize) })
     }
 
+    /// The check for `lr`, `sc` and the AMOs (isa.md 7.9): their word
+    /// must be RAM. A device page or the boot page is an access fault,
+    /// raised before anything is read or written, so a device sees
+    /// nothing. The one place the rule lives; a `sc` that fails never
+    /// gets here.
+    fn atomic_word(&self, addr: i64) -> Result<(), BusError> {
+        if self.is_ram(addr) { Ok(()) } else { Err(BusError::Fault(addr)) }
+    }
+
     /// Whether a hart other than hart h holds a reservation.
     pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
         self.reservations.keys().any(|&r| r != h)
@@ -685,6 +694,7 @@ impl Memory for Bus {
         addr: i64,
         f: impl Fn(i64) -> i64,
     ) -> Result<i64, BusError> {
+        self.atomic_word(addr)?;
         // One hart runs at a time, so a read and a write are one access.
         let old = self.read(ctx, addr, 3, Access::Load)?;
         self.write(ctx, addr, 3, f(old))?;
@@ -757,6 +767,7 @@ impl Memory for Bus {
     }
 
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError> {
+        self.atomic_word(addr)?;
         let value = self.read(ctx, addr, 3, Access::Load)?;
         self.reserve(ctx.hart, addr);
         Ok(value)
@@ -770,6 +781,7 @@ impl Memory for Bus {
     ) -> Result<bool, BusError> {
         let held = self.take_reservation(ctx);
         if held {
+            self.atomic_word(addr)?;
             self.write(ctx, addr, 3, value)?;
         }
         Ok(held)
