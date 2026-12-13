@@ -5163,24 +5163,24 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
    negative. Decoding takes no look-ahead beyond the next tryte, and
    `tryst_panic` and `putc` need only that. A three-tryte form would
    have bought no code points and cost a second rule.
-2. **The proof is trynum's behaviour, not its code.** trynum is written
-   in Rust: `u8` buffers, closures, `Option`, `checked_*`, `i128`. Stage
-   1 has none of them (they are stages 2 and 3). A line-by-line port
-   would have meant leaving most of the crate out, or putting stage 2
-   and 3 features into stage 1. So the proof re-expresses what trynum
-   promises as Tryst: its model tests (Word, Tryte, DWord, Trit,
-   spellings), `floats.txt` unchanged, and `decimal.rs`'s shortest
-   round-trip printing. Where the Rust used something stage 1 lacks, the
-   Tryst test says so in its comments (the `Option` returning
-   `checked_*` methods, binary integer types and `i128` are left out).
-   `binary.rs` waits for stage 2, where generics and `Option` exist. The figures: 4,733
-   `floats.txt` cases all checked (2,874 through Tryst operators, 1,051
-   through `extern fn` shims, 808 `show` lines character for
-   character), the model tests at 34M emulator steps and `show` at
-   28M over 5 images, and 7 deliberate breaks of the compiler or the
-   port each turned a test red (MEASURED). No compiler bug surfaced in
-   the port; the review rounds on Tasks 1 to 10 found and closed them
-   before it.
+2. **The proof is trynum's behaviour, not its code.** trynum is
+   written in Rust: `u8` buffers, closures, `Option`, `checked_*`,
+   `i128`. Stage 1 has none of them (they are stages 2 and 3). A
+   line-by-line port would have meant leaving most of the crate out, or
+   putting stage 2 and 3 features into stage 1. So the proof
+   re-expresses what trynum promises as Tryst: its model tests (Word,
+   Tryte, DWord, Trit, spellings), `floats.txt` unchanged, and
+   `decimal.rs`'s shortest round-trip printing. Where the Rust used
+   something stage 1 lacks, the Tryst test says so in its comments
+   (the `Option` returning `checked_*` methods, binary integer types
+   and `i128` are left out). `binary.rs` waits for stage 2, where
+   generics and `Option` exist. The figures: 4,733 `floats.txt` cases
+   all checked (2,874 through Tryst operators, 1,051 through `extern
+   fn` shims, 808 `show` lines character for character), the model
+   tests at about 40M emulator steps and `show` at about 28M over 5
+   images, and 7 deliberate breaks of the compiler or the port each
+   turned a test red (MEASURED). No compiler bug surfaced in the port;
+   the reviews of the compiler found and closed its bugs before it.
 3. **Exclusivity is checked from stage 1.** The design put the
    exclusivity checker in stage 2. It is in stage 1: `inout` and
    `sink` are in the language from the first function, and a borrow
@@ -5208,7 +5208,8 @@ Labels as above: **MEASURED**, **TRACED**, **REASONED**.
   test the emulator and the `extern fn` Float ABI, not a Tryst
   operator. This is a language change, so it is the owner's call.
 - Whether `detrytus ll` should return the struct-return address in `a0`
-  (found in Task 9, as the abi.md 2.3 proposal does for Tryst).
+  (found while lowering struct returns, as the abi.md 2.3 proposal does
+  for Tryst).
 
 **Deferred**
 
