@@ -132,7 +132,8 @@ that room and owns it.
 
 A double word or a slice argument takes two argument places, as if
 it were two word arguments: the low word then the high, or the address
-then the length.
+then the length. It never splits between `a5` and the stack: when only
+`a5` is left, the whole value goes on the stack, and `a5` stays unused.
 
 A struct, enum or array argument is passed as a pointer to a copy the
 caller makes; the callee may change the copy.

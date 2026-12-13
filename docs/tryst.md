@@ -109,8 +109,8 @@ low` in two words, low first (abi.md 1.1).
 
 A slice type `[T]` appears in only three places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
-expression (section 7), and as the type of a string literal (section
-10). It is never a field, a function's result, a `static`, a `sink`
+expression or a string literal (sections 7 and 10), and as the type of
+a string literal (section 10). It is never a field, a function's result, a `static`, a `sink`
 parameter or an array's element, and a slice cannot be copied out of
 the block that made it.
 
@@ -232,8 +232,8 @@ surely assigned is an error (section 8).
 
 **Mutable places.** Only a mutable place is assigned to (`=`, `+=` and
 the rest) or passed `&mut`. A mutable place is a `let mut` local, an
-`inout` parameter, a `sink mut` parameter, or a field or element of
-one; in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A
+`inout` parameter, a `sink mut` parameter, a binding made by matching
+an `inout` place (section 5), or a field or element of one; in `unsafe`, also `*p` for a `*mut T` and a `static mut`. A
 `let` parameter, a `sink` parameter without `mut`, and a slice bound by
 `let` are not.
 
@@ -271,8 +271,8 @@ binds), a variant or struct with patterns for its parts (`..` leaves
 out the rest of the fields), and alternatives joined by `|`, which must
 bind the same names. Patterns nest.
 
-**What a binding gets.** Matching an owned value (a local, or a `sink`
-parameter) moves the non-`Copy` parts a pattern names into its
+**What a binding gets.** Matching an owned local or `sink`
+parameter moves the non-`Copy` parts a pattern names into its
 bindings, as `let` does (section 8). Matching a borrowed place (a `let`
 or `inout` parameter, a part of one, or an element of a slice) cannot
 move out of it, so a binding to a non-`Copy` part is a projection
@@ -344,9 +344,11 @@ by a path is written `module::item`, `Type::function` or
 and associated functions under their type's path (`num.Big.add`); an
 item of the root module has its name alone (`main`, `Point.norm`). An
 `extern fn` is the assembly symbol it names, and the start code
-provides `tryst_panic` (section 9). Two items that would have the same
-symbol, such as a root `fn putc` and an `extern fn putc`, or a root
-function named `tryst_panic`, are an error naming both.
+provides `_start`, `putc` and `tryst_panic` (section 9). Those three
+names are taken: a root item named `_start`, `putc` or `tryst_panic`
+is an error, unless it is an `extern fn` declaring the start code's
+own. Two items that would have the same symbol, such as two root items
+of one name, are an error naming both.
 
 ## 7. Parameters and borrows
 
@@ -438,11 +440,11 @@ After a move the binding is moved: reading it is an error that names
 the binding and the line of the move, until it is assigned again. The
 compiler tracks each local's state, initialised or moved, along every
 path, so a value moved in one branch of an `if` or one arm of a `match`
-cannot be used after it. A field of an owned local can be moved out on
-its own, by `let f = s.field;` or any of the moves above, leaving the
+cannot be used after it. A field of an owned local or `sink` parameter
+can be moved out on its own, by `let f = s.field;` or any of the moves above, leaving the
 other fields usable and `s` as a whole unusable until it is assigned
-again. Matching an owned local moves the parts its bindings name in
-the same way (section 5).
+again. Matching an owned local or `sink` parameter moves the parts its
+bindings name in the same way (section 5).
 
 Nothing can be moved out of a borrow: not a `let` or `inout`
 parameter, or a part of one, and not a projection. `let f = p.field;`
