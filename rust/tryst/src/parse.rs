@@ -222,9 +222,16 @@ impl<'a> Parser<'a> {
         self.heights[self.slot(e.id)]
     }
 
+    /// A type's height: its tallest array length, which is an expression.
+    fn th(&self, t: &TypeExpr) -> u32 {
+        self.heights[self.slot(t.id)]
+    }
+
     fn block_height(&self, b: &Block) -> u32 {
         let stmts = b.stmts.iter().map(|s| match s {
-            Stmt::Let { init, .. } => init.as_ref().map_or(0, |e| self.h(e)),
+            Stmt::Let { init, ty, .. } => {
+                init.as_ref().map_or(0, |e| self.h(e)).max(ty.as_ref().map_or(0, |t| self.th(t)))
+            }
             Stmt::Expr { expr, .. } => self.h(expr),
         });
         stmts.chain(b.tail.iter().map(|e| self.h(e))).max().unwrap_or(0)
@@ -235,9 +242,8 @@ impl<'a> Parser<'a> {
         let one = |e: &Expr| self.h(e);
         let args = |a: &[Arg]| a.iter().map(|x| self.h(&x.expr)).max().unwrap_or(0);
         match kind {
-            ExprKind::Unary { expr, .. }
-            | ExprKind::Cast { expr, .. }
-            | ExprKind::Field { expr, .. } => one(expr),
+            ExprKind::Unary { expr, .. } | ExprKind::Field { expr, .. } => one(expr),
+            ExprKind::Cast { expr, ty } => one(expr).max(self.th(ty)),
             ExprKind::Binary { lhs, rhs, .. } => one(lhs).max(one(rhs)),
             ExprKind::Assign { target, value, .. } => one(target).max(one(value)),
             ExprKind::Call { callee, args: a } => one(callee).max(args(a)),
@@ -600,7 +606,19 @@ impl<'a> Parser<'a> {
                 TypeKind::Path(path)
             }
         };
-        Ok(TypeExpr { id: self.fresh_id(), kind, line })
+        let height = match &kind {
+            TypeKind::Array(elem, len) => 1 + self.th(elem).max(self.h(len)),
+            TypeKind::Slice(elem) => 1 + self.th(elem),
+            TypeKind::Ptr { to, .. } => 1 + self.th(to),
+            TypeKind::Unit | TypeKind::Path(_) => 0,
+        };
+        if height > MAX_EXPR_HEIGHT {
+            return Err(Error::new(self.file, line, "expression nested too deeply".into()));
+        }
+        let id = self.fresh_id();
+        let at = self.slot(id);
+        self.heights[at] = height;
+        Ok(TypeExpr { id, kind, line })
     }
 
     fn block(&mut self) -> R<Block> {

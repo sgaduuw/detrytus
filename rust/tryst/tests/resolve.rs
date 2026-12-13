@@ -668,3 +668,18 @@ fn an_error_in_a_child_file_names_that_file_and_line() {
     assert_eq!(e.line, 3);
     assert_eq!(e.message, "unknown name `missing`");
 }
+
+#[test]
+fn use_imports_the_visible_namespace_only() {
+    // `a::x` is a private struct and a public fn: `use a::x` brings the fn.
+    let p = loaded(&[
+        ("main.tst", "mod a; use a::x; fn main() { x() }"),
+        ("a.tst", "struct x {} pub fn x() {}"),
+    ]);
+    let ExprKind::Call { callee, .. } = &func(&p, "main").body.tail.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert!(matches!(p.uses[&callee.id], Def::Fn(_)));
+    let e = refused(&[("main.tst", "mod a;\nuse a::x;"), ("a.tst", "struct x {} fn x() {}")]);
+    assert_eq!(e.message, "`a::x` is private to module `a`");
+}

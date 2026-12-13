@@ -122,3 +122,29 @@ fn deep_chains_are_refused_not_a_crash() {
     let fields = format!("fn f() {{ x{} }}", ".m".repeat(20_000));
     assert_eq!(parsed(&fields).unwrap_err().message, "expression nested too deeply");
 }
+
+/// An array length in a type is an expression too: its height counts, so
+/// nesting types in casts cannot slip past the cap (the 8 MB thread must
+/// get an error, not abort).
+#[test]
+fn heights_inside_types_count() {
+    let h = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let mut e = String::from("0");
+            for _ in 0..50 {
+                e = format!("0 as [Word; {e}]{}", " + 1".repeat(990));
+            }
+            let r = parsed(&format!("fn main() -> Word {{ {e} }}"));
+            assert_eq!(r.unwrap_err().message, "expression nested too deeply");
+            // The same in a `let`'s type.
+            let mut e = String::from("0");
+            for _ in 0..50 {
+                e = format!("{{ let a: [Word; {e}] = 0; 0{} }}", " + 1".repeat(990));
+            }
+            // (Block nesting may hit the older depth limit first: an error either way.)
+            assert!(parsed(&format!("fn main() -> Word {{ {e} }}")).is_err());
+        })
+        .unwrap();
+    h.join().unwrap();
+}

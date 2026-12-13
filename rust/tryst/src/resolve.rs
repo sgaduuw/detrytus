@@ -447,18 +447,28 @@ impl Resolver {
             let found: Vec<(Ns, Target)> = match cur {
                 Cursor::Module(m) => {
                     let mut found = Vec::new();
+                    let mut private = None;
                     for ns in [Ns::Type, Ns::Value] {
-                        match self.lookup_in_module(m, name, ns, &shown, *line)? {
-                            Some(Cursor::Module(x)) => found.push((ns, Target::Module(x))),
-                            Some(Cursor::Def(d)) => found.push((ns, Target::Def(d))),
-                            None => {}
+                        // A private name in one namespace does not hide a
+                        // visible one in the other.
+                        match self.lookup_in_module(m, name, ns, &shown, *line) {
+                            Ok(Some(Cursor::Module(x))) => found.push((ns, Target::Module(x))),
+                            Ok(Some(Cursor::Def(d))) => found.push((ns, Target::Def(d))),
+                            Ok(None) => {}
+                            Err(e) => private = Some(e),
                         }
                     }
                     if found.is_empty() {
-                        return self.err(
-                            *line,
-                            format!("`{shown}`: there is no `{name}` in {}", self.module_name(m)),
-                        );
+                        return Err(private.unwrap_or_else(|| {
+                            Error::new(
+                                &self.file,
+                                *line,
+                                format!(
+                                    "`{shown}`: there is no `{name}` in {}",
+                                    self.module_name(m)
+                                ),
+                            )
+                        }));
                     }
                     found
                 }
