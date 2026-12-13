@@ -3,7 +3,10 @@
 
 mod error;
 pub mod lex;
+pub mod load;
 pub mod parse;
+pub mod resolve;
 pub mod syntax;
 
 pub use error::Error;
+pub use load::load;
