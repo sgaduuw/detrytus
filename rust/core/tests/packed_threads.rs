@@ -104,6 +104,9 @@ fn readers_never_see_a_word_half_stored() {
     let done = AtomicBool::new(false);
     let reads = harts(3, &ram, |h, mut ram, mut ctx| {
         if h == 0 {
+            // Set by a return or a panic: a writer that stops lets the
+            // readers stop too.
+            let _done = Stopped(&done);
             for i in 0..STORES {
                 let (v, from) = if i % 2 == 0 { (B, from_b) } else { (A, from_a) };
                 match i % 6 / 2 {
@@ -112,7 +115,6 @@ fn readers_never_see_a_word_half_stored() {
                     _ => assert!(ram.copy_trytes(&mut ctx, from - 1, W - 1, 3, false)),
                 }
             }
-            done.store(true, Relaxed);
             return 0;
         }
         let mut reads = 0_u64;
@@ -261,4 +263,29 @@ fn a_store_between_lr_and_sc_breaks_it_even_of_the_same_value() {
             );
         }
     });
+}
+
+/// Harts that first touch a page at the same moment all keep their
+/// stores: the directory installs one page however many race for it
+/// (`installed`, packed.rs). Each round the harts store, together, each
+/// to its own word of a page none has touched; then every store is
+/// checked. No assertion inside the rounds, so a failing hart cannot
+/// leave the others waiting at the barrier.
+#[test]
+fn harts_first_touching_a_page_together_keep_their_stores() {
+    const HARTS: i64 = 4;
+    const PAGES: i64 = 300;
+    let ram = Arc::new(PackedRam::new(PAGES));
+    let round = Barrier::new(HARTS as usize);
+    harts(HARTS, &ram, |h, mut ram, mut ctx| {
+        for p in 1..=PAGES {
+            round.wait();
+            ram.store(&mut ctx, p * PAGE + 3 * h, 1, h + 1);
+        }
+    });
+    for p in 1..=PAGES {
+        for h in 0..HARTS {
+            assert_eq!(ram.get(p * PAGE + 3 * h), h + 1, "page {p}: hart {h}'s store was lost");
+        }
+    }
 }
