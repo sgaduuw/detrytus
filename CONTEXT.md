@@ -4259,7 +4259,9 @@ run each hart on its own host thread. Labels as above: **MEASURED**,
      tests, loaders and the machine's own loop, not a hart's accesses;
    - no shared RAM, no threads, no `--threads`.
 
-**Open question: must `sc`'s word be `lr`'s physical word?** The hart
+**Closed by ISA 0.18 (see the entry "ISA 0.18" below): `sc` may fail
+when it reaches another physical word.** Was: must `sc`'s word be
+`lr`'s physical word? The hart
 compares only the virtual addresses of its `lr` and `sc`, and the bus
 stores wherever the `sc` translated to. So after `lr` of x, a change of
 page table that moves x to another physical word (a `ptbr` write, or
@@ -4514,3 +4516,77 @@ here so that the site's page on the history of the ISA can cite it.
   instructions should present that trade-off and measure first; it
   does not follow from 0.14 and 0.15 that the next one belongs in the
   core.
+
+### 2026-12-13 · ISA 0.18: atomics are RAM-only, `sc` may fail on another physical word (#114, stage 2)
+
+Two rules, the first PR of stage 2. Eelco approved both.
+
+1. **A4: an `sc` may fail when it reaches a physical word other than
+   the one its `lr` reserved** (isa.md 7.9). Rounds mode keeps storing
+   to the new word, which a "may" allows; parallel mode fails it, as one
+   compare-and-swap of the reserved word. This closes stage 1's open
+   question (above): both modes now conform, with no change to rounds
+   behaviour. The `Memory::store_conditional` docs say so.
+2. **A5: `lr`, `sc` and every AMO (`cas` too) are RAM-only.** On a
+   device page or the boot page each raises an access fault, cause +3,
+   the one cause loads and stores share (isa.rs `ACCESS_FAULT`, TRACED),
+   before anything is read or written. `wrs` touches no memory and
+   cannot fault. An `sc` that fails never faults; one whose reservation
+   holds but whose word is not RAM does (the check comes before the
+   physical-word comparison, so parallel mode need not choose).
+
+**Why.** The packed RAM of stage 2 keeps an epoch lane beside each word;
+MMIO has none, so a reservation there could not see a device's own change
+and an `sc` could not be one compare-and-swap of the physical word
+(REASONED). A4 follows from that CAS: it compares the physical word.
+
+**What rounds mode did before** (TRACED: bus.rs `load_reserved`, `update`,
+`store_conditional`, hart.rs; the cpu/atomics.toml cases show it, MEASURED
+as the red run):
+- Device page (console input, FPU page): `lr` read the device (console
+  input lost its character) and reserved it; an AMO or `cas` read then
+  wrote it, both device side effects; `sc` wrote it if the reservation
+  held. No fault.
+- Boot page: `lr` read and reserved it (no fault). An AMO or `cas` read,
+  then faulted on the write (page 0 refuses stores), so those already
+  faulted before changing anything; `sc` faulted on the write if a
+  reservation held.
+
+**What changed.** `Bus::atomic_word`, one check, called first in `update`,
+`load_reserved` and (when the reservation holds) `store_conditional`.
+Tests, red first (MEASURED, exit 101): 15 of 21 conformance cases in
+conformance/cpu/atomics.toml (`lr` and each AMO and `cas` on console
+input, the FPU page and the boot page; console input is read back as 97
+after the fault, so no side effect) and 3 of 5 core tests in
+rust/core/tests/atomics_ram_only.rs (the `sc` after a moved address is
+there, at the `Memory` level; a failing `sc` there and in
+cli/tests/reservations.rs never faults). The 6 boot-page AMO and `cas`
+cases were already green, as traced.
+
+**trylobite check** (read only, scratch worktree of origin/main 9a1d1df,
+since removed; TRACED by grep, not run): the only `lr`, `sc`, AMO and
+`wrs` in its assembly are `klock_take` and `klock_give`
+(kernel/lock.s), on `klock`, in kernel data page 1 (P_KDATA, RAM). Rust
+atomics (trystd, httpd, sh, telnet, tests) are statics, heap and stack in
+user RAM; nothing maps a device page to an atomic. No use of atomics on
+MMIO or the boot page, so no behaviour change reaches it. Not checked by
+running its boot against this branch.
+
+**Decision (Eelco, after review): a failing `sc` never faults, in both
+modes.** The rule covers page faults and access faults alike: an `sc`
+without its reservation fails without translating its address, so
+isa.md 7.9 states it as normative. Parallel mode checks its reservation
+against the physical word `lr` recorded before translating
+(platform.md Reservations). The CLI test that held this as a rounds
+detail moved to conformance (paging/atomics_mapped.toml, four cases);
+a translate-first mutant of the hart's `sc` makes two of them fail
+(MEASURED, exit 101, reverted). The device-page case guards the
+bus-level order instead and is held by the core test
+`an_sc_that_fails_never_faults`: a mutant that checks RAM before the
+reservation fails that test, not the conformance case (MEASURED). Review
+also added end-to-end cases through the hart (an AMO on a mapped device
+page reports the virtual address; an `sc` whose word moved onto a device
+page faults) and a rounds-only test of an `sc` whose word moved to other
+RAM, which stores there (cli/tests/reservations.rs).
+
+**Goldens** are unchanged (MEASURED: cargo test --workspace).
