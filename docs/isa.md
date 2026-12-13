@@ -214,11 +214,12 @@ always ordered, and only three plain kinds of dependency carry order.
 (an AMO, or an `sc` that succeeds), on a set of trytes. A device's write
 into RAM (a block read, a received frame) is a store in global memory
 order too, and a device's writes for a command precede every read of its
-registers or interrupt claim that shows the command done. Program order
-is the order of one hart's operations. An execution is legal when a
-**global memory order** exists: one total order over every memory
-operation of every hart and every device write into RAM, satisfying the
-rules below.
+registers or interrupt claim that shows the command done, and its reads
+of RAM for a command see every store that precedes, in global memory
+order, the store that gave the command. Program order is the order of
+one hart's operations. An execution is legal when a **global memory
+order** exists: one total order over every memory operation of every
+hart and every device write into RAM, satisfying the rules below.
 
 **Preserved program order.** If `a` comes before `b` in program order,
 `a` also comes before `b` in the global memory order when any of these

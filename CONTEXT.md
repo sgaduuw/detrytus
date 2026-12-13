@@ -3934,7 +3934,9 @@ conforms with no code change.
   mode's formulas read as microseconds give a block read 1.1 ms and a
   send 1 µs per octet, about 1 MB/s, the cap #103 called a
   self-inflicted slowdown; realistic figures for a disk and a link
-  of the era the ISA imagines are still to be chosen.
+  of the era the ISA imagines are still to be chosen. This narrows
+  #103's direction for parallel mode: a device takes the time a real one
+  would, while caps beyond that (#103's pacing) stay ruled out.
 
 **Open questions:**
 - The `wrs` re-check timeout, and whether platform.md states a bound

@@ -389,9 +389,9 @@ in parallel mode.
 In parallel mode a block command or a network send also takes a
 realistic device latency, measured in the host's time: it finishes no
 sooner than that latency after it is given, or when the host's work is
-done if that is later. Each device section states its latency; a kernel
-has a real wait to fill in either mode. The figures for parallel mode
-are not settled yet (CONTEXT.md, #114).
+done if that is later. Each device section gives rounds mode's figures;
+parallel mode's will be stated there once chosen (CONTEXT.md, #114). A
+kernel has a real wait to fill in either mode.
 
 ### Code written at run time
 
@@ -575,7 +575,8 @@ Page −14 is centred on `D = −275562`.
   command pays, while a small one is still a single block. Runs stay
   deterministic, and a kernel has a real wait to fill with other work. A
   program that touches the pages while the command is busy sees them
-  change, or has its changes written, only when it finishes.
+  change, or has its changes written, only when it finishes; in parallel
+  mode which of its changes are written is not defined.
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
@@ -584,12 +585,15 @@ Page −14 is centred on `D = −275562`.
 - **Finished state.** A command that finishes, by success or failure,
   sets the finished state; source 2 is pending until ACK. STATUS keeps
   the outcome until the next command.
-- **Ordering.** A read command's writes to the pages precede the STATUS
-  read or interrupt claim that shows it done (isa.md 5.5). The registers
-  are MMIO, so a driver then runs `fence i, r` before it reads the
-  pages, as with the mailbox; for a write command it runs `fence w, o`
-  before the COMMAND store. Rounds mode orders all of this anyway; the
-  fences are what parallel mode needs.
+- **Ordering.** The registers are MMIO, so a driver orders RAM against
+  them with fences (isa.md 5.5). Before the COMMAND store, of either
+  kind, it runs `fence rw, o`: the device reads LIST, and a write
+  command's pages, after the stores before that fence, and a read
+  command does not overwrite pages the hart is still using. After the
+  STATUS read or interrupt claim that shows the command done, it runs
+  `fence i, rw` before it reads the pages a read filled or stores into
+  pages a write took. Rounds mode orders all of this anyway; the fences
+  are what parallel mode needs.
 
 **The backing file.** `run --disk FILE` and `debug --disk FILE` attach
 a disk. Each tryte is two bytes, a little-endian signed 16-bit number
@@ -781,11 +785,14 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   failure, sets its channel's finished state; source 3 is pending while
   either channel's is set. The status keeps the outcome until the
   channel's next command.
-- **Ordering.** A received frame's writes to the buffer precede the
-  RX_STATUS read or interrupt claim that shows it done (isa.md 5.5), so
-  a driver runs `fence i, r` after that read and before it reads the
-  frame; a sender runs `fence w, o` before TX_COMMAND. Rounds mode
-  orders all of this anyway; the fences are what parallel mode needs.
+- **Ordering.** The registers are MMIO (isa.md 5.5). A driver runs
+  `fence rw, o` before RX_COMMAND or TX_COMMAND, so the device reads a
+  frame to send after the stores that wrote it, and a buffer given back
+  for receiving is not read by the hart any more. After the RX_STATUS
+  read or interrupt claim that shows a frame done, it runs `fence i, rw`
+  before it reads the frame. A send buffer may be reused after a `fence
+  o, w` that follows TX_COMMAND. Rounds mode orders all of this anyway;
+  the fences are what parallel mode needs.
 
 **The link.** `run --net loop` attaches a loopback link, which hands
 every frame sent straight back, as a cable from the interface to
