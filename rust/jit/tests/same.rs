@@ -442,11 +442,7 @@ fn a_compiled_store_breaks_another_harts_reservation() {
     }
     let mut hart = Hart::new(1);
     let mut jit = Jit::with_threshold(1);
-    let reserve = |bus: &mut Bus| {
-        bus.current = 1;
-        bus.reserve(19683);
-        bus.current = 0;
-    };
+    let reserve = |bus: &mut Bus| bus.reserve(1, 19683);
     let second = image.labels["second"] as i64;
     for run in 0..2 {
         reserve(&mut bus);

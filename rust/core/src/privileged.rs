@@ -205,7 +205,7 @@ impl Hart {
             isa::TIME => Some(self.time),
             isa::CYCLEH | isa::INSTRETH => Some(split_high(self.instret, 27)),
             isa::TIMEH => Some(split_high(self.time, 27)),
-            isa::HARTID => Some(self.hartid),
+            isa::HARTID => Some(self.context.hart),
             isa::ENTROPY => Some(self.entropy.read()),
             _ => None,
         };

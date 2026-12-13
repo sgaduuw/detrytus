@@ -9,7 +9,8 @@
 //! coprocessor at page −15 and the network device at page −16.
 //!
 //! The bus also keeps each hart's `lr` reservation, so that a store by
-//! one hart breaks another's.
+//! one hart breaks another's. Which hart an access is for comes with
+//! it, in the hart's [`Context`].
 
 use std::collections::VecDeque;
 
@@ -21,6 +22,7 @@ use crate::clock::Clock;
 use crate::fpu::{FPU_PAGE, Fpu};
 use crate::harts::{HartController, LOCAL_PAGE, SLOTS_PAGE};
 use crate::irq::{BLOCK_SOURCE, CONSOLE_SOURCE, IRQ_PAGE, InterruptController, Lines, NET_SOURCE};
+use crate::memory::Context;
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
 use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low, split_high};
@@ -162,20 +164,12 @@ pub struct Bus {
     pub net: NetDevice,
     /// The real-time clock, in the power page.
     pub clock: Clock,
-    /// The machine's clock, set each round, for devices that take time.
+    /// The machine's clock, for devices that take time: set by the
+    /// machine before each step, and the same for every hart in a
+    /// round, so it is the devices' clock rather than a hart's.
     pub now: i64,
-    /// The hart whose access this is: the machine sets it before each
-    /// hart's step.
-    pub current: i64,
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
-    /// How many stores have broken another hart's reservation
-    /// (`reservations_broken`).
-    broken: u64,
-    /// Set by any access to a device page: the machine's fast loop
-    /// (`Machine::run`) stops at once, as a device may have changed an
-    /// interrupt line, started a hart or begun a transfer.
-    pub(crate) touched_device: bool,
     /// Words some hart has decoded and cached, by page: one bit per
     /// word. A store to one of them bumps `code_writes`, and every hart
     /// drops its decoded code before its next fetch.
@@ -216,10 +210,7 @@ impl Bus {
             net: NetDevice::default(),
             clock: Clock::default(),
             now: 0,
-            current: 0,
             reservations: HashMap::default(),
-            broken: 0,
-            touched_device: false,
             code: HashMap::default(),
             code_writes: 0,
             code_pages: 0,
@@ -431,9 +422,9 @@ impl Bus {
         self.block.end();
     }
 
-    /// Reserve the word at a physical address for the current hart.
-    pub fn reserve(&mut self, addr: i64) {
-        self.reservations.insert(self.current, addr);
+    /// Reserve the word at a physical address for hart h.
+    pub fn reserve(&mut self, h: i64, addr: i64) {
+        self.reservations.insert(h, addr);
     }
 
     /// Whether hart h still holds a reservation, without using it up.
@@ -441,28 +432,22 @@ impl Bus {
         self.reservations.contains_key(&h)
     }
 
-    /// Whether the current hart's reservation survives; it is used up
-    /// either way.
-    pub fn take_reservation(&mut self) -> bool {
-        self.reservations.remove(&self.current).is_some()
+    /// Whether hart h's reservation survives; it is used up either way.
+    pub fn take_reservation(&mut self, h: i64) -> bool {
+        self.reservations.remove(&h).is_some()
     }
 
-    /// Break other harts' reservations on any word a store touches.
-    fn break_reservations(&mut self, addr: i64, width: u32) {
+    /// Break other harts' reservations on any word a store by
+    /// `ctx.hart` touches, counting the store in `ctx.broken` if it
+    /// broke one.
+    fn break_reservations(&mut self, ctx: &mut Context, addr: i64, width: u32) {
         let (lo, hi) = if width == 3 { (addr - 1, addr + 1) } else { (addr, addr) };
-        let current = self.current;
+        let current = ctx.hart;
         let held = self.reservations.len();
         self.reservations.retain(|&h, &mut r| h == current || r + 1 < lo || r - 1 > hi);
         if self.reservations.len() != held {
-            self.broken += 1;
+            ctx.broken += 1;
         }
-    }
-
-    /// How many stores have broken another hart's reservation: a hart
-    /// waiting in `wrs` may wake, so a batch of rounds ends after one
-    /// (`Machine::fast_rounds`).
-    pub fn reservations_broken(&self) -> u64 {
-        self.broken
     }
 
     fn region(&self, addr: i64, access: Access) -> Result<Region, BusError> {
@@ -505,14 +490,14 @@ impl Bus {
     /// page is allocated if it was not yet; pages are never freed, so
     /// the pointer stays valid as long as the bus.
     ///
-    /// For a store, None where the page holds decoded code or another
-    /// hart holds a reservation, as such a store must do more than
-    /// write (`write`).
-    pub(crate) fn ram_page(&mut self, page: i64, store: bool) -> Option<*mut i16> {
+    /// For a store by hart h, None where the page holds decoded code or
+    /// another hart holds a reservation, as such a store must do more
+    /// than write (`write`).
+    pub(crate) fn ram_page(&mut self, h: i64, page: i64, store: bool) -> Option<*mut i16> {
         if !(1..=self.ram_pages).contains(&page) {
             return None;
         }
-        if store && (self.code.contains_key(&page) || self.reserved_by_others()) {
+        if store && (self.code.contains_key(&page) || self.reserved_by_others(h)) {
             return None;
         }
         let (mem, _) = self.page_mut(page * PAGE);
@@ -526,9 +511,9 @@ impl Bus {
         (1..=self.ram_pages).contains(&page_of(addr))
     }
 
-    /// Whether a hart other than the current one holds a reservation.
-    pub(crate) fn reserved_by_others(&self) -> bool {
-        self.reservations.keys().any(|&h| h != self.current)
+    /// Whether a hart other than hart h holds a reservation.
+    pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
+        self.reservations.keys().any(|&r| r != h)
     }
 
     /// How many stores have hit decoded code (`code_store`): compiled
@@ -545,7 +530,8 @@ impl Bus {
     /// Memory for a debugger: None for devices, whose reads can have side
     /// effects, and for addresses with nothing behind them.
     pub fn peek(&mut self, addr: i64, width: u32) -> Option<i64> {
-        self.read(addr, width, Access::Walk).ok()
+        // A walk reaches no device, so no hart's context is touched.
+        self.read(&mut Context::default(), addr, width, Access::Walk).ok()
     }
 
     /// Every non-zero tryte of memory, in address order.
@@ -619,37 +605,53 @@ impl Bus {
         (mem, (addr - page * PAGE + HALF_PAGE) as usize)
     }
 
-    /// Read a tryte (width 1) or the word centred on addr (width 3). A
-    /// word's alignment is the caller's to check.
-    pub fn read(&mut self, addr: i64, width: u32, access: Access) -> Result<i64, BusError> {
+    /// Read a tryte (width 1) or the word centred on addr (width 3), for
+    /// the hart `ctx` belongs to. A word's alignment is the caller's to
+    /// check.
+    pub fn read(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        access: Access,
+    ) -> Result<i64, BusError> {
         let region = self.region(addr, access)?;
-        self.touched_device |= region.is_machine_device();
+        ctx.touched_device |= region.is_machine_device();
+        let h = ctx.hart;
         match region {
             Region::Console if addr == CONSOLE_IN => Ok(self.console.read()),
             Region::Console if addr == CONSOLE_ROWS => Ok(self.console.rows),
             Region::Console if addr == CONSOLE_COLUMNS => Ok(self.console.columns),
-            Region::Harts => Ok(self.harts.read(addr, self.current)),
+            Region::Harts => Ok(self.harts.read(addr, h)),
             Region::Irq => {
                 let lines = self.lines();
-                Ok(self.irq.read(addr, self.current, &lines))
+                Ok(self.irq.read(addr, h, &lines))
             }
             Region::Block => Ok(self.block.read(addr)),
-            Region::Fpu => Ok(self.fpu.read(addr, self.current)),
+            Region::Fpu => Ok(self.fpu.read(addr, h)),
             Region::Net => Ok(self.net.read(addr)),
             Region::Power if addr == RAM_SIZE => Ok(self.ram_pages),
-            Region::Power if addr == CLOCK => Ok(self.clock.seconds(self.current, self.now)),
-            Region::Power if addr == CLOCK_MICROS => Ok(self.clock.micros_latched(self.current)),
-            Region::Power if addr == MONO => Ok(self.clock.mono_seconds(self.current, self.now)),
-            Region::Power if addr == MONO_NANOS => Ok(self.clock.nanos_latched(self.current)),
+            Region::Power if addr == CLOCK => Ok(self.clock.seconds(h, self.now)),
+            Region::Power if addr == CLOCK_MICROS => Ok(self.clock.micros_latched(h)),
+            Region::Power if addr == MONO => Ok(self.clock.mono_seconds(h, self.now)),
+            Region::Power if addr == MONO_NANOS => Ok(self.clock.nanos_latched(h)),
             Region::Console | Region::Power => Ok(0),
             Region::Boot | Region::Ram if width == 1 => Ok(self.get(addr)),
             Region::Boot | Region::Ram => Ok(self.word(addr)),
         }
     }
 
-    pub fn write(&mut self, addr: i64, width: u32, value: i64) -> Result<(), BusError> {
+    /// Write a tryte (width 1) or the word centred on addr (width 3),
+    /// for the hart `ctx` belongs to.
+    pub fn write(
+        &mut self,
+        ctx: &mut Context,
+        addr: i64,
+        width: u32,
+        value: i64,
+    ) -> Result<(), BusError> {
         let region = self.region(addr, Access::Store)?;
-        self.touched_device |= region.is_machine_device();
+        ctx.touched_device |= region.is_machine_device();
         match region {
             Region::Console => {
                 if addr == CONSOLE_OUT && (0..=0x10FFFF).contains(&value) {
@@ -657,7 +659,7 @@ impl Bus {
                 }
             }
             Region::Power if addr == POWER_OFF => return Err(BusError::Halt(value)),
-            Region::Harts => self.harts.write(addr, self.current, value),
+            Region::Harts => self.harts.write(addr, ctx.hart, value),
             Region::Irq => self.irq.write(addr, value),
             Region::Block => {
                 if let Request::Start { command, first, count, list } =
@@ -666,7 +668,7 @@ impl Bus {
                     self.start_transfer(command, first, count, list);
                 }
             }
-            Region::Fpu => self.fpu.write(addr, self.current, value),
+            Region::Fpu => self.fpu.write(addr, ctx.hart, value),
             Region::Net => match self.net.write(addr, value) {
                 net::Request::Send { addr, len } => self.start_send(addr, len),
                 net::Request::Receive(buffer) => self.start_receive(buffer),
@@ -674,11 +676,11 @@ impl Bus {
             },
             Region::Power | Region::Boot => {}
             Region::Ram if width == 1 => {
-                self.break_reservations(addr, 1);
+                self.break_reservations(ctx, addr, 1);
                 self.poke(addr, value);
             }
             Region::Ram => {
-                self.break_reservations(addr, 3);
+                self.break_reservations(ctx, addr, 3);
                 let lo = low(value, TRYTE_TRITS);
                 let rest = (value - lo) / TRYTE_MOD;
                 let mid = low(rest, TRYTE_TRITS);
@@ -753,24 +755,26 @@ mod tests {
     #[test]
     fn words_are_centred_low_tryte_first() {
         let mut bus = Bus::new(10);
+        let ctx = &mut Context::new(0);
         let value = 3 + (-7) * PAGE + 5 * PAGE * PAGE;
-        bus.write(PAGE, 3, value).unwrap();
+        bus.write(ctx, PAGE, 3, value).unwrap();
         let trytes: Vec<i64> =
-            (PAGE - 1..=PAGE + 1).map(|a| bus.read(a, 1, Access::Load).unwrap()).collect();
+            (PAGE - 1..=PAGE + 1).map(|a| bus.read(ctx, a, 1, Access::Load).unwrap()).collect();
         assert_eq!(trytes, vec![3, -7, 5]);
-        assert_eq!(bus.read(PAGE, 3, Access::Load), Ok(value));
+        assert_eq!(bus.read(ctx, PAGE, 3, Access::Load), Ok(value));
     }
 
     #[test]
     fn regions_follow_the_page_sign() {
         let mut bus = Bus::new(10);
-        assert_eq!(bus.write(0, 3, 1), Err(BusError::Fault(0)));
-        assert_eq!(bus.read(0, 3, Access::Load), Ok(0));
-        assert_eq!(bus.read(11 * PAGE, 3, Access::Load), Err(BusError::Fault(11 * PAGE)));
-        assert_eq!(bus.read(CONSOLE_OUT, 3, Access::Fetch), Err(BusError::Fault(CONSOLE_OUT)));
-        assert_eq!(bus.read(-5 * PAGE, 3, Access::Load), Err(BusError::Fault(-5 * PAGE)));
-        assert_eq!(bus.read(-3 * PAGE, 3, Access::Fetch), Err(BusError::Fault(-3 * PAGE)));
-        assert_eq!(bus.write(POWER_OFF, 3, 7), Err(BusError::Halt(7)));
+        let ctx = &mut Context::new(0);
+        assert_eq!(bus.write(ctx, 0, 3, 1), Err(BusError::Fault(0)));
+        assert_eq!(bus.read(ctx, 0, 3, Access::Load), Ok(0));
+        assert_eq!(bus.read(ctx, 11 * PAGE, 3, Access::Load), Err(BusError::Fault(11 * PAGE)));
+        assert_eq!(bus.read(ctx, CONSOLE_OUT, 3, Access::Fetch), Err(BusError::Fault(CONSOLE_OUT)));
+        assert_eq!(bus.read(ctx, -5 * PAGE, 3, Access::Load), Err(BusError::Fault(-5 * PAGE)));
+        assert_eq!(bus.read(ctx, -3 * PAGE, 3, Access::Fetch), Err(BusError::Fault(-3 * PAGE)));
+        assert_eq!(bus.write(ctx, POWER_OFF, 3, 7), Err(BusError::Halt(7)));
     }
 
     #[test]
@@ -778,13 +782,13 @@ mod tests {
         let mut bus = Bus::new(1);
         bus.clock.source = crate::clock::Source::Ticks { start: 1_795_000_000 };
         bus.now = 3_000_042;
-        bus.current = 1;
-        assert_eq!(bus.read(MONO, 3, Access::Load), Ok(3));
+        let ctx = &mut Context::new(1);
+        assert_eq!(bus.read(ctx, MONO, 3, Access::Load), Ok(3));
         bus.now = 3_999_999; // the latch, not the clock, answers
-        assert_eq!(bus.read(MONO_NANOS, 3, Access::Load), Ok(42_000));
-        bus.current = 0;
-        assert_eq!(bus.read(MONO_NANOS, 3, Access::Load), Ok(0));
-        assert_eq!(bus.write(MONO, 3, 5), Ok(()));
+        assert_eq!(bus.read(ctx, MONO_NANOS, 3, Access::Load), Ok(42_000));
+        let ctx = &mut Context::new(0);
+        assert_eq!(bus.read(ctx, MONO_NANOS, 3, Access::Load), Ok(0));
+        assert_eq!(bus.write(ctx, MONO, 3, 5), Ok(()));
     }
 
     #[test]
@@ -792,53 +796,56 @@ mod tests {
         let mut bus = Bus::new(1);
         bus.clock.source = crate::clock::Source::Ticks { start: 1_795_000_000 };
         bus.now = 3_000_042;
-        bus.current = 1;
-        assert_eq!(bus.read(CLOCK, 3, Access::Load), Ok(1_795_000_003));
+        let ctx = &mut Context::new(1);
+        assert_eq!(bus.read(ctx, CLOCK, 3, Access::Load), Ok(1_795_000_003));
         bus.now = 3_999_999; // the latch, not the clock, answers
-        assert_eq!(bus.read(CLOCK_MICROS, 3, Access::Load), Ok(42));
-        bus.current = 0; // another hart has latched nothing
-        assert_eq!(bus.read(CLOCK_MICROS, 3, Access::Load), Ok(0));
-        assert_eq!(bus.write(CLOCK, 3, 5), Ok(()));
-        assert_eq!(bus.read(CLOCK, 3, Access::Load), Ok(1_795_000_003));
+        assert_eq!(bus.read(ctx, CLOCK_MICROS, 3, Access::Load), Ok(42));
+        let ctx = &mut Context::new(0); // another hart has latched nothing
+        assert_eq!(bus.read(ctx, CLOCK_MICROS, 3, Access::Load), Ok(0));
+        assert_eq!(bus.write(ctx, CLOCK, 3, 5), Ok(()));
+        assert_eq!(bus.read(ctx, CLOCK, 3, Access::Load), Ok(1_795_000_003));
     }
 
     #[test]
     fn the_power_page_says_how_much_ram_there_is() {
         let mut bus = Bus::new(MAX_RAM_PAGES);
-        assert_eq!(bus.read(RAM_SIZE, 3, Access::Load), Ok(MAX_RAM_PAGES));
-        assert_eq!(bus.write(RAM_SIZE, 3, 5), Ok(()));
-        assert_eq!(bus.read(RAM_SIZE, 3, Access::Load), Ok(MAX_RAM_PAGES));
+        let ctx = &mut Context::new(0);
+        assert_eq!(bus.read(ctx, RAM_SIZE, 3, Access::Load), Ok(MAX_RAM_PAGES));
+        assert_eq!(bus.write(ctx, RAM_SIZE, 3, 5), Ok(()));
+        assert_eq!(bus.read(ctx, RAM_SIZE, 3, Access::Load), Ok(MAX_RAM_PAGES));
         let top = MAX_RAM_PAGES * PAGE + HALF_PAGE - 1;
-        assert_eq!(bus.write(top, 3, 42), Ok(()));
-        assert_eq!(bus.read(top, 3, Access::Load), Ok(42));
-        assert_eq!(bus.read(top + 2, 1, Access::Load), Err(BusError::Fault(top + 2)));
+        assert_eq!(bus.write(ctx, top, 3, 42), Ok(()));
+        assert_eq!(bus.read(ctx, top, 3, Access::Load), Ok(42));
+        assert_eq!(bus.read(ctx, top + 2, 1, Access::Load), Err(BusError::Fault(top + 2)));
     }
 
     #[test]
     fn the_console_reads_and_writes_code_points() {
         let mut bus = Bus::new(1);
+        let ctx = &mut Context::new(0);
         bus.console.feed("Z");
-        assert_eq!(bus.read(CONSOLE_IN, 3, Access::Load), Ok(90));
-        assert_eq!(bus.read(CONSOLE_IN, 3, Access::Load), Ok(CONSOLE_EMPTY));
+        assert_eq!(bus.read(ctx, CONSOLE_IN, 3, Access::Load), Ok(90));
+        assert_eq!(bus.read(ctx, CONSOLE_IN, 3, Access::Load), Ok(CONSOLE_EMPTY));
         bus.console.feed("a");
         bus.console.closed = true;
-        assert_eq!(bus.read(CONSOLE_IN, 3, Access::Load), Ok(97), "input before the end");
-        assert_eq!(bus.read(CONSOLE_IN, 3, Access::Load), Ok(CONSOLE_CLOSED));
-        assert_eq!(bus.read(CONSOLE_ROWS, 3, Access::Load), Ok(0), "no size known");
+        assert_eq!(bus.read(ctx, CONSOLE_IN, 3, Access::Load), Ok(97), "input before the end");
+        assert_eq!(bus.read(ctx, CONSOLE_IN, 3, Access::Load), Ok(CONSOLE_CLOSED));
+        assert_eq!(bus.read(ctx, CONSOLE_ROWS, 3, Access::Load), Ok(0), "no size known");
         bus.console.rows = 24;
         bus.console.columns = 80;
-        assert_eq!(bus.read(CONSOLE_ROWS, 3, Access::Load), Ok(24));
-        assert_eq!(bus.read(CONSOLE_COLUMNS, 3, Access::Load), Ok(80));
-        bus.write(CONSOLE_OUT, 3, 'é' as i64).unwrap();
-        bus.write(CONSOLE_OUT, 3, -5).unwrap(); // not a code point: ignored
+        assert_eq!(bus.read(ctx, CONSOLE_ROWS, 3, Access::Load), Ok(24));
+        assert_eq!(bus.read(ctx, CONSOLE_COLUMNS, 3, Access::Load), Ok(80));
+        bus.write(ctx, CONSOLE_OUT, 3, 'é' as i64).unwrap();
+        bus.write(ctx, CONSOLE_OUT, 3, -5).unwrap(); // not a code point: ignored
         assert_eq!(bus.console.text(), "é");
     }
 
     #[test]
     fn a_block_list_must_be_aligned_words_naming_ram_pages() {
         let mut bus = Bus::new(5);
-        bus.write(PAGE, 3, 2).unwrap();
-        bus.write(PAGE + 3, 3, 5).unwrap();
+        let ctx = &mut Context::new(0);
+        bus.write(ctx, PAGE, 3, 2).unwrap();
+        bus.write(ctx, PAGE + 3, 3, 5).unwrap();
         assert_eq!(bus.page_list(PAGE, 2), Some(vec![2, 5]));
         assert_eq!(bus.page_list(PAGE + 3, 2), None, "the word after it is 0");
         // A misaligned list fails even where its trytes spell a RAM page.
@@ -859,14 +866,12 @@ mod tests {
         use crate::block::{MemoryDisk, block_addr};
         let mut bus = Bus::new(5);
         bus.block.disk = Some(Box::new(MemoryDisk::new(2)));
-        bus.write(PAGE, 3, 3).unwrap(); // the list: page 3
-        bus.current = 1;
-        bus.reserve(3 * PAGE + 9000);
-        bus.current = 2;
-        bus.reserve(4 * PAGE);
-        bus.current = 0;
-        bus.write(block_addr(0), 3, PAGE).unwrap(); // LIST
-        bus.write(block_addr(3), 3, BLOCK_READ).unwrap(); // COMMAND
+        let ctx = &mut Context::new(0);
+        bus.write(ctx, PAGE, 3, 3).unwrap(); // the list: page 3
+        bus.reserve(1, 3 * PAGE + 9000);
+        bus.reserve(2, 4 * PAGE);
+        bus.write(ctx, block_addr(0), 3, PAGE).unwrap(); // LIST
+        bus.write(ctx, block_addr(3), 3, BLOCK_READ).unwrap(); // COMMAND
         bus.now = 1100;
         bus.advance();
         assert!(bus.block.finished);
@@ -877,42 +882,36 @@ mod tests {
     #[test]
     fn a_store_breaks_other_harts_reservations_only() {
         let mut bus = Bus::new(10);
-        bus.current = 1;
-        bus.reserve(PAGE);
-        bus.current = 2;
-        bus.reserve(PAGE + 3);
-        bus.write(PAGE + 2, 1, 5).unwrap(); // hart 2's own word: kept
-        bus.current = 1;
-        assert!(bus.take_reservation(), "hart 2's store missed hart 1's word");
-        bus.reserve(PAGE);
-        bus.current = 2;
-        bus.write(PAGE + 1, 1, 5).unwrap();
-        assert!(bus.take_reservation());
-        bus.current = 1;
-        assert!(!bus.take_reservation());
+        let ctx = &mut Context::new(2);
+        bus.reserve(1, PAGE);
+        bus.reserve(2, PAGE + 3);
+        bus.write(ctx, PAGE + 2, 1, 5).unwrap(); // hart 2's own word: kept
+        assert!(bus.take_reservation(1), "hart 2's store missed hart 1's word");
+        bus.reserve(1, PAGE);
+        bus.write(ctx, PAGE + 1, 1, 5).unwrap();
+        assert!(bus.take_reservation(2));
+        assert!(!bus.take_reservation(1));
     }
 
     #[test]
     fn the_broken_count_moves_only_when_another_harts_reservation_goes() {
         let mut bus = Bus::new(10);
-        let moved = |bus: &mut Bus, addr: i64, width: u32| {
-            let before = bus.reservations_broken();
-            bus.write(addr, width, 5).unwrap();
-            bus.reservations_broken() - before
+        let moved = |bus: &mut Bus, ctx: &mut Context, addr: i64, width: u32| {
+            let before = ctx.broken;
+            bus.write(ctx, addr, width, 5).unwrap();
+            ctx.broken - before
         };
-        assert_eq!(moved(&mut bus, PAGE, 3), 0, "no reservation at all");
-        bus.current = 1;
-        bus.reserve(PAGE);
-        assert_eq!(moved(&mut bus, PAGE, 3), 0, "the hart's own reservation");
-        bus.current = 2;
-        bus.reserve(PAGE + 9);
-        bus.current = 0;
-        assert_eq!(moved(&mut bus, PAGE + 2, 1), 0, "a tryte just outside the word");
-        assert_eq!(moved(&mut bus, PAGE - 3, 3), 0, "a word just outside it");
-        assert_eq!(moved(&mut bus, PAGE + 1, 1), 1, "a tryte of hart 1's word");
+        let (zero, one) = (&mut Context::new(0), &mut Context::new(1));
+        assert_eq!(moved(&mut bus, zero, PAGE, 3), 0, "no reservation at all");
+        bus.reserve(1, PAGE);
+        assert_eq!(moved(&mut bus, one, PAGE, 3), 0, "the hart's own reservation");
+        bus.reserve(2, PAGE + 9);
+        assert_eq!(moved(&mut bus, zero, PAGE + 2, 1), 0, "a tryte just outside the word");
+        assert_eq!(moved(&mut bus, zero, PAGE - 3, 3), 0, "a word just outside it");
+        assert_eq!(moved(&mut bus, zero, PAGE + 1, 1), 1, "a tryte of hart 1's word");
         assert!(!bus.holds_reservation(1) && bus.holds_reservation(2));
-        assert_eq!(moved(&mut bus, PAGE + 1, 1), 0, "nothing left there to break");
-        assert_eq!(moved(&mut bus, PAGE + 11, 3), 1, "a word overlapping hart 2's");
+        assert_eq!(moved(&mut bus, zero, PAGE + 1, 1), 0, "nothing left there to break");
+        assert_eq!(moved(&mut bus, zero, PAGE + 11, 3), 1, "a word overlapping hart 2's");
         assert!(!bus.holds_reservation(2));
     }
 }

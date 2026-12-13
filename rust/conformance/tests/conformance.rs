@@ -15,6 +15,7 @@ use detrytus_asm::{AsmError, assemble, assemble_object};
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::bus::Access;
 use detrytus_core::image;
+use detrytus_core::memory::Context;
 use detrytus_core::net::Loopback;
 use detrytus_core::{Hotplug, Machine, Outcome};
 use toml::{Table, Value};
@@ -346,7 +347,8 @@ fn named_checks(machine: &mut Machine, expect: &Table, failures: &mut Vec<String
     }
     for (key, width) in [("words", 3), ("trytes", 1)] {
         for (addr, value) in entries(key) {
-            let got = machine.bus.read(addr.parse().unwrap(), width, Access::Walk);
+            let got =
+                machine.bus.read(&mut Context::new(0), addr.parse().unwrap(), width, Access::Walk);
             if got != Ok(value) {
                 failures.push(format!("{key} at {addr}: wanted {value}, got {got:?}"));
             }

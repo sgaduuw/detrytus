@@ -274,9 +274,8 @@ impl Machine {
         order.clear();
         order.extend_from_slice(self.bus.harts.running());
         let mut done = 0;
-        self.bus.current = h;
-        self.bus.touched_device = false;
-        let broken = self.bus.reservations_broken();
+        hart.context.touched_device = false;
+        let broken = hart.reservations_broken();
         // Instructions to interpret before asking the accelerator again,
         // after it declined.
         let mut declined = 0;
@@ -294,7 +293,7 @@ impl Machine {
                         hart.time = self.time;
                         hart.retire(ran);
                         done += ran;
-                        if self.bus.touched_device || self.bus.reservations_broken() != broken {
+                        if hart.context.touched_device || hart.reservations_broken() != broken {
                             break;
                         }
                         continue;
@@ -312,7 +311,7 @@ impl Machine {
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));
             }
-            if self.bus.touched_device || self.bus.reservations_broken() != broken || hart.waiting {
+            if hart.context.touched_device || hart.reservations_broken() != broken || hart.waiting {
                 break;
             }
         }
@@ -464,7 +463,6 @@ impl Machine {
             return None;
         }
         wake(hart);
-        self.bus.current = h;
         if let Err(stop) = hart.step(&mut self.bus) {
             return Some(Self::outcome(h, stop, steps));
         }
@@ -475,7 +473,6 @@ impl Machine {
     /// After the last hart's turn: every hart's interrupt lines as the
     /// round left them, for tools and the next round.
     fn end_round(&mut self) {
-        self.bus.current = 0;
         for (&h, hart) in &mut self.harts {
             hart.doorbell = self.bus.harts.doorbell(h);
             hart.external = self.bus.external_pending(h);
@@ -581,9 +578,7 @@ impl Machine {
             self.harts.insert(start.hart, hart);
         }
         for h in self.bus.harts.take_stops() {
-            let current = std::mem::replace(&mut self.bus.current, h);
-            self.bus.take_reservation();
-            self.bus.current = current;
+            self.bus.take_reservation(h);
             if self.bus.harts.state(h) == harts::ABSENT {
                 self.harts.remove(&h);
             }

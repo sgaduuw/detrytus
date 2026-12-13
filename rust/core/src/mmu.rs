@@ -12,6 +12,7 @@ use crate::fastmap::FastMap as HashMap;
 
 use crate::bus::{Access as BusAccess, Bus, PAGE_TRITS};
 use crate::isa;
+use crate::memory::Context;
 use crate::trits::{field, low, pow3, split_high};
 
 const LEVEL_TRITS: u32 = 8;
@@ -202,10 +203,13 @@ pub fn probe(bus: &mut Bus, va: i64, ptbr: Ptbr) -> Option<i64> {
 
 fn walk(bus: &mut Bus, va: i64, access: Access, ptbr: Ptbr) -> Result<Leaf, Fault> {
     let fault = (access.fault_cause(), va);
+    // A walk reads page tables in RAM or the boot page, never a device,
+    // so it is no hart's access to record.
+    let ctx = &mut Context::default();
     let mut table = ptbr.root * pow3(PAGE_TRITS);
     for level in (0..=ROOT_LEVEL).rev() {
         let pte = bus
-            .read(table + 3 * index(va, level), 3, BusAccess::Walk)
+            .read(ctx, table + 3 * index(va, level), 3, BusAccess::Walk)
             .map_err(|_| (isa::ACCESS_FAULT, va))?;
         match field(pte, V, 1) {
             0 => return Err(fault),

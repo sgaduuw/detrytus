@@ -139,8 +139,8 @@ impl Hart {
         if self.events.is_none() && bus.is_ram(from) {
             let to = self.translate(bus, dst, mmu::Access::Store)?;
             if bus.is_ram(to)
-                && let Some(s) = bus.ram_page(page_of(from), false)
-                && let Some(t) = bus.ram_page(page_of(to), true)
+                && let Some(s) = bus.ram_page(self.context.hart, page_of(from), false)
+                && let Some(t) = bus.ram_page(self.context.hart, page_of(to), true)
             {
                 let k = if down {
                     max.min(room_down(src)).min(room_down(dst))
@@ -156,10 +156,10 @@ impl Hart {
                 return Ok(k);
             }
         }
-        let v = bus.read(from, 1, Access::Load).map_err(Self::bus_error(src))?;
+        let v = bus.read(&mut self.context, from, 1, Access::Load).map_err(Self::bus_error(src))?;
         self.record(Event::Access { addr: src, width: 1, kind: AccessKind::Read });
         let to = self.translate(bus, dst, mmu::Access::Store)?;
-        bus.write(to, 1, v).map_err(Self::bus_error(dst))?;
+        bus.write(&mut self.context, to, 1, v).map_err(Self::bus_error(dst))?;
         self.record(Event::Access { addr: dst, width: 1, kind: AccessKind::Write });
         Ok(1)
     }
@@ -195,7 +195,7 @@ impl Hart {
         let to = self.translate(bus, dst, mmu::Access::Store)?;
         if self.events.is_none()
             && bus.is_ram(to)
-            && let Some(t) = bus.ram_page(page_of(to), true)
+            && let Some(t) = bus.ram_page(self.context.hart, page_of(to), true)
         {
             let k = max.min(room_up(dst));
             // SAFETY: the run lies within the page, which lives as long
@@ -206,7 +206,7 @@ impl Hart {
             }
             return Ok(k);
         }
-        bus.write(to, 1, tryte).map_err(Self::bus_error(dst))?;
+        bus.write(&mut self.context, to, 1, tryte).map_err(Self::bus_error(dst))?;
         self.record(Event::Access { addr: dst, width: 1, kind: AccessKind::Write });
         Ok(1)
     }
@@ -252,7 +252,7 @@ impl Hart {
         if k > 0
             && self.events.is_none()
             && bus.is_ram(from)
-            && let Some(p) = bus.ram_page(page_of(from), false)
+            && let Some(p) = bus.ram_page(self.context.hart, page_of(from), false)
         {
             let mut pairs = 0;
             // SAFETY: the run lies within the page, which lives as long
@@ -266,12 +266,15 @@ impl Hart {
             *sum = fold(*sum + pairs);
             return Ok(k);
         }
-        let high = bus.read(from, 1, Access::Load).map_err(Self::bus_error(src))?;
+        let high =
+            bus.read(&mut self.context, from, 1, Access::Load).map_err(Self::bus_error(src))?;
         self.record(Event::Access { addr: src, width: 1, kind: AccessKind::Read });
         let low_byte = if max >= 2 {
             let at = wrap(src + 1);
             let physical = self.translate(bus, at, mmu::Access::Load)?;
-            let t = bus.read(physical, 1, Access::Load).map_err(Self::bus_error(at))?;
+            let t = bus
+                .read(&mut self.context, physical, 1, Access::Load)
+                .map_err(Self::bus_error(at))?;
             self.record(Event::Access { addr: at, width: 1, kind: AccessKind::Read });
             byte(t)
         } else {
@@ -319,7 +322,7 @@ impl Hart {
         let from = self.translate(bus, src, mmu::Access::Load)?;
         if self.events.is_none()
             && bus.is_ram(from)
-            && let Some(p) = bus.ram_page(page_of(from), false)
+            && let Some(p) = bus.ram_page(self.context.hart, page_of(from), false)
         {
             // A page starts one tryte below a word's centre, so words
             // never cross into the next.
@@ -337,7 +340,8 @@ impl Hart {
             *sum = s;
             return Ok(k);
         }
-        let word = bus.read(from, 3, Access::Load).map_err(Self::bus_error(src))?;
+        let word =
+            bus.read(&mut self.context, from, 3, Access::Load).map_err(Self::bus_error(src))?;
         self.record(Event::Access { addr: src, width: 3, kind: AccessKind::Read });
         *sum = wrap(2 * *sum + word);
         Ok(1)
