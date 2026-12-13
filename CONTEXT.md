@@ -3927,6 +3927,10 @@ conforms with no code change.
   status first (net.rs:273-276, then bus.rs:358-365), harmless only
   because no hart steps inside `bus.advance()`; kept as is, that order
   would break isa.md 5.5's command ordering (TRACED).
+- A hart thread that stores COMMAND or TX_COMMAND reads the scatter list
+  or the frame inside the same device-lock critical section. Deferring
+  that read until after the MMIO write returns would break isa.md 5.5's
+  "right after the command store" (REASONED, review round 8).
 - Drivers in trylobite have no plain `fence` (TRACED, round 1 of the
   review), so its block and network drivers lean on rounds mode's
   sequential consistency for the data they read after a command is done.

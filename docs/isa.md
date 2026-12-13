@@ -221,11 +221,12 @@ rules below.
 are memory operations in global memory order, so the load value axiom
 says what its reads see. A read it makes when the command is given (a
 block command's scatter list, a frame to send) comes right after the
-store that gave the command, before any operation ordered after that
-store. Its other accesses for the command (a block command's pages, a
-received frame) come after the store that gave the command and before
-every read of its registers or interrupt claim that shows the command
-done.
+store that gave the command, before any operation the rules above order
+after that store. Its other accesses for the command (a block command's
+pages, a received frame) come after the store that gave the command and
+before every read of its registers or interrupt claim that shows the
+command done. Each of these accesses is single-copy atomic per tryte, as
+a block operation's are (7.14).
 
 **Preserved program order.** If `a` comes before `b` in program order,
 `a` also comes before `b` in the global memory order when any of these
