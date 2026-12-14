@@ -7,14 +7,27 @@ on:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Parallel mode's ordering rests partly on the host (docs/platform.md,
+        # Fences), so the tests run on arm64 as well as x86-64. On arm64 Linux
+        # Rust's atomics take the outline path, which picks LSE at run time.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # Parallel mode does not target arm64 without LSE (docs/platform.md).
+      - name: LSE
+        if: runner.arch == 'ARM64'
+        run: grep -qw atomics /proc/cpuinfo
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Format
+        if: runner.arch == 'X64'
         run: cargo fmt --check
       - name: Lint
+        if: runner.arch == 'X64'
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
@@ -25,6 +38,7 @@ jobs:
       # std::time panics there, so a core change that reads the host's
       # clock or files unguarded shows up only in a browser (docs/wasm.md).
       - name: WebAssembly
+        if: runner.arch == 'X64'
         run: |
           rustup target add wasm32-unknown-unknown
           cargo build --release -p detrytus-wasm --target wasm32-unknown-unknown
