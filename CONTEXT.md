@@ -6340,13 +6340,22 @@ longer call parallel mode planned. In platform.md:
    of 50 us on this host, 2,000 tries, 3 runs, load average about 9:
    minimum 59 to 73 us, median 79 to 80, 99th percentile 86 to 89,
    maximum 185 to 560 (MEASURED); the survey's 66 to 73 was a quieter
-   host.
+   host. Granny's review measured median 66 to 67, 99th percentile 78
+   to 133 and maximum 562 to 1,827 (MEASURED, hers), so platform.md
+   gives "typically 60 to 90 microseconds, now and then over 1 ms on a
+   busy host", none of it a bound.
 3. **A block operation's interrupt** (5.3). It is still taken within
    one page of progress: a step that leaves the operation unfinished
    retires nothing, and the hart's thread then reads the clock before
    its next step (TRACED, lib.rs `live`). Otherwise the clock is read
-   every 256 steps, so a timer interrupt can be up to that late (about
-   9 us interpreted, the code's estimate).
+   every 256 steps, so a timer interrupt can be up to 256 steps late,
+   and later if the host deschedules the thread. In Granny's review a
+   2,000 us timer on a spinning hart was late by median 3 us, 99th
+   percentile 17, maximum 22, over 300 runs at load average 6 to 14
+   (MEASURED, hers). She measured about 24 steps a microsecond for a
+   load/store loop and about 40 for `addi`/`j` (MEASURED, hers), so
+   platform.md says "some tens of steps a microsecond" rather than a
+   figure.
 4. **`time` on every hart** (5.4). A read of `time` reads the host
    clock afresh (port.rs `time`), against one `Instant` taken when the
    run starts, so reads on different harts keep the order of real time
@@ -6358,13 +6367,21 @@ longer call parallel mode planned. In platform.md:
    `fetch` reads it on each fetch), with no barrier to make that prompt
    and nothing to hold it back; a hart that decoded the word as the
    store landed runs the old instruction until its `fence.i` or a later
-   code write (TRACED, REASONED from PR 1's analysis).
+   code write (TRACED, REASONED from PR 1's analysis). So does a hart
+   that sees the new count before the stored word: the word's store,
+   `hit_code`'s `fetch_add` and `fetch`'s load of the count are all
+   Relaxed, so nothing orders them, and that hart re-decodes the old
+   word and marks it at the new count (TRACED, packed.rs `store_tryte`,
+   `hit_code`; hart.rs `fetch`; found by Granny's review).
 6. **`--stats`** (5.6, D10): wall time, `exit N`, and `instret` per
    hart number, summed across its starts (TRACED, lib.rs `Report`).
 7. **Not live only** (5.7, D8). #114 says "opt-in, live only"; the
-   built mode needs neither `--live` nor a terminal, and `--input`
-   closes the console after its bytes. platform.md says so and says the
-   issue's wording was dropped; the issue is left as written.
+   built mode needs neither `--live` nor a terminal. Without a
+   terminal, or with `--input`, the console closes after the input; at
+   a terminal with no `--input` the console is live, as in rounds mode
+   (TRACED, main.rs: `run.live` is set when stdin and stdout are
+   terminals and there is no `--input`). platform.md says so and says
+   the issue's wording was dropped; the issue is left as written.
 8. **Smaller fixes.** The Fences section now says what parallel mode
    does (a host barrier for `fence`; `lr`, `sc` and the AMOs are
    sequentially consistent host atomics) rather than "today ... a
@@ -6372,6 +6389,30 @@ longer call parallel mode planned. In platform.md:
    delay bound "is an open question" points to platform.md instead. The
    table gains a JIT row. Two stale comments (rust/parallel/src/lib.rs,
    rust/core/src/packed.rs) are reworded line for line.
+
+**After Granny's review.** Besides the figures in items 2 and 3 and
+the wording in items 5 and 7:
+
+- Three `--device-latency` bullets were rounds mode's alone and are now
+  marked so, with what parallel mode does: under `none` a command takes
+  1 us there (`done_at` is the issue time plus 1), so the issuing hart
+  can read BUSY; parallel mode skips no device wait, live or not, so
+  `none` shortens them; and the link is looked at every 1,000 us
+  (TRACED, lib.rs `Devices::advance`, `POLL_ROUNDS`).
+- platform.md no longer cites decisions D5 and D8, which live only in
+  the survey; it points here.
+- The `wrs` bullet says why the 50 us look again exists: a store that
+  covers a whole word loads it and then stores it (packed.rs
+  `store_run`), so an `lr` landing between the two has its epoch
+  overwritten unseen, and nobody is woken (TRACED).
+- The Fences sentence ("`lr`, `sc` and the AMOs are sequentially
+  consistent host atomics") is unchanged, pending Eelco's decision
+  (Granny's I3).
+- A guest test, `the_timer_interrupts_a_spinning_hart`, has a hart that
+  never reads `time` and never waits take a 2,000 us timer interrupt.
+  With the 256-step clock read in lib.rs `live` removed it fails: the
+  run never ends and the test gives up at its 20 s bound (MEASURED, in
+  a scratch copy).
 
 The release binary is byte for byte 795a10c's (SHA-256 1a5110cb...,
 built in this worktree with and without the changes), so rounds mode
@@ -6415,7 +6456,12 @@ slice against runs of a quarter of a second). With those masked, all 9
 threads consoles equal rounds mode's, but for one more thing: on 3 and
 6 harts, 5 runs of 6, the shutdown kills svcd (process 8) after its
 children rather than before them, the same four kills in another order.
-No bug was found.
+That is scheduling, not a bug (TRACED, trylobite b6bfebf
+kernel/rust/trykern/src/thread.rs): `kill_one` only sets `PCB_KILLED`
+(and readies a blocked process); "process N killed" is printed by
+`rk_on_kill`, which kernel/trap.s reaches when the killed process next
+enters the kernel or is resumed. With several harts that order is the
+order the processes are next dispatched across harts.
 
 **The ping-pong demo** (demo.s, examples/pong.s; survey 4.4). On 1 and
 3 harts, 3 runs each under threads, every message is sent and received

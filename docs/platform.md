@@ -297,15 +297,15 @@ it.
 **Parallel mode**, `run --threads` (#114), runs each running hart on a
 host thread of its own. It is opt-in, and needs neither `--live` nor a
 terminal: `--input` works as in rounds mode (Options, below). #114
-first said "live only"; that was dropped (decision D8), since the clock
-is the host's either way. This section is its contract: what a guest
-may rely on in either mode, and what rounds mode gives beyond the ISA
-that parallel mode does not. Code written to isa.md
-runs in both, except the epoch case under Reservations, where parallel
-mode keeps isa.md 5.5's atomicity axiom and 7.9's `wrs` rule in
-practice, not provably. Code that leans on one of rounds mode's extras
-may fail in parallel mode, rarely and not reproducibly, so the parts
-below say what to rely on instead.
+first said "live only"; that was dropped (CONTEXT.md, #114 stage 3),
+since the clock is the host's either way. This section is its
+contract: what a guest may rely on in either mode, and what rounds mode
+gives beyond the ISA that parallel mode does not. Code written to
+isa.md runs in both, except the epoch case under Reservations, where
+parallel mode keeps isa.md 5.5's atomicity axiom and 7.9's `wrs` rule
+in practice, not provably. Code that leans on one of rounds mode's
+extras may fail in parallel mode, rarely and not reproducibly, so the
+parts below say what to rely on instead.
 
 | | Rounds mode (default) | Parallel mode (`--threads`) |
 |---|---|---|
@@ -427,26 +427,30 @@ keeps its runs deterministic. Timer compares, `wrs` deadlines and
 in parallel mode.
 
 Between reads of `time`, a hart's thread reads the clock every 256
-steps (about 9 microseconds interpreted), so a timer interrupt is
-taken up to that late. A block operation (isa.md 7.14) still takes a
-pending, enabled interrupt within one page of progress, the bound
-rounds mode keeps: a step that leaves one unfinished retires nothing,
-and the thread reads the clock again after such a step, before the
-next.
+steps, some microseconds interpreted, so a timer interrupt is taken up
+to 256 steps late, and later still if the host deschedules the thread.
+On an arm64 Mac a 2,000 microsecond timer on a spinning hart was taken
+late by a median of 3 microseconds, 17 at the 99th percentile and 22 at
+most, over 300 runs with the host busy (MEASURED, CONTEXT.md #114).
+A block operation (isa.md 7.14) still takes a pending, enabled
+interrupt within one page of progress, the bound rounds mode keeps: a
+step that leaves one unfinished retires nothing, and the thread reads
+the clock again after such a step, before the next.
 
 In parallel mode a block command or a network send also takes a
 device latency, measured in the host's time: it finishes no sooner
 than that latency after it is given, or when the host's work is done
 if that is later. The figures are rounds mode's, read as microseconds
-(decision D5, provisional): a block command takes 1,000 + 100·COUNT
-microseconds, 1,100 for one block; a send 100 + TX_LEN microseconds;
-and the link is looked at for arriving frames every 1,000
-microseconds. Against an interpreted hart, which runs about 30 steps a
-microsecond, a block read then costs some 30,000 steps where rounds
-mode charges 1,100, so a parallel run is slower at I/O relative to
-computing than a rounds one. A kernel has a real wait to fill in
-either mode, unless the run asks for `--device-latency none` (Options,
-below), which makes a command or a send take 1 microsecond.
+(provisional, CONTEXT.md #114 stage 3): a block command takes
+1,000 + 100·COUNT microseconds, 1,100 for one block; a send
+100 + TX_LEN microseconds; and the link is looked at for arriving
+frames every 1,000 microseconds. Against an interpreted hart, which
+runs some tens of steps a microsecond, a block read then costs tens of
+thousands of steps where rounds mode charges 1,100, so a parallel run
+is slower at I/O relative to computing than a rounds one. A kernel has
+a real wait to fill in either mode, unless the run asks for
+`--device-latency none` (Options, below), which makes a command or a
+send take 1 microsecond.
 
 ### Code written at run time
 
@@ -464,8 +468,8 @@ effort only. The store counts a code write, and another hart drops its
 code at the first fetch that sees the new count, which is as soon as
 the count reaches its core: no barrier makes that prompt, but nothing
 holds it back either. A hart that was decoding the word as the store
-landed may have decoded the old instruction and not yet noted the word,
-so the store counted nothing for it; that hart runs the old instruction
+landed, or that sees the new count before the stored word itself
+(nothing orders the two), may decode the old instruction; it runs it
 until it runs `fence.i`, or until a later code write anywhere. Software
 must not rely on the invalidation. A kernel that
 writes code on one hart and runs it on another has the running hart run
@@ -483,11 +487,12 @@ a waiting hart costs no host core. What wakes it:
   event wakes the hart's thread explicitly, and a sleeping thread wakes
   by itself when `time` reaches its timer compare.
 - **For `wrs`**, its deadline, or its reservation being gone. A store
-  that clears a reservation's epoch (a store to a reserved word) wakes
-  every hart sleeping in `wrs`; a store to a word nobody reserved wakes
-  nobody, so a plain store pays nothing for it. A sleeping `wrs` also
-  looks at its word again about every 50 microseconds, should a store
-  have cleared its epoch without waking it.
+  that finds an epoch in the word it overwrites (a store to a reserved
+  word) wakes every hart sleeping in `wrs`; a store to a word nobody
+  reserved wakes nobody, so a plain store pays nothing for it. A store
+  that races the `lr` can overwrite the epoch without seeing it, and
+  then wakes nobody; so a sleeping `wrs` also looks at its word again
+  about every 50 microseconds.
 
 What a guest may rely on:
 
@@ -497,11 +502,14 @@ What a guest may rely on:
   trytes and epoch. The harm is bounded: the next store to the word, an
   interrupt, or the deadline still ends the wait.
 - **It may come late**: by the time the host takes to wake a thread,
-  and where only the `wrs` look again finds the change, by about 50
-  microseconds. That is not a bound: on an arm64 Mac a thread asked to
-  sleep 50 microseconds woke after 59 to 89 in 99 of 100 tries, and
-  after up to 560 with the host busy (MEASURED, CONTEXT.md #114). To wake a hart promptly, send it a message: the doorbell is
-  an interrupt.
+  and where only the `wrs` look again finds the change, by that look's
+  50 microsecond sleep and the host's lateness in ending it, typically
+  60 to 90 microseconds in all, now and then over 1 ms on a busy host.
+  None of it is a bound: on an arm64 Mac a thread asked to sleep 50
+  microseconds woke after a median of 66 to 80, 78 to 133 at the 99th
+  percentile, and up to 1,827 with the host busy (MEASURED, CONTEXT.md
+  #114). To wake a hart promptly, send it a message: the doorbell is an
+  interrupt.
 - **It may come early**, as isa.md 7.9 allows, so a `wrs` stays in a
   loop that checks the word again.
 - **There is no time skip.** `time` is the host's, so a machine whose
@@ -531,9 +539,10 @@ its condition comes to hold or the next one (Time, above).
   ran, summed across that number's starts (a hart stopped and started
   again begins at 0 each time), instead of a count of rounds:
   `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7`.
-- **Not live only.** `--live` is not needed and is not implied: a
-  `--threads` run without it, or with `--input`, closes the console
-  once the input is read, as rounds mode does.
+- **Not live only.** `--live` is not needed. Without a terminal, or
+  with `--input`, a `--threads` run closes the console once the input
+  is read, as rounds mode does. At a terminal with no `--input` the
+  console is live, as in rounds mode.
 - **`debug` and the WebAssembly module** (docs/wasm.md) run rounds
   only: the debugger is worth most as a session that repeats a run
   exactly, and the module runs on a page's one thread.
@@ -563,19 +572,23 @@ is done. Either way a guest still waits for STATUS or the interrupt, so
 a correct driver works under both. Both modes have it (`debug`
 takes it too, and `restart` keeps it, as for `--clock`).
 
-- **No BUSY under `none`.** A command stored in a round finishes at the
-  start of the next, before the issuing hart's next instruction, so that
-  hart never reads BUSY: its first STATUS read already says done. Only a
-  hart later in the same round's order can. A driver that registers its
-  waiter after issuing the command, or asserts BUSY, works under
-  `realistic` because the command takes at least 100 rounds, and can
-  fail under `none`; so `none` also exposes that mistake.
-- **Not for `--live`.** `none` does not speed up a `--live` run, which
-  already skips device waits without pacing (Time, above); it changes
-  only what the guest sees.
-- **The link is still looked at every 1,000 rounds.** `none` covers a
-  command and a send, not the look for arriving frames, so a loopback
-  round trip still waits for the next look.
+- **No BUSY under `none`, in rounds mode.** A command stored in a
+  round finishes at the start of the next, before the issuing hart's
+  next instruction, so that hart never reads BUSY: its first STATUS
+  read already says done. Only a hart later in the same round's order
+  can. A driver that registers its waiter after issuing the command,
+  or asserts BUSY, works under `realistic` because the command takes at
+  least 100 rounds, and can fail under `none`; so `none` also exposes
+  that mistake. In parallel mode a command takes 1 microsecond under
+  `none`, so the issuing hart can read BUSY.
+- **Not for `--live`, in rounds mode.** `none` does not speed up a
+  rounds `--live` run, which already skips device waits without pacing
+  (Time, above); it changes only what the guest sees. Parallel mode
+  skips no device wait, live or not, so `none` shortens them there.
+- **The link is still looked at every 1,000 rounds**, every 1,000
+  microseconds in parallel mode. `none` covers a command and a send,
+  not the look for arriving frames, so a loopback round trip still
+  waits for the next look.
 
 ## Device interrupts and a block device
 
