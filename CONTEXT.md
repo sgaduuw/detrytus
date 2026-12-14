@@ -6679,3 +6679,228 @@ do not depend on the host. The arm64 leg first checks
 `/proc/cpuinfo` for `atomics`, because parallel mode does not target
 arm64 without LSE. The runner is Neoverse N2 (Armv9), so it should
 pass (REASONED).
+
+### 2026-12-14 · Litmus tests at the Port (#114, stage 4, PR B)
+
+The litmus table, the mapping test and the docs that go with them.
+Labels: **MEASURED**, **TRACED**, **REASONED**. Every measurement is
+on this Mac, an Apple A18 Pro (arm64, LSE), release builds. x86-64 and
+Neoverse N2 (the CI runners) were not measured locally.
+
+**The table** (rust/parallel/src/tests/litmus.rs). Each case has a
+name, its harts' operations as data (a store, a load, `fence p, s`,
+`lr`, `sc`, an AMO, `fence.i`, a fetch, a page walk's load, a
+dependency, a block run), a reset per hart that also decides whose
+cache holds each line as a try starts, the forbidden outcome, the rule
+that forbids it, a Miri flag, and an allowed twin. One test,
+`no_litmus_case_ends_in_its_forbidden_outcome`, runs every case and
+asserts no forbidden outcome, printing each case's count and its
+twin's. As data, the cases can later be assembled into guest programs
+for the JIT (stage 5).
+
+- **The `lr` test is a case now.**
+  `an_lr_orders_the_harts_earlier_store_before_it` became
+  "SB+lr.rl+fence w,r", with the same shape and reset, so stage 3's
+  fix stays pinned.
+- **Masking barriers are kept out** (survey section 2). Only the
+  reservation cases put an epoch in a word, since a store that clears
+  one runs a full barrier (`Signals::cleared`). Each run writes its
+  words once before the tries, so the page's AcqRel install happens
+  first.
+- **Three meets a try**: start, end, and one after the leader reads
+  the words, before any hart's next reset. The first version had two.
+  Its leader read the words while another hart was already resetting
+  them, which pulled lines back and hid the reordering. The `lr` case's
+  twin then showed 1 in 200,000, against 29,164 and 52,242 with the
+  third meet (MEASURED). It could also have given a false failure.
+- **Twins keep their fences as `fence` with empty sets**, which order
+  nothing, so they make the Port calls of a build whose barrier is
+  missing. Without that call between the accesses, this core showed
+  MP in 3,374 to 12,696 of 200,000, R in 5,777 to 34,266, and IRIW in
+  4 and 15, over clean runs. With it, all three show 0 or nearly 0
+  (MEASURED), and so did the mutants. A twin that leaves the call out
+  overstates what a case can catch. Twins are printed, not asserted.
+- **Debug builds** skip the table, as they skipped the `lr` test.
+  `cargo test --release -p detrytus-parallel --lib` runs it, and CI now
+  passes `--show-output` so the counts reach the log.
+- **The time**: 3.37 to 3.58 s for the whole table, twins included,
+  over 3 runs (MEASURED, load average 3 to 4). IRIW makes 500,000
+  tries, every other case 200,000.
+
+**Readers poll.** The MP-shaped readers spin until the flag is not 0,
+so every try counts. A single-shot reader (`lw y; lw x`) almost never
+saw y = 1: 9 to 13 of 300,000 to 1,000,000 tries. A delay before it
+went from never to always within 10 spins, and showed the reordering
+in at most 2 of 300,000 (MEASURED). Load-to-load reordering on this
+core is that rare, so the reader-side cases are not validated here
+(below).
+
+| case | rule | Miri | twin, 3 runs of the final table |
+|---|---|---|---|
+| CoRR | 5.5 rule 1 | yes | none |
+| CoRR, a word then a tryte of it | rule 1 | yes | none |
+| CoWW | rule 1 | yes | none |
+| CoRW | rule 1, LV | yes | none |
+| CoWR | LV | yes | none |
+| SB+fence w,r+fence w,r | rule 2 | yes | 12,394; 902; 13,609 |
+| SB+lr.rl+fence w,r | rules 4, 2 | yes | 58,234; 21,944; 31,125 |
+| SB+amoswap.aqrl+fence w,r | rule 4 | no | 28,479; 34,143; 47,804 |
+| SB+amoadd.aqrl z between+fence w,r | rules 3, 4 | no | 53,043; 59,428; 30,679 |
+| MP+fence w,w+fence r,r | rule 2, LV | yes | 0; 0; 0 |
+| MP+amoswap.rl+amo.aq | rules 3, 4 | yes | 2,595; 2,145; 10,881 |
+| MP+fence w,w+address dependency | rules 2, 7 | no | 0; 0; 0 |
+| MP+sc.rl+fence r,r | rules 4, 2 | yes | 0; 0; 0 |
+| MP+fence w,w+lr.aq | rules 2, 3 | yes | 0; 0; 0 |
+| MP+fence w,w+page walk | rules 2, 7 | yes | 0; 0; 0 |
+| MP+fence w,w+fence.i | 7.12, rule 2 | yes | 0; 0; 0 |
+| LB+fence r,w+fence r,w | rule 2 | no | 0; 0; 0 |
+| LB+data dependencies | rule 7 | no | 0; 0; 0 |
+| LB+control dependencies | rule 7 | no | 0; 0; 0 |
+| IRIW+fence r,r+fence r,r | rule 2, LV | no | 0; 0; 0 (500,000) |
+| WRC+fence r,w+fence r,r | rule 2, LV | yes | 0; 0; 0 |
+| 2+2W+fence w,w+fence w,w | rule 2 | no | 0; 0; 0 |
+| S+fence w,w+fence r,w | rule 2 | no | 0; 0; 0 |
+| R+fence w,w+fence w,r | rule 2 | no | 0; 9; 0 |
+| lr/sc increments | atomicity, 7.9 | yes | 196,693 to 199,421 |
+| amoadd increments | atomicity, 7.9 | yes | 197,512 to 199,548 |
+| tfill beside an st | atomicity, 7.14 | yes | 155,578 to 164,587 |
+
+Miri is "no" where only the hardware forbids the outcome (platform.md
+Fences): IRIW, 2+2W, S, R and LB need a multi-copy atomic host and
+Release fences that order for every core (REASONED); the dependency
+cases need the host to keep dependencies; and an AMO keeps an earlier
+store before a later load only on the hardware (stage 3). Under Miri the
+table skips those cases and makes 20 tries of the rest. It passed
+there, nightly 2026-12-11, 489 s: every case 0 forbidden, and every
+twin showed, 4 to 19 of 20, the MP-shaped ones included, which never
+showed on this core (MEASURED). Miri spends about 16 s setting up each
+run. That run was compiled before two comment edits and a lint fix
+(`is_multiple_of` for `%`), which change nothing it ran.
+
+**Mutants** (MEASURED). Each was made in a scratch copy outside the
+worktree and checked against the full table, 200,000 tries a case,
+counts of forbidden outcomes per run. A first matrix was thrown away:
+copying the worktree back kept old mtimes, so cargo kept the previous
+mutant's build. The script now copies by content, and every run
+reported here was preceded by a clean build that passed.
+
+| mutant | cases it failed, per run |
+|---|---|
+| P1 `fence` SeqCst arm removed | SB+fences 3 of 3 (4,538; 4,973; 10,418); SB+amoadd between 2 of 3 (1; 199); SB+amoswap 1 of 3 (1); R 1 of 3 (1) |
+| P2 Release arm removed | none, 3 runs |
+| P3 Acquire arm removed | none, 3 runs |
+| P4 the `lr` barrier removed | SB+lr 3 of 3 (37,175; 39,657; 37,004) |
+| P5 `fence_i`'s Acquire removed | none, 3 runs |
+| K1 AMO compare-and-swap Relaxed | SB+amoadd between 3 of 3 (2,819; 1,618; 2,167); MP+amos 3 of 3 (575; 904; 329) |
+| K2 `sc` compare-and-swap Relaxed | none, 3 runs |
+| K3 the walk's load Relaxed | none, 3 runs |
+| K4 `lr`'s load and compare-and-swap Relaxed | none, 3 runs |
+| A1 AMO a load then a store | SB+amoswap 2 of 2 (9,081; 20,578); MP+amos hangs, 2 of 2 |
+| A1, MP+amos's reader polling with loads | SB+amoswap (9,756; 17,643); amoadd increments 2 of 2 (194,705; 199,153) |
+| A2 `sc` a load, compare, store | lr/sc increments 2 of 2 (110,353; 95,885) |
+| A3 a tryte store a load then a store | tfill beside an st 2 of 2 (20,736; 12,564) |
+| A4 a partial-word run a load then a store | tfill beside an st 2 of 2 (105,235; 29,726) |
+| D1 Release and Acquire arms removed | none, 3 runs |
+| D2 Release arm and `fence_i`'s Acquire removed | MP+fences 1 of 3 (1) |
+| D3 Release arm removed, walk Relaxed | MP+page walk 1 of 3 (1) |
+| D4 Release arm removed, `lr` Relaxed | none, 3 runs |
+| D5 `sc` Relaxed and the Acquire arm removed | MP+sc.rl 3 of 3 (252; 609; 15) |
+
+Under A1, MP+amos's reader polls with an AMO that writes back what it
+read. A non-atomic one can write 0 over the writer's flag, and the
+reader then spins until the 20 s bound: a lost update, shown as a
+hang. The table stops there, so a second run had that reader poll with
+loads, to reach the increment case.
+
+**Mutants under Miri** (MEASURED, nightly 2026-12-11, 20 tries a
+case, twins skipped, one run each, about 286 s a run). The six that no
+case caught on this core:
+
+| mutant | cases it failed under Miri, forbidden of 20 |
+|---|---|
+| P2 Release arm removed | MP+fences 8; MP+lr.aq 6; MP+page walk 7; MP+fence.i 11; WRC 11 |
+| P3 Acquire arm removed | MP+fences 9; MP+sc.rl 11; WRC 11 |
+| P5 `fence_i`'s Acquire removed | MP+fence.i 11 |
+| K2 `sc` compare-and-swap Relaxed | MP+sc.rl 9 |
+| K3 the walk's load Relaxed | MP+page walk 9 |
+| K4 `lr`'s load and compare-and-swap Relaxed | MP+lr.aq 4 |
+| none | none, the run passed |
+
+So Miri catches every single-barrier mutant this core cannot show, in
+the cases Rust's model judges. That is the case for PR E's workflow:
+it is the only check here that sees a missing Release or Acquire
+barrier, `fence.i`'s, the walk's or the acquire side of `lr`.
+
+**Validated on this host** (decision 3: a broken build fails the case,
+and its twin shows here):
+- SB+fences (P1), SB+lr (P4), SB+amoswap (A1), SB+amoadd between (K1),
+  MP+amos (K1, A1), lr/sc increments (A2), amoadd increments (A1),
+  tfill beside an st (A3, A4).
+- Weakly: R (P1, one try in one run of three, and its twin showed 9 in
+  one run of three).
+- Only against a double mutant: MP+sc.rl (D5). Its twin shows only in
+  that broken build, since it keeps the reader's fence.
+
+**Not validated on this host:**
+- MP+fences, MP+address dependency, MP+lr.aq, MP+page walk,
+  MP+fence.i, the three LB cases, IRIW, WRC, 2+2W and S. Their twins
+  never showed (D2 and D3 got 1 try each in one run of three, which is
+  not enough to count).
+- The five coherence cases have no Port ordering to weaken: a word is
+  one host atomic, and Rust's per-location coherence holds it.
+- No case caught P2, P3, P5, K2, K3 or K4 on its own here. So a
+  Release or Acquire barrier, `fence.i`'s, the walk's, or the acquire
+  side of `lr` could go missing on this host without a failure. Miri
+  catches each (above), in MP+fences, MP+sc.rl, MP+lr.aq, MP+page
+  walk, MP+fence.i and WRC.
+- Validated nowhere yet: MP+address dependency, the three LB cases,
+  IRIW, 2+2W and S. Only hardware forbids them, so Miri cannot judge
+  them, and no twin of theirs has shown on this core.
+- On x86-64, `fence(Release)` and `fence(Acquire)` compile to nothing
+  and TSO orders all but a store before a later load. So only the
+  SB-shaped and R twins can show there (REASONED, not measured).
+
+**Reading the CI logs.** The "Test parallel, release" step prints,
+under the test's stdout, one line a case: name, rule, `miri`, tries,
+`forbidden N` (must be 0) and `twin M`, how often the allowed outcome
+showed on that runner. A case with M above 0 on a runner can catch its
+broken ordering there. The first CI run of this PR gives the
+ubuntu-latest (x86-64) and ubuntu-24.04-arm (Neoverse N2, outline
+atomics) figures to add here. If N2 shows the reader-side or LB twins
+where this core does not, that runner validates them. If it does not,
+a macOS runner (an M1) is the next candidate, as the survey suggested.
+
+**The mapping test** (rust/parallel/src/tests/mapping.rs). A recording
+`Memory` around a Port notes every call that reaches or orders memory
+(fetches, queries, code marks and `time` are not noted). The test
+steps a real `Hart` through one instruction at a time and compares the
+calls:
+- `fence` with nine pred/succ pairs, the I/O sets included;
+- `fence.i`; `fence.vm` with and without operands;
+- `lr` and `sc` with each of none, `.aq`, `.rl`, `.aqrl`;
+- every AMO and `cas` with each of those;
+- `wrs` after an `lr`, which must wait and make no call at all.
+
+The Port is not told `aq` or `rl`, so the test pins that each of these
+is exactly one call, whatever its ordering. Mutants in hart.rs, each
+failing the test named for it (MEASURED):
+- pred and succ swapped (`fence w, r`);
+- pred cut to two sets (`fence`);
+- `fence.vm` without its fence;
+- `fence.i` not asking the Port;
+- `lr` as a plain load (the `lr` test, and the `wrs` test, whose hart
+  no longer waits);
+- `sc` as a plain store;
+- an AMO as a load then a store;
+- a fence added to `wrs`.
+
+**Docs.** platform.md Fences now names the guarantees that rest on the
+hardware beyond AMOs and `sc`: IRIW with `fence r, r`, 2+2W, S, R and LB
+with Release fences, and every dependency. It also says what Miri can
+judge, and that device accesses are over-ordered under one lock, so a
+missing driver fence cannot show under `--threads` (trylobite #279).
+That is also why the table has no device shapes.
+
+**Rounds mode.** Only test code (`#[cfg(test)] mod tests`, lib.rs),
+CI and docs changed, so no build of the machine changes and there is
+no disassembly to compare (TRACED).

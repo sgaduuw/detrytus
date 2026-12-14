@@ -369,6 +369,45 @@ right only because rounds mode is sequentially consistent, so there is
 no reordering to prevent. Code that works in rounds mode with a fence
 missing can fail in parallel mode.
 
+Beyond the AMOs and `sc`, some of what a `fence` orders in parallel
+mode is the hardware's too. A `fence` that needs no full barrier is a
+Release or an Acquire host fence, and Rust's memory model, which the
+emulator is written to, does not make those enough for every shape
+isa.md 5.5 forbids. x86-64 and arm64 keep all of these, and they are
+the hosts parallel mode targets:
+
+- **IRIW**, two harts that each read two words written by two others,
+  with `fence r, r` between their loads, rests on the host being
+  multi-copy atomic: a store one other core sees, every core sees.
+- **2+2W** with `fence w, w` on both harts, **S** and **R** with
+  `fence w, w` on the writing side, and **LB** with `fence r, w`, rest
+  on a Release host fence keeping the hart's earlier accesses before
+  its later stores for every core: arm64's is `dmb ish`, and x86-64's
+  TSO keeps every order but a store's before a later load. Rust's
+  model orders them only for a hart that reads one of those stores and
+  then acquires.
+- **Dependencies** (isa.md 5.5 rule 7), address, data and control: Rust
+  has no consume ordering, so they hold because the host keeps the
+  order of a load and the accesses whose address, value or branch the
+  interpreter derives from it.
+
+Making these Rust's own would take a full host barrier for every
+`fence`, an `mfence` on x86-64 for each; the weakest barrier is kept
+(CONTEXT.md, #114 stage 4). Miri checks code against Rust's model, so
+it can judge only the shapes that model forbids too, and parallel
+mode's litmus tests (rust/parallel/src/tests/litmus.rs) skip the rest
+under it: those above, and an AMO keeping the hart's store before its
+later load.
+
+Device accesses are over-ordered in parallel mode. Every access to a
+device takes one lock, the device reads a command's RAM under it, and
+a completion's data reaches RAM under it before the access that sees
+the completion. So a driver that leaves out `fence w, o` before a
+command or `fence i, r` after a completion works in parallel mode as
+in rounds mode, though isa.md 5.5 does not promise it: a missing
+driver fence cannot be found by running under `--threads` (trylobite
+#279). For the same reason the litmus tests have no device shapes.
+
 ### Reservations
 
 In parallel mode an `sc` is one host compare-and-swap of the word
