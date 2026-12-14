@@ -4,7 +4,7 @@
 //! access and a store clears the epoch in that same access
 //! (platform.md, Reservations).
 //!
-//! Parallel mode is not here yet (stage 3). Until then this layout runs
+//! Parallel mode (`run --threads`) runs on it. The layout also runs
 //! in rounds mode as a diagnostic (`run --ram packed`, platform.md), which
 //! must give what `TryteRam` gives: the same output, steps and exit
 //! status. It may differ only where isa.md 7.9 lets an `sc` fail: after
@@ -188,7 +188,7 @@ fn installed<T>(slot: &AtomicPtr<T>, make: impl FnOnce() -> Box<T>) -> &T {
 /// atomic a word, in pages allocated on first write and found through a
 /// two-level directory sized to `ram_pages`. Every method needs only
 /// `&self` but `Ram`'s, so the layout can be shared between threads
-/// (stage 3); it is `Send` and `Sync`.
+/// (parallel mode); it is `Send` and `Sync`.
 pub struct PackedRam {
     ram_pages: i64,
     chunks: Box<[AtomicPtr<Chunk>]>,

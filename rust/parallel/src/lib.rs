@@ -32,8 +32,8 @@
 //! for it. Time is microseconds of the host's monotonic clock since the
 //! run began.
 //!
-//! Not here yet: the command's `run --threads`, whose thread keeps the
-//! console through [`Parallel::run_with`] (#114, stage 3, PR 4).
+//! The command's `run --threads` (rust/cli/src/threads.rs) keeps the
+//! console from its own thread through [`Parallel::run_with`].
 
 mod port;
 mod signals;

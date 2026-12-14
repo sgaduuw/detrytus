@@ -279,7 +279,7 @@ Sequential consistency is one legal outcome, so an emulator that runs
 harts one instruction at a time with no store buffering conforms
 without further work. detrytus's rounds mode is such an emulator
 (platform.md, Rounds and parallel mode): it is sequentially consistent,
-which the ISA does not promise. Its parallel mode (planned) gives only
+which the ISA does not promise. Its parallel mode (`run --threads`) gives only
 what this section says (with one known shortfall, platform.md
 Reservations), so software needs every `fence` and `aq` or
 `rl` the rules above call for, even where rounds mode runs it correctly
@@ -721,7 +721,7 @@ translating its address. One whose reservation holds but whose word is
 not RAM does fault. Until 0.18 these were
 left unsaid. A word on a device page has no place to keep a
 reservation, and a device changes its registers without any store this
-rule could see; detrytus's parallel mode (planned) keeps a reservation
+rule could see; detrytus's parallel mode keeps a reservation
 stamp beside each RAM word, which MMIO lacks.
 
 **When an `sc` fails.** An `sc` fails when the hart holds no
@@ -742,7 +742,7 @@ word. Until 0.17 these were left unsaid, the physical-word rule until
 0.18.
 detrytus's rounds mode keeps the reservation across the hart's own
 stores, and stores to the new word in the moved-address case; its
-parallel mode (planned) will do neither, because there an `sc` is one
+parallel mode does neither, because there an `sc` is one
 host compare-and-swap of the reserved word that any store to it
 defeats (with one known shortfall, platform.md Reservations).
 
@@ -766,8 +766,8 @@ with the next instruction, once one of these holds:
 
 It may also return early for no reason, so it belongs in a loop that
 checks the word again. It may return a little after a condition comes
-to hold, a delay the platform keeps short (its bound is an open
-question, CONTEXT.md #114), but it never misses one: a wake-up can be
+to hold, a delay the platform keeps short (detrytus's: platform.md,
+Waiting), but it never misses one: a wake-up can be
 late, never lost. A hart that cannot wait may treat it as a no-op, as
 it may `wfi`. `wrs` keeps the reservation, so an `sc` after it
 succeeds if nothing broke the reservation meanwhile. It is not a memory

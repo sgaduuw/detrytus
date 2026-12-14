@@ -248,7 +248,8 @@ likely to want:
 | `--clock SECONDS`, `--seed N` | fix the clock and random numbers, so every run is the same |
 | `--console-size 24x80` | tell the program the terminal's size |
 | `--no-jit` | interpret every instruction instead of compiling hot code |
-| `--ram packed` | run on the RAM layout planned for running cores in parallel, to check it gives the same result (needs `--no-jit`) |
+| `--threads` | run each core on a thread of its own, for speed with several cores; runs then differ from one to the next (needs `--no-jit`; see [`docs/platform.md`](docs/platform.md), Rounds and parallel mode) |
+| `--ram packed` | run on the RAM layout `--threads` uses, one step at a time, to check it gives the same result (needs `--no-jit`) |
 | `--mix` | count the instructions executed, by kind |
 
 ### The network
