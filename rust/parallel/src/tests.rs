@@ -15,6 +15,7 @@ use detrytus_core::net::net_addr;
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 mod litmus;
+mod mapping;
 
 /// How long a test waits for a run: it only turns a hang into a failure.
 const GIVE_UP: Duration = Duration::from_secs(20);
