@@ -6727,6 +6727,28 @@ for the JIT (stage 5).
   over 3 runs (MEASURED, load average 3 to 4). IRIW makes 500,000
   tries, every other case 200,000.
 
+**Giving up** (Granny's review). The first version gave a case's run
+20 s in all, which failed a correct build on a busy host. With busy
+loops beside the table, 4 loops failed 3 of 3 and 6 failed 1 of 1,
+both in IRIW; 8 passed, IRIW taking 26.2 s (MEASURED by Granny). Here,
+4 loops failed (exit 101, 27.1 s) and so did 6 (exit 101, 30.7 s)
+(MEASURED). Now hart 0 counts the tries that ended, after each try's
+third meet. `count` looks once a second and gives up only when that
+count has not moved for 20 s. Giving up sets a flag that the meets and
+the polling waits look at once every 4,096 turns, so a try makes no
+access for it unless it waits that long. Each hart then leaves at its
+next meet, the case fails by name, and the table goes on to the next.
+A hart that panics gives its run up too.
+- After the fix: unloaded 3.86 s; 4 loops passed in 240.6 s, 233.0 s
+  of it IRIW; 6 loops passed in 555.4 s, 536.4 s of it IRIW. Every
+  other case took under 9 s (MEASURED, one run each, Syncthing using
+  about a core as well).
+- IRIW is slow there because each of its tries needs all four harts on
+  a core at once, three times, and the busy loops leave fewer free
+  cores than harts. Yielding at every turn once a wait passed 4,096
+  changed little (IRIW 230 s with 4 loops, 396 s with 6, 35 s with 8,
+  one run each) and was dropped.
+
 **Readers poll.** The MP-shaped readers spin until the flag is not 0,
 so every try counts. A single-shot reader (`lw y; lw x`) almost never
 saw y = 1: 9 to 13 of 300,000 to 1,000,000 tries. A delay before it
@@ -6809,8 +6831,11 @@ reported here was preceded by a clean build that passed.
 Under A1, MP+amos's reader polls with an AMO that writes back what it
 read. A non-atomic one can write 0 over the writer's flag, and the
 reader then spins until the 20 s bound: a lost update, shown as a
-hang. The table stops there, so a second run had that reader poll with
-loads, to reach the increment case.
+hang. The table stopped there, so a second run had that reader poll
+with loads, to reach the increment case. Since the giving-up fix
+(above) it goes on: under A1 the table reports "MP+amoswap.rl+amo.aq:
+no try ended for 20 s, after 0 of 200000", and amoadd increments then
+fails, 115,700 of 200,000 (MEASURED, one run).
 
 **Mutants under Miri** (MEASURED, nightly 2026-12-11, 20 tries a
 case, twins skipped, one run each, about 286 s a run). The six that no
