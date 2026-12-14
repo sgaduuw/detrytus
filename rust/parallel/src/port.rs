@@ -211,7 +211,12 @@ impl Memory for Port {
         self.local.read_trytes(first, chunks, each)
     }
 
+    /// A full barrier first, as an `lr` with `rl` needs (isa.md 5.5 rule
+    /// 4): on a word that already carries an epoch the RAM's `lr` is one
+    /// SeqCst load, which an earlier Relaxed store may pass. This trait
+    /// is not told `aq` or `rl`, so every `lr` pays for it.
     fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> Result<i64, BusError> {
+        fence(SeqCst);
         self.local.load_reserved(ctx, addr)
     }
 
