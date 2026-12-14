@@ -19,6 +19,8 @@
 //! have been decoded. A hart's own side of an access comes in its
 //! [`Context`], as for `Memory`.
 
+use std::ptr::NonNull;
+
 use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
 use crate::fastmap::FastMap as HashMap;
 use crate::hart::{Hart, Stop};
@@ -148,11 +150,12 @@ pub trait Ram {
 /// write so that a large RAM costs nothing until it is touched; each
 /// hart's reservation in a table that a store looks in; the decoded
 /// words in a bitmap per page. Compiled code loads and stores the pages
-/// directly ([`Bus::ram_page`](crate::bus::Bus)), which is why the JIT
-/// runs on this layout only.
+/// directly ([`Bus::ram_page`](crate::bus::Bus)), through pointers it
+/// keeps across calls, which is why the JIT runs on this layout only,
+/// and why a page is never borrowed as `&mut` ([`Page`]).
 #[derive(Default)]
 pub struct TryteRam {
-    pages: HashMap<i64, Box<[i16]>>,
+    pages: HashMap<i64, Page>,
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
     /// Words some hart has decoded and cached, by page: one bit per
@@ -165,6 +168,99 @@ pub struct TryteRam {
     /// code that stores straight to pages without decoded code
     /// (`Hart::jit_page`) must look again when it moves.
     code_pages: u64,
+}
+
+// The JIT runs on the thread that owns the machine, but a TryteRam may
+// move between threads as before: `Page`'s raw pointer must not take
+// that away.
+const _: () = {
+    const fn can_share<T: Send + Sync>() {}
+    can_share::<TryteRam>()
+};
+
+/// One page of a [`TryteRam`]: `PAGE` trytes, lowest address first, in
+/// an allocation of its own, reached only through the one pointer it
+/// was made with.
+///
+/// Compiled code keeps pointers into a page across calls
+/// ([`TryteRam::page_ptr`]) while Rust stores to the same page: the
+/// interpreter, the JIT's helpers, loaders and devices. A `&mut` to the
+/// trytes, as a `Box<[i16]>` gave, would invalidate those pointers
+/// under Rust's aliasing rules (Stacked Borrows and Tree Borrows both;
+/// #173, tests/jit_pointers.rs under Miri). So every access, Rust's and
+/// compiled code's, goes through `base` by offset, never through a
+/// `&mut`, and each pointer carries the provenance `base` has, which
+/// only `drop` ends. A shared slice (`trytes`) is made only for a read
+/// that ends before anything stores to the page.
+struct Page {
+    base: NonNull<i16>,
+}
+
+// SAFETY: a Page owns its allocation as the `Box<[i16]>` it replaced
+// did, and Rust reaches it only through `&self` to read and `&mut self`
+// to write, so it moves and shares as that box did. Raw pointers handed
+// out (`centre`) are their holder's to use rightly.
+unsafe impl Send for Page {}
+unsafe impl Sync for Page {}
+
+impl Page {
+    /// A page of zeros.
+    fn new() -> Self {
+        let trytes = vec![0i16; PAGE as usize].into_boxed_slice();
+        Page { base: NonNull::from(Box::leak(trytes)).cast() }
+    }
+
+    /// The tryte at index i, from the page's lowest address.
+    #[inline]
+    fn get(&self, i: usize) -> i16 {
+        assert!(i < PAGE as usize, "tryte {i} of a page");
+        // SAFETY: i is within the page's allocation, which lives as
+        // long as self.
+        unsafe { self.base.as_ptr().add(i).read() }
+    }
+
+    /// Store the tryte at index i.
+    #[inline]
+    fn set(&mut self, i: usize, tryte: i16) {
+        assert!(i < PAGE as usize, "tryte {i} of a page");
+        // SAFETY: as for `get`.
+        unsafe { self.base.as_ptr().add(i).write(tryte) }
+    }
+
+    /// Where the tryte at the page's centre lives, for pointers kept
+    /// beyond this call: compiled code's, and the block runs'.
+    #[inline]
+    fn centre(&self) -> *mut i16 {
+        // SAFETY: HALF_PAGE is within the page.
+        unsafe { self.base.as_ptr().add(HALF_PAGE as usize) }
+    }
+
+    /// Every tryte, lowest address first, for a read that ends before
+    /// anything stores to the page.
+    fn trytes(&self) -> &[i16] {
+        // SAFETY: the allocation holds PAGE trytes and lives as long as
+        // self. Rust stores to it only through `&mut self`, which this
+        // borrow excludes, and compiled code runs only between calls
+        // into this RAM, never during one.
+        unsafe { std::slice::from_raw_parts(self.base.as_ptr(), PAGE as usize) }
+    }
+
+    /// Overwrite every tryte with `trytes`, which holds `PAGE`.
+    fn overwrite(&mut self, trytes: &[i16]) {
+        assert_eq!(trytes.len(), PAGE as usize, "a page of trytes");
+        // SAFETY: both hold PAGE trytes, and trytes, borrowed while self
+        // is borrowed mutably, cannot lie in this page.
+        unsafe { std::ptr::copy_nonoverlapping(trytes.as_ptr(), self.base.as_ptr(), PAGE as usize) }
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        let trytes = std::ptr::slice_from_raw_parts_mut(self.base.as_ptr(), PAGE as usize);
+        // SAFETY: base came from a leaked Box of PAGE trytes (`new`),
+        // which is taken back once, here.
+        drop(unsafe { Box::from_raw(trytes) });
+    }
 }
 
 /// Words in a page, and so bits in a page's code map.
@@ -195,7 +291,8 @@ impl TryteRam {
     /// tryte at the page's centre, so tryte `addr` is at
     /// `addr - page * PAGE` from it. The page is allocated if it was
     /// not yet; pages are never freed, so the pointer stays valid as
-    /// long as this RAM.
+    /// long as this RAM, and no access this RAM makes, to that page or
+    /// another, invalidates it ([`Page`]).
     ///
     /// For a store, by hart `store_by`, None where the page holds decoded
     /// code or another hart holds a reservation, as such a store must do
@@ -206,9 +303,7 @@ impl TryteRam {
         {
             return None;
         }
-        let (mem, _) = self.page_mut(page * PAGE);
-        // SAFETY: HALF_PAGE is within the page.
-        Some(unsafe { mem.as_mut_ptr().add(HALF_PAGE as usize) })
+        Some(self.page(page * PAGE).0.centre())
     }
 
     /// Every non-zero tryte, in address order.
@@ -217,7 +312,8 @@ impl TryteRam {
             .pages
             .iter()
             .flat_map(|(&page, mem)| {
-                mem.iter()
+                mem.trytes()
+                    .iter()
                     .enumerate()
                     .filter(|(_, t)| **t != 0)
                     .map(move |(i, &t)| (page * PAGE + i as i64 - HALF_PAGE, t as i64))
@@ -274,10 +370,9 @@ impl TryteRam {
 
     /// The page holding addr, allocated if it was not yet, and addr's
     /// index in it.
-    fn page_mut(&mut self, addr: i64) -> (&mut [i16], usize) {
+    fn page(&mut self, addr: i64) -> (&mut Page, usize) {
         let page = page_of(addr);
-        let mem =
-            self.pages.entry(page).or_insert_with(|| vec![0; PAGE as usize].into_boxed_slice());
+        let mem = self.pages.entry(page).or_insert_with(Page::new);
         (mem, (addr - page * PAGE + HALF_PAGE) as usize)
     }
 }
@@ -289,7 +384,7 @@ impl Ram for TryteRam {
 
     fn get(&self, addr: i64) -> i64 {
         let page = page_of(addr);
-        self.pages.get(&page).map_or(0, |p| p[(addr - page * PAGE + HALF_PAGE) as usize] as i64)
+        self.pages.get(&page).map_or(0, |p| p.get((addr - page * PAGE + HALF_PAGE) as usize) as i64)
     }
 
     fn word(&self, addr: i64) -> i64 {
@@ -301,9 +396,9 @@ impl Ram for TryteRam {
             // multiples of 3).
             let Some(mem) = self.pages.get(&page) else { return 0 };
             let i = i as usize;
-            return mem[i - 1] as i64
-                + mem[i] as i64 * TRYTE_MOD
-                + mem[i + 1] as i64 * TRYTE_MOD * TRYTE_MOD;
+            return mem.get(i - 1) as i64
+                + mem.get(i) as i64 * TRYTE_MOD
+                + mem.get(i + 1) as i64 * TRYTE_MOD * TRYTE_MOD;
         }
         self.get(addr - 1) + self.get(addr) * TRYTE_MOD + self.get(addr + 1) * TRYTE_MOD * TRYTE_MOD
     }
@@ -323,11 +418,11 @@ impl Ram for TryteRam {
         let mid = low(rest, TRYTE_TRITS);
         let hi = low((rest - mid) / TRYTE_MOD, TRYTE_TRITS);
         self.code_store(addr - 1, addr + 1);
-        match self.page_mut(addr) {
-            (mem, i) if (1..mem.len() - 1).contains(&i) => {
-                mem[i - 1] = lo as i16;
-                mem[i] = mid as i16;
-                mem[i + 1] = hi as i16;
+        match self.page(addr) {
+            (mem, i) if (1..PAGE as usize - 1).contains(&i) => {
+                mem.set(i - 1, lo as i16);
+                mem.set(i, mid as i16);
+                mem.set(i + 1, hi as i16);
             }
             _ => {
                 self.poke(addr - 1, lo);
@@ -375,11 +470,10 @@ impl Ram for TryteRam {
             return false;
         }
         // The target first, with its store check; on the same page the
-        // source is that one pointer. A second `page_ptr` there would
-        // make a fresh `&mut` to the page and leave the first pointer
-        // invalid, so reading through it was undefined behaviour
-        // (tests/tryte_ram_copy.rs, under Miri). On another page the
-        // second `page_ptr` touches only that page's allocation.
+        // source is that one pointer, which saves a lookup. (A second
+        // `page_ptr` there once made a fresh `&mut` to the page and left
+        // the first pointer invalid, tests/tryte_ram_copy.rs under Miri,
+        // #172; no page is borrowed as `&mut` now, `Page`.)
         let Some(t) = self.page_ptr(page_of(to), Some(ctx.hart)) else { return false };
         let s = if page_of(from) == page_of(to) {
             t
@@ -399,10 +493,13 @@ impl Ram for TryteRam {
         }
         let Some(t) = self.page_ptr(page_of(to), Some(ctx.hart)) else { return false };
         // SAFETY: the run lies within the page (`in_page`, above), which
-        // lives as long as this RAM.
+        // lives as long as this RAM. A tryte at a time through the
+        // pointer, as `Page` asks, not through a `&mut` slice.
         unsafe {
             let t = t.offset(from_centre(to));
-            std::slice::from_raw_parts_mut(t, k as usize).fill(tryte as i16);
+            for j in 0..k as usize {
+                t.add(j).write(tryte as i16);
+            }
         }
         true
     }
@@ -430,13 +527,12 @@ impl Ram for TryteRam {
 
     fn poke(&mut self, addr: i64, tryte: i64) {
         self.code_store(addr, addr);
-        let (mem, i) = self.page_mut(addr);
-        mem[i] = low(tryte, TRYTE_TRITS) as i16;
+        let (mem, i) = self.page(addr);
+        mem.set(i, low(tryte, TRYTE_TRITS) as i16);
     }
 
     fn dma_page_in(&mut self, page: i64, trytes: &[i16]) {
-        let (mem, _) = self.page_mut(page * PAGE);
-        mem.copy_from_slice(trytes);
+        self.page(page * PAGE).0.overwrite(trytes);
         // The whole page is overwritten, so any word decoded in it was.
         if self.code.contains_key(&page) {
             self.code_writes += 1;
@@ -448,7 +544,7 @@ impl Ram for TryteRam {
 
     fn dma_page_out(&self, page: i64, out: &mut Vec<i16>) {
         match self.pages.get(&page) {
-            Some(mem) => out.extend_from_slice(mem),
+            Some(mem) => out.extend_from_slice(mem.trytes()),
             None => out.extend(std::iter::repeat_n(0, PAGE as usize)),
         }
     }
