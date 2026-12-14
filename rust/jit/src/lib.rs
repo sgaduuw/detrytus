@@ -1199,8 +1199,10 @@ impl Accelerator for Jit {
             let pages = self.pages.get(view);
             let hart_ptr: *mut Hart = hart;
             let mut ctx = Ctx {
-                // SAFETY: hart_ptr comes from a live &mut Hart.
-                regs: unsafe { (*hart_ptr).regs_mut().as_mut_ptr() },
+                // SAFETY: hart_ptr comes from a live &mut Hart. Each
+                // helper's &mut *ctx.hart leaves this pointer valid
+                // (`Hart::regs_ptr`).
+                regs: unsafe { Hart::regs_ptr(hart_ptr) },
                 hart: hart_ptr,
                 bus,
                 insns: block.insns.as_ptr(),

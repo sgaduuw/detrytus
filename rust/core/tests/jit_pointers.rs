@@ -15,6 +15,7 @@
 use detrytus_core::block::{BLOCK_READ, MemoryDisk, block_addr};
 use detrytus_core::bus::{Access, Bus, PAGE};
 use detrytus_core::hart::Hart;
+use detrytus_core::isa;
 use detrytus_core::memory::{Context, Memory};
 use detrytus_core::net::{Buffer, FRAME_MIN};
 use detrytus_core::trits::TRYTE_MOD;
@@ -139,24 +140,25 @@ fn a_block_read_is_seen_through_a_kept_page() {
 /// borrows the hart as `&mut` (`helper_compute` and the others).
 #[test]
 fn a_helper_borrowing_the_hart_leaves_the_registers_pointer_good() {
+    // add r1, r2, r-3: registers 14, 15 and 10 of the 27.
+    let add = isa::by_name("add").unwrap();
+    let add = isa::decode(isa::encode(add, &[("rd", 1), ("rs1", 2), ("rs2", -3)]).unwrap());
+    let add = add.unwrap();
     let mut hart = Hart::new(0);
     let hart_ptr: *mut Hart = &mut hart;
-    // As the JIT's `run` derives it.
-    // SAFETY: hart_ptr comes from a live &mut Hart.
-    let regs = unsafe { (*hart_ptr).regs_mut().as_mut_ptr() };
+    // SAFETY: hart_ptr comes from a live &mut Hart, as in the JIT's `run`.
+    let regs = unsafe { Hart::regs_ptr(hart_ptr) };
     // SAFETY: regs points at the hart's 27 registers, which outlive it.
-    unsafe { *regs.add(5) = 42 };
-    {
-        // SAFETY: as in each helper: nothing else uses the hart meanwhile.
-        let h = unsafe { &mut *hart_ptr };
-        h.regs_mut()[6] = 7;
-        h.retire(1);
+    unsafe {
+        *regs.add(15) = 40;
+        *regs.add(10) = 2;
     }
+    // SAFETY: as in `helper_compute`: nothing else uses the hart meanwhile.
+    assert!(unsafe { &mut *hart_ptr }.jit_compute(&add, 0));
     // SAFETY: as above.
     unsafe {
-        assert_eq!(*regs.add(6), 7);
-        assert_eq!(*regs.add(5), 42);
-        *regs.add(7) = -1;
+        assert_eq!(*regs.add(14), 42);
+        *regs.add(16) = -1;
     }
-    assert_eq!(hart.regs()[5..8], [42, 7, -1]);
+    assert_eq!(hart.regs()[14..17], [42, 40, -1]);
 }

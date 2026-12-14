@@ -383,10 +383,21 @@ impl Hart {
         Some(crate::accel::Insn { d: f.d, advance: f.advance })
     }
 
-    /// The registers, r-13 to r13, for compiled code to read and write
-    /// (r0, at index 13, must stay 0).
-    pub fn regs_mut(&mut self) -> &mut [i64; 27] {
-        &mut self.regs
+    /// Where the registers live, r-13 to r13, for compiled code to read
+    /// and write (r0, at index 13, must stay 0). Compiled code keeps the
+    /// pointer while each helper it calls borrows the hart as `&mut`
+    /// (#173), so it is made from `hart` by naming the field, with no
+    /// `&mut` between: it carries `hart`'s own provenance, which a later
+    /// `&mut *hart` leaves valid. One made through a `&mut self` method
+    /// would be invalidated by that borrow (tests/jit_pointers.rs, under
+    /// Miri).
+    ///
+    /// # Safety
+    ///
+    /// `hart` must point to a live `Hart`.
+    pub unsafe fn regs_ptr(hart: *mut Hart) -> *mut i64 {
+        // SAFETY: the caller's.
+        unsafe { (&raw mut (*hart).regs).cast() }
     }
 
     /// Run a [`Class::Compute`](crate::accel::Class) instruction at
