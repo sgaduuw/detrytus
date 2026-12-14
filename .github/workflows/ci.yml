@@ -19,8 +19,12 @@ jobs:
       - uses: actions/checkout@v7
       # Parallel mode does not target arm64 without LSE (docs/platform.md).
       - name: LSE
-        if: runner.arch == 'ARM64'
-        run: grep -qw atomics /proc/cpuinfo
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          grep -qw atomics /proc/cpuinfo || {
+            echo "no LSE: parallel mode does not target arm64 without it"
+            exit 1
+          }
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Format
