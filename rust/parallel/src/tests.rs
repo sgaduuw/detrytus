@@ -15,6 +15,9 @@ use detrytus_core::net::net_addr;
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 mod litmus;
+// One hart and no threads, so Miri adds nothing; and the assembler
+// reads the working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
 mod mapping;
 
 /// How long a test waits for a run: it only turns a hang into a failure.
