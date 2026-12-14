@@ -6381,3 +6381,270 @@ test, which cannot see a `#[cfg(test)]` counter inside the crate, and
 it times the whole translation, which has no single worklist to count
 (TRACED). It has the same exposure to a busy host; it has not failed on
 CI yet, and no issue is filed for it.
+
+### 2026-12-14 · Parallel mode built: docs and acceptance (#114, stage 3, PR 5)
+
+Stage 3's last PR: the docs say parallel mode is built, settle the
+contract text the survey (section 5) found stage 3 could not honour as
+written, and trylobite is booted under `--threads`. Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+**Docs.** platform.md, isa.md, README.md, rust.md and AGENTS.md no
+longer call parallel mode planned. In platform.md:
+
+1. **Device latency** (survey 5.1, D5). The figures are rounds mode's
+   read as microseconds, provisional: a block command 1,000 +
+   100·COUNT us (1,100 for one block), a send 100 + TX_LEN us, a look
+   at the link every 1,000 us, and 1 us a command under
+   `--device-latency none` (TRACED: block.rs `SETUP_ROUNDS`,
+   `ROUNDS_PER_BLOCK`; net.rs `TX_SETUP_ROUNDS`, `POLL_ROUNDS`;
+   latency.rs `Dropped` is 1; detrytus-parallel counts them as host
+   microseconds). `--device-latency` works in both modes; the "planned"
+   half is gone.
+2. **The `wrs` wake** (5.2). "By up to the `wrs` timeout" becomes
+   "about": a store that clears a reservation's epoch wakes every hart
+   in `wrs` (signals.rs `cleared`), and the 50 us look again is a safety
+   net for a store that cleared one without waking it (lib.rs
+   `RECHECK`). The old text said a plain store wakes nobody, which was
+   true only of a store to an unreserved word (TRACED). `park_timeout`
+   of 50 us on this host, 2,000 tries, 3 runs, load average about 9:
+   minimum 59 to 73 us, median 79 to 80, 99th percentile 86 to 89,
+   maximum 185 to 560 (MEASURED); the survey's 66 to 73 was a quieter
+   host. Granny's review measured median 66 to 67, 99th percentile 78
+   to 133 and maximum 562 to 1,827 (MEASURED, hers), so platform.md
+   gives "typically 60 to 90 microseconds, now and then over 1 ms on a
+   busy host", none of it a bound.
+3. **A block operation's interrupt** (5.3). It is still taken within
+   one page of progress: a step that leaves the operation unfinished
+   retires nothing, and the hart's thread then reads the clock before
+   its next step (TRACED, lib.rs `live`). Otherwise the clock is read
+   every 256 steps, so a timer interrupt can be up to 256 steps late,
+   and later if the host deschedules the thread. In Granny's review a
+   2,000 us timer on a spinning hart was late by median 3 us, 99th
+   percentile 17, maximum 22, over 300 runs at load average 6 to 14
+   (MEASURED, hers). She measured about 24 steps a microsecond for a
+   load/store loop and about 40 for `addi`/`j` (MEASURED, hers), so
+   platform.md says "some tens of steps a microsecond" rather than a
+   figure.
+4. **`time` on every hart** (5.4). A read of `time` reads the host
+   clock afresh (port.rs `time`), against one `Instant` taken when the
+   run starts, so reads on different harts keep the order of real time
+   (TRACED). That this is one clock across the host's cores is assumed,
+   not checked (REASONED). isa.md 5.6's wording stands.
+5. **Code written at run time** (5.5). Since PR 1's mark fix, "for a
+   while" is replaced by what bounds it: another hart drops its code
+   at the first fetch that sees the new count of code writes (hart.rs
+   `fetch` reads it on each fetch), with no barrier to make that prompt
+   and nothing to hold it back; a hart that decoded the word as the
+   store landed runs the old instruction until its `fence.i` or a later
+   code write (TRACED, REASONED from PR 1's analysis). So does a hart
+   that sees the new count before the stored word: the word's store,
+   `hit_code`'s `fetch_add` and `fetch`'s load of the count are all
+   Relaxed, so nothing orders them, and that hart re-decodes the old
+   word and marks it at the new count (TRACED, packed.rs `store_tryte`,
+   `hit_code`; hart.rs `fetch`; found by Granny's review).
+6. **`--stats`** (5.6, D10): wall time, `exit N`, and `instret` per
+   hart number, summed across its starts (TRACED, lib.rs `Report`).
+7. **Not live only** (5.7, D8). #114 says "opt-in, live only"; the
+   built mode needs neither `--live` nor a terminal. Without a
+   terminal, or with `--input`, the console closes after the input; at
+   a terminal with no `--input` the console is live, as in rounds mode
+   (TRACED, main.rs: `run.live` is set when stdin and stdout are
+   terminals and there is no `--input`). platform.md says so and says
+   the issue's wording was dropped; the issue is left as written.
+8. **Smaller fixes.** The Fences section now says what parallel mode
+   does (a host barrier for `fence`, and what `lr`, `sc` and the AMOs
+   are on the host; see "The `lr` barrier" below) rather than "today
+   ... a no-op", which is rounds mode only. isa.md 7.9's note that the
+   `wrs` delay bound "is an open question" points to platform.md
+   instead. The table gains a JIT row. Two stale comments
+   (rust/parallel/src/lib.rs, rust/core/src/packed.rs) are reworded
+   line for line.
+
+**After Granny's review.** Besides the figures in items 2 and 3 and
+the wording in items 5 and 7:
+
+- Three `--device-latency` bullets were rounds mode's alone and are now
+  marked so, with what parallel mode does: under `none` a command takes
+  1 us there (`done_at` is the issue time plus 1), so the issuing hart
+  can read BUSY; parallel mode skips no device wait, live or not, so
+  `none` shortens them; and the link is looked at every 1,000 us
+  (TRACED, lib.rs `Devices::advance`, `POLL_ROUNDS`).
+- platform.md no longer cites decisions D5 and D8, which live only in
+  the survey; it points here.
+- The `wrs` bullet says why the 50 us look again exists: a store that
+  covers a whole word loads it and then stores it, in two host
+  accesses, so an `lr` landing between the two has its epoch
+  overwritten unseen, and nobody is woken (TRACED). Two paths do so:
+  packed.rs `shared_store`'s aligned branch, which a plain `sw` takes,
+  and `store_run` for each word a block run covers whole.
+- Comments in detrytus-parallel, the CLI's threads.rs and their tests
+  that cited the survey's decisions D-A, D5, D6, D9 and D10 point here
+  or to platform.md instead. The A1 to A3 that packed.rs and two tests
+  cite are defined here (#114 stage 2, PR 2), so they stay.
+- A guest test, `the_timer_interrupts_a_spinning_hart`, has a hart that
+  never reads `time` and never waits take a 2,000 us timer interrupt.
+  With the 256-step clock read in lib.rs `live` removed it fails: the
+  run never ends and the test gives up at its 20 s bound (MEASURED, in
+  a scratch copy).
+
+**The `lr` barrier** (Granny's I3; Eelco chose to fix it here). The
+Fences section said `lr`, `sc` and the AMOs "are sequentially
+consistent host atomics, which order at least as much as any `aq` or
+`rl` asks". For `lr` that was false. `PackedRam`'s `lr` of a word that
+already carries an epoch is one `load(SeqCst)`; only a word without one
+takes a compare-and-swap (TRACED, packed.rs `shared_load_reserved`). A
+SeqCst load does not keep the hart's earlier Relaxed stores before it,
+so an `lr` with `rl` broke isa.md 5.5 rule 4. Granny's store-buffering
+litmus on `PackedRam` (`store x; lr y` on two threads, both words
+reserved first) gave the forbidden both-0 in about 28% of 2,000,000
+tries, and none on the compare-and-swap path (MEASURED, hers).
+
+- **The fix.** `Port::load_reserved` runs `fence(SeqCst)` before the
+  RAM's `lr`. The `Memory` trait is not told `aq` or `rl`, and widening
+  it for this alone would touch every implementation, rounds mode's
+  `Bus` included, so every parallel `lr` pays for the barrier (one
+  `dmb ish` on arm64). Rounds mode does not go through the Port, and
+  core's `PackedRam` is unchanged.
+- **The test**, `an_lr_orders_the_harts_earlier_store_before_it`
+  (src/tests.rs), runs the litmus through two Ports. Hart 0 stores x
+  and takes `lr` of y, reserved by another hart first; hart 1 stores
+  y, runs `fence w, r` and loads x. Each side takes its order from its
+  own instruction, as isa.md 5.5 gives it: hart 1's from the fence,
+  hart 0's from the `lr`. Hart 1 writes x before each try, so hart 0's
+  store has to take the line back and waits longer. 200,000 tries,
+  optimised build (`cargo test --release`), on this arm64 Mac, for the
+  test's first version, without hart 1's fence (MEASURED; the fixed
+  version's runs are under Granny's re-review, below):
+
+  | code | tries ending both-0, per run |
+  |---|---|
+  | no barrier | 95,842; 164,756; 182,650 |
+  | no barrier, with other work running | 66,551; 78,978; 60,499; 61,209; 61,491 |
+  | barrier | 0 in each of 15 runs |
+
+  A debug build never showed it (0 in 3 runs of 200,000 and one of
+  3,000,000, without the barrier): it runs too many instructions
+  between the store and the `lr` for the store still to be waiting. So
+  the test is ignored in debug builds, `cargo test` included, and runs
+  under `--release` and under Miri. Miri's emulated store buffers gave
+  both-0 in 5 of 20 tries without the barrier, and none with it
+  (MEASURED). x86-64's store buffer allows the same reordering
+  (REASONED, not measured); on any host the test asserts that no try
+  ends both-0, so it passes wherever the barrier is.
+- **Granny's re-review.** The `lr` barrier is right and enough: she
+  traced every path, and her mutant without it failed 5 of 5. The test
+  as first written had hart 1 run `sw y; lw x` with nothing between,
+  which isa.md 5.5 lets reorder; it leaned on `after_store`'s barrier
+  after a store that clears an epoch. With that barrier removed (in
+  `Signals::cleared`) and the `lr`'s kept, it failed 5 of 5 (379 to
+  96,110 both-0 a run, MEASURED, hers), reporting an `lr` bug that was
+  not there. The comment's reason was wrong too: a word store loads and
+  then stores, so it can overwrite an epoch unseen and run no barrier.
+  Hart 1 now runs `fence w, r`, which the ISA asks for. Of the
+  fixed test, 200,000 tries a run, release build (MEASURED): with both
+  barriers, 0 in 6 of 6 runs; with the `lr`'s barrier and not
+  `cleared`'s, 0 in 6 of 6; with `cleared`'s and not the `lr`'s, it
+  fails 6 of 6, at 129,090, 75,299, 33,896, 22,152, 34,167 and 58,358
+  both-0. Granny's figures: without `cleared`'s barrier, passes 6 of 6;
+  with both barriers out, fails 5 of 5 at 46,978 to 77,945. Without the `lr`'s barrier the
+  fixed test still shows nothing in a debug build (0 in 3 runs of
+  200,000, run with `--ignored`) and fails under Miri (both-0 in 3 of
+  20 tries) (MEASURED).
+- **`sc` and the AMOs** stay SeqCst host read-modify-writes. Rust's
+  model does not promise that one keeps an earlier Relaxed store
+  before it or a later load after it. x86-64's locked instructions do,
+  and so do arm64's LSE ones (`casal` and the like, ARMv8.1 and later,
+  every Apple silicon Mac), which Rust uses where it can (REASONED);
+  Granny's litmus found none on the compare-and-swap path (MEASURED,
+  hers, on an Apple silicon Mac). On ARMv8.0 Rust's outline atomics
+  fall back to an `ldaxr`/`stlxr` pair, after which a later plain load
+  may come before the store is seen: an AMO's or `sc`'s `aq` is not
+  kept there. Linux adds `dmb ish` after `stlxr` for fully ordered
+  atomics for that reason (REASONED; no such host here). platform.md
+  says which of the three is what, that the `sc` and AMO part is the
+  hardware's, and the ARMv8.0 gap. Eelco's call: parallel mode does
+  not target arm64 without LSE for now, so the gap stays documented and
+  no issue is filed (none of us runs such a host). Closing it would be a
+  fence after each AMO and `sc`, behind a one-time LSE check, so Apple
+  and x86 builds pay nothing.
+- **Miri.** The crate's unit tests under Miri ended with "the main
+  thread terminated without waiting for all remaining threads" on
+  seeds 2 and 4 even without the new test, all tests passing: the `wrs`
+  sleeper helper's thread was never joined and could still be ending
+  when the last test (which uses it) returned. The helper now returns
+  its thread, and each test joins it after the wake. All 9 unit tests
+  pass under Miri on seeds 0 to 4 with no error (MEASURED).
+
+**Rounds mode** (MEASURED). The release binary changes, but only in
+parallel mode. Its hash is no evidence either way: cranelift's generated
+`isle_*.rs` paths are embedded in it, so the same commit hashes
+differently from another target directory (795a10c gave two hashes in
+this PR's rounds). `objdump -d` of both, function by function with
+addresses masked, finds 4,683 functions in each and 10 differing. Six
+differ only in the alignment padding after them. The four with code
+changes are all parallel mode's: `Port::load_reserved` (one `dmb ish`
+added), and in register allocation and layout `Slot::unpark`,
+`threads::run` and the thread closure of `run_with`.
+`Hart::step::<Bus<PackedRam>>`, `Hart::step::<Bus>`,
+`Machine<PackedRam>::round` and `Machine::round` are identical. The 33
+example runs (11 programs, JIT, no JIT and `--ram packed`) give the same
+output, step count and status on both binaries. With no rounds code
+changed, the step counts and timings PR 4 measured stand.
+
+**Acceptance: trylobite under `--threads`** (MEASURED). trylobite
+b6bfebf, its image built with this worktree's release binary
+(`DETRYTUS`), `notes.txt` added, and the session of trylobite's README
+(`ls`, `cat notes.txt`, `fail`, `echo "one   arg" two`, `hello | upper
+| wc`, `cat notes.txt | upper > shout`, `cat shout`, `ps`, `exit`)
+given as `--input`, with `--no-jit --seed 1958 --clock 1767225600
+--stats`, a fresh copy of the image each run. Rounds mode once per
+hart count for reference (with `--max-steps`), then `--threads` three
+times each, rotated. The host has 6 cores; its load average was 9 to
+11 from other work throughout, so every run shared the host, and 6
+harts plus the device and command threads oversubscribe it.
+
+| harts | mode | prompt | to the prompt, s | whole run, s | exit |
+|---|---|---|---|---|---|
+| 1 | rounds | yes | 0.056 | 0.223 | 0 |
+| 1 | threads | yes, 3 of 3 | 0.088, 0.171, 0.090 | 0.240, 0.651, 0.268 | 0 |
+| 3 | rounds | yes | 0.090 | 0.349 | 0 |
+| 3 | threads | yes, 3 of 3 | 0.084, 0.119, 0.090 | 0.301, 0.361, 0.303 | 0 |
+| 6 | rounds | yes | 0.099 | 0.393 | 0 |
+| 6 | threads | yes, 3 of 3 | 0.100, 0.088, 0.109 | 0.402, 0.339, 0.363 | 0 |
+
+Rounds mode took 3,884,928, 3,452,759 and 3,487,840 steps; under
+threads `--stats` gave, for instance, `instret -3:1330912 -2:708522
+-1:745222 0:1179252 1:132865 2:100056` on 6 harts. The session is too
+short for threads to pay: about 4 million instructions, a quarter of a
+second, most of it one shell and its servers passing messages.
+
+Every console was compared with rounds mode's for the same hart count
+after masking what the schedule and the clock decide: where svcd's two
+lines ("started dhcp", "started sshd") fall, which the shell's echo of
+`cat notes.txt` can split mid-word in either mode; `ps`'s TIME column
+(rounds there, microseconds here); and the count of timer interrupts at
+the end (101 to 144 in rounds mode, 0 to 5 under threads, a 10 ms
+slice against runs of a quarter of a second). With those masked, all 9
+threads consoles equal rounds mode's, but for one more thing: on 3 and
+6 harts, 5 runs of 6, the shutdown kills svcd (process 8) after its
+children rather than before them, the same four kills in another order.
+That is scheduling, not a bug (TRACED, trylobite b6bfebf
+kernel/rust/trykern/src/thread.rs): `kill_one` only sets `PCB_KILLED`
+(and readies a blocked process); "process N killed" is printed by
+`rk_on_kill`, which kernel/trap.s reaches when the killed process next
+enters the kernel or is resumed. With several harts that order is the
+order the processes are next dispatched across harts.
+
+**The ping-pong demo** (demo.s, examples/pong.s; survey 4.4). On 1 and
+3 harts, 3 runs each under threads, every message is sent and received
+and the run exits 0, but the timer never preempts pong: "0 timer
+interrupts" where rounds mode has 4 and 6. pong spins `QUANTUM`
+iterations "past a slice", a slice counted in rounds; interpreted at
+host speed that is well under the 10 ms slice, so pong reaches its
+`recv` first and its "got 1" comes after ping's "sending 3" (1 hart, 3
+of 3 runs), or the lines interleave otherwise (3 harts). As the survey
+expected; the demo, not the machine, assumes rounds (REASONED).
+trylobite's harness (tests/kernel.py) passes `--max-steps` and parses
+`N steps, exit`, so these boots were driven by a scratch script; that
+is trylobite #285.

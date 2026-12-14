@@ -18,6 +18,10 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      # The lr ordering litmus never shows a missing barrier in a debug
+      # build, so it is ignored there and runs here (CONTEXT.md, #114).
+      - name: Test parallel, release
+        run: cargo test --release -p detrytus-parallel --lib
       # std::time panics there, so a core change that reads the host's
       # clock or files unguarded shows up only in a browser (docs/wasm.md).
       - name: WebAssembly

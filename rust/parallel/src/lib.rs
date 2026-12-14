@@ -13,18 +13,19 @@
 //! nothing (an unfinished block operation, a trap) and around each
 //! sleep. `wfi` and `wrs` park the thread.
 //!
-//! A thread of its own serves the devices that take time (decision D-A):
-//! it sleeps until the first thing due (a block command or a send
-//! finishing, the link's next look, a hot-plug change, a hart to start)
-//! and then, under the lock, moves the devices on to now, makes the
-//! hot-plug changes due, starts the harts asked for and sets the lines,
-//! so a hart sleeping in `wfi` for a device's interrupt is woken. A
-//! hart's device access does the same catching up first, and after it
-//! the part that needs no time (a buffer just armed takes a frame that
-//! waits); it wakes the device thread only when the access brought the
-//! next thing due forward. The devices state their latency in rounds;
-//! here those figures are microseconds (decision D5), and the link is
-//! looked at every `POLL_ROUNDS` microseconds (D6).
+//! A thread of its own serves the devices that take time (CONTEXT.md,
+//! #114 stage 3): it sleeps until the first thing due (a block command
+//! or a send finishing, the link's next look, a hot-plug change, a hart
+//! to start) and then, under the lock, moves the devices on to now,
+//! makes the hot-plug changes due, starts the harts asked for and sets
+//! the lines, so a hart sleeping in `wfi` for a device's interrupt is
+//! woken. A hart's device access does the same catching up first, and
+//! after it the part that needs no time (a buffer just armed takes a
+//! frame that waits); it wakes the device thread only when the access
+//! brought the next thing due forward. The devices state their latency
+//! in rounds; here those figures are microseconds, and the link is
+//! looked at every `POLL_ROUNDS` microseconds (CONTEXT.md,
+//! #114 stage 3).
 //!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
@@ -32,8 +33,8 @@
 //! for it. Time is microseconds of the host's monotonic clock since the
 //! run began.
 //!
-//! Not here yet: the command's `run --threads`, whose thread keeps the
-//! console through [`Parallel::run_with`] (#114, stage 3, PR 4).
+//! The command's `run --threads` (rust/cli/src/threads.rs) keeps the
+//! console from its own thread through [`Parallel::run_with`].
 
 mod port;
 mod signals;
@@ -78,8 +79,8 @@ pub enum Ended {
     Unsupported(String),
     /// Every hart stopped itself, so none can run again and nothing will
     /// power off. Rounds mode runs on to its step limit; parallel mode has
-    /// none, so it ends here (decision D9: the command exits 124, as for
-    /// a step limit).
+    /// none, so it ends here (the command exits 124, as for a step limit;
+    /// CONTEXT.md, #114 stage 3).
     AllStopped,
     /// The host failed the machine: a thread panicked (an emulator bug)
     /// or could not be started.
@@ -103,7 +104,7 @@ impl Ended {
 
 /// What a run reports: how it ended, how long it took, and how many
 /// instructions each hart number retired, summed over its lives
-/// (decision D10).
+/// (CONTEXT.md, #114 stage 3).
 #[derive(Clone, Debug)]
 pub struct Report {
     pub ended: Ended,
@@ -146,8 +147,8 @@ struct Devices {
 
 impl Devices {
     /// Move the devices on to `now`, host microseconds (never back),
-    /// looking at the link every `POLL_ROUNDS` of them (decision D6):
-    /// whether a block read or a frame landed in RAM.
+    /// looking at the link every `POLL_ROUNDS` of them (CONTEXT.md, #114
+    /// stage 3): whether a block read or a frame landed in RAM.
     fn advance(&mut self, now: i64) -> bool {
         self.bus.now = self.bus.now.max(now);
         let poll = self.bus.now >= self.next_poll;

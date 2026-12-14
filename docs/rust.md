@@ -582,8 +582,8 @@ store helpers do.
 One kind takes no lock: a Relaxed load (`monotonic` or `unordered`)
 of one tryte, an `i8`, so a `bool`'s or a `u8`'s, is a plain `lt`. A
 single tryte is single-copy atomic (isa.md 5.5; with harts running in
-parallel, #114 has to keep it so: a tryte store into a host word holding
-its neighbours must be an atomic update of that word), and Relaxed asks only
+parallel, parallel mode keeps it so: a tryte store into a host word
+holding its neighbours is an atomic update of that word), and Relaxed asks only
 for that and for coherence, which loads from one address keep by
 themselves. Every locked operation stores to the tryte at most once,
 with its final value (a failed `cmpxchg` stores the old value back),

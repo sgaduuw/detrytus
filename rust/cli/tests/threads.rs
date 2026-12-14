@@ -142,7 +142,7 @@ fn every_example_runs_under_threads() {
 /// Hart 0 starts hart +1 and both stop themselves, hart +1 after it has
 /// said so on the console: nothing can run again and nothing will power
 /// off. The run ends with a message and the step limit's status
-/// (decision D9), as rounds mode would end at its limit. Three harts, as
+/// (CONTEXT.md, #114 stage 3), as rounds mode would end at its limit. Three harts, as
 /// the harts of `--harts 2` are 0 and -1.
 #[test]
 fn every_hart_stopped_ends_the_run_with_status_124() {

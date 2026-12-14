@@ -164,6 +164,32 @@ fn the_timer_wakes_a_hart_in_wfi() {
     assert!(report.wall >= Duration::from_millis(3), "{:?}", report.wall);
 }
 
+/// A hart that never reads `time` or waits, only spins, still takes its
+/// timer interrupt: its thread reads the clock every 256 steps
+/// (platform.md, Time).
+#[test]
+fn the_timer_interrupts_a_spinning_hart() {
+    let program = r#"
+        la    t0, handler
+        csrw  mtvec, t0
+        csrr  s0, time
+        li    t0, 2000
+        add   s0, s0, t0
+        csrw  mtimecmp, s0
+        li    t0, 0t+0            # ie trit 1, and interrupts on
+        csrw  mie, t0
+        csrw  mtstatus, t0
+1:      addi  s1, s1, 1
+        j     1b
+handler:
+        li    a0, 7
+        li    t6, POWER
+        sw    a0, 0(t6)
+"#;
+    let (report, _, _) = run(program, 1);
+    assert_eq!(report.ended, Ended::Exit(7));
+}
+
 /// Hart 0 reserves a word and waits in `wrs` with no deadline; hart 1
 /// stores to it by `amoswap` some 2 ms after hart 0 says it reserved it.
 /// Hart 0 must wake and go on. Its 50 µs re-check alone would pass this
@@ -350,7 +376,7 @@ off:    li    t1, DATA
 }
 
 /// Hart 0 starts hart 1 and both stop themselves: no hart can run again,
-/// so the run ends rather than wait for ever (decision D9).
+/// so the run ends rather than wait for ever (CONTEXT.md, #114 stage 3).
 #[test]
 fn every_hart_stopped_ends_the_run() {
     let program = r#"
@@ -446,8 +472,8 @@ fn a_block_command_wakes_a_hart_in_wfi_with_no_device_latency() {
     a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Dropped);
 }
 
-/// At the stated figures read as microseconds (decision D5): 1.1 ms a
-/// block, so the run takes at least 2.2 ms.
+/// At the stated figures read as microseconds (platform.md, Time):
+/// 1.1 ms a block, so the run takes at least 2.2 ms.
 #[test]
 fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
     let report = a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Realistic);
