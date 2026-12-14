@@ -220,6 +220,7 @@ dependencies = [
  "detrytus-asm",
  "detrytus-core",
  "detrytus-jit",
+ "detrytus-parallel",
  "detrytus-tc",
  "detrytus-tryst",
  "toml",

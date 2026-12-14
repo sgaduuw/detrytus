@@ -922,3 +922,71 @@ fn a_panic_in_run_with_leaves_no_thread_of_the_machine_running() {
     let free = rx.recv_timeout(GIVE_UP).expect("run_with returned or unwound in time");
     assert!(free, "a thread of the machine still holds it");
 }
+
+/// Assemble `program` (after the prelude) on one hart and run it with
+/// `main` keeping it from the command's side (`run_with`): the report.
+fn run_tended(
+    program: &str,
+    main: impl FnOnce(&detrytus_parallel::Tend) + Send + 'static,
+) -> Report {
+    let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(m.run_with(main));
+    });
+    rx.recv_timeout(GIVE_UP).expect("the run ended in time")
+}
+
+/// `Tend::wait` waits out its time while the run goes on, and `stop`
+/// ends a run that would never end itself, as Ctrl-] does.
+#[test]
+fn tend_stop_ends_a_run_that_waits_said_was_going_on() {
+    let (tx, rx) = mpsc::channel();
+    let report = run_tended("1:      j     1b\n", move |tend| {
+        let _ = tx.send(tend.wait(Duration::from_millis(20)));
+        tend.stop();
+        let _ = tx.send(tend.wait(GIVE_UP));
+    });
+    assert_eq!(report.ended, Ended::Stopped);
+    assert!(!rx.recv().unwrap(), "wait said a spinning run had ended");
+    assert!(rx.recv().unwrap(), "wait did not see the stop");
+}
+
+/// `Tend::wait` returns as the run ends, not when its time is up: a run
+/// that powers off at once ends long before a wait of `GIVE_UP` would.
+#[test]
+fn tend_wait_returns_when_the_run_ends() {
+    let (tx, rx) = mpsc::channel();
+    let report = run_tended("li t0, POWER\n li t1, 7\n sw t1, 0(t0)\n", move |tend| {
+        let start = std::time::Instant::now();
+        let ended = tend.wait(GIVE_UP);
+        let _ = tx.send((ended, start.elapsed()));
+    });
+    assert_eq!(report.ended, Ended::Exit(7));
+    let (ended, took) = rx.recv().unwrap();
+    assert!(ended);
+    assert!(took < GIVE_UP / 2, "wait took {took:?}");
+}
+
+/// `use_host_entropy`: hart 0's `entropy` reads come from the host, so
+/// two runs with one seed read different words; without it they read
+/// the same. (Two host reads of 27 random trits agreeing: 1 in 3^27.)
+#[test]
+fn host_entropy_differs_between_runs_where_a_seed_repeats() {
+    let program = "csrr t1, entropy\n li t0, DATA\n sw t1, 0(t0)\n li t0, POWER\n sw zero, 0(t0)\n";
+    let read = |host: bool| {
+        let (report, _, mut m) = run_on(program, 1, |m| {
+            if host {
+                m.use_host_entropy();
+            }
+        });
+        assert_eq!(report.ended, Ended::Exit(0));
+        word(&mut m, 19683)
+    };
+    assert_eq!(read(false), read(false), "a seed must repeat its stream");
+    assert_ne!(read(true), read(true), "host entropy repeated a word");
+}

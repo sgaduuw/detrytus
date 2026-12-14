@@ -29,6 +29,7 @@ mod nat;
 mod net;
 mod program;
 mod tc;
+mod threads;
 mod tryst;
 
 use disk::DiskSpec;
@@ -42,7 +43,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [--ram tryte|packed] [FILE...]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
        detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
                     [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
@@ -96,9 +97,12 @@ struct RunArgs {
     forwards: Vec<(u16, u16)>,
     /// `--no-jit`: interpret every instruction.
     no_jit: bool,
-    /// `--ram packed`: parallel mode's RAM layout, in rounds mode, as a
-    /// diagnostic (platform.md, Reservations).
-    packed: bool,
+    /// `--ram packed` (true) or `--ram tryte` (false): parallel mode's RAM
+    /// layout, in rounds mode, as a diagnostic (platform.md,
+    /// Reservations), or the default named.
+    packed: Option<bool>,
+    /// `--threads`: parallel mode, each running hart on a host thread.
+    threads: bool,
     /// Where the real-time clock's time comes from (`--clock`).
     clock: Source,
     /// What a block command and a send cost in rounds (`--device-latency`).
@@ -202,7 +206,8 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         mac: None,
         forwards: Vec::new(),
         no_jit: false,
-        packed: false,
+        packed: None,
+        threads: false,
         clock: Source::Host,
         device_latency: DeviceLatency::default(),
         seed: None,
@@ -216,7 +221,8 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--max-steps" => run.max_steps = Some(number(&arg, args.next())?),
             "--live" => run.live = true,
             "--no-jit" => run.no_jit = true,
-            "--ram" => run.packed = packed(&arg, args.next())?,
+            "--ram" => run.packed = Some(packed(&arg, args.next())?),
+            "--threads" => run.threads = true,
             "--stats" => run.stats = true,
             "--trace" => run.trace = true,
             "--mix" => run.mix = true,
@@ -243,7 +249,9 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
     run.disk = disk.spec()?;
     // The JIT compiles accesses to `TryteRam`'s pages; refused rather than
     // turned off quietly, so a packed run is never taken for a JIT one.
-    if run.packed && !run.no_jit {
+    if run.threads {
+        threads_refusals(&run)?;
+    } else if run.packed == Some(true) && !run.no_jit {
         return Err(usage("--ram packed needs --no-jit: the JIT runs on tryte RAM only"));
     }
     if run.mac.is_some() && run.net.is_none() {
@@ -271,6 +279,27 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         return Err(usage("stdin can be a FILE or the live console, not both"));
     }
     Ok(run)
+}
+
+/// What `--threads` cannot be given with (platform.md, Options): what
+/// counts rounds or reads one order of every instruction, which parallel
+/// mode has not, the RAM layout it does not run on, and the JIT, refused
+/// rather than turned off quietly, as for `--ram packed`.
+fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
+    let refused = if run.max_steps.is_some() {
+        "--threads takes no --max-steps: parallel mode has no rounds to count"
+    } else if run.trace {
+        "--threads takes no --trace: parallel mode has no one order of instructions"
+    } else if run.mix {
+        "--threads takes no --mix: parallel mode has no one order of instructions"
+    } else if run.packed == Some(false) {
+        "--threads runs on packed RAM, not --ram tryte"
+    } else if !run.no_jit {
+        "--threads needs --no-jit: parallel mode interprets every instruction"
+    } else {
+        return Ok(());
+    };
+    Err(usage(refused))
 }
 
 /// --harts N, --plug TIME:HART or --unplug TIME:HART, checked here so
@@ -442,8 +471,11 @@ fn sign(n: i64) -> String {
 }
 
 fn run(args: RunArgs) -> Result<u8, Fail> {
+    if args.threads {
+        return threads::run(&args);
+    }
     let seed = args.seed.unwrap_or(0);
-    if args.packed {
+    if args.packed == Some(true) {
         let ram = PackedRam::new(args.ram_pages);
         return run_on(&args, Machine::with_ram(args.ram_pages, seed, args.harts, ram), None);
     }

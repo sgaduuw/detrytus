@@ -6075,3 +6075,122 @@ only: instructions, median ratio [range], rounds higher: boot with the
 JIT 0.9995 [0.9945..1.0056] 1, without 0.9983 [0.9980..1.0003] 1;
 benchmark with the JIT 1.0013 [0.9975..1.0032] 3, without 0.9998
 [0.9991..1.0016] 2: the noise of this host under load.
+
+### 2026-12-14 · `run --threads` (#114, stage 3, PR 4)
+
+Stage 3's fourth PR: parallel mode from the command. The design is the
+approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The flag** (rust/cli/src/main.rs). `--threads` selects parallel
+   mode; `--harts`, `--plug` and `--unplug` keep their meaning. It is
+   refused, each as a usage error with a transcript in
+   golden/run.toml, with `--max-steps` (D7), `--trace`, `--mix`,
+   `--ram tryte`, and without `--no-jit` (D11, as for `--ram packed`).
+   To tell `--ram tryte` from the default, `--ram` is now kept as an
+   `Option`. The usage line gains `[--threads]`; 22 usage blocks in the
+   transcripts change by that line alone (MEASURED, by diff).
+2. **A module of its own** (rust/cli/src/threads.rs). `main.rs`'s `run`
+   hands a threads run to `threads::run` before anything of rounds
+   mode is built, so rounds mode's `run_on` and its loop are as they
+   were (TRACED). The setup is rounds mode's, on `Parallel::bus()`:
+   the image, the clock, latency, hot-plug, `--input`, console size,
+   disk, link and MAC.
+3. **The console.** The command's thread keeps it inside `run_with`, in
+   rounds mode's live shape: wait for keys (`Live::take`) or, with no
+   live console, for the end (`Tend::wait`), then under the lock
+   (`Tend::devices`) hand over what was typed, closed and the size, and
+   take the output; stop when `devices` says the run has ended. The
+   last output is taken from the bus after the run (TRACED).
+4. **`--input`** (D8). Its bytes are fed before the run, and without a
+   live console the console is then closed, as in rounds mode; `--live`
+   is not needed (TRACED; a test holds it).
+5. **Outcomes.** Exit gives the low byte, as rounds mode; an unhandled
+   trap and an unsupported instruction give rounds mode's messages and
+   statuses (70, 69). Every hart stopped with nothing powered off gives
+   "every hart has stopped" and 124, rounds mode's status at its step
+   limit, where such a run would end (D9). Ctrl-] on a live terminal
+   gives "stopped" and 130, as rounds mode. A host failure (a panic in
+   a machine thread) gives "internal error: ..." and 70, sysexits'
+   EX_SOFTWARE (REASONED: rounds mode has no such outcome).
+6. **`--stats`** (D10) prints, on exit, `detrytus: W s, exit N, instret
+   H:COUNT ...`: the wall time, `exit N` as rounds mode's line has it,
+   and each hart number's instructions, summed across its restarts by
+   the report. No count of steps, which parallel mode has not.
+7. **Additions to detrytus-parallel**, which the command needed and the
+   survey did not list. `Parallel::use_host_entropy`: without `--seed`
+   rounds mode reads `entropy` from the host, and parallel mode now
+   does too. `Tend::wait(timeout)`: the console's loop without a live
+   console waits on the run's end rather than polling. `Tend::stop` and
+   `Ended::Stopped`: Ctrl-]. Nothing in the core changes.
+8. **`debug` and the WebAssembly module** stay rounds only.
+
+**Tests.** rust/cli/tests/threads.rs, each run bounded at 30 s of wall
+time: every example case under `--threads --no-jit` against rounds
+mode with `--no-jit`, the same status and output but for what the
+schedule or the host decides (harts.s' greetings compared as a set,
+clock.s' seconds only); every hart stopped gives 124 and the message;
+`--input` there at the first read and then closed (a program that
+waits through empty reads); `--stats` names every hart that ran. In
+rust/parallel/tests/guests.rs: `stop` ends a spinning run that `wait`
+had said was going on; `wait` returns as the run ends; host entropy
+differs between runs where a seed repeats. Ctrl-] was checked by hand
+on a pseudo-terminal: "stopped" and 130 in both modes (MEASURED; the
+command has no pseudo-terminal in its tests). Each test against a
+broken variant, debug build, on a copy of the tree (MEASURED):
+
+| broken variant | test | fails |
+|---|---|---|
+| the `--threads` refusals not checked | the five refusal transcripts | yes |
+| `--ram tryte` not refused | its transcript | yes |
+| every hart stopped mapped to status 0 | every hart stopped gives 124 | yes |
+| the console not closed after `--input` | `--input` then closed | yes, hang |
+| `--input` read but not fed | the same; every example (echo.s) | yes |
+| `--stats` drops a hart | `--stats` names every hart | yes |
+| the output left after the run not written | every example | yes |
+| exit status always 0 | `--input` then closed | yes |
+| `Tend::stop` does nothing | `stop` ends a spinning run | yes, hang |
+| `Tend::wait` never waits | `wait` returns as the run ends | yes |
+| `Tend::wait` ignores the end | the same | yes |
+| hart 0 kept on the seeded stream | host entropy differs | yes |
+
+**Rounds mode, with detrytus-parallel now linked** (MEASURED). The
+risk was the earlier one: more code in the binary can move the
+partitioning of the core's functions. Release builds of ebe5e90 and of
+this branch, from paths of the same length, disassembled function by
+function with addresses masked: `Hart::step` on the default bus and the
+JIT's compiler are unchanged; `Hart::fetch` on the default bus now
+calls `Hart::decode` (the decode cache's miss) where ebe5e90 inlined
+it, and `Machine::round`, `fast_rounds`, `skip_idle_time`,
+`start_and_stop` and `store_conditional` differ by a few instructions.
+`Hart::decode` gained callers in the parallel crate's instances, which
+is the likely reason it is no longer inlined (REASONED). On the binary:
+every example (33 runs, with and without the JIT and on `--ram packed
+--no-jit`) prints the same output, steps and status as ebe5e90;
+trylobite 9a1d1df's images built by each binary boot in 783,875 steps
+and run the benchmark in 162,241,403, the same console. `/usr/bin/time
+-l`, ebe5e90 under two names (control) and this branch, rotated each
+round, 6 rounds: instructions against ebe5e90, median [range], rounds
+higher:
+
+| run | control | this branch |
+|---|---|---|
+| boot, JIT | 0.9996 [0.9777..1.0034] 3 | 1.0006 [0.9915..1.0033] 4 |
+| boot, `--no-jit` | 0.9985 [0.9961..1.0003] 1 | 0.9988 [0.9967..1.0028] 2 |
+| benchmark, JIT | 1.0004 [1.0002..1.0006] 6 | 1.0002 [0.9996..1.0007] 4 |
+| benchmark, `--no-jit` | 1.0001 [0.9988..1.0015] 3 | 0.9998 [0.9994..1.0007] 3 |
+
+**`--ram packed` moved** (MEASURED, cause TRACED; open). The same
+measurement on the benchmark with `--ram packed --no-jit`, 4 rounds:
+control 1.0002 [0.9995..1.0002], this branch 1.0073 [1.0067..1.0099],
+higher in all 4, steps and console unchanged. `Hart::step` on
+`Bus<PackedRam>` now calls `PackedRam::shared_word` and
+`shared_mark_code`, and the packed `Machine::round` calls
+`shared_dma_page_out`, where ebe5e90 inlined them: the `ram_through!`
+impl on `Arc<PackedRam>`, which parallel mode's `Port` reaches memory
+through, is now linked into the command and is their second caller.
+The layout is a diagnostic, and the default layout, with and without
+the JIT, does not move. A structural fix would give each `ram_through!`
+impl its own instance of the `shared_` methods (a type parameter the
+macro fills with its type), so rounds mode's would again have one
+caller; it changes the core, so it is left for a decision.
