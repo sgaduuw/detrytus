@@ -6335,8 +6335,10 @@ quadratic):
   loop of `closure` in word.rs (pops and users visited). Those are
   where a quadratic pass would multiply work (TRACED from the two
   loops).
-- **Tests changed**: the three of abi_time.rs and
-  `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` (word.rs).
+- **Tests changed**: the three of abi_time.rs,
+  `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` and
+  `a_chain_of_guards_twice_as_long_takes_about_twice_as_long` (word.rs,
+  below).
   Names, shapes and `check(&abi, n)` kept. No time is measured or
   printed any more, and the `cfg(unix)` gates on them went with it.
 - **The counts are exact** at 2.00x on the three call shapes (MEASURED,
