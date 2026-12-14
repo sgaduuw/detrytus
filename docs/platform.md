@@ -391,13 +391,15 @@ the hosts parallel mode targets:
   order of a load and the accesses whose address, value or branch the
   interpreter derives from it.
 
-Making these Rust's own would take a full host barrier for every
-`fence`, an `mfence` on x86-64 for each; the weakest barrier is kept
-(CONTEXT.md, #114 stage 4). Miri checks code against Rust's model, so
-it can judge only the shapes that model forbids too, and parallel
-mode's litmus tests (rust/parallel/src/tests/litmus.rs) skip the rest
-under it: those above, and an AMO keeping the hart's store before its
-later load.
+Making the fence shapes Rust's own would take a full host barrier for
+every `fence`, an `mfence` on x86-64 for each. Making the dependencies
+Rust's own would take no fence but an Acquire load for every guest
+load, since any of them may feed an address, a value or a branch. The
+cheaper host ordering is kept (CONTEXT.md, #114 stage 4). Miri checks
+code against Rust's model, so it can judge only the shapes that model
+forbids too, and parallel mode's litmus tests
+(rust/parallel/src/tests/litmus.rs) skip the rest under it: those
+above, and an AMO keeping the hart's store before its later load.
 
 Device accesses are over-ordered in parallel mode. Every access to a
 device takes one lock, the device reads a command's RAM under it, and

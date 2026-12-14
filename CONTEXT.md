@@ -6773,7 +6773,7 @@ core is that rare, so the reader-side cases are not validated here
 | MP+fence w,w+address dependency | rules 2, 7 | no | 0; 0; 0 |
 | MP+sc.rl+fence r,r | rules 4, 2 | yes | 0; 0; 0 |
 | MP+fence w,w+lr.aq | rules 2, 3 | yes | 0; 0; 0 |
-| MP+fence w,w+page walk | rules 2, 7 | yes | 0; 0; 0 |
+| MP+fence w,w+page walk | emulator: walk_load Acquire | yes | 0; 0; 0 |
 | MP+fence w,w+fence.i | 7.12, rule 2 | yes | 0; 0; 0 |
 | LB+fence r,w+fence r,w | rule 2 | no | 0; 0; 0 |
 | LB+data dependencies | rule 7 | no | 0; 0; 0 |
@@ -6786,6 +6786,18 @@ core is that rare, so the reader-side cases are not validated here
 | lr/sc increments | atomicity, 7.9 | yes | 196,693 to 199,421 |
 | amoadd increments | atomicity, 7.9 | yes | 197,512 to 199,548 |
 | tfill beside an st | atomicity, 7.14 | yes | 155,578 to 164,587 |
+
+Two rows need a word (Granny's review):
+- **The page walk case pins the emulator, not the ISA.** isa.md 5.5
+  makes walks separate observers, sure to see earlier stores only
+  after `fence.vm`, and rule 7 does not cover them. The case pins that
+  `PackedRam::walk_load` is Acquire, so a walk that finds an entry
+  sees the table it points to (TRACED).
+- **WRC natively checks less than its name.** The middle hart's store
+  waits on its poll of x, a control dependency the hardware keeps, so
+  its `fence r, w` is not needed there. Natively the case checks the
+  reader's `fence r, r` and multi-copy atomicity; under Miri, which
+  has no dependencies, it checks both fences (REASONED).
 
 Miri is "no" where only the hardware forbids the outcome (platform.md
 Fences): IRIW, 2+2W, S, R and LB need a multi-copy atomic host and
@@ -6859,20 +6871,29 @@ barrier, `fence.i`'s, the walk's or the acquire side of `lr`.
 **Validated on this host** (decision 3: a broken build fails the case,
 and its twin shows here):
 - SB+fences (P1), SB+lr (P4), SB+amoswap (A1), SB+amoadd between (K1),
-  MP+amos (K1, A1), lr/sc increments (A2), amoadd increments (A1),
-  tfill beside an st (A3, A4).
+  MP+amos (K1; A1 hung it, which is no forbidden outcome), lr/sc
+  increments (A2), amoadd increments (A1), tfill beside an st (A3, A4).
 - Weakly: R (P1, one try in one run of three, and its twin showed 9 in
   one run of three).
-- Only against a double mutant: MP+sc.rl (D5). Its twin shows only in
-  that broken build, since it keeps the reader's fence.
+
+**Validated under Miri (Rust's model)**, for `miri: true` cases only,
+from the Miri mutant table: MP+fences (P2, P3), MP+sc.rl (P3, K2),
+MP+lr.aq (P2, K4), MP+page walk (P2, K3), MP+fence.i (P2, P5) and WRC
+(P2, P3). Every twin of these showed under Miri. This holds only once
+PR E runs Miri in CI; until then nothing runs it.
 
 **Not validated on this host:**
+- MP+sc.rl, except against a double mutant (D5, 3 of 3). Its twin
+  keeps the reader's fence, so it shows only in that broken build.
 - MP+fences, MP+address dependency, MP+lr.aq, MP+page walk,
   MP+fence.i, the three LB cases, IRIW, WRC, 2+2W and S. Their twins
   never showed (D2 and D3 got 1 try each in one run of three, which is
   not enough to count).
 - The five coherence cases have no Port ordering to weaken: a word is
-  one host atomic, and Rust's per-location coherence holds it.
+  one host atomic, and Rust's per-location coherence holds it. No
+  mutant can validate them. They are regression guards, for a change
+  that could break coherence: a new word layout, or the JIT caching
+  pages (#173).
 - No case caught P2, P3, P5, K2, K3 or K4 on its own here. So a
   Release or Acquire barrier, `fence.i`'s, the walk's, or the acquire
   side of `lr` could go missing on this host without a failure. Miri
@@ -6882,8 +6903,11 @@ and its twin shows here):
   IRIW, 2+2W and S. Only hardware forbids them, so Miri cannot judge
   them, and no twin of theirs has shown on this core.
 - On x86-64, `fence(Release)` and `fence(Acquire)` compile to nothing
-  and TSO orders all but a store before a later load. So only the
-  SB-shaped and R twins can show there (REASONED, not measured).
+  and TSO orders all but a store before a later load. So of the
+  ordering twins only the SB-shaped and R ones can show there. The
+  atomicity twins (lr/sc and amoadd increments, tfill beside an st)
+  lose updates on any multi-core host, and will show there too
+  (REASONED, not measured).
 
 **Reading the CI logs.** The "Test parallel, release" step prints,
 under the test's stdout, one line a case: name, rule, `miri`, tries,
@@ -6894,6 +6918,11 @@ ubuntu-latest (x86-64) and ubuntu-24.04-arm (Neoverse N2, outline
 atomics) figures to add here. If N2 shows the reader-side or LB twins
 where this core does not, that runner validates them. If it does not,
 a macOS runner (an M1) is the next candidate, as the survey suggested.
+Granny's review tried a branchless reader, sampling instead of
+polling: it too saw 0 reader-side reorderings on this core (MEASURED
+by Granny), so polling is not what hides them here. If N2's
+reader-side twins stay at 0 in CI, try such a reader there before
+concluding that N2 cannot show them either.
 
 **The mapping test** (rust/parallel/src/tests/mapping.rs). A recording
 `Memory` around a Port notes every call that reaches or orders memory
@@ -6917,11 +6946,14 @@ failing the test named for it (MEASURED):
   no longer waits);
 - `sc` as a plain store;
 - an AMO as a load then a store;
-- a fence added to `wrs`.
+- a fence added to `wrs`. This pins the design, not the ISA: isa.md
+  7.9 says `wrs` reads and writes no memory, and forbids no barrier.
 
 **Docs.** platform.md Fences now names the guarantees that rest on the
 hardware beyond AMOs and `sc`: IRIW with `fence r, r`, 2+2W, S, R and LB
-with Release fences, and every dependency. It also says what Miri can
+with Release fences, and every dependency. Rust could give the fence
+shapes with a full barrier per `fence`, and the dependencies only with
+an Acquire load per guest load, no fence. It also says what Miri can
 judge, and that device accesses are over-ordered under one lock, so a
 missing driver fence cannot show under `--threads` (trylobite #279).
 That is also why the table has no device shapes.
