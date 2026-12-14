@@ -6563,8 +6563,11 @@ tries, and none on the compare-and-swap path (MEASURED, hers).
   kept there. Linux adds `dmb ish` after `stlxr` for fully ordered
   atomics for that reason (REASONED; no such host here). platform.md
   says which of the three is what, that the `sc` and AMO part is the
-  hardware's, and the ARMv8.0 gap; whether to close the gap in code is
-  Eelco's call.
+  hardware's, and the ARMv8.0 gap. Eelco's call: parallel mode does
+  not target arm64 without LSE for now, so the gap stays documented and
+  no issue is filed (none of us runs such a host). Closing it would be a
+  fence after each AMO and `sc`, behind a one-time LSE check, so Apple
+  and x86 builds pay nothing.
 - **Miri.** The crate's unit tests under Miri ended with "the main
   thread terminated without waiting for all remaining threads" on
   seeds 2 and 4 even without the new test, all tests passing: the `wrs`
