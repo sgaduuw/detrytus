@@ -248,27 +248,25 @@ fn an_access_after_done_at_sees_the_block_command_finished() {
 
 /// isa.md 5.5 rule 4, store buffering through two ports. Hart 0 stores
 /// to x, then takes `lr` of y, which already carries an epoch (another
-/// hart reserved it); hart 1 stores to y, then loads x. Both loads seeing
-/// 0 puts hart 0's store after its `lr` in every global memory order,
-/// which an `lr` with `rl` forbids. Hart 1's store clears y's epoch, so
-/// `after_store` puts a full barrier between its store and its load,
-/// and only hart 0's side is tested: a store to a word that a later
-/// `lr` of the other hart finds an epoch in always clears it, so through
-/// ports only one side of the pair can lack a barrier.
+/// hart reserved it); hart 1 stores to y, runs `fence w, r`, then loads
+/// x. Each side gets its order from its own instruction, as isa.md 5.5
+/// gives it: hart 1's from the fence (rule 2), hart 0's from the `lr`,
+/// which with `rl` keeps the store before it (rule 4). Both loads seeing
+/// 0 would need one of the two broken. Nothing else in the Port is
+/// relied on, so a failure here is the `lr`'s or the fence's.
 ///
 /// An `lr` of a word with an epoch is a plain SeqCst host load, which on
 /// arm64 lets the earlier Relaxed store pass it; the Port's barrier
 /// before every `lr` keeps it in order. Hart 1 writes x before each try,
 /// so hart 0's store must take the line from it and lingers. Without the
-/// barrier, an optimised build on an arm64 Mac ended a third to nine
-/// tenths of these tries with both loads 0 (CONTEXT.md, #114 stage 3);
+/// barrier, an optimised build on an arm64 Mac ended a tenth to two
+/// thirds of these tries with both loads 0 (CONTEXT.md, #114 stage 3);
 /// x86's store buffer allows it too, not measured. A debug build runs
 /// too many instructions between the store and the load for the store
-/// still to be waiting, and never showed it in 3,000,000 tries, so it
-/// skips this test: run it with `cargo test --release`. Miri runs it:
-/// its emulated store buffers gave both-0 in 5 of 20 tries without the
-/// barrier. With the barrier no try may end both-0, so it passes on any
-/// host.
+/// still to be waiting, and never showed it, so it skips this test: run
+/// it with `cargo test --release`. Miri runs it: its emulated store
+/// buffers gave both-0 in 3 of 20 tries without the barrier. With the
+/// barrier no try may end both-0, so it passes on any host.
 #[test]
 #[cfg_attr(
     all(debug_assertions, not(miri)),
@@ -306,6 +304,7 @@ fn an_lr_orders_the_harts_earlier_store_before_it() {
                     port.write(&mut ctx, X, 3, 0).unwrap();
                     meet(&met, 4 * i + 2);
                     port.write(&mut ctx, Y, 3, 1).unwrap();
+                    port.fence(3, 1); // fence w, r: pred WRITES, succ READS
                     let x = port.read(&mut ctx, X, 3, Access::Load).unwrap();
                     seen.store(x, Relaxed);
                     meet(&met, 4 * i + 4);
