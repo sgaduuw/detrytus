@@ -103,6 +103,9 @@ impl Port {
             d.fpus.insert(h, std::mem::take(&mut self.local.fpu));
             self.stopped = true;
         }
+        // Stops are read from the state above; the controller's queue of
+        // them is rounds mode's, and is emptied so it cannot grow.
+        d.bus.harts.take_stops();
         for start in d.bus.harts.take_starts() {
             shared.start(d, start);
         }

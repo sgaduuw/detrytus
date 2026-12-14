@@ -142,7 +142,9 @@ fn the_timer_wakes_a_hart_in_wfi() {
 
 /// Hart 0 reserves a word and waits in `wrs` with no deadline; hart 1
 /// stores to it by `amoswap` some 2 ms after hart 0 says it reserved it.
-/// The store must wake hart 0 (an epoch cleared), not only its re-check.
+/// Hart 0 must wake and go on. Its 50 µs re-check alone would pass this
+/// too; that the store's own wake comes at once is checked in
+/// core's `a_store_that_clears_an_epoch_wakes_a_wrs_sleeper`.
 #[test]
 fn a_store_wakes_a_hart_in_wrs() {
     let program = r#"
@@ -337,7 +339,11 @@ stop:   li    t1, LOCAL
         li    t0, -1
         sw    t0, CONTROL(t1)
 "#;
-    let (report, _, _) = run(program, 3);
+    let (report, _, mut m) = run(program, 3);
     assert_eq!(report.ended, Ended::AllStopped);
     assert!(report.instret.keys().eq(&[0, 1]), "{:?}", report.instret);
+    // Parallel mode reads a stop from the hart's state, under the lock;
+    // the controller's queue of stops, rounds mode's, is drained, not
+    // left to grow with every stop.
+    assert_eq!(m.bus().harts.take_stops(), Vec::<i64>::new());
 }

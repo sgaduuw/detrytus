@@ -56,6 +56,10 @@ impl Signals {
     pub(crate) fn new(present: &[i64]) -> Self {
         Signals {
             slots: (0..HARTS).map(|_| Slot::default()).collect(),
+            // Fixed here, at construction: the harts a machine is built
+            // with. PR 3, which hot-plugs harts, must add a hart's number
+            // when it is plugged in, or a store cannot wake it from `wrs`
+            // until its re-check.
             present: present.to_vec(),
             watchers: AtomicUsize::new(0),
         }

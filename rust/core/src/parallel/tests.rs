@@ -75,3 +75,53 @@ fn a_thread_that_panics_halts_the_machine() {
     }
     assert!(report.instret[&0] > 0, "hart 0 ran");
 }
+
+/// A hart thread that panics while it holds the devices' lock (a device
+/// bug, the likeliest place for one) reports its own panic, not only
+/// that the lock was poisoned.
+#[test]
+fn a_panic_under_the_devices_lock_reports_its_message() {
+    let m = Parallel::new(1, 1, 1);
+    let shared = Arc::clone(&m.shared);
+    let panics = Arc::clone(&shared);
+    within(move || {
+        guarded(&panics, 0, || {
+            let _devices = panics.lock();
+            panic!("a device bug")
+        })
+    });
+    match shared.lock().ended.clone() {
+        Some(Ended::Host(what)) => assert!(what.contains("a device bug"), "{what}"),
+        other => panic!("ended {other:?}"),
+    }
+}
+
+/// A store that clears the epoch a `wrs` sleeper holds wakes it at once,
+/// not only at its re-check: here the sleeper parks for 60 s, and the
+/// store lands after it has looked at its reservation and found it held.
+#[test]
+fn a_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
+    let m = Parallel::new(2, 1, 2);
+    let shared = Arc::clone(&m.shared);
+    let (looked_tx, looked_rx) = mpsc::channel();
+    let (woke_tx, woke_rx) = mpsc::channel();
+    let sleeper = Arc::clone(&shared);
+    thread::spawn(move || {
+        sleeper.signals.attach(0, thread::current());
+        let mut port = Port::new(Arc::clone(&sleeper), Fpu::default());
+        let mut ctx = Context::new(0);
+        port.load_reserved(&mut ctx, 19683).unwrap();
+        let held = || {
+            let held = port.holds_reservation(&ctx);
+            looked_tx.send(held).unwrap();
+            held
+        };
+        sleeper.signals.watch(0, held, || thread::park_timeout(Duration::from_secs(60)));
+        let _ = woke_tx.send(());
+    });
+    assert!(looked_rx.recv_timeout(GIVE_UP).expect("the sleeper looked"), "its reservation held");
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut ctx = Context::new(1);
+    port.update(&mut ctx, 19683, |_| 7).unwrap();
+    woke_rx.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
+}

@@ -150,15 +150,12 @@ fn slot(h: i64) -> usize {
 }
 
 impl Shared {
-    /// The devices. A lock poisoned by a thread that panicked holding it
-    /// ends the run, as that thread's own guard would.
+    /// The devices, even from a lock poisoned by a thread that panicked
+    /// holding it. Nothing is recorded here: that thread's own guard
+    /// ends the run with its panic's message, and a record here could
+    /// come first and win with none.
     fn lock(&self) -> MutexGuard<'_, Devices> {
-        self.devices.lock().unwrap_or_else(|poisoned| {
-            let mut d = poisoned.into_inner();
-            let what = "a thread panicked holding the devices' lock".to_string();
-            self.record(&mut d, Ended::Host(what));
-            d
-        })
+        self.devices.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The host's microseconds since the run began.
@@ -360,10 +357,11 @@ impl Parallel {
         let (ended, lives) = {
             let mut d = shared.lock();
             shared.spawn(&mut d, Hart::new(self.seed), Fpu::default());
-            let mut d = shared
-                .done
-                .wait_while(d, |d| d.ended.is_none())
-                .unwrap_or_else(PoisonError::into_inner);
+            // A loop, not `wait_while`: a wait that returns poisoned is
+            // taken as it is, and the check must run again after it.
+            while d.ended.is_none() {
+                d = shared.done.wait(d).unwrap_or_else(PoisonError::into_inner);
+            }
             (d.ended.clone().expect("waited for it"), std::mem::take(&mut d.lives))
         };
         // Never joined under the lock: a thread may be waiting for it.
