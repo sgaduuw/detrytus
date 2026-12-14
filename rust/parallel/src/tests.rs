@@ -70,7 +70,7 @@ fn a_thread_that_panics_halts_the_machine() {
         guarded(&shared, "hart 1's thread", || panic!("on purpose"))
     });
     let report = within(move || m.run());
-    panics.join().unwrap();
+    assert!(panics.join().unwrap().is_err(), "the panic is handed back");
     match report.ended {
         Ended::Host(what) => assert!(what.contains("on purpose"), "{what}"),
         other => panic!("ended {other:?}"),
@@ -86,12 +86,13 @@ fn a_panic_under_the_devices_lock_reports_its_message() {
     let m = Parallel::new(1, 1, 1);
     let shared = Arc::clone(&m.shared);
     let panics = Arc::clone(&shared);
-    within(move || {
+    let guarded = within(move || {
         guarded(&panics, "hart 0's thread", || {
             let _devices = panics.lock();
             panic!("a device bug")
         })
     });
+    assert!(guarded.is_err(), "the panic is handed back");
     match shared.lock().ended.clone() {
         Some(Ended::Host(what)) => assert!(what.contains("a device bug"), "{what}"),
         other => panic!("ended {other:?}"),
@@ -195,4 +196,23 @@ fn a_store_wakes_a_hot_plugged_hart_in_wrs() {
     let mut ctx = Context::new(0);
     port.update(&mut ctx, 19683, |_| 7).unwrap();
     woke.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
+}
+
+/// A device access first brings the devices to now: a hart that reads a
+/// block command's STATUS after its `done_at` sees it done, though no
+/// device thread has run (none runs here), as a round's `advance` does
+/// before the hart steps in rounds mode.
+#[test]
+fn an_access_after_done_at_sees_the_block_command_finished() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+    let shared = Arc::clone(&m.shared);
+    let past = Instant::now().checked_sub(Duration::from_millis(10)).expect("a clock 10 ms old");
+    assert!(shared.start.set(past).is_ok());
+    let transfer = Transfer { command: BLOCK_READ, first: 0, pages: vec![1], done_at: 5 };
+    shared.lock().bus.block.begin(transfer);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut ctx = Context::new(0);
+    let status = port.read(&mut ctx, detrytus_core::block::block_addr(6), 3, Access::Load).unwrap();
+    assert_eq!(status, detrytus_core::block::BLOCK_DONE, "STATUS read 10 ms after done_at");
 }

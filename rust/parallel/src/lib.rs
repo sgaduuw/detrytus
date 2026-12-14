@@ -50,7 +50,7 @@ use detrytus_core::bus::Bus;
 use detrytus_core::entropy::Entropy;
 use detrytus_core::fpu::Fpu;
 use detrytus_core::hart::{Hart, Stop};
-use detrytus_core::harts::{self, ABSENT, MAX_HART, Start};
+use detrytus_core::harts::{self, MAX_HART, Start};
 use detrytus_core::machine::{Hotplug, can_wake, hart_numbers, wake};
 use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
@@ -243,19 +243,17 @@ impl Shared {
     }
 
     /// Make the hot-plug changes due by now, as `Machine::apply_hotplug`.
-    /// A hart plugged in can run from then on, even one plugged in again
-    /// while its removal waits, which is announced only when it stops
-    /// (#175): its slot is no longer absent either way, so it is listed
-    /// for the stores that wake harts in `wrs`. Under the lock.
+    /// A plug always leaves the hart's slot present: an absent hart
+    /// arrives stopped, and one plugged in again while its removal waits
+    /// stays, to be announced when it stops (#175). So every plug lists
+    /// the hart for the stores that wake harts in `wrs`. Under the lock.
     fn apply_hotplug(&self, d: &mut Devices) {
         let due = d.schedule.partition_point(|&(t, _)| t <= d.bus.now);
         for (_, change) in d.schedule.drain(..due) {
             match change {
                 Hotplug::Add(h) => {
                     d.bus.harts.add(h);
-                    if d.bus.harts.state(h) != ABSENT {
-                        self.signals.list(h);
-                    }
+                    self.signals.list(h);
                 }
                 Hotplug::Remove(h) => {
                     d.bus.harts.request_removal(h);
@@ -324,18 +322,16 @@ impl Shared {
 
 /// Run `work` on this thread, `who`, recording an outcome if it panics,
 /// so the other threads and the run never wait for one that is gone:
-/// None then.
-fn guarded<T>(shared: &Shared, who: &str, work: impl FnOnce() -> T) -> Option<T> {
-    panic::catch_unwind(AssertUnwindSafe(work))
-        .map_err(|panic| {
-            let what = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_default();
-            shared.end(Ended::Host(format!("{who} panicked: {what}")));
-        })
-        .ok()
+/// the panic is returned then.
+fn guarded<T>(shared: &Shared, who: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(work)).inspect_err(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        shared.end(Ended::Host(format!("{who} panicked: {what}")));
+    })
 }
 
 /// The device thread: sleep until the first thing due, then bring the
@@ -512,7 +508,9 @@ impl Parallel {
     /// Run as `run`, calling `main` on this thread once the harts and the
     /// device thread are under way: the command keeps the console from
     /// there (`Tend`). The run ends when the outcome is recorded and
-    /// `main` has returned.
+    /// `main` has returned. If `main` panics, the run ends with
+    /// `Ended::Host` as for any thread's panic, and the panic goes on up
+    /// once every thread of the machine has been joined.
     pub fn run_with(&mut self, main: impl FnOnce(&Tend)) -> Report {
         let shared = &self.shared;
         let start = Instant::now();
@@ -522,7 +520,7 @@ impl Parallel {
             shared.spawn(&mut d, Hart::new(self.seed), Fpu::default());
             let serving = Arc::clone(shared);
             let devices = thread::Builder::new().name("devices".into()).spawn(move || {
-                guarded(&serving, "the device thread", || serve(&serving));
+                let _ = guarded(&serving, "the device thread", || serve(&serving));
             });
             match devices {
                 Ok(devices) => {
@@ -535,7 +533,9 @@ impl Parallel {
                 }
             }
         };
-        main(&Tend { shared });
+        // A panic here ends the run as any thread's does, so the
+        // machine's threads are joined before it goes on up.
+        let commanded = guarded(shared, "the command's thread", || main(&Tend { shared }));
         let ended = {
             let mut d = shared.lock();
             // A loop, not `wait_while`: a wait that returns poisoned is
@@ -557,6 +557,9 @@ impl Parallel {
             let life = life.join().expect("a hart thread's panic is caught");
             *instret.entry(life.hart).or_insert(0) += life.instret;
         }
+        if let Err(panic) = commanded {
+            panic::resume_unwind(panic);
+        }
         Report { ended, wall: start.elapsed(), instret }
     }
 }
@@ -568,10 +571,12 @@ pub struct Tend<'a> {
 }
 
 impl Tend<'_> {
-    /// Call `f` with the machine's bus under the devices' lock, the
-    /// devices first brought to now, and then set the harts' lines as `f`
-    /// left the devices (console input raises one). None, and `f` not
-    /// called, once the run has ended.
+    /// Call `f` with the machine's bus under the devices' lock, as a
+    /// hart's device access is made: the devices brought to now before
+    /// and after (a buffer `f` arms takes a frame that waits), then the
+    /// harts' lines set as `f` left the devices (console input raises
+    /// one), and the device thread woken if `f` brought its next wake
+    /// forward. None, and `f` not called, once the run has ended.
     pub fn devices<T>(&self, f: impl FnOnce(&mut Bus<Arc<PackedRam>>) -> T) -> Option<T> {
         let shared = self.shared;
         let mut guard = shared.lock();
@@ -579,8 +584,10 @@ impl Tend<'_> {
         if d.ended.is_some() {
             return None;
         }
-        shared.catch_up(d, shared.now());
+        let now = shared.now();
+        shared.catch_up(d, now);
         let result = f(&mut d.bus);
+        shared.catch_up(d, now);
         d.starts.extend(d.bus.harts.take_starts());
         shared.publish(d);
         shared.wake_devices(d);
