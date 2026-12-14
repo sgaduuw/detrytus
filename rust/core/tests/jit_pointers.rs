@@ -6,12 +6,15 @@
 //! table across calls, and loads and stores through it, while the
 //! interpreter, the JIT's helpers, loaders and devices store to the
 //! same page through the bus. It also keeps a pointer to the hart's
-//! registers while each helper it calls borrows the hart as `&mut`.
+//! registers while each helper it calls borrows the hart as `&mut`,
+//! and embeds a pointer to each `tlut`'s spread table in its code,
+//! taken before the table moves into the block.
 //! These tests do what compiled code does, with plain reads and writes
 //! through the same pointers. Natively they pass either way; under
 //! Miri, a pointer that a later borrow invalidated is undefined
 //! behaviour.
 
+use detrytus_core::alu::TlutGroups;
 use detrytus_core::block::{BLOCK_READ, MemoryDisk, block_addr};
 use detrytus_core::bus::{Access, Bus, PAGE};
 use detrytus_core::hart::Hart;
@@ -161,4 +164,17 @@ fn a_helper_borrowing_the_hart_leaves_the_registers_pointer_good() {
         *regs.add(16) = -1;
     }
     assert_eq!(hart.regs()[14..17], [42, 40, -1]);
+}
+
+/// The pointer the JIT embeds for a `tlut` table, taken before the table
+/// moves into the block, stays good (jit lib.rs, Kind::Tlut).
+#[test]
+fn a_tlut_tables_pointer_survives_its_move_into_the_block() {
+    let mut tables: Vec<TlutGroups> = Vec::new();
+    let groups = TlutGroups::new(1234);
+    let at = groups.groups().as_ptr() as *const [u8; 729];
+    tables.push(groups);
+    // SAFETY: at points at the table, which lives in `tables`.
+    let got = TlutGroups::apply_groups(unsafe { &*at }, 5, -7);
+    assert_eq!(got, TlutGroups::apply_groups(tables[0].groups(), 5, -7));
 }
