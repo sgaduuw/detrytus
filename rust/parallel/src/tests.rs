@@ -14,6 +14,9 @@ use detrytus_core::memory::Context;
 use detrytus_core::net::net_addr;
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
+mod litmus;
+mod mapping;
+
 /// How long a test waits for a run: it only turns a hang into a failure.
 const GIVE_UP: Duration = Duration::from_secs(20);
 
@@ -244,91 +247,4 @@ fn an_access_after_done_at_sees_the_block_command_finished() {
     let mut ctx = Context::new(0);
     let status = port.read(&mut ctx, detrytus_core::block::block_addr(6), 3, Access::Load).unwrap();
     assert_eq!(status, detrytus_core::block::BLOCK_DONE, "STATUS read 10 ms after done_at");
-}
-
-/// isa.md 5.5 rule 4, store buffering through two ports. Hart 0 stores
-/// to x, then takes `lr` of y, which already carries an epoch (another
-/// hart reserved it); hart 1 stores to y, runs `fence w, r`, then loads
-/// x. Each side gets its order from its own instruction, as isa.md 5.5
-/// gives it: hart 1's from the fence (rule 2), hart 0's from the `lr`,
-/// which with `rl` keeps the store before it (rule 4). Both loads seeing
-/// 0 would need one of the two broken. Nothing else in the Port is
-/// relied on, so a failure here is the `lr`'s or the fence's.
-///
-/// An `lr` of a word with an epoch is a plain SeqCst host load, which on
-/// arm64 lets the earlier Relaxed store pass it; the Port's barrier
-/// before every `lr` keeps it in order. Hart 1 writes x before each try,
-/// so hart 0's store must take the line from it and lingers. Without the
-/// barrier, an optimised build on an arm64 Mac ended a tenth to two
-/// thirds of these tries with both loads 0 (CONTEXT.md, #114 stage 3);
-/// x86's store buffer allows it too, not measured. A debug build runs
-/// too many instructions between the store and the load for the store
-/// still to be waiting, and never showed it, so it skips this test: run
-/// it with `cargo test --release`. Miri runs it: its emulated store
-/// buffers gave both-0 in 3 of 20 tries without the barrier. With the
-/// barrier no try may end both-0, so it passes on any host.
-#[test]
-#[cfg_attr(
-    all(debug_assertions, not(miri)),
-    ignore = "needs an optimised build to see the reordering: cargo test --release"
-)]
-fn an_lr_orders_the_harts_earlier_store_before_it() {
-    use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
-    use std::sync::atomic::{AtomicI64, AtomicU64};
-    const X: i64 = 19683;
-    const Y: i64 = 19683 + 3 * 27; // another host cache line
-    let tries: u64 = if cfg!(miri) { 20 } else { 200_000 };
-    let m = Parallel::new(2, 1, 2);
-    let shared = Arc::clone(&m.shared);
-    // Not `within`: the thread is joined, so none outlives the test,
-    // which Miri reports.
-    let (tx, rx) = mpsc::channel();
-    let leader = thread::spawn(move || {
-        let met = Arc::new(AtomicU64::new(0));
-        let seen = Arc::new(AtomicI64::new(0));
-        // Both threads arrive before either goes on: `n` arrivals in all.
-        let meet = |met: &AtomicU64, n: u64| {
-            met.fetch_add(1, AcqRel);
-            while met.load(Acquire) < n {
-                std::hint::spin_loop();
-            }
-        };
-        let other = {
-            let (shared, met, seen) = (Arc::clone(&shared), Arc::clone(&met), Arc::clone(&seen));
-            thread::spawn(move || {
-                let mut port = Port::new(shared, Fpu::default());
-                let mut ctx = Context::new(1);
-                for i in 0..tries {
-                    // x's line is then this core's, so hart 0's store to
-                    // it waits for it, and its `lr` may go first.
-                    port.write(&mut ctx, X, 3, 0).unwrap();
-                    meet(&met, 4 * i + 2);
-                    port.write(&mut ctx, Y, 3, 1).unwrap();
-                    port.fence(3, 1); // fence w, r: pred WRITES, succ READS
-                    let x = port.read(&mut ctx, X, 3, Access::Load).unwrap();
-                    seen.store(x, Relaxed);
-                    meet(&met, 4 * i + 4);
-                }
-            })
-        };
-        let mut port = Port::new(shared, Fpu::default());
-        let (mut ctx, mut reserver) = (Context::new(0), Context::new(-1));
-        let mut forbidden = 0;
-        for i in 0..tries {
-            port.write(&mut reserver, Y, 3, 0).unwrap();
-            port.load_reserved(&mut reserver, Y).unwrap();
-            meet(&met, 4 * i + 2);
-            port.write(&mut ctx, X, 3, 1).unwrap();
-            let y = port.load_reserved(&mut ctx, Y).unwrap();
-            meet(&met, 4 * i + 4);
-            if y == 0 && seen.load(Relaxed) == 0 {
-                forbidden += 1;
-            }
-        }
-        other.join().unwrap();
-        let _ = tx.send(forbidden);
-    });
-    let forbidden = rx.recv_timeout(GIVE_UP).expect("the tries ended in time");
-    leader.join().unwrap();
-    assert_eq!(forbidden, 0, "of {tries} tries, both loads saw 0 in {forbidden}");
 }
