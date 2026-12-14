@@ -274,6 +274,10 @@ reach its own mailbox without computing its address from `hartid`.
   moves its work away and the hart stops itself, and the platform
   removes it as it stops. A hart already stopped when removal is asked
   for goes at once (the event still says so). Hart 0 cannot be removed.
+  A hart added again while its removal still waits for it to stop is
+  kept: it stops as asked, stays present (STATE 0), and its kind +1
+  event comes then, so the kernel starts it as any added hart. A second
+  removal before it stops withdraws that, and it goes.
   The external interrupt (cause −2) of hart EVENT_HART is pending while
   events are queued, in ring +1's `ip` or ring 0's as `ideleg` trit 2
   says.
