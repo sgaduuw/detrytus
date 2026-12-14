@@ -239,4 +239,25 @@ impl Context {
     pub fn new(hart: i64) -> Self {
         Context { hart, ..Context::default() }
     }
+
+    /// The hart making the accesses.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn hart(&self) -> i64 {
+        self.hart
+    }
+
+    /// How many of the hart's stores have broken a reservation (`broken`).
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn broken(&self) -> u64 {
+        self.broken
+    }
+
+    /// The hart's count of epochs (`epochs`), to keep across a stop.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn epochs(&self) -> u32 {
+        self.epochs
+    }
 }

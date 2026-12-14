@@ -319,7 +319,9 @@ impl PackedRam {
     /// walk that finds an entry another hart stored with Release (`rl`,
     /// or after a fence) also sees the stores made before it, such as the
     /// table the entry points to.
-    pub(crate) fn walk_load(&self, addr: i64, width: u32) -> i64 {
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn walk_load(&self, addr: i64, width: u32) -> i64 {
         let host = |a: i64| {
             let (page, w, _) = at(a);
             self.page(page).map_or(0, |pg| pg.words[w].load(Acquire))
@@ -603,7 +605,7 @@ impl PackedRam {
 /// layout rounds mode runs on. On `Arc<PackedRam>`, it is a handle that
 /// threads share, each holding its own clone: `Ram` takes `&mut self`, and
 /// the RAM needs only `&self`. Parallel mode's harts reach memory through
-/// it (parallel/port.rs), and packed_threads.rs uses it.
+/// it (rust/parallel/src/port.rs), and packed_threads.rs uses it.
 macro_rules! ram_through {
     ($t:ty, $step:item) => {
         impl Ram for $t {
@@ -707,7 +709,7 @@ ram_through!(
 ram_through!(
     Arc<PackedRam>,
     // No rounds machine runs on a handle: parallel mode steps its harts on
-    // a `Port` (parallel/port.rs). Each interpreter compiled into the core
+    // a `Port` (rust/parallel/src/port.rs). Each interpreter compiled into the core
     // is a caller LLVM weighs when it decides what to inline, and one more
     // cost rounds mode 5.6% once (CONTEXT.md, #114 stage 2, PR 2), so this
     // one is not compiled: rounds on a handle fails loudly instead.

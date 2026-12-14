@@ -32,16 +32,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::bus::Bus;
-use crate::entropy::Entropy;
-use crate::fpu::Fpu;
-use crate::hart::{Hart, Stop};
-use crate::harts::{self, MAX_HART, Start};
-use crate::machine::{can_wake, hart_numbers, wake};
-use crate::memory::Memory;
-use crate::net::POLL_ROUNDS;
-use crate::packed::PackedRam;
-use crate::privileged::advance;
+use detrytus_core::advance;
+use detrytus_core::bus::Bus;
+use detrytus_core::entropy::Entropy;
+use detrytus_core::fpu::Fpu;
+use detrytus_core::hart::{Hart, Stop};
+use detrytus_core::harts::{self, MAX_HART, Start};
+use detrytus_core::machine::{can_wake, hart_numbers, wake};
+use detrytus_core::memory::Memory;
+use detrytus_core::net::POLL_ROUNDS;
+use detrytus_core::packed::PackedRam;
 use port::Port;
 use signals::{DOORBELL, EXTERNAL, HALT, Signals};
 
@@ -186,9 +186,9 @@ impl Shared {
         let seed = d.seeds.next_seed();
         let mut hart = Hart::start(seed.unwrap_or(0), start.hart, start.pc, start.arg);
         if seed.is_none() {
-            hart.entropy = Entropy::host();
+            hart.use_host_entropy();
         }
-        hart.context.epochs = d.epochs[slot(start.hart)];
+        hart.set_epochs(d.epochs[slot(start.hart)]);
         let fpu = d.fpus.remove(&start.hart).unwrap_or_default();
         self.spawn(d, hart, fpu);
     }
@@ -196,7 +196,7 @@ impl Shared {
     /// Run `hart` on a new thread. Under the lock, which the thread takes
     /// for its first device access; nothing here waits for it.
     fn spawn(self: &Arc<Self>, d: &mut Devices, mut hart: Hart, fpu: Fpu) {
-        let h = hart.context.hart;
+        let h = hart.context().hart();
         hart.time = self.now();
         let shared = Arc::clone(self);
         let thread = thread::Builder::new()
@@ -241,7 +241,7 @@ fn guarded(shared: &Shared, h: i64, life: impl FnOnce() -> Life) -> Life {
 /// Step `hart` until it stops itself, the program stops it, or the
 /// machine halts.
 fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
-    let h = hart.context.hart;
+    let h = hart.context().hart();
     let mut port = Port::new(Arc::clone(shared), fpu);
     let mut steps: u32 = 0;
     loop {
@@ -249,8 +249,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
         if bits & HALT != 0 {
             break;
         }
-        hart.doorbell = bits & DOORBELL != 0;
-        hart.external = bits & EXTERNAL != 0;
+        hart.set_lines(bits & DOORBELL != 0, bits & EXTERNAL != 0);
         steps = steps.wrapping_add(1);
         if steps.is_multiple_of(CLOCK_STEPS) {
             hart.time = shared.now();
@@ -268,7 +267,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
         if hart.instret == retired {
             hart.time = shared.now();
         }
-        if hart.waiting && !sleep(shared, &mut hart, &port) {
+        if hart.waiting() && !sleep(shared, &mut hart, &port) {
             break;
         }
     }
@@ -278,25 +277,24 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
 /// Sleep while the hart waits in `wfi` or `wrs`, until something wakes
 /// it (`can_wake`): false if the machine halted instead.
 fn sleep(shared: &Shared, hart: &mut Hart, port: &Port) -> bool {
-    let h = hart.context.hart;
+    let h = hart.context().hart();
     loop {
         let bits = shared.signals.bits(h);
         if bits & HALT != 0 {
             return false;
         }
-        hart.doorbell = bits & DOORBELL != 0;
-        hart.external = bits & EXTERNAL != 0;
+        hart.set_lines(bits & DOORBELL != 0, bits & EXTERNAL != 0);
         hart.time = shared.now();
         if can_wake(hart, port) {
             wake(hart);
             return true;
         }
         // A deadline is only ever set while watching.
-        let due = hart.timer_deadline().into_iter().chain(hart.deadline).min();
+        let due = hart.timer_deadline().into_iter().chain(hart.deadline()).min();
         let wait = due.map(|t| Duration::from_micros((t - hart.time).max(1) as u64));
-        if hart.watching {
+        if hart.watching() {
             let wait = wait.map_or(RECHECK, |w| w.min(RECHECK));
-            let held = || port.holds_reservation(&hart.context);
+            let held = || port.holds_reservation(hart.context());
             shared.signals.watch(h, held, || thread::park_timeout(wait));
         } else {
             match wait {

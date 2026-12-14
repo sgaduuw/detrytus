@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, fence};
 use std::sync::{Mutex, PoisonError};
 use std::thread::Thread;
 
-use crate::harts::{HARTS, MAX_HART};
+use detrytus_core::harts::{HARTS, MAX_HART};
 
 /// The hart's software interrupt line: its mailbox holds a message.
 pub(crate) const DOORBELL: u8 = 1;

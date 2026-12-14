@@ -3,7 +3,7 @@
 //! exit code, the order of one hart's output, who trapped), and each
 //! run is bounded in wall time, which only turns a hang into a failure:
 //! a lost wake-up or a missed halt shows as one. Each test was seen to
-//! fail against a broken variant of the parallel module (CONTEXT.md,
+//! fail against a broken variant of this crate (CONTEXT.md,
 //! #114 stage 3, PR 2).
 
 use std::sync::mpsc;
@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use detrytus_asm::assemble;
-use detrytus_core::parallel::{Ended, Parallel, Report};
+use detrytus_parallel::{Ended, Parallel, Report};
 
 /// How long a run may take before the test fails.
 const GIVE_UP: Duration = Duration::from_secs(20);

@@ -426,7 +426,9 @@ impl<R: Ram> Bus<R> {
     /// from the link if `poll`: rounds mode polls by the round number
     /// (`advance`); parallel mode, whose `now` is host time, on a
     /// schedule of its own (#114).
-    pub(crate) fn advance_devices(&mut self, poll: bool) {
+    /// For detrytus-parallel too, not a stable interface.
+    #[doc(hidden)]
+    pub fn advance_devices(&mut self, poll: bool) {
         self.advance_block();
         self.advance_net(poll);
     }

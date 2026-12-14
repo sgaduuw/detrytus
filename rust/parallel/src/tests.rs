@@ -7,10 +7,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use crate::bus::{Access, BusError, CONSOLE_OUT};
-use crate::isa;
-use crate::memory::Context;
-use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
+use detrytus_core::bus::{Access, BusError, CONSOLE_OUT};
+use detrytus_core::isa;
+use detrytus_core::memory::Context;
+use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 /// How long a test waits for a run: it only turns a hang into a failure.
 const GIVE_UP: Duration = Duration::from_secs(20);

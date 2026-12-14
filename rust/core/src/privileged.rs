@@ -31,7 +31,7 @@ pub(crate) const TIME_END: i64 = pow3(39);
 /// or beyond, which `wide` clamps to `TIME_END`, is never reached, and
 /// `timer_deadline` and `wrs` leave such a value out for the same reason.
 /// Every place the machine moves time forward goes through this.
-pub(crate) fn advance(now: i64, by: i64) -> i64 {
+pub fn advance(now: i64, by: i64) -> i64 {
     now.saturating_add(by).min(TIME_END - 1)
 }
 
@@ -138,7 +138,9 @@ impl Hart {
     /// The earliest enabled timer compare after the current time that
     /// the clock can reach. One it cannot (`TIME_END` or beyond) is left
     /// out, or a guest could aim the idle skip at the end of the `i64`.
-    pub(crate) fn timer_deadline(&self) -> Option<i64> {
+    /// For detrytus-parallel too, not a stable interface.
+    #[doc(hidden)]
+    pub fn timer_deadline(&self) -> Option<i64> {
         self.banks
             .iter()
             .filter(|b| field(b[IE], 1, 1) == 1)

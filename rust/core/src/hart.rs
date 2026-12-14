@@ -293,6 +293,36 @@ impl Hart {
         self.reservation
     }
 
+    /// The deadline of a `wrs` with one, in the hart's time.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn deadline(&self) -> Option<i64> {
+        self.deadline
+    }
+
+    /// Set the hart's doorbell and external interrupt lines, as the
+    /// machine does before each step.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn set_lines(&mut self, doorbell: bool, external: bool) {
+        self.doorbell = doorbell;
+        self.external = external;
+    }
+
+    /// Draw the hart's entropy from the host, as for a machine with no
+    /// seed. For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn use_host_entropy(&mut self) {
+        self.entropy = Entropy::host();
+    }
+
+    /// Give a hart that starts again the count of epochs it stopped with
+    /// (`Context::epochs`). For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn set_epochs(&mut self, epochs: u32) {
+        self.context.epochs = epochs;
+    }
+
     /// The context the hart's accesses carry: what a tool hands the bus
     /// to ask whether the hart's reservation still holds
     /// (`Memory::holds_reservation`), on either RAM layout.

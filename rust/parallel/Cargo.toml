@@ -1,0 +1,17 @@
+[package]
+name = "detrytus-parallel"
+version = "0.1.0"
+description = "Parallel mode for the detrytus machine: each running hart on a host thread of its own"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# A crate of its own, not a module of the core: kept out of the core,
+# it cannot change how the core is split into codegen units, which
+# moved rounds mode by 0.1% (CONTEXT.md, 2026-12-14).
+[dependencies]
+detrytus-core = { version = "0.1.0", path = "../core" }
+
+[dev-dependencies]
+detrytus-asm = { version = "0.1.0", path = "../asm" }

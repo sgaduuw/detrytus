@@ -17,13 +17,13 @@ use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
 use std::sync::atomic::fence;
 
 use super::{Devices, Ended, Shared};
-use crate::bus::{Access, Bus, BusError};
-use crate::fpu::Fpu;
-use crate::harts::RUNNING;
-use crate::memory::{Context, Memory};
-use crate::packed::PackedRam;
-use crate::ram::Ram;
-use crate::trits::field;
+use detrytus_core::bus::{Access, Bus, BusError};
+use detrytus_core::fpu::Fpu;
+use detrytus_core::harts::RUNNING;
+use detrytus_core::memory::{Context, Memory};
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::Ram;
+use detrytus_core::trits::field;
 
 /// One hart thread's way to memory and the devices.
 pub(crate) struct Port {
@@ -62,11 +62,11 @@ impl Port {
     }
 
     /// After a store, an AMO or a block run: wake any hart sleeping in
-    /// `wrs` if it cleared an epoch (`ctx.broken` moved), as the epoch may
+    /// `wrs` if it cleared an epoch (`ctx.broken()` moved), as the epoch may
     /// have been that hart's.
     #[inline]
     fn after_store(&self, ctx: &Context, broken: u64) {
-        if ctx.broken != broken {
+        if ctx.broken() != broken {
             self.shared.signals.cleared();
         }
     }
@@ -92,13 +92,13 @@ impl Port {
             shared.record(d, Ended::Exit(code));
             return result;
         }
-        let h = ctx.hart;
+        let h = ctx.hart();
         if !self.stopped && d.bus.harts.state(h) != RUNNING {
             // It stopped itself. Its count of epochs is kept here, under
             // the lock that the stop was made under, so a start of the
             // same number, which takes the lock, cannot begin from an
             // older count and revive a reservation a store broke (#114).
-            d.epochs[super::slot(h)] = ctx.epochs;
+            d.epochs[super::slot(h)] = ctx.epochs();
             self.local.take_reservation(ctx);
             d.fpus.insert(h, std::mem::take(&mut self.local.fpu));
             self.stopped = true;
@@ -141,7 +141,7 @@ impl Memory for Port {
         value: i64,
     ) -> Result<(), BusError> {
         if self.local.is_memory(addr, true) {
-            let broken = ctx.broken;
+            let broken = ctx.broken();
             let done = self.local.write(ctx, addr, width, value);
             self.after_store(ctx, broken);
             return done;
@@ -161,7 +161,7 @@ impl Memory for Port {
         addr: i64,
         f: impl Fn(i64) -> i64,
     ) -> Result<i64, BusError> {
-        let broken = ctx.broken;
+        let broken = ctx.broken();
         let old = self.local.update(ctx, addr, f);
         self.after_store(ctx, broken);
         old
@@ -183,14 +183,14 @@ impl Memory for Port {
     }
 
     fn copy_trytes(&mut self, ctx: &mut Context, from: i64, to: i64, k: i64, down: bool) -> bool {
-        let broken = ctx.broken;
+        let broken = ctx.broken();
         let done = self.local.copy_trytes(ctx, from, to, k, down);
         self.after_store(ctx, broken);
         done
     }
 
     fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
-        let broken = ctx.broken;
+        let broken = ctx.broken();
         let done = self.local.fill_trytes(ctx, to, k, tryte);
         self.after_store(ctx, broken);
         done
@@ -215,7 +215,7 @@ impl Memory for Port {
         addr: i64,
         value: i64,
     ) -> Result<bool, BusError> {
-        let broken = ctx.broken;
+        let broken = ctx.broken();
         let stored = self.local.store_conditional(ctx, addr, value);
         self.after_store(ctx, broken);
         stored
