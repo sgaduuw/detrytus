@@ -5595,14 +5595,15 @@ and cycles from this session do not separate the builds.
 
 ### 2026-12-14 · Harts on host threads, through a Port (#114, stage 3, PR 2)
 
-Stage 3's second PR: `Parallel` (rust/core/src/parallel/), a machine
+Stage 3's second PR: `Parallel` (rust/parallel/, the crate
+`detrytus-parallel`), a machine
 whose running harts each step on a host thread of their own, over one
 shared `PackedRam`, with the machine's devices behind one lock. No
 device thread (PR 3) and no `run --threads` (PR 4) yet. The design is
 the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
 **MEASURED**, **TRACED**, **REASONED**.
 
-1. **The Port** (parallel/port.rs). Each hart thread's `Memory` is a
+1. **The Port** (rust/parallel/src/port.rs). Each hart thread's `Memory` is a
    `Port`: a `Bus<Arc<PackedRam>>` of its own, whose RAM is everyone's
    and whose only live device is the hart's own floating point
    coprocessor, plus the one `Mutex` on the machine's bus. An access
@@ -5617,7 +5618,7 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    clock (TRACED). The coprocessor's bank is kept across a stop and a
    restart, as rounds mode's bus keeps it (REASONED: parity, nothing
    in platform.md asks for it).
-2. **Signals** (parallel/signals.rs). A byte per hart number holds its
+2. **Signals** (rust/parallel/src/signals.rs). A byte per hart number holds its
    doorbell, its external line and the halt; the thread loads it
    (Relaxed) before every step. Whoever holds the lock sets every
    running hart's lines after each device access and unparks a hart
@@ -5666,9 +5667,22 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    a wait at once. A lone hart in `wfi` waiting on a block transfer's
    completion sleeps too, until PR 3's device thread: with no other
    hart to touch a device, nothing lands the completion (item 5).
+8. **A crate of its own** (bf4ddac). As a module of the core, parallel
+   mode changed how rustc split the core into codegen units and moved
+   rounds mode by +0.1% in both modes; kept outside the core, it
+   leaves the core's split as it was (MEASURED: the numbers below).
+   The core items it needs, crate-private until then, are `pub` and
+   `#[doc(hidden)]`, each documented as for detrytus-parallel:
+   `Context::hart`, `broken` and `epochs`; `Hart::deadline`,
+   `set_lines`, `use_host_entropy`, `set_epochs` and `timer_deadline`;
+   `machine::can_wake` and `wake`; `detrytus_core::advance`;
+   `Bus::advance_devices`; `PackedRam::walk_load` (TRACED). Methods,
+   not fields: no field of the core became `pub`. The CLI does not
+   use the crate until `run --threads` (PR 4).
 
-**Tests.** rust/cli/tests/parallel.rs runs guest programs, each bounded
-at 20 s of wall time; parallel/tests.rs holds the halt's rules, which
+**Tests.** rust/parallel/tests/guests.rs (rust/cli/tests/parallel.rs
+until bf4ddac) runs guest programs, each bounded
+at 20 s of wall time; rust/parallel/src/tests.rs holds the halt's rules, which
 no guest can time. Unmutated, 20 of 20 runs of each file pass (debug
 build, load average 6 to 9). Each test against a broken variant, 5 runs
 (10 for the timing one), debug build (MEASURED):
@@ -5703,8 +5717,8 @@ a run (MEASURED). "No output after power-off" needs the moment of
 power-off, which no guest can observe, so it is the unit test.
 
 **Evidence** (MEASURED, at 60af9a5 with this entry, and again at
-8c3c2ed). fmt, clippy `--workspace --all-targets -D warnings` and
-`cargo test --workspace` (875 tests, 877 at 8c3c2ed, conformance on
+8c3c2ed and 8b16473). fmt, clippy `--workspace --all-targets -D warnings` and
+`cargo test --workspace` (875 tests, 877 at 8c3c2ed and 8b16473, conformance on
 both layouts and the goldens among them) pass, each by its own exit
 status. The WebAssembly build passes with rustup's stable toolchain
 with no `cfg`: threads and `Instant` build for wasm32, though the
@@ -5712,7 +5726,13 @@ module never runs this code. Every example (11 runs: `harts` with 3
 harts and 1, `net` on `--net loop`, `echo` with input; `--seed 1958
 --clock 1767225600`), with the JIT, without it, and on `--ram packed
 --no-jit`, prints the same output, steps and exit status as 6951b30
-(`cmp`, 33 of 33, at both commits).
+(`cmp`, 33 of 33, at all three). Under Miri (the nightly above,
+8b16473): the crate's 4 unit tests pass in 41 s and packed_threads.rs's
+8 in 58 s, with no undefined behaviour. The 9 guest tests do not fit
+Miri: with isolation (the assembler reads the working directory) they
+stop at once; without it, 8 of 9 pass their 20 s wall bound before
+finishing and fail on it, in 668 s, with no undefined behaviour
+reported.
 
 trylobite 9a1d1df (a scratch worktree, since removed), its image built
 by this PR's binary: boot (`run --disk`, the boot ROM, `--stats --seed
@@ -5788,8 +5808,30 @@ of 5 higher each. So about 0.1% remains, in both modes, against a
 control within 0.05%: not closed. What is left to try is outside
 this PR: keep the parallel code out of the core's units (a crate of
 its own), hunt more `#[inline]` pins the same way, or accept a
-codegen shift of this size whenever a module is added. Eelco
-decides.
+codegen shift of this size whenever a module is added.
+
+**The split** (MEASURED). Eelco chose the crate (item 8, bf4ddac), and
+987a4e2's pin is reverted (8b16473): it only made up for the
+reshuffle. The CLI binary at 8b16473 holds the same code as dbd66e5's,
+function by function (`objdump`, every function, the JIT crate's
+included); with the pin kept it would differ in nine, the block runs
+among them. LTO is unchanged: the CLI does not link the new crate, and
+the profile is the workspace's. trylobite 9a1d1df's images rebuilt by
+8b16473's binary: boot 783,875 steps and the benchmark 162,241,403, the
+same console, on 6951b30 and 8b16473 in every run below. Ratios
+against 6951b30, median [range], rounds higher:
+
+| workload | rounds | 6951b30 copy | 8b16473 |
+|---|---|---|---|
+| benchmark, JIT | 6 | 1.0001 [0.9988..1.0003] 3 | 1.0005 [0.9996..1.0014] 4 |
+| benchmark, JIT, again | 10 | 0.9999 [0.9995..1.0005] 4 | 0.9998 [0.9991..1.0005] 3 |
+| benchmark, `--no-jit` | 6 | 1.0000 [0.9998..1.0001] 3 | 0.9998 [0.9996..1.0006] 2 |
+| boot, JIT | 6 | 0.9996 [0.9969..1.0017] 2 | 1.0000 [0.9986..1.0045] 3 |
+| boot, `--no-jit` | 6 | 1.0004 [0.9978..1.0046] 4 | 0.9998 [0.9976..1.0014] 2 |
+
+dbd66e5 rode along in the second JIT set at 0.9998 [0.9993..1.0004],
+4 higher. Within the control: rounds mode is back where 6951b30 left
+it.
 `take_interrupt` stays inlined (MEASURED: no symbol for it in either
 binary). Cycles and wall time were not used: other sessions loaded
 the host.
