@@ -5678,10 +5678,12 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    `machine::can_wake` and `wake`; `detrytus_core::advance`;
    `Bus::advance_devices`; `PackedRam::walk_load` (TRACED). Methods,
    not fields: no field of the core became `pub`. The count of epochs
-   crosses as an opaque `memory::Epochs` that only the core makes, so
-   `set_epochs` can only be handed a count a hart had: a count past
-   the 719 epochs a hart has would wrap into another hart's epochs
-   and let a stale `sc` succeed (review, REASONED). The CLI does not
+   crosses as an opaque `memory::Epochs`: outside the core there are
+   only `Epochs::first_life` and counts read from `Context::epochs`, so
+   `set_epochs` is never handed a count past the 719 epochs a hart
+   has, which would wrap into another hart's epochs and let a stale
+   `sc` succeed (review, REASONED). Handing a hart its own latest
+   count stays the caller's job (port.rs, under the lock). The CLI does not
    use the crate until `run --threads` (PR 4).
 
 **Tests.** rust/parallel/tests/guests.rs (rust/cli/tests/parallel.rs

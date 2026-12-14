@@ -322,7 +322,7 @@ impl Parallel {
         let devices = Devices {
             bus: Bus::with_ram(ram_pages, &present, Arc::clone(&ram)),
             ended: None,
-            epochs: vec![Epochs::default(); harts::HARTS as usize],
+            epochs: vec![Epochs::first_life(); harts::HARTS as usize],
             fpus: BTreeMap::new(),
             seeds: Entropy::new(seed.wrapping_add(1)),
             lives: Vec::new(),

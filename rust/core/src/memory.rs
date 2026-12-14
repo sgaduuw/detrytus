@@ -263,10 +263,23 @@ impl Context {
 }
 
 /// A hart's count of fresh reservation epochs (`Context::epochs`), kept
-/// across a stop. Opaque: only core makes one, so a count handed back to
-/// `Hart::set_epochs` is always one a hart had, never past the epochs a
-/// hart has (packed.rs, `epoch_for`). The default is a hart's first life.
+/// across a stop. Opaque: outside the core there are only
+/// `Epochs::first_life` and counts read from `Context::epochs`, so a
+/// count handed to `Hart::set_epochs` is never past the epochs a hart
+/// has (packed.rs, `epoch_for`). Handing a hart its own latest count,
+/// not an older one or another hart's, stays the caller's job.
 /// For detrytus-parallel, not a stable interface.
+///
+/// ```compile_fail,E0423
+/// let _ = detrytus_core::memory::Epochs(719);
+/// ```
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Epochs(pub(crate) u32);
+
+impl Epochs {
+    /// The count of a hart's first life: none made yet.
+    pub fn first_life() -> Self {
+        Epochs(0)
+    }
+}
