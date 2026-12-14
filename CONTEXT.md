@@ -5962,8 +5962,8 @@ again; console input fed through `run_with` waking a hart in `wfi`.
 The hot-plug guest leans on one margin: hart 0 must start hart 1
 within 0.5 s of the run's start (removal at 0.5 s, the second plug at
 1 s, the stop at 1.5 s; first 50, 100 and 150 ms, widened in review),
-and says so in its exit code if the host held it longer. Unit tests in src/tests.rs, each with a sleeper
-parked 60 s in `wrs`: a block read landing on its word wakes it; a
+and says so in its exit code if the host held it longer. Unit tests
+in src/tests.rs, each with a sleeper parked 60 s in `wrs`: a block read landing on its word wakes it; a
 frame landing on it wakes it, and is in RAM when the arming access
 returns, with no device thread running; a store wakes a hot-plugged
 hart. Unmutated, 20 of 20 runs of the crate's tests pass, twice, on a
