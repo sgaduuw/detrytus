@@ -3,7 +3,8 @@
 //!
 //! Each global, declaration and instruction is one line (a `switch`
 //! continues to its closing `]`). What a line says beyond what lowering
-//! uses (attributes, alignment, metadata) is skipped. A line inside a
+//! uses (attributes, alignment, metadata) is skipped; a top-level line
+//! that is none of LLVM's top-level forms is refused. A line inside a
 //! function that cannot be read becomes [`Op::Other`], an error only if
 //! the function turns out to be used: core has far more than any one
 //! program needs.
@@ -1966,11 +1967,11 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
     };
     let err = |line: usize, msg: String| crate::Error::new(file, line, msg);
     let lines: Vec<&str> = text.lines().collect();
-    // A file with no line of IR in it is a build mistake (the wrong
-    // file, an empty one), not an empty module: read as one, it drops
-    // whatever it should have defined without a word.
+    // A line that is not IR, or a file with none, is a build mistake
+    // (the wrong file, two run together, one cut short or empty), not
+    // something to skip: skipped, it drops whatever it should have
+    // defined without a word.
     let mut is_ir = false;
-    let mut first_unknown = None;
     let mut n = 0;
     while n < lines.len() {
         let line = lines[n];
@@ -1986,10 +1987,21 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
         } else if TOP_LEVEL.contains(&word) || trimmed.starts_with(['!', '$']) {
             // Nothing lowering needs, but IR.
             is_ir = true;
+            // `module asm(...)` takes its strings on the indented lines
+            // that follow it.
+            if word == "module" {
+                while lines
+                    .get(n)
+                    .is_some_and(|l| l.starts_with([' ', '\t']) && l.trim_start().starts_with('"'))
+                {
+                    n += 1;
+                }
+            }
             continue;
         } else {
-            first_unknown.get_or_insert((no, trimmed));
-            continue;
+            let shown: String = trimmed.chars().take(SHOWN).collect();
+            let more = if shown.len() < trimmed.len() { "..." } else { "" };
+            return Err(err(no, format!("not LLVM IR: {shown}{more}")));
         }
         if trimmed.starts_with("define") {
             let mut p = P { t: tokens(line).map_err(|e| err(no, e))?, i: 0 };
@@ -2142,14 +2154,7 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
         }
     }
     if !is_ir {
-        return Err(match first_unknown {
-            Some((no, line)) => {
-                let shown: String = line.chars().take(SHOWN).collect();
-                let more = if shown.len() < line.len() { "..." } else { "" };
-                err(no, format!("not LLVM IR: {shown}{more}"))
-            }
-            None => err(0, "not LLVM IR: only blank lines and comments".into()),
-        });
+        return Err(err(0, "not LLVM IR: only blank lines and comments".into()));
     }
     Ok(())
 }

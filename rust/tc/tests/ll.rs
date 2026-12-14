@@ -4060,3 +4060,25 @@ fn a_file_that_is_not_llvm_ir_is_refused() {
     let pruned = detrytus_tc::ll::prune(&[&real, &junk], &["main"]).unwrap_err().to_string();
     assert_eq!(pruned, format!("{shown}:3: not LLVM IR: this is not IR"));
 }
+
+#[test]
+fn a_line_that_is_not_llvm_ir_is_refused_among_ir() {
+    // Two files run together, or one cut short, still hold IR; the line
+    // that is not IR is what gives them away.
+    let module = "; ModuleID = 'prog'\n\
+         source_filename = \"prog\"\n\
+         target datalayout = \"e-m:e-p:32:32\"\n\
+         target triple = \"riscv32\"\n\
+         module asm(target_cpu: \"generic-rv32\")\n\
+         \x20   \".globl foo\"\n\
+         \x20   \"foo:\"\n\
+         $c = comdat any\n\
+         define i32 @main(i32 %argc, ptr %argv) #0 {\n  ret i32 0\n}\n\
+         attributes #0 = { nounwind }\n\
+         !llvm.module.flags = !{!0}\n\
+         !0 = !{i32 1, !\"wchar_size\", i32 4}\n";
+    // The precondition: every top-level form rustc writes is read.
+    detrytus_tc::ll::translate_text(module, &[]).unwrap();
+    let refused = detrytus_tc::ll::translate_text(&format!("{module}this is not IR\n"), &[]);
+    assert_eq!(refused.unwrap_err().to_string(), "input.ll:15: not LLVM IR: this is not IR");
+}
