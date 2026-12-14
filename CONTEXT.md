@@ -5640,7 +5640,11 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    observable happens after power-off. When no hart is running the
    run ends with `Ended::AllStopped` (D9: the command will exit 124,
    in PR 4). A hart thread runs under `catch_unwind`; a panic records
-   `Ended::Host` and halts the machine, and so does a poisoned lock.
+   `Ended::Host` with its message and halts the machine. A poisoned
+   lock records nothing: the panicking thread's guard does, and a
+   record at the lock could come first and win with no message. The
+   controller's queue of stops, rounds mode's, is drained under the
+   lock, as stops are read from the state.
    The run joins every thread outside the lock and reports the
    outcome, the wall time and instret per hart number, summed over its
    lives (D10) (all TRACED).
@@ -5659,7 +5663,9 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    isa.md and platform.md, Waiting): a `wfi` with nothing enabled, or a
    `wrs` with no deadline that nothing will break, sleeps until
    something wakes it; rounds mode, finding every hart idle, ends such
-   a wait at once.
+   a wait at once. A lone hart in `wfi` waiting on a block transfer's
+   completion sleeps too, until PR 3's device thread: with no other
+   hart to touch a device, nothing lands the completion (item 5).
 
 **Tests.** rust/cli/tests/parallel.rs runs guest programs, each bounded
 at 20 s of wall time; parallel/tests.rs holds the halt's rules, which
@@ -5672,6 +5678,7 @@ build, load average 6 to 9). Each test against a broken variant, 5 runs
 | mailbox wakes `wfi` (examples/harts.s, 3 harts, either order) | no unpark on a rising line | 5 of 5, hang |
 | timer wakes `wfi` | a sleep with only a timer parks without a timeout | 5 of 5, hang |
 | a store wakes `wrs` (`amoswap` 2 ms after `lr`) | no wake on a cleared epoch, re-check 60 s | 5 of 5, hang |
+| a store that clears an epoch wakes a `wrs` sleeper at once (unit, sleeper parks 60 s) | `Signals::cleared` returns at once, re-check kept at 50 us | 5 of 5, 10 s timeout |
 | `lr`/`sc` and `amoadd` counters, 3 harts x 20,000 | Port AMO as a read then a write | 5 of 5 |
 | the same | Port `sc` as a plain store while held | 5 of 5 |
 | one hart's console output keeps its order | console stores sent to the Port's own bus | 5 of 5 |
@@ -5684,6 +5691,8 @@ build, load average 6 to 9). Each test against a broken variant, 5 runs
 | after the outcome, a device access acts as power-off; the first outcome stands (unit) | no halt check under the lock | 5 of 5 |
 | the same | the last outcome wins | 5 of 5 |
 | a panicking thread halts the machine (unit) | no `catch_unwind` | 5 of 5, hang |
+| a panic under the devices' lock keeps its message (unit) | the poisoned lock records first | 5 of 5 |
+| every hart stopped: the queue of stops is empty after it | not drained | 5 of 5 |
 
 The restart test first waited to read STATE stopped, then wrote
 CONTROL: two lock acquisitions after the stop, and the late-save
@@ -5693,16 +5702,17 @@ releases it; the variant then failed 10 of 10, about 10 of 300 rounds
 a run (MEASURED). "No output after power-off" needs the moment of
 power-off, which no guest can observe, so it is the unit test.
 
-**Evidence** (MEASURED, at 60af9a5 with this entry). fmt, clippy
-`--workspace --all-targets -D warnings` and `cargo test --workspace`
-(875 tests, conformance on both layouts and the goldens among them)
-pass, each by its own exit status. The WebAssembly build passes with
-rustup's stable toolchain with no `cfg`: threads and `Instant` build
-for wasm32, though the module never runs this code. Every example (11
-runs: `harts` with 3 harts and 1, `net` on `--net loop`, `echo` with
-input; `--seed 1958 --clock 1767225600`), with the JIT, without it,
-and on `--ram packed --no-jit`, prints the same output, steps and exit
-status as 6951b30 (`cmp`, 33 of 33).
+**Evidence** (MEASURED, at 60af9a5 with this entry, and again at
+8c3c2ed). fmt, clippy `--workspace --all-targets -D warnings` and
+`cargo test --workspace` (875 tests, 877 at 8c3c2ed, conformance on
+both layouts and the goldens among them) pass, each by its own exit
+status. The WebAssembly build passes with rustup's stable toolchain
+with no `cfg`: threads and `Instant` build for wasm32, though the
+module never runs this code. Every example (11 runs: `harts` with 3
+harts and 1, `net` on `--net loop`, `echo` with input; `--seed 1958
+--clock 1767225600`), with the JIT, without it, and on `--ram packed
+--no-jit`, prints the same output, steps and exit status as 6951b30
+(`cmp`, 33 of 33, at both commits).
 
 trylobite 9a1d1df (a scratch worktree, since removed), its image built
 by this PR's binary: boot (`run --disk`, the boot ROM, `--stats --seed
@@ -5725,15 +5735,61 @@ alternating, load average 10 to 25; this PR's instructions against
 | benchmark, `--ram packed --no-jit` | 5 | 0.9993 [0.9990..1.0007] | 1 |
 | benchmark, JIT, 6951b30 against a copy of itself | 5 | 0.9995 [0.9975..1.0020] | 1 |
 
-The benchmark with the JIT runs about 0.25% more instructions, in 10
-of 10 pairs, against a control that spans 0.25% either way (MEASURED).
-The CLI binary holds no parallel code (LTO drops it, MEASURED: no Port
-symbol), and `Hart::step` on `Bus` keeps the same 35 call targets, but
-fat LTO laid out the core and the JIT crate a little differently:
-`step<Bus>` is 3,527 instructions against 3,530, the same `page_of`
-arithmetic at four sites selected as `msub` rather than `mul` and
-`sub`, and `HashMap::contains_key` and two MMU map inserts in the JIT
-crate are now out of line (MEASURED, `objdump`, `nm`). That those
-explain the JIT's 0.25% is REASONED, not shown. `take_interrupt`
-stays inlined (MEASURED: no symbol for it in either binary). Cycles
-and wall time were not used: other sessions loaded the host.
+Those runs (at 6a7946e) put the cost on the JIT and blamed the JIT
+crate's layout; review showed otherwise. Granny's runs, 10 pairs with
+the JIT and 6 without, put both modes at 1.0018 against 6951b30, and
+dbd66e5 alone at 1.0000; a build with only `pub mod parallel;` taken
+out is 0.9999, and one without `Hart::step::<Port>` is still 1.0017
+(MEASURED by her). The cost is the module's presence in the core, in
+both modes.
+
+**Where it comes from** (MEASURED unless marked). The release profile
+is fat LTO with the default 16 codegen units, and rustc fills those by
+module, merging the smallest until 16 are left. The parallel module's
+items add units, and the merges come out differently: in 6a7946e
+ram.rs shares a unit with fpu.rs and harts.rs, not with block.rs and
+irq.rs as in dbd66e5 (`-Zprint-mono-items`). Built with one codegen
+unit, 6a7946e and dbd66e5 compile the same code (`objdump`, every
+function but one `Arc` drop, which moved crate). With 16, 15 core
+functions differ: `Bus::read` (irq's read now inlined, 85
+instructions longer), the block runs `TryteRam::copy_trytes`,
+`fill_trytes` and the `read_trytes` behind `bsum` and `wsum`, and
+`page_of`'s arithmetic, selected as `msub` against `mul` and `sub`,
+in `TryteRam::word`, `page_mut` and `walk_read`. That the block runs
+and those sites carry the cost is REASONED from what moved it below.
+
+One codegen unit is no fix: 6951b30 itself built so runs the
+benchmark at 1.0024 with the JIT and 1.0320 without (6 rounds).
+Pinning `InterruptController::read` out of line brought `Bus::read`
+back to within 6 instructions of dbd66e5's and moved nothing (1.0020
+and 1.0017, 5 rounds); it is not kept.
+Making `in_page` and `from_centre` inline (987a4e2), as `page_of`
+already is, gives every unit its own copy, and halves the cost. The
+hunt stopped there, at its two hours.
+
+Fix round, `/usr/bin/time -l`, release builds, Granny's method (her
+trylobite and benchmark image: 162,695,568 steps, boot 783,875, the
+same steps and console on every binary and run), the binaries rotated
+each round; ratios against 6951b30, median [range], rounds higher
+(6a7946e's column from an earlier set of the same session, against
+the same 6951b30 binary):
+
+| workload | rounds | 6951b30 copy | 6a7946e | 8c3c2ed |
+|---|---|---|---|---|
+| benchmark, JIT | 6 | 1.0003 [0.9993..1.0007] 5 | 1.0017 [1.0013..1.0019] 6 | 1.0012 [0.9986..1.0021] 4 |
+| benchmark, `--no-jit` | 6 | 1.0001 [0.9995..1.0010] 3 | 1.0017 [1.0015..1.0031] 6 | 1.0011 [1.0001..1.0012] 6 |
+| boot, JIT | 6 | 0.9988 [0.9923..1.0007] 2 | 1.0027 [1.0012..1.0051] 6 | 1.0010 [0.9982..1.0033] 4 |
+| boot, `--no-jit` | 6 | 1.0000 [0.9974..1.0039] 3 | 1.0008 [0.9946..1.0123] 4 | 0.9995 [0.9979..1.0017] 3 |
+
+With the pin alone on 6a7946e (the same core code as 8c3c2ed but one
+JIT-crate copy of `store_conditional`), the benchmark was 1.0009
+[1.0005..1.0012] with the JIT and 1.0010 [1.0001..1.0011] without, 5
+of 5 higher each. So about 0.1% remains, in both modes, against a
+control within 0.05%: not closed. What is left to try is outside
+this PR: keep the parallel code out of the core's units (a crate of
+its own), hunt more `#[inline]` pins the same way, or accept a
+codegen shift of this size whenever a module is added. Eelco
+decides.
+`take_interrupt` stays inlined (MEASURED: no symbol for it in either
+binary). Cycles and wall time were not used: other sessions loaded
+the host.
