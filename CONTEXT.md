@@ -1327,7 +1327,9 @@ The owner wants Rust programs on detrytus. A first step runs a
   access; translating RISC-V machine code, which loses the types, so
   every operation would wrap; and a real LLVM backend for detrytus,
   far too large. The IR's text format can change with LLVM versions;
-  the reader skips what it does not use, which keeps it tolerant.
+  the reader skips what it does not use, which keeps it tolerant
+  (within a line; a top-level line that is not IR is refused since
+  2026-12-14, below).
 - **Stable Rust.** `-Zbuild-std` (to get core's IR) and
   `-Cpanic=immediate-abort` (so that panics do not pull in
   formatting) are unstable, and `RUSTC_BOOTSTRAP=1` allows them on a
@@ -5869,6 +5871,39 @@ it.
 `take_interrupt` stays inlined (MEASURED: no symbol for it in either
 binary). Cycles and wall time were not used: other sessions loaded
 the host.
+
+### 2026-12-14 · `detrytus ll` refuses a top-level line that is not LLVM IR
+
+trylobite's kernel build once handed `detrytus ll` the wrong `core-*.ll`
+(trylobite #198). A file holding only `this is not IR`, read beside a
+kernel's real modules, was taken as an empty module: the kernel built,
+5,456 bytes smaller, without the functions that file should have
+defined. The reader skipped every top-level line it did not know, so a
+file of nothing it knew was no error.
+
+- **Refused: any top-level line that is not one of LLVM's top-level
+  forms** (Eelco's choice, over refusing only a file with no IR at
+  all). The forms: `define`, `declare`, a global (`@`), a type (`%`),
+  metadata (`!`), a comdat (`$`), `source_filename`, `target`,
+  `attributes`, `module` (with `module asm(...)`'s indented strings on
+  the lines after it, as LLVM now writes them), `uselistorder`. The
+  error names the file and the line. A file with none of them (empty,
+  or only comments) is refused too. `--prune` reads the same way. This
+  also catches two files run together and one cut short, which a
+  per-file rule would not.
+- **The cost:** a top-level form a later LLVM adds stops every build
+  until the list learns it. That is the 2026-11-24 entry's tolerance
+  given up at the top level, on purpose: a loud stop on a new LLVM is
+  better than a quiet wrong kernel. Within a line, and inside a
+  function, the reader stays as tolerant as before.
+- **Checked against rustc:** unpruned riscv32 IR from nightly (core,
+  compiler_builtins, a crate with `global_asm!`) holds nothing else at
+  the top level and prunes to the same bytes as before; stable writes
+  `module asm` the same multi-line way.
+- **Seen in passing, not changed:** `module asm` (what `global_asm!`
+  becomes) is skipped as a line lowering has no use for, so its code
+  is dropped without a word. A program that uses `global_asm!` builds
+  without it.
 
 ### 2026-12-14 · A thread for the devices (#114, stage 3, PR 3)
 

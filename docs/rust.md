@@ -45,7 +45,13 @@ together, keeps what `main` reaches and writes one assembly file (or an
 image, for `-o OUT.dti`) that `.include`s each `--include` first. A
 private name that two modules share (`@alloc_...`, `@vtable.0`) is kept
 apart by giving the second module's a suffix (`.m1`). Names no module
-defines are left to the included assembly. `--prune` writes the
+defines are left to the included assembly. Every top-level line must
+be one of LLVM's top-level forms (a definition, declaration, global,
+type, attribute group, metadata, comdat, `source_filename`, `target`,
+`module asm` with its strings, `uselistorder`), and a file must hold at
+least one: anything else is refused with the file and the line, since
+it means the wrong file, two run together or one cut short, not
+something to skip. `--prune` writes the
 reachable part of the modules as one LLVM IR module instead, which is
 how the tests keep only what they need of core; `--root NAME` (any
 number of times) prunes from those functions instead of `main`.

@@ -3,7 +3,8 @@
 //!
 //! Each global, declaration and instruction is one line (a `switch`
 //! continues to its closing `]`). What a line says beyond what lowering
-//! uses (attributes, alignment, metadata) is skipped. A line inside a
+//! uses (attributes, alignment, metadata) is skipped; a top-level line
+//! that is none of LLVM's top-level forms is refused. A line inside a
 //! function that cannot be read becomes [`Op::Other`], an error only if
 //! the function turns out to be used: core has far more than any one
 //! program needs.
@@ -1966,6 +1967,11 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
     };
     let err = |line: usize, msg: String| crate::Error::new(file, line, msg);
     let lines: Vec<&str> = text.lines().collect();
+    // A line that is not IR, or a file with none, is a build mistake
+    // (the wrong file, two run together, one cut short or empty), not
+    // something to skip: skipped, it drops whatever it should have
+    // defined without a word.
+    let mut is_ir = false;
     let mut n = 0;
     while n < lines.len() {
         let line = lines[n];
@@ -1974,6 +1980,28 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with(';') {
             continue;
+        }
+        let word = trimmed.split_whitespace().next().unwrap_or("");
+        if ["define", "declare"].contains(&word) || trimmed.starts_with(['@', '%']) {
+            is_ir = true;
+        } else if TOP_LEVEL.contains(&word) || trimmed.starts_with(['!', '$']) {
+            // Nothing lowering needs, but IR.
+            is_ir = true;
+            // `module asm(...)` takes its strings on the indented lines
+            // that follow it.
+            if word == "module" {
+                while lines
+                    .get(n)
+                    .is_some_and(|l| l.starts_with([' ', '\t']) && l.trim_start().starts_with('"'))
+                {
+                    n += 1;
+                }
+            }
+            continue;
+        } else {
+            let shown: String = trimmed.chars().take(SHOWN).collect();
+            let more = if shown.len() < trimmed.len() { "..." } else { "" };
+            return Err(err(no, format!("not LLVM IR: {shown}{more}")));
         }
         if trimmed.starts_with("define") {
             let mut p = P { t: tokens(line).map_err(|e| err(no, e))?, i: 0 };
@@ -2124,10 +2152,21 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
             let ty = p.ty().map_err(|e| err(no, e))?;
             m.types.insert(name, ty);
         }
-        // target, attributes, metadata, source_filename: nothing needed.
+    }
+    if !is_ir {
+        return Err(err(0, "not LLVM IR: only blank lines and comments".into()));
     }
     Ok(())
 }
+
+/// The first words of the top-level lines lowering has no use for
+/// (LLVM's LangRef, "Module Structure"); metadata (`!`) and comdats
+/// (`$`) are known by their sigils.
+const TOP_LEVEL: [&str; 6] =
+    ["source_filename", "target", "attributes", "module", "uselistorder", "uselistorder_bb"];
+
+/// How much of a line that is not IR an error shows.
+const SHOWN: usize = 60;
 
 #[cfg(test)]
 mod tests {
