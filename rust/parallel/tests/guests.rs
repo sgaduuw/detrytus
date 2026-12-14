@@ -376,7 +376,7 @@ off:    li    t1, DATA
 }
 
 /// Hart 0 starts hart 1 and both stop themselves: no hart can run again,
-/// so the run ends rather than wait for ever (decision D9).
+/// so the run ends rather than wait for ever (CONTEXT.md, #114 stage 3).
 #[test]
 fn every_hart_stopped_ends_the_run() {
     let program = r#"
@@ -472,8 +472,8 @@ fn a_block_command_wakes_a_hart_in_wfi_with_no_device_latency() {
     a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Dropped);
 }
 
-/// At the stated figures read as microseconds (decision D5): 1.1 ms a
-/// block, so the run takes at least 2.2 ms.
+/// At the stated figures read as microseconds (platform.md, Time):
+/// 1.1 ms a block, so the run takes at least 2.2 ms.
 #[test]
 fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
     let report = a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Realistic);

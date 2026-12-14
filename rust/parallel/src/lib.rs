@@ -23,8 +23,8 @@
 //! the part that needs no time (a buffer just armed takes a frame that
 //! waits); it wakes the device thread only when the access brought the
 //! next thing due forward. The devices state their latency in rounds;
-//! here those figures are microseconds (decision D5), and the link is
-//! looked at every `POLL_ROUNDS` microseconds (D6).
+//! here those figures are microseconds, and the link is looked at
+//! every `POLL_ROUNDS` microseconds (CONTEXT.md, #114 stage 3).
 //!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
@@ -78,8 +78,8 @@ pub enum Ended {
     Unsupported(String),
     /// Every hart stopped itself, so none can run again and nothing will
     /// power off. Rounds mode runs on to its step limit; parallel mode has
-    /// none, so it ends here (decision D9: the command exits 124, as for
-    /// a step limit).
+    /// none, so it ends here (the command exits 124, as for a step limit;
+    /// CONTEXT.md, #114 stage 3).
     AllStopped,
     /// The host failed the machine: a thread panicked (an emulator bug)
     /// or could not be started.
@@ -103,7 +103,7 @@ impl Ended {
 
 /// What a run reports: how it ended, how long it took, and how many
 /// instructions each hart number retired, summed over its lives
-/// (decision D10).
+/// (CONTEXT.md, #114 stage 3).
 #[derive(Clone, Debug)]
 pub struct Report {
     pub ended: Ended,
@@ -146,8 +146,8 @@ struct Devices {
 
 impl Devices {
     /// Move the devices on to `now`, host microseconds (never back),
-    /// looking at the link every `POLL_ROUNDS` of them (decision D6):
-    /// whether a block read or a frame landed in RAM.
+    /// looking at the link every `POLL_ROUNDS` of them (CONTEXT.md, #114
+    /// stage 3): whether a block read or a frame landed in RAM.
     fn advance(&mut self, now: i64) -> bool {
         self.bus.now = self.bus.now.max(now);
         let poll = self.bus.now >= self.next_poll;
