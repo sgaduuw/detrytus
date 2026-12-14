@@ -76,6 +76,7 @@ and hides a failure.
 | `rust/core/src/bus.rs` | physical memory and the built-in devices, wired to their registers: rounds mode's `Memory`, generic over its RAM layout |
 | `rust/core/src/ram.rs` | the `Ram` trait, how the bus reaches the boot page and RAM (harts' accesses, device DMA, loaders), and `TryteRam`, rounds mode's layout: one `i16` per tryte, the reservation table, the decoded-code map |
 | `rust/core/src/packed.rs` | `PackedRam`, parallel mode's layout: a word to a host atomic, three tryte lanes and a reservation epoch; a diagnostic in rounds mode until stage 3 (`run --ram packed`) |
+| `rust/core/src/parallel/` | parallel mode (#114, being built): `mod.rs` the machine whose harts run on host threads, starts, stops, the halt and the report; `port.rs` the `Port`, a hart thread's `Memory`, RAM lock-free and devices under one lock; `signals.rs` each hart's lines and halt, and waking its thread |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
 | `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs in rounds, `realistic` or `none`; one setting both modes will read (parallel mode is planned) |
@@ -98,6 +99,7 @@ and hides a failure.
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | pacing the clock over idle time, as a live console does, on both RAM layouts |
 | `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds; interpreted on `PackedRam` too, against `TryteRam` |
+| `rust/cli/tests/parallel.rs` | parallel mode's guest programs, bounded in wall time: counters, wake-ups, halts and stops that no schedule can change |
 | `rust/cli/tests/reservations.rs` | reservations where isa.md 7.9 leaves a choice, which the conformance suite cannot hold: a failing `sc` never faults, and where the two RAM layouts part |
 | `rust/conformance/` | the conformance runner (tests only), every case on both RAM layouts |
 | `conformance/` | the conformance suite |

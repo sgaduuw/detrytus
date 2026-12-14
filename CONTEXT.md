@@ -5592,3 +5592,148 @@ the same rotation, took 6% more cycles than the original in 4 of 4
 rounds, at the same instructions, while this PR's matched the original
 in 3 of 4 (MEASURED). Other work shared the host throughout; wall time
 and cycles from this session do not separate the builds.
+
+### 2026-12-14 · Harts on host threads, through a Port (#114, stage 3, PR 2)
+
+Stage 3's second PR: `Parallel` (rust/core/src/parallel/), a machine
+whose running harts each step on a host thread of their own, over one
+shared `PackedRam`, with the machine's devices behind one lock. No
+device thread (PR 3) and no `run --threads` (PR 4) yet. The design is
+the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The Port** (parallel/port.rs). Each hart thread's `Memory` is a
+   `Port`: a `Bus<Arc<PackedRam>>` of its own, whose RAM is everyone's
+   and whose only live device is the hart's own floating point
+   coprocessor, plus the one `Mutex` on the machine's bus. An access
+   that `is_memory` allows (RAM, the boot page for a load, the
+   coprocessor) goes to the Port's bus without a lock; every other
+   access takes the lock. The atomics and `sc` reuse `Bus`'s RAM-only
+   check (`atomic_word`) as they are (TRACED). The page walk loads with
+   Acquire (`PackedRam::walk_load`). `fence` maps to a host fence:
+   SeqCst for writes or output before reads or input, Release before
+   writes and output only, Acquire otherwise; `fence.i` is an Acquire
+   fence and the hart drops its decoded code; `time` reads the host
+   clock (TRACED). The coprocessor's bank is kept across a stop and a
+   restart, as rounds mode's bus keeps it (REASONED: parity, nothing
+   in platform.md asks for it).
+2. **Signals** (parallel/signals.rs). A byte per hart number holds its
+   doorbell, its external line and the halt; the thread loads it
+   (Relaxed) before every step. Whoever holds the lock sets every
+   running hart's lines after each device access and unparks a hart
+   whose line rose. A store, AMO, `sc` or block run that clears an
+   epoch (`ctx.broken` moved) runs a SeqCst fence and, if any hart
+   sleeps in `wrs`, unparks those; the sleeper counts itself in with
+   SeqCst and fences before it looks at its reservation, so one of the
+   two sees the other (REASONED). A sleeper looks again every 50 us.
+3. **Time.** Host microseconds since the run began, read every 256
+   steps, on each read of `time`, after any step that retired nothing
+   (an unfinished block operation, which keeps isa.md 7.14's page
+   bound; a trap; an interrupt) and around each sleep (TRACED).
+4. **Starts, stops and the halt.** Under the lock, after any device
+   access: a hart whose slot left RUNNING saves its count of epochs,
+   drops its reservation and gives back its coprocessor bank, in the
+   same critical section as its stop; starts are spawned there with
+   the kept count; the lines are set. The first outcome recorded under
+   the lock wins, halts every hart (the halt bit, an unpark) and wakes
+   the run. A device access after it acts as power-off, so nothing
+   observable happens after power-off. When no hart is running the
+   run ends with `Ended::AllStopped` (D9: the command will exit 124,
+   in PR 4). A hart thread runs under `catch_unwind`; a panic records
+   `Ended::Host` and halts the machine, and so does a poisoned lock.
+   The run joins every thread outside the lock and reports the
+   outcome, the wall time and instret per hart number, summed over its
+   lives (D10) (all TRACED).
+5. **Without the device thread**, a device access first moves the
+   devices on to host time and polls the link every 1,000 us (D6). A
+   timed completion therefore lands only when some hart touches a
+   device (REASONED; enough for this PR's tests). A block read or a
+   received frame that clears an epoch wakes no `wrs` sleeper; its
+   re-check does (REASONED; PR 3's device thread can wake them).
+6. **The dead interpreter copy dropped** (dbd66e5). `Ram::step` on
+   `Arc<PackedRam>` compiled `Hart::step` for a rounds machine on a
+   handle that nothing builds. It now panics, so the core still holds
+   three interpreters (`TryteRam`'s, `PackedRam`'s, the Port's), not
+   four (TRACED).
+7. **Where parallel mode parts from rounds** (REASONED, allowed by
+   isa.md and platform.md, Waiting): a `wfi` with nothing enabled, or a
+   `wrs` with no deadline that nothing will break, sleeps until
+   something wakes it; rounds mode, finding every hart idle, ends such
+   a wait at once.
+
+**Tests.** rust/cli/tests/parallel.rs runs guest programs, each bounded
+at 20 s of wall time; parallel/tests.rs holds the halt's rules, which
+no guest can time. Unmutated, 20 of 20 runs of each file pass (debug
+build, load average 6 to 9). Each test against a broken variant, 5 runs
+(10 for the timing one), debug build (MEASURED):
+
+| test | broken variant | fails |
+|---|---|---|
+| mailbox wakes `wfi` (examples/harts.s, 3 harts, either order) | no unpark on a rising line | 5 of 5, hang |
+| timer wakes `wfi` | a sleep with only a timer parks without a timeout | 5 of 5, hang |
+| a store wakes `wrs` (`amoswap` 2 ms after `lr`) | no wake on a cleared epoch, re-check 60 s | 5 of 5, hang |
+| `lr`/`sc` and `amoadd` counters, 3 harts x 20,000 | Port AMO as a read then a write | 5 of 5 |
+| the same | Port `sc` as a plain store while held | 5 of 5 |
+| one hart's console output keeps its order | console stores sent to the Port's own bus | 5 of 5 |
+| an unhandled trap names hart -1 | outcome names hart 0 | 5 of 5 |
+| a restart at once reuses no epoch (300 rounds) | epochs not kept | 5 of 5 |
+| the same | epochs saved after the step, outside the stop's section | 10 of 10 |
+| power-off from hart +1 ends -1 (spinning) and 0 (in `wfi`) | no halt bit | 5 of 5, hang |
+| the same | halt bit set, no unpark | 5 of 5, hang |
+| every hart stopped ends the run | no check | 5 of 5, hang |
+| after the outcome, a device access acts as power-off; the first outcome stands (unit) | no halt check under the lock | 5 of 5 |
+| the same | the last outcome wins | 5 of 5 |
+| a panicking thread halts the machine (unit) | no `catch_unwind` | 5 of 5, hang |
+
+The restart test first waited to read STATE stopped, then wrote
+CONTROL: two lock acquisitions after the stop, and the late-save
+variant passed 5 of 5. Hart 0 now writes CONTROL=1 again and again
+(ignored while hart 1 runs), so it waits on the lock as the stop
+releases it; the variant then failed 10 of 10, about 10 of 300 rounds
+a run (MEASURED). "No output after power-off" needs the moment of
+power-off, which no guest can observe, so it is the unit test.
+
+**Evidence** (MEASURED, at 60af9a5 with this entry). fmt, clippy
+`--workspace --all-targets -D warnings` and `cargo test --workspace`
+(875 tests, conformance on both layouts and the goldens among them)
+pass, each by its own exit status. The WebAssembly build passes with
+rustup's stable toolchain with no `cfg`: threads and `Instant` build
+for wasm32, though the module never runs this code. Every example (11
+runs: `harts` with 3 harts and 1, `net` on `--net loop`, `echo` with
+input; `--seed 1958 --clock 1767225600`), with the JIT, without it,
+and on `--ram packed --no-jit`, prints the same output, steps and exit
+status as 6951b30 (`cmp`, 33 of 33).
+
+trylobite 9a1d1df (a scratch worktree, since removed), its image built
+by this PR's binary: boot (`run --disk`, the boot ROM, `--stats --seed
+1958 --clock 1767225600`, stdin /dev/null) 783,875 steps and `make
+benchmark`'s run 162,241,403 on both binaries, in every run and mode
+below, with the same console.
+
+`/usr/bin/time -l`, release builds, interleaved with 6951b30, order
+alternating, load average 10 to 25; this PR's instructions against
+6951b30's, median of per-pair ratios [range]:
+
+| workload | pairs | instructions | pairs higher |
+|---|---|---|---|
+| boot, `--no-jit` | 11 | 1.0015 [0.9964..1.0064] | 9 |
+| boot, JIT | 11 | 1.0006 [0.9948..1.0102] | 6 |
+| boot, `--ram packed --no-jit` | 11 | 0.9985 [0.9921..1.0020] | 5 |
+| benchmark, `--no-jit` | 5 | 1.0008 [1.0006..1.0024] | 5 |
+| benchmark, JIT | 5 | 1.0027 [1.0012..1.0040] | 5 |
+| the same, again | 5 | 1.0025 [1.0006..1.0043] | 5 |
+| benchmark, `--ram packed --no-jit` | 5 | 0.9993 [0.9990..1.0007] | 1 |
+| benchmark, JIT, 6951b30 against a copy of itself | 5 | 0.9995 [0.9975..1.0020] | 1 |
+
+The benchmark with the JIT runs about 0.25% more instructions, in 10
+of 10 pairs, against a control that spans 0.25% either way (MEASURED).
+The CLI binary holds no parallel code (LTO drops it, MEASURED: no Port
+symbol), and `Hart::step` on `Bus` keeps the same 35 call targets, but
+fat LTO laid out the core and the JIT crate a little differently:
+`step<Bus>` is 3,527 instructions against 3,530, the same `page_of`
+arithmetic at four sites selected as `msub` rather than `mul` and
+`sub`, and `HashMap::contains_key` and two MMU map inserts in the JIT
+crate are now out of line (MEASURED, `objdump`, `nm`). That those
+explain the JIT's 0.25% is REASONED, not shown. `take_interrupt`
+stays inlined (MEASURED: no symbol for it in either binary). Cycles
+and wall time were not used: other sessions loaded the host.
