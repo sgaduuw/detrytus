@@ -2356,9 +2356,10 @@ fn translating_twice_the_dead_code_takes_about_twice_as_long() {
 /// `shape(n)`.
 #[cfg(unix)]
 fn twice_the_size_takes_about_twice_as_long(what: &str, shape: fn(usize) -> String, n: usize) {
-    // Its twin for the word analysis alone is
-    // `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` (word.rs):
-    // CPU clock, least of N, the 3.0 limit kept in step.
+    // The unit tests of the word analysis and of the abi pass (word.rs,
+    // abi_time.rs) count steps instead (#181); this one cannot, as
+    // the counter is `#[cfg(test)]` inside the crate and this is an
+    // integration test, so it keeps the CPU clock.
     // How long translating takes depends on the machine, so no fixed
     // limit would hold. The ratio of two sizes does: linear growth
     // doubles the time, quadratic quadruples it, cubic (as coalescing

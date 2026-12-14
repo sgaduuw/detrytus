@@ -6311,3 +6311,73 @@ broken variant, debug build, on a copy of the tree (MEASURED):
 | threads' trap told in its own words | an unhandled trap as in rounds mode (CLI) | yes |
 | hart +1 not started | every hart stopped gives 124 | yes |
 | a started hart on the seeded stream | host entropy reaches a started hart | yes |
+
+### 2026-12-14 · The tc scaling tests count steps, not time (#181)
+
+Two of the `abi_time` tests failed on GitHub's runners at 3.20 against
+a limit of 3.0 (runs 49184091661 on main and 49263785192 on #180, which
+does not touch tc). The pass is linear (#123), so the cause is the
+method: the ratio of two CPU times, each the least of 15 runs, moves
+with the host (REASONED from the two failures at the same 3.20 on a
+pass whose logic did not change; not reproduced locally).
+
+Five tests now count steps and hold the ratio of the counts for
+`shape(2n)` over `shape(n)` under 2.2 (2 is linear, 4 quadratic): the
+three of abi_time.rs, and in word.rs
+`a_chain_of_joins_twice_as_long_takes_about_twice_as_long` and
+`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`. Names,
+shapes and `check(&abi, n)` are kept; no time is measured or printed,
+and the `cfg(unix)` gates went.
+
+- **The counter** is `word::steps`, with `tick`, `add` and `take`. The
+  thread-local `usize` and `take` exist only in a test build; in a
+  release build `tick` and `add` are empty `inline(always)` functions,
+  so the call sites need no `cfg` (MEASURED by review: no counter in
+  the release asm). Per thread because tests run in parallel. A field on
+  the state was the other choice; it would put a counter in a release
+  struct that only tests read (REASONED).
+- **The ticks cover what the old timing covered** (TRACED from the
+  base versions: the clock ran across all of `word_abi`, and across
+  `in_word` and `unsigned`). A first version ticked only three
+  worklist loops and lost coverage (review at c7b7475). Now: in
+  abi.rs `word_abi`'s table loop, `keepers` (each instruction, global,
+  and name taken), `Lower::settle` (setup, the call scan, the writes
+  back), `Graph::function` (each instruction twice, each `input`
+  edge), `Graph::settle` (pops and edge visits) and `truncated_params`
+  (each function, instruction and parameter); in word.rs `closure`
+  (setup, users, initial bad joins, pops and users) and `guarded_adds`
+  (the add scan, edges, guards, the walk), with `dominators` (each
+  block, predecessor and step of the idom climb, each round) and
+  `successors` and `reverse_postorder` in lower.rs. A new loop in
+  these passes needs its own tick. A count sees loops, not the cost of
+  each step: a loop with no tick, or a lookup inside a ticked loop that
+  degrades from a map to a scan, goes unseen (REASONED; review's
+  `index.get` to `position` mutant in `guarded_adds` passes, as it did
+  the old timing test).
+- **The counts are linear** (MEASURED, debug build): chain 42,055 at
+  1,000 links and 84,055 at 2,000; hub 37,042 and 74,042; mirror
+  54,065 and 108,065; joins 32,008 at 2,000 and 64,008 at 4,000;
+  guards 36,078 at 200 and 72,078 at 400. Each ratio is 2.00x, and no
+  counted part is n log n, so the bound is 2.2.
+
+Each changed test against a quadratic mutant (MEASURED; the other
+tests stayed green each time, so each sees its own pass):
+
+| mutant | tests that fail | ratio |
+|---|---|---|
+| `Graph::settle` re-queues every node on each fall | chain, hub, mirror | 3.99x to 4.00x |
+| `closure` takes a pass over all joins per round (#127) | joins | 3.99x |
+| `guarded_adds` looks up the whole path from each add (#119) | guards | 3.04x |
+| `dominators` walks the blocks in reverse (review's mutant) | guards | 3.94x |
+| `keepers` searches `funcs` for each callee | chain, hub, mirror | 3.84x to 3.92x |
+
+The `dominators` mutant passed all five at c7b7475, where the ticks
+were fewer; the old timing test failed on it at 4.80x. Unmutated, the
+five passed 20 of 20 runs.
+
+`translating_a_function_twice_the_size_takes_about_twice_as_long`
+(tests/ll.rs) remains a CPU-time ratio under 3.0: it is an integration
+test, which cannot see a `#[cfg(test)]` counter inside the crate, and
+it times the whole translation, which has no single worklist to count
+(TRACED). It has the same exposure to a busy host; it has not failed on
+CI yet, and no issue is filed for it.
