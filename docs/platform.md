@@ -354,9 +354,14 @@ compare-and-swap when the word has no epoch yet; the barrier is there
 because the load alone would let the hart's earlier stores pass it,
 against rule 4 for an `lr` with `rl` (CONTEXT.md, #114 stage 3). An
 `sc` and the AMOs are sequentially consistent host read-modify-writes,
-which on arm64 and x86-64 also keep the hart's earlier stores before
-them (the hardware promises that, not Rust's memory model). Each of the three thus orders at least as much as any `aq` or
-`rl` asks, whether or not it carries one. In rounds mode the
+which on x86-64 and on arm64 with LSE (ARMv8.1 and later, every Apple
+silicon Mac) also keep the hart's earlier stores before them and its
+later loads after them: the hardware promises that, not Rust's memory
+model. Each of the three thus orders at least as much as any `aq` or
+`rl` asks, whether or not it carries one. On older arm64 an AMO or `sc`
+is a load-acquire, store-release exclusive pair, and a later plain load
+may take its value before the pair's store is seen, so the `aq` of an
+AMO or `sc` is not kept there. In rounds mode the
 interpreter runs `fence` as a no-op, and the JIT never compiles it: a
 compiled block ends before it and the interpreter runs it. That is
 right only because rounds mode is sequentially consistent, so there is
