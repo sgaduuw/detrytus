@@ -1,50 +1,39 @@
-//! The pass of abi.rs takes time in proportion to the code, whatever the
-//! shape of the calls (#123). Each test builds one shape at two sizes and
-//! holds the ratio of the times under 3.0; a pass that is quadratic on
-//! the shape gives 4.
+//! The pass of abi.rs does work in proportion to the code, whatever the
+//! shape of the calls (#123). Each test builds one shape at two sizes
+//! and holds the ratio of the steps the worklist of the pass takes
+//! under 2.2; a pass that is quadratic on the shape gives 4.
 //!
-//! The method of `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`
-//! (word.rs): CPU time of this thread, least of several runs, only the
-//! pass timed. `LINKS` sets the size.
+//! Steps, not time (#181): the same input takes the same steps on any
+//! host, where the ratio of two CPU times on a busy runner reached 3.2
+//! on a pass that is linear. `word::steps` counts them; `LINKS` sets
+//! the size.
+use super::word::steps;
 use super::*;
 
-/// CPU time of this thread.
-#[cfg(unix)]
-fn cpu() -> std::time::Duration {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: t is a valid timespec for clock_gettime to fill.
-    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-    std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-}
-
-/// Time `word_abi` on `shape(n)` and `shape(2 * n)`, and `check` the
-/// table of each, which also makes sure the shape does what its doc
-/// says. Panics when the second takes 3 times as long as the first.
-#[cfg(unix)]
+/// The steps `word_abi` takes on `shape(n)` and on `shape(2 * n)`, and
+/// `check` the table of each, which also makes sure the shape does what
+/// its doc says. Panics when the second takes 2.2 times as many as the
+/// first.
 fn twice_as_long_takes_about_twice_as_long(
     what: &str,
     shape: fn(usize) -> Module,
     check: fn(&WordAbi, usize),
 ) {
     let n: usize = std::env::var("LINKS").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let time = |m: &Module, n: usize| {
-        let low = Lower::new(m);
+    let count = |n: usize| {
+        let m = shape(n);
+        let low = Lower::new(&m);
         let (funcs, globals, _) = low.reachable(&["main"]);
-        let start = cpu();
+        steps::take();
         let abi = low.word_abi(&["main"], &funcs, &globals);
-        let took = cpu() - start;
+        let took = steps::take();
         check(&abi, n);
         took
     };
-    let (one, two) = (shape(n), shape(2 * n));
-    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..15 {
-        small = small.min(time(&one, n));
-        large = large.min(time(&two, 2 * n));
-    }
-    let ratio = large.as_secs_f64() / small.as_secs_f64();
-    eprintln!("{what}: {n} links {small:?}, {} links {large:?}: {ratio:.2}x", 2 * n);
-    assert!(ratio < 3.0, "{n} links took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+    let (small, large) = (count(n), count(2 * n));
+    let ratio = large as f64 / small as f64;
+    eprintln!("{what}: {n} links {small} steps, {} links {large} steps: {ratio:.2}x", 2 * n);
+    assert!(ratio < 2.2, "{n} links took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
 }
 
 fn parse(src: &str) -> Module {
@@ -74,7 +63,6 @@ fn call_chain(n: usize) -> Module {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_chain_of_calls_twice_as_long_takes_about_twice_as_long() {
     twice_as_long_takes_about_twice_as_long("chain", call_chain, |abi, n| {
         // Every function fell, parameter and return.
@@ -112,7 +100,6 @@ fn hub_over_a_chain(n: usize) -> Module {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_hub_over_a_chain_twice_as_long_takes_about_twice_as_long() {
     twice_as_long_takes_about_twice_as_long("hub", hub_over_a_chain, |abi, n| {
         assert_eq!((abi.ret("c0"), abi.ret(&format!("c{n}"))), (State::Limbs, State::Limbs));
@@ -144,7 +131,6 @@ fn hub_over_a_down_and_up_chain(n: usize) -> Module {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_hub_over_a_down_and_up_chain_twice_as_long_takes_about_twice_as_long() {
     twice_as_long_takes_about_twice_as_long("mirror", hub_over_a_down_and_up_chain, |abi, n| {
         assert_eq!(

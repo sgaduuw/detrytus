@@ -67,6 +67,38 @@ pub(super) fn const_in_word(v: i128) -> bool {
     (-WORD_MAX..=WORD_MAX).contains(&as_i64(v))
 }
 
+/// A count of the steps the passes of this module and of abi.rs take
+/// (a node taken off a worklist, an edge, an instruction, a block or an
+/// item looked at), so a test can hold the work of a pass to its size,
+/// a number that does not depend on the host the way a time does
+/// (#181). Per thread, as tests run in parallel. Outside a test `tick`
+/// and `add` are empty and inline away.
+pub(super) mod steps {
+    #[cfg(test)]
+    use std::cell::Cell;
+    #[cfg(test)]
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    /// One step.
+    #[inline(always)]
+    pub(in crate::ll::lower) fn tick() {
+        add(1);
+    }
+
+    /// `n` steps, for a loop whose items are all looked at.
+    #[inline(always)]
+    pub(in crate::ll::lower) fn add(_n: usize) {
+        #[cfg(test)]
+        COUNT.with(|c| c.set(c.get() + _n));
+    }
+
+    /// The steps taken on this thread since the last call.
+    #[cfg(test)]
+    pub(in crate::ll::lower) fn take() -> usize {
+        COUNT.with(|c| c.replace(0))
+    }
+}
+
 /// The names of the `i64` values of `func` that fit a word.
 #[cfg(test)]
 pub(super) fn in_word(func: &Function) -> HashSet<String> {
@@ -230,6 +262,7 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     // The adds of a name and a constant, with their block.
     let mut adds: Vec<(&str, &str, i128, usize)> = Vec::new();
     for (k, b) in func.blocks.iter().enumerate() {
+        steps::add(1 + b.instrs.len());
         for ins in &b.instrs {
             if let (Some(res), Op::Bin { op, ty, a, b, .. }) = (ins.res.as_deref(), &ins.op) {
                 if op != "add" || *ty != i64t {
@@ -253,6 +286,7 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let mut preds = vec![0usize; func.blocks.len()];
     let mut only_pred = vec![usize::MAX; func.blocks.len()];
     for (k, ss) in succs.iter().enumerate() {
+        steps::add(1 + ss.len());
         for &s in ss {
             preds[s] += 1;
             only_pred[s] = k;
@@ -266,6 +300,7 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let index: HashMap<&str, usize> =
         func.blocks.iter().enumerate().map(|(k, b)| (b.label.as_str(), k)).collect();
     for (k, b) in func.blocks.iter().enumerate() {
+        steps::add(1 + b.instrs.len());
         let Some(Op::Br { c: Val::Local(c), t, f }) = b.instrs.last().map(|i| &i.op) else {
             continue;
         };
@@ -305,12 +340,14 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let idom = dominators(func.blocks.len(), &succs, &order);
     let mut children = vec![Vec::new(); func.blocks.len()];
     for &k in order.iter().skip(1) {
+        steps::tick();
         if let Some(d) = idom[k] {
             children[d].push(k);
         }
     }
     let mut adds_in: Vec<Vec<(&str, &str, i128)>> = vec![Vec::new(); func.blocks.len()];
     for (res, x, c, k) in adds {
+        steps::tick();
         adds_in[k].push((res, x, c));
     }
     let mut in_force: HashMap<&str, i128> = HashMap::new();
@@ -321,18 +358,21 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let mut entering = Some(0);
     loop {
         if let Some(k) = entering.take() {
+            steps::tick();
             let saved = guard_at[k].map(|(x, top)| {
                 let old = in_force.get(x).copied();
                 in_force.insert(x, old.map_or(top, |o| o.min(top)));
                 (x, old)
             });
             for &(res, x, c) in &adds_in[k] {
+                steps::tick();
                 if c >= 0 && in_force.get(x).is_some_and(|&top| top + c <= max) {
                     out.insert(res.to_string());
                 }
             }
             walk.push((k, 0, saved));
         }
+        steps::tick();
         let Some(top) = walk.last_mut() else { break };
         if let Some(&child) = children[top.0].get(top.1) {
             top.1 += 1;
@@ -369,10 +409,12 @@ fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize
     }
     let mut order = vec![usize::MAX; n];
     for (i, &k) in rpo.iter().enumerate() {
+        steps::tick();
         order[k] = i;
     }
     let mut preds = vec![Vec::new(); n];
     for &k in rpo {
+        steps::add(1 + succs[k].len());
         for &s in &succs[k] {
             preds[s].push(k);
         }
@@ -382,8 +424,10 @@ fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize
     while changed {
         changed = false;
         for &k in rpo.iter().skip(1) {
+            steps::tick();
             let mut new: Option<usize> = None;
             for &p in &preds[k] {
+                steps::tick();
                 if idom[p].is_none() {
                     continue;
                 }
@@ -393,9 +437,11 @@ fn dominators(n: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<Option<usize
                         let mut b = p;
                         while a != b {
                             while order[a] > order[b] {
+                                steps::tick();
                                 a = idom[a].unwrap();
                             }
                             while order[b] > order[a] {
+                                steps::tick();
                                 b = idom[b].unwrap();
                             }
                         }
@@ -438,6 +484,7 @@ fn closure(
     // The phis, selects and freezes, with their inputs, to re-check.
     let mut joins: Vec<(&str, Vec<&Val>)> = Vec::new();
     for ins in func.blocks.iter().flat_map(|b| &b.instrs) {
+        steps::tick();
         let Some(res) = ins.res.as_deref() else { continue };
         if source(&ins.op) || guarded.contains(res) {
             set.insert(res.to_string());
@@ -456,6 +503,7 @@ fn closure(
     // Which joins read a name, to re-check only those when it goes.
     let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
     for (res, ins) in &joins {
+        steps::add(1 + ins.len());
         for v in ins {
             if let Val::Local(n) = v {
                 users.entry(n).or_default().push(res);
@@ -466,12 +514,17 @@ fn closure(
     // A join is removed once, so the work is O(joins + inputs).
     let mut bad: Vec<&str> = joins
         .iter()
-        .filter(|(_, ins)| !ins.iter().all(|v| fits(&set, v)))
+        .filter(|(_, ins)| {
+            steps::add(1 + ins.len());
+            !ins.iter().all(|v| fits(&set, v))
+        })
         .map(|(res, _)| *res)
         .collect();
     while let Some(r) = bad.pop() {
+        steps::tick();
         if set.remove(r) {
-            bad.extend(users.get(r).into_iter().flatten().filter(|u| set.contains(**u)));
+            let us = users.get(r).into_iter().flatten().inspect(|_| steps::tick());
+            bad.extend(us.filter(|u| set.contains(**u)));
         }
     }
     set
@@ -1262,41 +1315,27 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_chain_of_joins_twice_as_long_takes_about_twice_as_long() {
         // The analysis alone, where translating a whole function would
         // bury it in other work: a pass of the fixed point per join made
-        // this chain quadratic (#127). Linear growth doubles the time,
-        // quadratic quadruples it; so the test takes the ratio, of this
-        // thread's CPU time (waiting for a core does not count), each
-        // size the least of fifteen runs taken in turn.
-        // The twin for whole functions is
-        // `translating_a_function_twice_the_size_takes_about_twice_as_long`
-        // (tests/ll.rs): CPU clock, least of N, the 3.0 limit kept in step.
-        let cpu = || {
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: t is a valid timespec for clock_gettime to fill.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-        };
-        let time = |f: &Function| {
-            let start = cpu();
-            let (words, unsigned) = (in_word(f), unsigned(f));
-            let took = cpu() - start;
+        // this chain quadratic (#127). Linear growth doubles the steps
+        // of the worklist, quadratic quadruples them, so the test takes
+        // the ratio. Steps, not time, which on a busy host gave 3.2 for
+        // a linear pass (#181).
+        let count = |n: usize| {
+            let f = freeze_chain(n);
+            steps::take();
+            let (words, unsigned) = (in_word(&f), unsigned(&f));
+            let took = steps::take();
             // Nothing in the chain fits.
             assert!(words.is_empty() && unsigned.is_empty());
             took
         };
-        // A few tens of milliseconds for n in a debug build.
         let n = 2000;
-        let (one, two) = (freeze_chain(n), freeze_chain(2 * n));
-        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..15 {
-            small = small.min(time(&one));
-            large = large.min(time(&two));
-        }
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        assert!(ratio < 3.0, "{n} joins took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+        let (small, large) = (count(n), count(2 * n));
+        let ratio = large as f64 / small as f64;
+        eprintln!("joins: {n} joins {small} steps, {} joins {large} steps: {ratio:.2}x", 2 * n);
+        assert!(ratio < 2.2, "{n} joins took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
     }
 
     /// `@f` as `n` diamonds in a row, each adding to `%p` and then testing
@@ -1319,35 +1358,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_chain_of_guards_twice_as_long_takes_about_twice_as_long() {
-        // The method of `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`:
-        // the analysis alone, CPU time of this thread, least of several runs.
-        // The walk down the dominator tree made this linear; a guard that
-        // was looked for from each add made it cubic (#119).
-        let cpu = || {
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: t is a valid timespec for clock_gettime to fill.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-        };
-        let time = |f: &Function| {
-            let start = cpu();
-            let (words, unsigned) = (in_word(f), unsigned(f));
-            let took = cpu() - start;
+        // The analysis alone. The walk down the dominator tree made this
+        // linear; a guard that was looked for from each add made it cubic
+        // (#119). Steps of the walk (a block entered, an add judged), not
+        // time (#181): the ratio of times gave 3.2 on a busy host for
+        // linear passes elsewhere.
+        let count = |n: usize| {
+            let f = guard_chain(n);
+            steps::take();
+            let (words, unsigned) = (in_word(&f), unsigned(&f));
+            let took = steps::take();
             // No guard dominates an add.
             assert!(!words.contains("a0") && !unsigned.contains("a0"));
             took
         };
         let n = 200;
-        let (one, two) = (guard_chain(n), guard_chain(2 * n));
-        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..5 {
-            small = small.min(time(&one));
-            large = large.min(time(&two));
-        }
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        assert!(ratio < 3.0, "{n} guards took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+        let (small, large) = (count(n), count(2 * n));
+        let ratio = large as f64 / small as f64;
+        eprintln!("guards: {n} guards {small} steps, {} guards {large} steps: {ratio:.2}x", 2 * n);
+        assert!(ratio < 2.2, "{n} guards took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
     }
 
     #[test]
