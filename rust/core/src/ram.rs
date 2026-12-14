@@ -211,9 +211,10 @@ impl Page {
     }
 
     /// The tryte at index i, from the page's lowest address. The check
-    /// is the one a slice index made; it carries no message, which cost
-    /// the interpreter about 0.7% more instructions on the benchmark
-    /// (CONTEXT.md, #173).
+    /// is the one a slice index made, and carries no message on purpose:
+    /// with one, `<TryteRam as Ram>::get` was no longer inlined, so every
+    /// tryte load became a call, and the interpreter ran about 0.7% more
+    /// instructions on the benchmark (CONTEXT.md, #173).
     #[inline]
     fn get(&self, i: usize) -> i16 {
         assert!(i < PAGE as usize);
@@ -231,9 +232,10 @@ impl Page {
     }
 
     /// Where the tryte at the page's centre lives, for pointers kept
-    /// beyond this call: compiled code's, and the block runs'.
+    /// beyond this call: compiled code's, and the block runs'. `&mut
+    /// self`, as the pointer may be written through.
     #[inline]
-    fn centre(&self) -> *mut i16 {
+    fn centre(&mut self) -> *mut i16 {
         // SAFETY: HALF_PAGE is within the page.
         unsafe { self.base.as_ptr().add(HALF_PAGE as usize) }
     }
