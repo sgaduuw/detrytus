@@ -313,6 +313,28 @@ impl PackedRam {
         let (_, w, l) = at(addr);
         lane(pg.words[w].load(Relaxed), l)
     }
+
+    /// A tryte (width 1) or a word as the page walk reads it in parallel
+    /// mode (`Port::walk_read`): each host word loaded with Acquire, so a
+    /// walk that finds an entry another hart stored with Release (`rl`,
+    /// or after a fence) also sees the stores made before it, such as the
+    /// table the entry points to.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn walk_load(&self, addr: i64, width: u32) -> i64 {
+        let host = |a: i64| {
+            let (page, w, _) = at(a);
+            self.page(page).map_or(0, |pg| pg.words[w].load(Acquire))
+        };
+        let tryte = |a: i64| lane(host(a), at(a).2);
+        if width == 1 {
+            tryte(addr)
+        } else if aligned(addr) {
+            value(host(addr))
+        } else {
+            tryte(addr - 1) + tryte(addr) * TRYTE_MOD + tryte(addr + 1) * TRYTE_MOD * TRYTE_MOD
+        }
+    }
 }
 
 impl Drop for PackedRam {
@@ -579,13 +601,13 @@ impl PackedRam {
 
 /// Implements `Ram` on `$t`, a type that derefs to a `PackedRam`: each
 /// method calls the `&self` method above whose name is `shared_` and its
-/// own. It is used twice. On `PackedRam`, it is the layout rounds mode
-/// runs on. On `Arc<PackedRam>`, it is a handle that threads share, each
-/// holding its own clone: `Ram` takes `&mut self`, and the RAM needs only
-/// `&self`. That is stage 3's direction, and packed_threads.rs uses it
-/// now.
+/// own, and `step` is `$step`. It is used twice. On `PackedRam`, it is the
+/// layout rounds mode runs on. On `Arc<PackedRam>`, it is a handle that
+/// threads share, each holding its own clone: `Ram` takes `&mut self`, and
+/// the RAM needs only `&self`. Parallel mode's harts reach memory through
+/// it (rust/parallel/src/port.rs), and packed_threads.rs uses it.
 macro_rules! ram_through {
-    ($t:ty) => {
+    ($t:ty, $step:item) => {
         impl Ram for $t {
             fn ram_pages(&self) -> Option<i64> {
                 PackedRam::shared_ram_pages(self)
@@ -671,17 +693,30 @@ macro_rules! ram_through {
                 PackedRam::shared_code_writes(self)
             }
 
-            // Not #[inline]: the point is that it is compiled here
-            // (`Ram::step`).
-            fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop> {
-                hart.step(bus)
-            }
+            $step
         }
     };
 }
 
-ram_through!(PackedRam);
-ram_through!(Arc<PackedRam>);
+ram_through!(
+    PackedRam,
+    // Not #[inline]: the point is that it is compiled here (`Ram::step`).
+    fn step(hart: &mut Hart, bus: &mut Bus<Self>) -> Result<(), Stop> {
+        hart.step(bus)
+    }
+);
+
+ram_through!(
+    Arc<PackedRam>,
+    // No rounds machine runs on a handle: parallel mode steps its harts on
+    // a `Port` (rust/parallel/src/port.rs). Each interpreter compiled into the core
+    // is a caller LLVM weighs when it decides what to inline, and one more
+    // cost rounds mode 5.6% once (CONTEXT.md, #114 stage 2, PR 2), so this
+    // one is not compiled: rounds on a handle fails loudly instead.
+    fn step(_: &mut Hart, _: &mut Bus<Self>) -> Result<(), Stop> {
+        panic!("rounds mode runs on a PackedRam, not on a handle to one")
+    }
+);
 
 #[cfg(test)]
 mod tests {

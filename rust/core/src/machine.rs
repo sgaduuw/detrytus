@@ -83,7 +83,9 @@ const DECLINED_STEPS: u32 = 8;
 /// Whether a hart, waiting, may run: an interrupt pending and enabled
 /// ends `wfi` and `wrs`; a lost reservation or a deadline reached also
 /// ends `wrs`.
-fn can_wake(hart: &Hart, bus: &impl Memory) -> bool {
+/// For detrytus-parallel too, not a stable interface.
+#[doc(hidden)]
+pub fn can_wake(hart: &Hart, bus: &impl Memory) -> bool {
     hart.wakeable()
         || hart.watching
             && (!bus.holds_reservation(&hart.context)
@@ -91,7 +93,9 @@ fn can_wake(hart: &Hart, bus: &impl Memory) -> bool {
 }
 
 /// Stop waiting, as the hart runs again.
-fn wake(hart: &mut Hart) {
+/// For detrytus-parallel too, not a stable interface.
+#[doc(hidden)]
+pub fn wake(hart: &mut Hart) {
     hart.waiting = false;
     hart.watching = false;
     hart.deadline = None;

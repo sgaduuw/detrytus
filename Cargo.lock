@@ -252,6 +252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "detrytus-parallel"
+version = "0.1.0"
+dependencies = [
+ "detrytus-asm",
+ "detrytus-core",
+]
+
+[[package]]
 name = "detrytus-tc"
 version = "0.1.0"
 dependencies = [

@@ -35,3 +35,7 @@ pub mod ram;
 pub mod trits;
 
 pub use machine::{Hotplug, Machine, Outcome};
+/// The clock moved on, held below its end (privileged.rs).
+/// For detrytus-parallel, not a stable interface.
+#[doc(hidden)]
+pub use privileged::advance;

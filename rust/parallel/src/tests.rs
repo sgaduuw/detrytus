@@ -1,0 +1,127 @@
+//! The halt's rules, which no guest program can see the moment of: the
+//! first outcome wins, nothing reaches a device after it, and a thread
+//! that panics halts the machine. Guest-level tests of parallel mode
+//! are in tests/guests.rs, where programs can be assembled.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::*;
+use detrytus_core::bus::{Access, BusError, CONSOLE_OUT};
+use detrytus_core::isa;
+use detrytus_core::memory::Context;
+use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
+
+/// How long a test waits for a run: it only turns a hang into a failure.
+const GIVE_UP: Duration = Duration::from_secs(20);
+
+/// Run `f` on a thread of its own and wait for it at most `GIVE_UP`.
+fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(GIVE_UP).expect("the run ended in time")
+}
+
+/// Put `word` at the word address `at`, low tryte first.
+fn poke_word(m: &mut Parallel, at: i64, word: i64) {
+    let lo = low(word, TRYTE_TRITS);
+    let rest = (word - lo) / TRYTE_MOD;
+    let mid = low(rest, TRYTE_TRITS);
+    let hi = (rest - mid) / TRYTE_MOD;
+    for (a, t) in [(at - 1, lo), (at, mid), (at + 1, hi)] {
+        m.bus().poke(a, t);
+    }
+}
+
+#[test]
+fn after_the_first_outcome_devices_act_as_power_off_and_it_stands() {
+    let m = Parallel::new(1, 1, 1);
+    let shared = &m.shared;
+    shared.end(Ended::Exit(3));
+    let mut port = Port::new(Arc::clone(shared), Fpu::default());
+    let ctx = &mut Context::new(0);
+    assert_eq!(port.write(ctx, CONSOLE_OUT, 3, 'x' as i64), Err(BusError::Halt(0)));
+    assert!(matches!(port.read(ctx, CONSOLE_OUT, 3, Access::Load), Err(BusError::Halt(_))));
+    shared.end(Ended::Unhandled { hart: 0, cause: 1, tval: 0, pc: 0, ring: 1 });
+    let d = shared.lock();
+    assert!(d.bus.console.output.is_empty(), "nothing reached the console");
+    assert_eq!(d.ended, Some(Ended::Exit(3)), "the first outcome stands");
+    assert_ne!(shared.signals.bits(0) & HALT, 0, "the harts are told");
+}
+
+/// Hart 0 loops on one `jal` for ever; another thread panics once hart
+/// 0 is running. The run must end, with the panic as its outcome.
+#[test]
+fn a_thread_that_panics_halts_the_machine() {
+    let mut m = Parallel::new(1, 1, 2);
+    let jal = isa::encode(isa::by_name("jal").unwrap(), &[("rd", 0), ("imm", 0)]).unwrap();
+    poke_word(&mut m, 0, jal);
+    let shared = Arc::clone(&m.shared);
+    let panics = thread::spawn(move || {
+        while shared.lock().lives.is_empty() {
+            thread::yield_now();
+        }
+        // Long enough for hart 0's loop to retire instructions.
+        thread::sleep(Duration::from_millis(50));
+        guarded(&shared, 1, || panic!("on purpose"))
+    });
+    let report = within(move || m.run());
+    panics.join().unwrap();
+    match report.ended {
+        Ended::Host(what) => assert!(what.contains("on purpose"), "{what}"),
+        other => panic!("ended {other:?}"),
+    }
+    assert!(report.instret[&0] > 0, "hart 0 ran");
+}
+
+/// A hart thread that panics while it holds the devices' lock (a device
+/// bug, the likeliest place for one) reports its own panic, not only
+/// that the lock was poisoned.
+#[test]
+fn a_panic_under_the_devices_lock_reports_its_message() {
+    let m = Parallel::new(1, 1, 1);
+    let shared = Arc::clone(&m.shared);
+    let panics = Arc::clone(&shared);
+    within(move || {
+        guarded(&panics, 0, || {
+            let _devices = panics.lock();
+            panic!("a device bug")
+        })
+    });
+    match shared.lock().ended.clone() {
+        Some(Ended::Host(what)) => assert!(what.contains("a device bug"), "{what}"),
+        other => panic!("ended {other:?}"),
+    }
+}
+
+/// A store that clears the epoch a `wrs` sleeper holds wakes it at once,
+/// not only at its re-check: here the sleeper parks for 60 s, and the
+/// store lands after it has looked at its reservation and found it held.
+#[test]
+fn a_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
+    let m = Parallel::new(2, 1, 2);
+    let shared = Arc::clone(&m.shared);
+    let (looked_tx, looked_rx) = mpsc::channel();
+    let (woke_tx, woke_rx) = mpsc::channel();
+    let sleeper = Arc::clone(&shared);
+    thread::spawn(move || {
+        sleeper.signals.attach(0, thread::current());
+        let mut port = Port::new(Arc::clone(&sleeper), Fpu::default());
+        let mut ctx = Context::new(0);
+        port.load_reserved(&mut ctx, 19683).unwrap();
+        let held = || {
+            let held = port.holds_reservation(&ctx);
+            looked_tx.send(held).unwrap();
+            held
+        };
+        sleeper.signals.watch(0, held, || thread::park_timeout(Duration::from_secs(60)));
+        let _ = woke_tx.send(());
+    });
+    assert!(looked_rx.recv_timeout(GIVE_UP).expect("the sleeper looked"), "its reservation held");
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut ctx = Context::new(1);
+    port.update(&mut ctx, 19683, |_| 7).unwrap();
+    woke_rx.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
+}

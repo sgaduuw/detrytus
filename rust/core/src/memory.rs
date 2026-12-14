@@ -239,4 +239,54 @@ impl Context {
     pub fn new(hart: i64) -> Self {
         Context { hart, ..Context::default() }
     }
+
+    /// The hart making the accesses.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn hart(&self) -> i64 {
+        self.hart
+    }
+
+    /// How many of the hart's stores have broken a reservation (`broken`).
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn broken(&self) -> u64 {
+        self.broken
+    }
+
+    /// The hart's count of epochs (`epochs`), to keep across a stop.
+    /// For detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn epochs(&self) -> Epochs {
+        Epochs(self.epochs)
+    }
+}
+
+/// A hart's count of fresh reservation epochs (`Context::epochs`), kept
+/// across a stop. Opaque: outside the core there are only
+/// `Epochs::first_life` and counts read from `Context::epochs`, so a
+/// count handed to `Hart::set_epochs` is never past the epochs a hart
+/// has (packed.rs, `epoch_for`). Handing a hart its own latest count,
+/// not an older one or another hart's, stays the caller's job.
+/// For detrytus-parallel, not a stable interface.
+///
+/// Only the constructor's privacy stops this (E0603); the path itself
+/// is good, as `first_life`'s example shows:
+///
+/// ```compile_fail,E0603
+/// let _ = detrytus_core::memory::Epochs(719);
+/// ```
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Epochs(pub(crate) u32);
+
+impl Epochs {
+    /// The count of a hart's first life: none made yet.
+    ///
+    /// ```
+    /// let _ = detrytus_core::memory::Epochs::first_life();
+    /// ```
+    pub fn first_life() -> Self {
+        Epochs(0)
+    }
 }
