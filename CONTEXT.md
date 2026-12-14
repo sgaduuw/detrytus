@@ -6096,12 +6096,17 @@ approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
    were (TRACED). The setup is rounds mode's, on `Parallel::bus()`:
    the image, the clock, latency, hot-plug, `--input`, console size,
    disk, link and MAC.
-3. **The console.** The command's thread keeps it inside `run_with`, in
-   rounds mode's live shape: wait for keys (`Live::take`) or, with no
-   live console, for the end (`Tend::wait`), then under the lock
-   (`Tend::devices`) hand over what was typed, closed and the size, and
-   take the output; stop when `devices` says the run has ended. The
-   last output is taken from the bus after the run (TRACED).
+3. **The console.** The command's thread keeps it inside `run_with`:
+   wait for keys (`Live::take`) while a live console is open, and
+   otherwise, with none or once it has closed, for the end
+   (`Tend::wait`, then a look at `take` that does not wait, for a new
+   size); then under the lock (`Tend::devices`) hand over what was
+   typed, closed and the size, and take the output; stop when
+   `devices` says the run has ended. Ctrl-] stops the run before
+   anything typed with it is handed over. The last output is taken
+   from the bus after the run (TRACED). Where rounds mode's loop wakes
+   every 1 ms with a link (`LIVE_NET_WAIT`), this one does not: the
+   device thread looks at the link (review).
 4. **`--input`** (D8). Its bytes are fed before the run, and without a
    live console the console is then closed, as in rounds mode; `--live`
    is not needed (TRACED; a test holds it).
@@ -6117,6 +6122,8 @@ approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
    H:COUNT ...`: the wall time, `exit N` as rounds mode's line has it,
    and each hart number's instructions, summed across its restarts by
    the report. No count of steps, which parallel mode has not.
+   trylobite's benchmark finds rounds mode's line by `steps, exit`;
+   teaching it this one is trylobite #285's, not this PR's.
 7. **Additions to detrytus-parallel**, which the command needed and the
    survey did not list. `Parallel::use_host_entropy`: without `--seed`
    rounds mode reads `entropy` from the host, and parallel mode now
@@ -6130,7 +6137,9 @@ approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
 time: every example case under `--threads --no-jit` against rounds
 mode with `--no-jit`, the same status and output but for what the
 schedule or the host decides (harts.s' greetings compared as a set,
-clock.s' seconds only); every hart stopped gives 124 and the message;
+clock.s' seconds only); every hart stopped gives 124 and the message
+(three harts, hart +1 started and printing before it stops: the harts
+of `--harts 2` are 0 and -1, so a first version started no one);
 `--input` there at the first read and then closed (a program that
 waits through empty reads); `--stats` names every hart that ran. In
 rust/parallel/tests/guests.rs: `stop` ends a spinning run that `wait`
@@ -6244,3 +6253,59 @@ what this host resolves (MEASURED). Steps are unchanged in every run:
 boot 783,875, the benchmark 162,241,403, on images each binary built,
 the same console; the 33 example runs print the same output, steps
 and status as ebe5e90.
+
+**Review round** (Granny). Her findings, each fixed here:
+
+- **A closed live console spun.** Once stdin had ended (Ctrl-D, or the
+  end of a piped `--live`), `Live::take` returned at once and the loop
+  went round `take` and the devices' lock without a pause. `--live` is
+  the default at a terminal, so every session ended by Ctrl-D did this.
+  The loop now remembers the close and waits on the run instead (her
+  patch). With release builds, stdin at its end (MEASURED, 3 or 4 runs
+  each): a guest asleep in `wfi` for 2 s took 1.97 to 1.98 s of user
+  time before and 0.00 after; a guest storing 300,000 characters to the
+  console took 0.20 to 4.49 s of wall time under `--live` before (0.03
+  to 0.04 s without it), and 0.05 to 0.46 s after, 0.05 s in each of 4
+  runs interleaved with the old binary, which took 0.32 to 2.39 s.
+- **Ctrl-] could lose to the guest.** What was typed with it, and the
+  close, reached the machine before the stop, so a guest that powers
+  off at the end of its input could end the run first. The stop now
+  comes first, as rounds mode stops before it steps again.
+- **A wake every 1 ms with a link** (`LIVE_NET_WAIT`) bought nothing:
+  `LIVE_WAIT` always.
+- **The outcomes had no tests.** How a run's end is told is now a
+  function, `told`, unit-tested arm by arm, Ctrl-]'s `Stopped` and a
+  host failure included; the unhandled trap's text is one function
+  (`unhandled`, main.rs) for both modes. The console's loop is tested
+  against a fake run (the `Tending` trait, which `Tend` implements):
+  a closed console waits on the run before each look; Ctrl-] stops
+  before anything is handed over; with no live console the loop waits
+  and takes the output. This covers Ctrl-] without a pseudo-terminal.
+- **The every-hart-stopped test started no hart** (`--harts 2` gives
+  0 and -1); now three harts, hart +1 printing before it stops.
+- **Its files were left in the temporary directory**; each test's are
+  now removed when it ends.
+- **A Miri flake** in `a_thread_that_panics_halts_the_machine` (it
+  failed at ebe5e90 too, on Miri's default seed and seeds 1 and 2): its
+  panicking thread slept 50 ms for hart 0 to run, which Miri's clock
+  does not promise. Hart 0 now stores to a word first and the thread
+  waits for the store (her patch). Under Miri it passes on seeds 1 to 5
+  and the crate's 8 unit tests pass (MEASURED).
+
+Her tests: a live console whose input ended waits rather than spins
+(under `ulimit -t 1`; it failed on 470403d, killed for processor
+time); an unhandled trap told as in rounds mode; host entropy reaching
+a hart that hart 0 starts (three harts). Each new test against a
+broken variant, debug build, on a copy of the tree (MEASURED):
+
+| broken variant | test | fails |
+|---|---|---|
+| the close not remembered | a closed console waits on the run (unit) | yes |
+| the same | a live console whose input ended (CLI) | yes, killed for processor time |
+| the stop after the hand-over | Ctrl-] stops before the machine sees more (unit) | yes |
+| an exit's status clamped, not its low byte | each way a run ends (unit) | yes |
+| a trap told as on hart 0 | the same | yes |
+| unsupported, every hart stopped, stopped, host: each status wrong | the same | yes, each |
+| threads' trap told in its own words | an unhandled trap as in rounds mode (CLI) | yes |
+| hart +1 not started | every hart stopped gives 124 | yes |
+| a started hart on the seeded stream | host entropy reaches a started hart | yes |
