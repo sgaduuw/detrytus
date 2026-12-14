@@ -348,13 +348,20 @@ store may look atomic as a whole. That is not promised.
 
 In parallel mode `fence pred, succ` and the `aq` and `rl` trits order
 accesses as isa.md 5.5 says, on host memory: a `fence` is a host
-barrier, the weakest that orders its sets, and `lr`, `sc` and the AMOs
-are sequentially consistent host atomics, which order at least as much
-as any `aq` or `rl` asks. In rounds mode the interpreter runs `fence`
-as a no-op, and the JIT never compiles it: a compiled block ends before
-it and the interpreter runs it. That is right only because rounds mode
-is sequentially consistent, so there is no reordering to prevent. Code that works in rounds mode
-with a fence missing can fail in parallel mode.
+barrier, the weakest that orders its sets. An `lr` is a full host
+barrier, then a sequentially consistent host load of the word, or a
+compare-and-swap when the word has no epoch yet; the barrier is there
+because the load alone would let the hart's earlier stores pass it,
+against rule 4 for an `lr` with `rl` (CONTEXT.md, #114 stage 3). An
+`sc` and the AMOs are sequentially consistent host read-modify-writes,
+which on arm64 and x86-64 also keep the hart's earlier stores before
+them (the hardware promises that, not Rust's memory model). Each of the three thus orders at least as much as any `aq` or
+`rl` asks, whether or not it carries one. In rounds mode the
+interpreter runs `fence` as a no-op, and the JIT never compiles it: a
+compiled block ends before it and the interpreter runs it. That is
+right only because rounds mode is sequentially consistent, so there is
+no reordering to prevent. Code that works in rounds mode with a fence
+missing can fail in parallel mode.
 
 ### Reservations
 

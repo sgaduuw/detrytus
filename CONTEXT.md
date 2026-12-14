@@ -6383,12 +6383,13 @@ longer call parallel mode planned. In platform.md:
    terminals and there is no `--input`). platform.md says so and says
    the issue's wording was dropped; the issue is left as written.
 8. **Smaller fixes.** The Fences section now says what parallel mode
-   does (a host barrier for `fence`; `lr`, `sc` and the AMOs are
-   sequentially consistent host atomics) rather than "today ... a
-   no-op", which is rounds mode only. isa.md 7.9's note that the `wrs`
-   delay bound "is an open question" points to platform.md instead. The
-   table gains a JIT row. Two stale comments (rust/parallel/src/lib.rs,
-   rust/core/src/packed.rs) are reworded line for line.
+   does (a host barrier for `fence`, and what `lr`, `sc` and the AMOs
+   are on the host; see "The `lr` barrier" below) rather than "today
+   ... a no-op", which is rounds mode only. isa.md 7.9's note that the
+   `wrs` delay bound "is an open question" points to platform.md
+   instead. The table gains a JIT row. Two stale comments
+   (rust/parallel/src/lib.rs, rust/core/src/packed.rs) are reworded
+   line for line.
 
 **After Granny's review.** Besides the figures in items 2 and 3 and
 the wording in items 5 and 7:
@@ -6405,19 +6406,85 @@ the wording in items 5 and 7:
   covers a whole word loads it and then stores it (packed.rs
   `store_run`), so an `lr` landing between the two has its epoch
   overwritten unseen, and nobody is woken (TRACED).
-- The Fences sentence ("`lr`, `sc` and the AMOs are sequentially
-  consistent host atomics") is unchanged, pending Eelco's decision
-  (Granny's I3).
+- Comments in detrytus-parallel and its tests that cited the survey's
+  decisions D5, D6, D9 and D10 point here or to platform.md instead.
 - A guest test, `the_timer_interrupts_a_spinning_hart`, has a hart that
   never reads `time` and never waits take a 2,000 us timer interrupt.
   With the 256-step clock read in lib.rs `live` removed it fails: the
   run never ends and the test gives up at its 20 s bound (MEASURED, in
   a scratch copy).
 
-The release binary is byte for byte 795a10c's (SHA-256 1a5110cb...,
-built in this worktree with and without the changes), so rounds mode
-cannot have moved and its step counts and example runs stand as PR 4
-measured them (MEASURED).
+**The `lr` barrier** (Granny's I3; Eelco chose to fix it here). The
+Fences section said `lr`, `sc` and the AMOs "are sequentially
+consistent host atomics, which order at least as much as any `aq` or
+`rl` asks". For `lr` that was false. `PackedRam`'s `lr` of a word that
+already carries an epoch is one `load(SeqCst)`; only a word without one
+takes a compare-and-swap (TRACED, packed.rs `shared_load_reserved`). A
+SeqCst load does not keep the hart's earlier Relaxed stores before it,
+so an `lr` with `rl` broke isa.md 5.5 rule 4. Granny's store-buffering
+litmus on `PackedRam` (`store x; lr y` on two threads, both words
+reserved first) gave the forbidden both-0 in about 28% of 2,000,000
+tries, and none on the compare-and-swap path (MEASURED, hers).
+
+- **The fix.** `Port::load_reserved` runs `fence(SeqCst)` before the
+  RAM's `lr`. The `Memory` trait is not told `aq` or `rl`, and widening
+  it for this alone would touch every implementation, rounds mode's
+  `Bus` included, so every parallel `lr` pays for the barrier (one
+  `dmb ish` on arm64). Rounds mode does not go through the Port, and
+  core's `PackedRam` is unchanged.
+- **The test**, `an_lr_orders_the_harts_earlier_store_before_it`
+  (src/tests.rs), runs the litmus through two Ports. Through ports
+  only one side can lack a barrier: the other hart's store to the word
+  the first one reserved clears its epoch, and `after_store` then runs
+  a full barrier. So hart 0 stores x and takes `lr` of y, reserved by
+  another hart first, and hart 1 stores y and loads x; hart 1 writes x
+  before each try, so hart 0's store has to take the line back and
+  waits longer. 200,000 tries, optimised build (`cargo test
+  --release`), on this arm64 Mac (MEASURED):
+
+  | code | tries ending both-0, per run |
+  |---|---|
+  | no barrier | 95,842; 164,756; 182,650 |
+  | no barrier, with other work running | 66,551; 78,978; 60,499; 61,209; 61,491 |
+  | barrier | 0 in each of 15 runs |
+
+  A debug build never showed it (0 in 3 runs of 200,000 and one of
+  3,000,000, without the barrier): it runs too many instructions
+  between the store and the `lr` for the store still to be waiting. So
+  the test is ignored in debug builds, `cargo test` included, and runs
+  under `--release` and under Miri. Miri's emulated store buffers gave
+  both-0 in 5 of 20 tries without the barrier, and none with it
+  (MEASURED). x86-64's store buffer allows the same reordering
+  (REASONED, not measured); on any host the test asserts that no try
+  ends both-0, so it passes wherever the barrier is.
+- **`sc` and the AMOs** stay SeqCst host read-modify-writes. Rust's
+  model does not promise that one keeps an earlier Relaxed store
+  before it, but arm64's acquire-release exclusive pairs (or `casal`)
+  and x86-64's locked instructions do (REASONED), and Granny's litmus
+  found none on the compare-and-swap path (MEASURED, hers). platform.md
+  now says which of the three is what, and that the `sc` and AMO part
+  is the hardware's.
+- **Miri.** The crate's unit tests under Miri ended with "the main
+  thread terminated without waiting for all remaining threads" on
+  seeds 2 and 4 even without the new test, all tests passing: the `wrs`
+  sleeper helper's thread was never joined and could still be ending
+  when the last test (which uses it) returned. The helper now returns
+  its thread, and each test joins it after the wake. All 9 unit tests
+  pass under Miri on seeds 0 to 4 with no error (MEASURED).
+
+**Rounds mode** (MEASURED). The release binary changes (SHA-256
+ed031b6e... at 795a10c, a05f7e5e... now), but only in parallel mode:
+`objdump -d` of both, function by function with addresses masked,
+finds 4,683 functions in each and 10 differing. Six differ only in
+the alignment padding after them. The four with code changes are all
+parallel mode's: `Port::load_reserved` (one `dmb ish` added), and in
+register allocation and layout `Slot::unpark`, `threads::run` and the
+thread closure of `run_with`. `Hart::step::<Bus<PackedRam>>`,
+`Hart::step::<Bus>`, `Machine<PackedRam>::round` and `Machine::round`
+are identical. The 33
+example runs (11 programs, JIT, no JIT and `--ram packed`) give the
+same output, step count and status on both binaries. With no rounds
+code changed, the step counts and timings PR 4 measured stand.
 
 **Acceptance: trylobite under `--threads`** (MEASURED). trylobite
 b6bfebf, its image built with this worktree's release binary
