@@ -6329,10 +6329,11 @@ three of abi_time.rs, and in word.rs
 shapes and `check(&abi, n)` are kept; no time is measured or printed,
 and the `cfg(unix)` gates went.
 
-- **The counter** is `word::steps`: a thread-local `usize` that only a
-  test build has (`tick`, `add`, `take`). In a release build `tick`
-  and `add` are empty `inline(always)` functions, so the call sites
-  need no `cfg`. Per thread because tests run in parallel. A field on
+- **The counter** is `word::steps`, with `tick`, `add` and `take`. The
+  thread-local `usize` and `take` exist only in a test build; in a
+  release build `tick` and `add` are empty `inline(always)` functions,
+  so the call sites need no `cfg` (MEASURED by review: no counter in
+  the release asm). Per thread because tests run in parallel. A field on
   the state was the other choice; it would put a counter in a release
   struct that only tests read (REASONED).
 - **The ticks cover what the old timing covered** (TRACED from the
@@ -6348,8 +6349,11 @@ and the `cfg(unix)` gates went.
   (the add scan, edges, guards, the walk), with `dominators` (each
   block, predecessor and step of the idom climb, each round) and
   `successors` and `reverse_postorder` in lower.rs. A new loop in
-  these passes needs its own tick; a loop with none is the one thing a
-  count does not see (REASONED).
+  these passes needs its own tick. A count sees loops, not the cost of
+  each step: a loop with no tick, or a lookup inside a ticked loop that
+  degrades from a map to a scan, goes unseen (REASONED; review's
+  `index.get` to `position` mutant in `guarded_adds` passes, as it did
+  the old timing test).
 - **The counts are linear** (MEASURED, debug build): chain 42,055 at
   1,000 links and 84,055 at 2,000; hub 37,042 and 74,042; mirror
   54,065 and 108,065; joins 32,008 at 2,000 and 64,008 at 4,000;
