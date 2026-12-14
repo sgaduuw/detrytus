@@ -1,7 +1,7 @@
 //! The halt's rules, which no guest program can see the moment of: the
 //! first outcome wins, nothing reaches a device after it, and a thread
 //! that panics halts the machine. Guest-level tests of parallel mode
-//! are in rust/cli/tests/parallel.rs, where programs can be assembled.
+//! are in tests/guests.rs, where programs can be assembled.
 
 use std::sync::mpsc;
 use std::time::Duration;

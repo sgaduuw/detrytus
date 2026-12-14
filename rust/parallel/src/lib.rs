@@ -39,7 +39,7 @@ use detrytus_core::fpu::Fpu;
 use detrytus_core::hart::{Hart, Stop};
 use detrytus_core::harts::{self, MAX_HART, Start};
 use detrytus_core::machine::{can_wake, hart_numbers, wake};
-use detrytus_core::memory::Memory;
+use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
 use detrytus_core::packed::PackedRam;
 use port::Port;
@@ -108,7 +108,7 @@ struct Devices {
     ended: Option<Ended>,
     /// Each hart number's count of fresh reservation epochs, as its last
     /// life left it (`Machine::keep_epochs`).
-    epochs: Vec<u32>,
+    epochs: Vec<Epochs>,
     /// Each hart number's coprocessor bank, as its last life left it:
     /// rounds mode's bus keeps it across a restart too.
     fpus: BTreeMap<i64, Fpu>,
@@ -322,7 +322,7 @@ impl Parallel {
         let devices = Devices {
             bus: Bus::with_ram(ram_pages, &present, Arc::clone(&ram)),
             ended: None,
-            epochs: vec![0; harts::HARTS as usize],
+            epochs: vec![Epochs::default(); harts::HARTS as usize],
             fpus: BTreeMap::new(),
             seeds: Entropy::new(seed.wrapping_add(1)),
             lives: Vec::new(),

@@ -257,7 +257,16 @@ impl Context {
     /// The hart's count of epochs (`epochs`), to keep across a stop.
     /// For detrytus-parallel, not a stable interface.
     #[doc(hidden)]
-    pub fn epochs(&self) -> u32 {
-        self.epochs
+    pub fn epochs(&self) -> Epochs {
+        Epochs(self.epochs)
     }
 }
+
+/// A hart's count of fresh reservation epochs (`Context::epochs`), kept
+/// across a stop. Opaque: only core makes one, so a count handed back to
+/// `Hart::set_epochs` is always one a hart had, never past the epochs a
+/// hart has (packed.rs, `epoch_for`). The default is a hart's first life.
+/// For detrytus-parallel, not a stable interface.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Epochs(pub(crate) u32);

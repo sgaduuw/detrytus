@@ -319,8 +319,8 @@ impl Hart {
     /// Give a hart that starts again the count of epochs it stopped with
     /// (`Context::epochs`). For detrytus-parallel, not a stable interface.
     #[doc(hidden)]
-    pub fn set_epochs(&mut self, epochs: u32) {
-        self.context.epochs = epochs;
+    pub fn set_epochs(&mut self, epochs: crate::memory::Epochs) {
+        self.context.epochs = epochs.0;
     }
 
     /// The context the hart's accesses carry: what a tool hands the bus

@@ -144,7 +144,7 @@ fn the_timer_wakes_a_hart_in_wfi() {
 /// stores to it by `amoswap` some 2 ms after hart 0 says it reserved it.
 /// Hart 0 must wake and go on. Its 50 µs re-check alone would pass this
 /// too; that the store's own wake comes at once is checked in
-/// core's `a_store_that_clears_an_epoch_wakes_a_wrs_sleeper`.
+/// src/tests.rs, `a_store_that_clears_an_epoch_wakes_a_wrs_sleeper`.
 #[test]
 fn a_store_wakes_a_hart_in_wrs() {
     let program = r#"

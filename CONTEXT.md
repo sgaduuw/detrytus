@@ -5677,7 +5677,11 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    `set_lines`, `use_host_entropy`, `set_epochs` and `timer_deadline`;
    `machine::can_wake` and `wake`; `detrytus_core::advance`;
    `Bus::advance_devices`; `PackedRam::walk_load` (TRACED). Methods,
-   not fields: no field of the core became `pub`. The CLI does not
+   not fields: no field of the core became `pub`. The count of epochs
+   crosses as an opaque `memory::Epochs` that only the core makes, so
+   `set_epochs` can only be handed a count a hart had: a count past
+   the 719 epochs a hart has would wrap into another hart's epochs
+   and let a stale `sc` succeed (review, REASONED). The CLI does not
    use the crate until `run --threads` (PR 4).
 
 **Tests.** rust/parallel/tests/guests.rs (rust/cli/tests/parallel.rs
@@ -5730,8 +5734,8 @@ harts and 1, `net` on `--net loop`, `echo` with input; `--seed 1958
 8b16473): the crate's 4 unit tests pass in 41 s and packed_threads.rs's
 8 in 58 s, with no undefined behaviour. The 9 guest tests do not fit
 Miri: with isolation (the assembler reads the working directory) they
-stop at once; without it, 8 of 9 pass their 20 s wall bound before
-finishing and fail on it, in 668 s, with no undefined behaviour
+stop at once; without it, 8 of 9 exceed their 20 s wall bound and
+fail on it, in 668 s, with no undefined behaviour
 reported.
 
 trylobite 9a1d1df (a scratch worktree, since removed), its image built
