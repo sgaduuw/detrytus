@@ -6355,9 +6355,20 @@ Each mutant alone: the other pass's tests stayed green, so each test
 sees only its own pass. Unmutated, the four tests passed 20 of 20 runs
 (MEASURED).
 
+The guards test (`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`,
+word.rs) moved to the counter in a second commit: `guarded_adds` ticks
+for each block its dominator-tree walk enters and each add it judges.
+Counts 1,604 at 200 guards and 3,204 at 400, 2.00x (MEASURED). Against
+a mutant that looks for the guard up the whole path from each add it
+gives 3.90x and fails (MEASURED); unmutated, 20 of 20 runs passed.
+`dominators` (iterative) and the setup loops are not ticked (TRACED).
+
 A count sees only the work that goes through a tick. A mutant that
 rescans a table without a tick would pass, so a new loop in these
-passes needs its own (REASONED). `a_chain_of_guards_twice_as_long_takes_about_twice_as_long`
-(word.rs) and `translating_a_function_twice_the_size_takes_about_twice_as_long`
-(tests/ll.rs) still assert a CPU-time ratio under 3.0, with the same
-exposure; neither has failed on CI yet and they are left as they are.
+passes needs its own (REASONED).
+`translating_a_function_twice_the_size_takes_about_twice_as_long`
+(tests/ll.rs) remains a CPU-time ratio under 3.0: it is an integration
+test, which cannot see a `#[cfg(test)]` counter inside the crate, and
+it times the whole translation, which has no single worklist to count
+(TRACED). It has the same exposure to a busy host; it has not failed on
+CI yet, and no issue is filed for it.

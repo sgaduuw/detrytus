@@ -341,12 +341,16 @@ pub(super) fn guarded_adds(func: &Function, max: i128) -> HashSet<String> {
     let mut entering = Some(0);
     loop {
         if let Some(k) = entering.take() {
+            #[cfg(test)]
+            steps::tick();
             let saved = guard_at[k].map(|(x, top)| {
                 let old = in_force.get(x).copied();
                 in_force.insert(x, old.map_or(top, |o| o.min(top)));
                 (x, old)
             });
             for &(res, x, c) in &adds_in[k] {
+                #[cfg(test)]
+                steps::tick();
                 if c >= 0 && in_force.get(x).is_some_and(|&top| top + c <= max) {
                     out.insert(res.to_string());
                 }
@@ -1329,34 +1333,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_chain_of_guards_twice_as_long_takes_about_twice_as_long() {
-        // The analysis alone, CPU time of this thread, least of several runs.
-        // The walk down the dominator tree made this linear; a guard that
-        // was looked for from each add made it cubic (#119).
-        let cpu = || {
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: t is a valid timespec for clock_gettime to fill.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-        };
-        let time = |f: &Function| {
-            let start = cpu();
-            let (words, unsigned) = (in_word(f), unsigned(f));
-            let took = cpu() - start;
+        // The analysis alone. The walk down the dominator tree made this
+        // linear; a guard that was looked for from each add made it cubic
+        // (#119). Steps of the walk (a block entered, an add judged), not
+        // time (#181): the ratio of times gave 3.2 on a busy host for
+        // linear passes elsewhere.
+        let count = |n: usize| {
+            let f = guard_chain(n);
+            steps::take();
+            let (words, unsigned) = (in_word(&f), unsigned(&f));
+            let took = steps::take();
             // No guard dominates an add.
             assert!(!words.contains("a0") && !unsigned.contains("a0"));
             took
         };
         let n = 200;
-        let (one, two) = (guard_chain(n), guard_chain(2 * n));
-        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..5 {
-            small = small.min(time(&one));
-            large = large.min(time(&two));
-        }
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        assert!(ratio < 3.0, "{n} guards took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+        let (small, large) = (count(n), count(2 * n));
+        let ratio = large as f64 / small as f64;
+        eprintln!("guards: {n} guards {small} steps, {} guards {large} steps: {ratio:.2}x", 2 * n);
+        assert!(ratio < 2.5, "{n} guards took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
     }
 
     #[test]
