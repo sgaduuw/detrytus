@@ -87,9 +87,9 @@ fn told(ended: Ended) -> Result<u8, Fail> {
         Ended::Unsupported(what) => {
             Err(Fail::after_output(format!("not implemented yet: {what}"), NOT_IMPLEMENTED))
         }
-        // Decision D9: no hart can run again and nothing will power off;
-        // rounds mode would run on to its step limit, so the status is
-        // the step limit's.
+        // No hart can run again and nothing will power off; rounds mode
+        // would run on to its step limit, so the status is the step
+        // limit's (CONTEXT.md, #114 stage 3).
         Ended::AllStopped => {
             Err(Fail::after_output("every hart has stopped".to_string(), STEP_LIMIT))
         }

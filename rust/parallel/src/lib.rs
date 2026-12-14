@@ -13,18 +13,19 @@
 //! nothing (an unfinished block operation, a trap) and around each
 //! sleep. `wfi` and `wrs` park the thread.
 //!
-//! A thread of its own serves the devices that take time (decision D-A):
-//! it sleeps until the first thing due (a block command or a send
-//! finishing, the link's next look, a hot-plug change, a hart to start)
-//! and then, under the lock, moves the devices on to now, makes the
-//! hot-plug changes due, starts the harts asked for and sets the lines,
-//! so a hart sleeping in `wfi` for a device's interrupt is woken. A
-//! hart's device access does the same catching up first, and after it
-//! the part that needs no time (a buffer just armed takes a frame that
-//! waits); it wakes the device thread only when the access brought the
-//! next thing due forward. The devices state their latency in rounds;
-//! here those figures are microseconds, and the link is looked at
-//! every `POLL_ROUNDS` microseconds (CONTEXT.md, #114 stage 3).
+//! A thread of its own serves the devices that take time (CONTEXT.md,
+//! #114 stage 3): it sleeps until the first thing due (a block command
+//! or a send finishing, the link's next look, a hot-plug change, a hart
+//! to start) and then, under the lock, moves the devices on to now,
+//! makes the hot-plug changes due, starts the harts asked for and sets
+//! the lines, so a hart sleeping in `wfi` for a device's interrupt is
+//! woken. A hart's device access does the same catching up first, and
+//! after it the part that needs no time (a buffer just armed takes a
+//! frame that waits); it wakes the device thread only when the access
+//! brought the next thing due forward. The devices state their latency
+//! in rounds; here those figures are microseconds, and the link is
+//! looked at every `POLL_ROUNDS` microseconds (CONTEXT.md,
+//! #114 stage 3).
 //!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
