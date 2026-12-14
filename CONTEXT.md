@@ -6122,7 +6122,8 @@ approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
    rounds mode reads `entropy` from the host, and parallel mode now
    does too. `Tend::wait(timeout)`: the console's loop without a live
    console waits on the run's end rather than polling. `Tend::stop` and
-   `Ended::Stopped`: Ctrl-]. Nothing in the core changes.
+   `Ended::Stopped`: Ctrl-]. The core changes only in how `PackedRam`'s
+   methods are instanced (below).
 8. **`debug` and the WebAssembly module** stay rounds only.
 
 **Tests.** rust/cli/tests/threads.rs, each run bounded at 30 s of wall
@@ -6180,17 +6181,66 @@ higher:
 | benchmark, JIT | 1.0004 [1.0002..1.0006] 6 | 1.0002 [0.9996..1.0007] 4 |
 | benchmark, `--no-jit` | 1.0001 [0.9988..1.0015] 3 | 0.9998 [0.9994..1.0007] 3 |
 
-**`--ram packed` moved** (MEASURED, cause TRACED; open). The same
-measurement on the benchmark with `--ram packed --no-jit`, 4 rounds:
-control 1.0002 [0.9995..1.0002], this branch 1.0073 [1.0067..1.0099],
-higher in all 4, steps and console unchanged. `Hart::step` on
-`Bus<PackedRam>` now calls `PackedRam::shared_word` and
-`shared_mark_code`, and the packed `Machine::round` calls
+**`--ram packed` moved, and was put back** (MEASURED, cause TRACED).
+The same measurement on the benchmark with `--ram packed --no-jit`, 4
+rounds: control 1.0002 [0.9995..1.0002], the first commit 1.0073
+[1.0067..1.0099], higher in all 4, steps and console unchanged.
+`Hart::step` on `Bus<PackedRam>` called `PackedRam::shared_word` and
+`shared_mark_code`, and the packed `Machine::round` called
 `shared_dma_page_out`, where ebe5e90 inlined them: the `ram_through!`
 impl on `Arc<PackedRam>`, which parallel mode's `Port` reaches memory
-through, is now linked into the command and is their second caller.
-The layout is a diagnostic, and the default layout, with and without
-the JIT, does not move. A structural fix would give each `ram_through!`
-impl its own instance of the `shared_` methods (a type parameter the
-macro fills with its type), so rounds mode's would again have one
-caller; it changes the core, so it is left for a decision.
+through, was now linked into the command and was their second caller.
+
+The fix is structural, with no `#[inline]`: every `shared_` method of
+`PackedRam` takes a type parameter `H`, otherwise unused, which
+`ram_through!` fills with the type it implements `Ram` for
+(rust/core/src/packed.rs). Rounds mode's `PackedRam` and the handle
+each get an instance of their own, so each instance has one caller
+again, as before the command linked the handle's (REASONED).
+Disassembled against ebe5e90 (MEASURED): `Hart::step` on
+`Bus<PackedRam>` calls none of the three again (3,664 instructions to
+ebe5e90's 3,666, 2 differing: where `holds_reservation` is left out of
+line, the `Ram` method rather than the `shared_` one it wraps), and the
+packed `round` is ebe5e90's length (1,376) and no longer calls
+`shared_dma_page_out`. What still differs from ebe5e90, with the
+cause (TRACED from each function's calls):
+
+- Rounds mode on the default layout: `Hart::fetch` calls `Hart::decode`
+  (the decode cache's miss) rather than inlining it, `Hart::decode`
+  having callers in parallel mode's instances now; `Machine::round`,
+  `start_and_stop` (both layouts) and `BTreeMap<i64, Hart>::insert`
+  drop a `Hart` rather than an `Option<Hart>`, the drop glue shared
+  differently; `fast_rounds`, `skip_idle_time`, `store_conditional`
+  (both layouts), `Entropy::read`, `Console::read`, `accel::class` and
+  a few drop glues differ by register choice and block order, with the
+  same calls. `Hart::step` on the default bus and the JIT are
+  unchanged.
+- `PackedRam`'s bus: `read`, `copy_trytes` and `fill_trytes` call
+  `shared_get::<PackedRam>`, the new instance's name, or inline the
+  interrupt controller's `read` that ebe5e90 called.
+- The command: `main`, `run` and `load_or_boot` (`threads::run` is a
+  new caller), `mix::targets`, `write_image`, a `debug` closure, and
+  `UserLink`'s `send` and `receive`: register choice and order.
+
+`/usr/bin/time -l` after the fix, ebe5e90 under two names (control)
+and this branch, rotated each round, 6 rounds; instructions against
+ebe5e90, median [range], rounds higher:
+
+| run | control | this branch |
+|---|---|---|
+| boot, JIT | 0.9999 [0.9897..1.0014] 2 | 1.0007 [0.9911..1.0021] 4 |
+| boot, `--no-jit` | 1.0000 [0.9990..1.0021] 3 | 1.0006 [0.9996..1.0009] 5 |
+| benchmark, JIT | 0.9999 [0.9998..1.0002] 2 | 1.0007 [1.0005..1.0011] 6 |
+| benchmark, `--no-jit` | 0.9999 [0.9998..1.0003] 2 | 1.0003 [1.0001..1.0008] 6 |
+| benchmark, `--ram packed --no-jit` | 0.9999 [0.9996..1.0003] 1 | 1.0004 [1.0000..1.0006] 5 |
+
+The benchmark with the JIT came out above a tight control in all 6, so
+it was run again, 6 rounds, against ebe5e90 and the first commit of
+this PR: ebe5e90's own runs then spread over 0.2% (60.754 to 60.876
+billion), the first commit 1.0001 [0.9989..1.0021], the fix 1.0004
+[0.9991..1.0008] 4; without the JIT 1.0002 [0.9998..1.0004] and 1.0003
+[0.9996..1.0005] 4. A difference of 0.04% or less, if any, is below
+what this host resolves (MEASURED). Steps are unchanged in every run:
+boot 783,875, the benchmark 162,241,403, on images each binary built,
+the same console; the 33 example runs print the same output, steps
+and status as ebe5e90.
