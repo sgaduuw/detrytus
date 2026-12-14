@@ -328,10 +328,13 @@ static CASES: &[Case] = &[
         forbidden: |o| o.r[1][1] == 0,
     },
     // A page walk that finds an entry another hart stored after a fence
-    // sees the table it points to (`PackedRam::walk_load`, Acquire).
+    // sees the table it points to. The ISA does not promise this: walks
+    // are separate observers, sure to see earlier stores only after
+    // `fence.vm` (isa.md 5.5), and rule 7 is not theirs. It pins the
+    // emulator's own walk, whose load is Acquire (`PackedRam::walk_load`).
     Case {
         name: "MP+fence w,w+page walk",
-        rule: "5.5 rules 2 and 7, LV",
+        rule: "emulator: walk_load is Acquire",
         miri: true,
         tries: 200_000,
         reset: &[&[St(Y, 0)], &[St(X, 0)]],
@@ -398,6 +401,10 @@ static CASES: &[Case] = &[
         twin: Some(&[&[St(X, 1)], &[St(Y, 1)], &[Ld(X), NOP, Ld(Y)], &[Ld(Y), NOP, Ld(X)]]),
         forbidden: |o| o.r[2][..2] == [1, 0] && o.r[3][..2] == [1, 0],
     },
+    // The middle hart's store already waits on its poll of x, a control
+    // dependency the hardware keeps, so natively this checks only the
+    // reader's `fence r, r` and multi-copy atomicity. Rust's model has
+    // no dependencies: under Miri the middle hart's fence counts too.
     Case {
         name: "WRC+fence r,w+fence r,r",
         rule: "5.5 rule 2, LV (multi-copy atomic)",

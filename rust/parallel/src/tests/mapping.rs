@@ -264,8 +264,10 @@ fn every_amo_reaches_the_port_as_one_update_whatever_its_ordering() {
     }
 }
 
-/// `wrs` is no memory operation (isa.md 7.9): it orders nothing and
-/// reaches nothing, though here it does wait.
+/// `wrs` is no memory operation (isa.md 7.9): it reaches nothing,
+/// though here it does wait. That it orders nothing too is this
+/// emulator's design, not the ISA's: isa.md does not forbid a barrier
+/// in `wrs`, and this pins that none was added.
 #[test]
 fn wrs_makes_no_access_and_no_barrier() {
     let (calls, hart) = calls("        lr    a0, (t0)", "wrs   zero");
