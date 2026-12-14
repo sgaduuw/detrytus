@@ -210,10 +210,13 @@ impl Page {
         Page { base: NonNull::from(Box::leak(trytes)).cast() }
     }
 
-    /// The tryte at index i, from the page's lowest address.
+    /// The tryte at index i, from the page's lowest address. The check
+    /// is the one a slice index made; it carries no message, which cost
+    /// the interpreter about 0.7% more instructions on the benchmark
+    /// (CONTEXT.md, #173).
     #[inline]
     fn get(&self, i: usize) -> i16 {
-        assert!(i < PAGE as usize, "tryte {i} of a page");
+        assert!(i < PAGE as usize);
         // SAFETY: i is within the page's allocation, which lives as
         // long as self.
         unsafe { self.base.as_ptr().add(i).read() }
@@ -222,7 +225,7 @@ impl Page {
     /// Store the tryte at index i.
     #[inline]
     fn set(&mut self, i: usize, tryte: i16) {
-        assert!(i < PAGE as usize, "tryte {i} of a page");
+        assert!(i < PAGE as usize);
         // SAFETY: as for `get`.
         unsafe { self.base.as_ptr().add(i).write(tryte) }
     }
