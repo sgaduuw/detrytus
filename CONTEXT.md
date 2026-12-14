@@ -6546,8 +6546,8 @@ tries, and none on the compare-and-swap path (MEASURED, hers).
   barriers, 0 in 6 of 6 runs; with the `lr`'s barrier and not
   `cleared`'s, 0 in 6 of 6; with `cleared`'s and not the `lr`'s, it
   fails 6 of 6, at 129,090, 75,299, 33,896, 22,152, 34,167 and 58,358
-  both-0. Granny's figures for the same two mutants: passes 6 of 6, and
-  fails 5 of 5 at 46,978 to 77,945. Without the `lr`'s barrier the
+  both-0. Granny's figures: without `cleared`'s barrier, passes 6 of 6;
+  with both barriers out, fails 5 of 5 at 46,978 to 77,945. Without the `lr`'s barrier the
   fixed test still shows nothing in a debug build (0 in 3 runs of
   200,000, run with `--ignored`) and fails under Miri (both-0 in 3 of
   20 tries) (MEASURED).
