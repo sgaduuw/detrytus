@@ -6311,3 +6311,121 @@ broken variant, debug build, on a copy of the tree (MEASURED):
 | threads' trap told in its own words | an unhandled trap as in rounds mode (CLI) | yes |
 | hart +1 not started | every hart stopped gives 124 | yes |
 | a started hart on the seeded stream | host entropy reaches a started hart | yes |
+
+### 2026-12-14 · Parallel mode built: docs and acceptance (#114, stage 3, PR 5)
+
+Stage 3's last PR: the docs say parallel mode is built, settle the
+contract text the survey (section 5) found stage 3 could not honour as
+written, and trylobite is booted under `--threads`. Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+**Docs.** platform.md, isa.md, README.md, rust.md and AGENTS.md no
+longer call parallel mode planned. In platform.md:
+
+1. **Device latency** (survey 5.1, D5). The figures are rounds mode's
+   read as microseconds, provisional: a block command 1,000 +
+   100·COUNT us (1,100 for one block), a send 100 + TX_LEN us, a look
+   at the link every 1,000 us, and 1 us a command under
+   `--device-latency none` (TRACED: block.rs `SETUP_ROUNDS`,
+   `ROUNDS_PER_BLOCK`; net.rs `TX_SETUP_ROUNDS`, `POLL_ROUNDS`;
+   latency.rs `Dropped` is 1; detrytus-parallel counts them as host
+   microseconds). `--device-latency` works in both modes; the "planned"
+   half is gone.
+2. **The `wrs` wake** (5.2). "By up to the `wrs` timeout" becomes
+   "about": a store that clears a reservation's epoch wakes every hart
+   in `wrs` (signals.rs `cleared`), and the 50 us look again is a safety
+   net for a store that cleared one without waking it (lib.rs
+   `RECHECK`). The old text said a plain store wakes nobody, which was
+   true only of a store to an unreserved word (TRACED). `park_timeout`
+   of 50 us on this host, 2,000 tries, 3 runs, load average about 9:
+   minimum 59 to 73 us, median 79 to 80, 99th percentile 86 to 89,
+   maximum 185 to 560 (MEASURED); the survey's 66 to 73 was a quieter
+   host.
+3. **A block operation's interrupt** (5.3). It is still taken within
+   one page of progress: a step that leaves the operation unfinished
+   retires nothing, and the hart's thread then reads the clock before
+   its next step (TRACED, lib.rs `live`). Otherwise the clock is read
+   every 256 steps, so a timer interrupt can be up to that late (about
+   9 us interpreted, the code's estimate).
+4. **`time` on every hart** (5.4). A read of `time` reads the host
+   clock afresh (port.rs `time`), against one `Instant` taken when the
+   run starts, so reads on different harts keep the order of real time
+   (TRACED). That this is one clock across the host's cores is assumed,
+   not checked (REASONED). isa.md 5.6's wording stands.
+5. **Code written at run time** (5.5). Since PR 1's mark fix, "for a
+   while" is replaced by what bounds it: another hart drops its code
+   at the first fetch that sees the new count of code writes (hart.rs
+   `fetch` reads it on each fetch), with no barrier to make that prompt
+   and nothing to hold it back; a hart that decoded the word as the
+   store landed runs the old instruction until its `fence.i` or a later
+   code write (TRACED, REASONED from PR 1's analysis).
+6. **`--stats`** (5.6, D10): wall time, `exit N`, and `instret` per
+   hart number, summed across its starts (TRACED, lib.rs `Report`).
+7. **Not live only** (5.7, D8). #114 says "opt-in, live only"; the
+   built mode needs neither `--live` nor a terminal, and `--input`
+   closes the console after its bytes. platform.md says so and says the
+   issue's wording was dropped; the issue is left as written.
+8. **Smaller fixes.** The Fences section now says what parallel mode
+   does (a host barrier for `fence`; `lr`, `sc` and the AMOs are
+   sequentially consistent host atomics) rather than "today ... a
+   no-op", which is rounds mode only. isa.md 7.9's note that the `wrs`
+   delay bound "is an open question" points to platform.md instead. The
+   table gains a JIT row. Two stale comments (rust/parallel/src/lib.rs,
+   rust/core/src/packed.rs) are reworded line for line.
+
+The release binary is byte for byte 795a10c's (SHA-256 1a5110cb...,
+built in this worktree with and without the changes), so rounds mode
+cannot have moved and its step counts and example runs stand as PR 4
+measured them (MEASURED).
+
+**Acceptance: trylobite under `--threads`** (MEASURED). trylobite
+b6bfebf, its image built with this worktree's release binary
+(`DETRYTUS`), `notes.txt` added, and the session of trylobite's README
+(`ls`, `cat notes.txt`, `fail`, `echo "one   arg" two`, `hello | upper
+| wc`, `cat notes.txt | upper > shout`, `cat shout`, `ps`, `exit`)
+given as `--input`, with `--no-jit --seed 1958 --clock 1767225600
+--stats`, a fresh copy of the image each run. Rounds mode once per
+hart count for reference (with `--max-steps`), then `--threads` three
+times each, rotated. The host has 6 cores; its load average was 9 to
+11 from other work throughout, so every run shared the host, and 6
+harts plus the device and command threads oversubscribe it.
+
+| harts | mode | prompt | to the prompt, s | whole run, s | exit |
+|---|---|---|---|---|---|
+| 1 | rounds | yes | 0.056 | 0.223 | 0 |
+| 1 | threads | yes, 3 of 3 | 0.088, 0.171, 0.090 | 0.240, 0.651, 0.268 | 0 |
+| 3 | rounds | yes | 0.090 | 0.349 | 0 |
+| 3 | threads | yes, 3 of 3 | 0.084, 0.119, 0.090 | 0.301, 0.361, 0.303 | 0 |
+| 6 | rounds | yes | 0.099 | 0.393 | 0 |
+| 6 | threads | yes, 3 of 3 | 0.100, 0.088, 0.109 | 0.402, 0.339, 0.363 | 0 |
+
+Rounds mode took 3,884,928, 3,452,759 and 3,487,840 steps; under
+threads `--stats` gave, for instance, `instret -3:1330912 -2:708522
+-1:745222 0:1179252 1:132865 2:100056` on 6 harts. The session is too
+short for threads to pay: about 4 million instructions, a quarter of a
+second, most of it one shell and its servers passing messages.
+
+Every console was compared with rounds mode's for the same hart count
+after masking what the schedule and the clock decide: where svcd's two
+lines ("started dhcp", "started sshd") fall, which the shell's echo of
+`cat notes.txt` can split mid-word in either mode; `ps`'s TIME column
+(rounds there, microseconds here); and the count of timer interrupts at
+the end (101 to 144 in rounds mode, 0 to 5 under threads, a 10 ms
+slice against runs of a quarter of a second). With those masked, all 9
+threads consoles equal rounds mode's, but for one more thing: on 3 and
+6 harts, 5 runs of 6, the shutdown kills svcd (process 8) after its
+children rather than before them, the same four kills in another order.
+No bug was found.
+
+**The ping-pong demo** (demo.s, examples/pong.s; survey 4.4). On 1 and
+3 harts, 3 runs each under threads, every message is sent and received
+and the run exits 0, but the timer never preempts pong: "0 timer
+interrupts" where rounds mode has 4 and 6. pong spins `QUANTUM`
+iterations "past a slice", a slice counted in rounds; interpreted at
+host speed that is well under the 10 ms slice, so pong reaches its
+`recv` first and its "got 1" comes after ping's "sending 3" (1 hart, 3
+of 3 runs), or the lines interleave otherwise (3 harts). As the survey
+expected; the demo, not the machine, assumes rounds (REASONED).
+trylobite's harness (tests/kernel.py) passes `--max-steps` and parses
+`N steps, exit`, so these boots were driven by a scratch script; that
+is trylobite #285.
