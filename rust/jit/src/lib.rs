@@ -660,8 +660,9 @@ impl Jit {
                         continue;
                     }
                     Kind::Tlut => {
-                        // The spread table is on the heap, so it stays
-                        // put when its owner moves into the Block.
+                        // The spread table stays put, and this pointer
+                        // valid, when its owner moves into the Block
+                        // (`TlutGroups::groups`).
                         let groups = TlutGroups::new(d.fn_);
                         let at = g.b.ins().iconst(ptr, groups.groups().as_ptr() as i64);
                         tables.push(groups);
