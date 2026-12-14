@@ -22,8 +22,14 @@ fn root() -> PathBuf {
 /// its status, stdout and stderr. A run past `GIVE_UP` is killed and
 /// fails the test.
 fn detrytus(args: &[&str]) -> (i32, String, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
-        .args(args)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_detrytus"));
+    command.args(args);
+    bounded(command, &format!("detrytus {args:?}"))
+}
+
+/// Run `command` as `detrytus` does, `what` naming it if it hangs.
+fn bounded(mut command: Command, what: &str) -> (i32, String, String) {
+    let mut child = command
         .current_dir(root())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -48,20 +54,37 @@ fn detrytus(args: &[&str]) -> (i32, String, String) {
         }
         if start.elapsed() > GIVE_UP {
             let _ = child.kill();
-            panic!("detrytus {args:?} ran past {GIVE_UP:?}");
+            panic!("{what} ran past {GIVE_UP:?}");
         }
         std::thread::sleep(Duration::from_millis(5));
     };
     (status.code().unwrap_or(-1), reader.join().unwrap(), errors.join().unwrap())
 }
 
-/// A program in a file of its own, for `run`.
-fn program(name: &str, source: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("detrytus-threads-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
-    fs::write(&path, source).unwrap();
-    path.display().to_string()
+/// A scratch directory for one test's files, removed when it is
+/// dropped, the test passing or failing.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(test: &str) -> Scratch {
+        let name = format!("detrytus-threads-{}-{test}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    /// A file of `text` in the directory, for `run`: its path.
+    fn file(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 const FIXED: [&str; 4] = ["--seed", "1958", "--clock", "1767225600"];
@@ -71,7 +94,8 @@ const FIXED: [&str; 4] = ["--seed", "1958", "--clock", "1767225600"];
 /// output, but for what the schedule or the host's clock decides.
 #[test]
 fn every_example_runs_under_threads() {
-    let echo = program("echo.in", "Setun, 1958\n\0ok");
+    let scratch = Scratch::new("examples");
+    let echo = scratch.file("echo.in", "Setun, 1958\n\0ok");
     let cases: [(&str, &[&str]); 11] = [
         ("hello.s", &[]),
         ("bsearch.s", &[]),
@@ -115,9 +139,11 @@ fn every_example_runs_under_threads() {
     }
 }
 
-/// Hart 0 starts hart 1 and both stop themselves: nothing can run again
-/// and nothing will power off. The run ends with a message and the step
-/// limit's status (decision D9), as rounds mode would end at its limit.
+/// Hart 0 starts hart +1 and both stop themselves, hart +1 after it has
+/// said so on the console: nothing can run again and nothing will power
+/// off. The run ends with a message and the step limit's status
+/// (decision D9), as rounds mode would end at its limit. Three harts, as
+/// the harts of `--harts 2` are 0 and -1.
 #[test]
 fn every_hart_stopped_ends_the_run_with_status_124() {
     let source = "
@@ -125,18 +151,26 @@ fn every_hart_stopped_ends_the_run_with_status_124() {
         .equ  LOCAL, -78732
         .equ  START_PC, -9
         .equ  CONTROL, -3
+        .equ  CONSOLE, -19683
         li    t1, SLOTS + 27
-        la    t2, stop
+        la    t2, plus
         sw    t2, START_PC(t1)
         li    t2, 1
         sw    t2, CONTROL(t1)
+        j     stop
+plus:   li    t1, CONSOLE
+        li    t2, '+'
+        sw    t2, 0(t1)
 stop:   li    t1, LOCAL
         li    t0, -1
         sw    t0, CONTROL(t1)
 ";
-    let file = program("stop.s", source);
-    let (status, _, stderr) = detrytus(&["run", &file, "--threads", "--no-jit", "--harts", "2"]);
+    let scratch = Scratch::new("stopped");
+    let file = scratch.file("stop.s", source);
+    let (status, stdout, stderr) =
+        detrytus(&["run", &file, "--threads", "--no-jit", "--harts", "3"]);
     assert_eq!(status, 124, "{stderr:?}");
+    assert_eq!(stdout, "+", "hart +1 ran");
     assert!(stderr.contains("detrytus: every hart has stopped"), "{stderr:?}");
 }
 
@@ -164,8 +198,9 @@ early:  li    t6, POWER
         li    a0, 99
         sw    a0, 0(t6)
 ";
-    let file = program("input.s", source);
-    let input = program("input.in", "trits");
+    let scratch = Scratch::new("input");
+    let file = scratch.file("input.s", source);
+    let input = scratch.file("input.in", "trits");
     let (status, _, stderr) = detrytus(&["run", &file, "--threads", "--no-jit", "--input", &input]);
     assert_eq!(status, 5, "{stderr:?}");
 }
@@ -192,4 +227,50 @@ fn stats_give_the_exit_and_every_harts_instructions() {
     assert_eq!(harts.iter().map(|&(h, _)| h).collect::<Vec<_>>(), [-1, 0, 1], "{line:?}");
     assert!(harts.iter().all(|&(_, n)| n > 0), "{line:?}");
     assert!(!line.contains("steps"), "{line:?}");
+}
+
+/// A live console whose input has ended (stdin at its end here; Ctrl-D
+/// on a terminal) leaves the command's thread waiting on the run, not
+/// spinning on the devices' lock: a guest asleep in `wfi` for two
+/// seconds costs the host next to no processor time. Under a limit of
+/// one second of it (`ulimit -t`), a spin is killed with SIGXCPU.
+#[cfg(unix)]
+#[test]
+fn a_live_console_whose_input_ended_waits_rather_than_spins() {
+    let source = "
+        .equ  POWER, -39366
+        csrr  s0, time
+        li    t0, 2000000         # two seconds of the host's clock
+        add   s0, s0, t0
+        csrw  mtimecmp, s0
+        li    t0, 0t+0            # ie trit 1: the timer ends a wfi
+        csrw  mie, t0
+1:      wfi
+        csrr  t0, time
+        blt   t0, s0, 1b
+        li    t6, POWER
+        li    a0, 5
+        sw    a0, 0(t6)
+";
+    let scratch = Scratch::new("live");
+    let file = scratch.file("sleep.s", source);
+    let exe = env!("CARGO_BIN_EXE_detrytus");
+    let script = format!("ulimit -t 1 && exec '{exe}' run '{file}' --threads --no-jit --live");
+    let mut command = Command::new("sh");
+    command.args(["-c", &script]);
+    let (status, _, stderr) = bounded(command, &script);
+    assert_eq!(status, 5, "killed for processor time, or failed: {stderr:?}");
+}
+
+/// An unhandled trap is told as rounds mode tells it: the same message
+/// on stderr and status 70. A store to page 0 faults.
+#[test]
+fn an_unhandled_trap_is_told_as_in_rounds_mode() {
+    let scratch = Scratch::new("trap");
+    let file = scratch.file("trap.s", "li t2, 300\n sw t1, 0(t2)\n");
+    let rounds = detrytus(&["run", &file, "--no-jit"]);
+    let threads = detrytus(&["run", &file, "--no-jit", "--threads"]);
+    assert_eq!(rounds.0, 70, "{:?}", rounds.2);
+    assert!(rounds.2.contains("detrytus: unhandled trap: "), "{:?}", rounds.2);
+    assert_eq!((threads.0, &threads.2), (rounds.0, &rounds.2));
 }

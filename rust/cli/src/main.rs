@@ -470,6 +470,15 @@ fn sign(n: i64) -> String {
     format!("{n:+}")
 }
 
+/// An unhandled trap, as both modes tell it.
+fn unhandled(hart: i64, cause: i64, tval: i64, pc: i64, ring: i64) -> Fail {
+    let mut what = format!("cause {} at pc {pc} in ring {}, tval {tval}", sign(cause), sign(ring));
+    if hart != 0 {
+        what += &format!(" on hart {hart}");
+    }
+    Fail::after_output(format!("unhandled trap: {what}"), UNHANDLED_TRAP)
+}
+
 fn run(args: RunArgs) -> Result<u8, Fail> {
     if args.threads {
         return threads::run(&args);
@@ -603,12 +612,7 @@ fn run_on<R: Ram>(
                 }
             }
             Outcome::Unhandled { hart, cause, tval, pc, ring } => {
-                let mut what =
-                    format!("cause {} at pc {pc} in ring {}, tval {tval}", sign(cause), sign(ring));
-                if hart != 0 {
-                    what += &format!(" on hart {hart}");
-                }
-                break Err(Fail::after_output(format!("unhandled trap: {what}"), UNHANDLED_TRAP));
+                break Err(unhandled(hart, cause, tval, pc, ring));
             }
             Outcome::Unsupported(what) => {
                 let message = format!("not implemented yet: {what}");
