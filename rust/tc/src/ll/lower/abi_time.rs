@@ -1,7 +1,7 @@
 //! The pass of abi.rs does work in proportion to the code, whatever the
 //! shape of the calls (#123). Each test builds one shape at two sizes
 //! and holds the ratio of the steps the worklist of the pass takes
-//! under 2.5; a pass that is quadratic on the shape gives 4.
+//! under 2.2; a pass that is quadratic on the shape gives 4.
 //!
 //! Steps, not time (#181): the same input takes the same steps on any
 //! host, where the ratio of two CPU times on a busy runner reached 3.2
@@ -12,7 +12,7 @@ use super::*;
 
 /// The steps `word_abi` takes on `shape(n)` and on `shape(2 * n)`, and
 /// `check` the table of each, which also makes sure the shape does what
-/// its doc says. Panics when the second takes 2.5 times as many as the
+/// its doc says. Panics when the second takes 2.2 times as many as the
 /// first.
 fn twice_as_long_takes_about_twice_as_long(
     what: &str,
@@ -33,7 +33,7 @@ fn twice_as_long_takes_about_twice_as_long(
     let (small, large) = (count(n), count(2 * n));
     let ratio = large as f64 / small as f64;
     eprintln!("{what}: {n} links {small} steps, {} links {large} steps: {ratio:.2}x", 2 * n);
-    assert!(ratio < 2.5, "{n} links took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
+    assert!(ratio < 2.2, "{n} links took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
 }
 
 fn parse(src: &str) -> Module {

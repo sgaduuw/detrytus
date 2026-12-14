@@ -6321,53 +6321,56 @@ method: the ratio of two CPU times, each the least of 15 runs, moves
 with the host (REASONED from the two failures at the same 3.20 on a
 pass whose logic did not change; not reproduced locally).
 
-The worklists now count their steps, and the tests hold the ratio of
-the counts for `shape(2n)` over `shape(n)` under 2.5 (2 is linear, 4
-quadratic):
+Five tests now count steps and hold the ratio of the counts for
+`shape(2n)` over `shape(n)` under 2.2 (2 is linear, 4 quadratic): the
+three of abi_time.rs, and in word.rs
+`a_chain_of_joins_twice_as_long_takes_about_twice_as_long` and
+`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`. Names,
+shapes and `check(&abi, n)` are kept; no time is measured or printed,
+and the `cfg(unix)` gates went.
 
-- **The counter** is `word::steps`, a `#[cfg(test)]` thread-local
-  `usize` with `tick` and `take`. It is not in a release build, and it
-  is per thread because tests run in parallel. A field on the state was
-  the other choice; it would have put a counter in a release struct
-  that only tests read (REASONED).
-- **A step** is a node taken off a worklist plus each edge looked at:
-  `Graph::settle` in abi.rs (pops and edge visits) and the unmarking
-  loop of `closure` in word.rs (pops and users visited). Those are
-  where a quadratic pass would multiply work (TRACED from the two
-  loops).
-- **Tests changed**: the three of abi_time.rs,
-  `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` and
-  `a_chain_of_guards_twice_as_long_takes_about_twice_as_long` (word.rs,
-  below).
-  Names, shapes and `check(&abi, n)` kept. No time is measured or
-  printed any more, and the `cfg(unix)` gates on them went with it.
-- **The counts are exact** at 2.00x on the three call shapes (MEASURED,
-  n = 1000 links): chain 16,011 and 32,011; hub 11,999 and 23,999;
-  mirror 22,010 and 44,010. The joins test passes under 2.5 (its count
-  is not printed).
+- **The counter** is `word::steps`: a thread-local `usize` that only a
+  test build has (`tick`, `add`, `take`). In a release build `tick`
+  and `add` are empty `inline(always)` functions, so the call sites
+  need no `cfg`. Per thread because tests run in parallel. A field on
+  the state was the other choice; it would put a counter in a release
+  struct that only tests read (REASONED).
+- **The ticks cover what the old timing covered** (TRACED from the
+  base versions: the clock ran across all of `word_abi`, and across
+  `in_word` and `unsigned`). A first version ticked only three
+  worklist loops and lost coverage (review at c7b7475). Now: in
+  abi.rs `word_abi`'s table loop, `keepers` (each instruction, global,
+  and name taken), `Lower::settle` (setup, the call scan, the writes
+  back), `Graph::function` (each instruction twice, each `input`
+  edge), `Graph::settle` (pops and edge visits) and `truncated_params`
+  (each function, instruction and parameter); in word.rs `closure`
+  (setup, users, initial bad joins, pops and users) and `guarded_adds`
+  (the add scan, edges, guards, the walk), with `dominators` (each
+  block, predecessor and step of the idom climb, each round) and
+  `successors` and `reverse_postorder` in lower.rs. A new loop in
+  these passes needs its own tick; a loop with none is the one thing a
+  count does not see (REASONED).
+- **The counts are linear** (MEASURED, debug build): chain 42,055 at
+  1,000 links and 84,055 at 2,000; hub 37,042 and 74,042; mirror
+  54,065 and 108,065; joins 32,008 at 2,000 and 64,008 at 4,000;
+  guards 36,078 at 200 and 72,078 at 400. Each ratio is 2.00x, and no
+  counted part is n log n, so the bound is 2.2.
 
-Each changed test against a quadratic mutant, debug build (MEASURED):
+Each changed test against a quadratic mutant (MEASURED; the other
+tests stayed green each time, so each sees its own pass):
 
-| mutant | tests | ratio |
+| mutant | tests that fail | ratio |
 |---|---|---|
-| `Graph::settle` re-queues every node on each fall | chain, hub, mirror (all fail) | 4.00x each |
-| `closure` takes a pass over all joins per round of removals (#127) | joins (fails) | 4.00x |
+| `Graph::settle` re-queues every node on each fall | chain, hub, mirror | 3.99x to 4.00x |
+| `closure` takes a pass over all joins per round (#127) | joins | 3.99x |
+| `guarded_adds` looks up the whole path from each add (#119) | guards | 3.04x |
+| `dominators` walks the blocks in reverse (review's mutant) | guards | 3.94x |
+| `keepers` searches `funcs` for each callee | chain, hub, mirror | 3.84x to 3.92x |
 
-Each mutant alone: the other pass's tests stayed green, so each test
-sees only its own pass. Unmutated, the four tests passed 20 of 20 runs
-(MEASURED).
+The `dominators` mutant passed all five at c7b7475, where the ticks
+were fewer; the old timing test failed on it at 4.80x. Unmutated, the
+five passed 20 of 20 runs.
 
-The guards test (`a_chain_of_guards_twice_as_long_takes_about_twice_as_long`,
-word.rs) moved to the counter in a second commit: `guarded_adds` ticks
-for each block its dominator-tree walk enters and each add it judges.
-Counts 1,604 at 200 guards and 3,204 at 400, 2.00x (MEASURED). Against
-a mutant that looks for the guard up the whole path from each add it
-gives 3.90x and fails (MEASURED); unmutated, 20 of 20 runs passed.
-`dominators` (iterative) and the setup loops are not ticked (TRACED).
-
-A count sees only the work that goes through a tick. A mutant that
-rescans a table without a tick would pass, so a new loop in these
-passes needs its own (REASONED).
 `translating_a_function_twice_the_size_takes_about_twice_as_long`
 (tests/ll.rs) remains a CPU-time ratio under 3.0: it is an integration
 test, which cannot see a `#[cfg(test)]` counter inside the crate, and

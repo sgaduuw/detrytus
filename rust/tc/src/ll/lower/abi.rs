@@ -96,7 +96,7 @@
 
 use super::word::{
     Source, WORD_MAX, const_in_unsigned, const_in_word, division_inputs, guarded_adds, join_inputs,
-    unsigned_source, word_source,
+    steps, unsigned_source, word_source,
 };
 use super::*;
 
@@ -258,6 +258,7 @@ impl<'m> Lower<'m> {
         let mut abi = WordAbi::default();
         let i64t = Ty::Int(64);
         for name in funcs {
+            steps::tick();
             if kept.contains_key(name) {
                 continue;
             }
@@ -287,6 +288,7 @@ impl<'m> Lower<'m> {
         let mut mismatched: HashSet<&str> = HashSet::new();
         for f in funcs {
             for ins in self.m.funcs[f].blocks.iter().flat_map(|b| &b.instrs) {
+                steps::tick();
                 match &ins.op {
                     Op::Call { ret, callee: Val::Const(Const::Global(n)), args } => {
                         args.iter().for_each(|(_, v)| val_refs(v, &mut taken));
@@ -301,13 +303,16 @@ impl<'m> Lower<'m> {
             }
         }
         for g in globals {
+            steps::tick();
             if let Some(Ok(c)) = &self.m.globals[g].init {
                 const_refs(c, &mut taken);
             }
         }
+        steps::add(taken.len());
         let taken: HashSet<&str> = taken.iter().map(String::as_str).collect();
         let mut kept = HashMap::new();
         for name in funcs {
+            steps::tick();
             let n = name.as_str();
             let why = if roots.contains(n) {
                 Keep::Root
@@ -338,6 +343,7 @@ impl<'m> Lower<'m> {
         let mut rets: HashMap<&str, usize> = HashMap::new();
         let i64t = Ty::Int(64);
         for name in funcs {
+            steps::tick();
             if !abi.params.contains_key(name) {
                 continue;
             }
@@ -351,7 +357,9 @@ impl<'m> Lower<'m> {
         let takes_i64 = |g: &str| params.get(g).is_some_and(|p| p.iter().any(Option::is_some));
         for name in funcs {
             let f = &self.m.funcs[name];
+            steps::tick();
             let passes = f.blocks.iter().flat_map(|b| &b.instrs).any(|ins| {
+                steps::tick();
                 matches!(&ins.op, Op::Call { callee: Val::Const(Const::Global(g)), .. }
                     if takes_i64(g))
             });
@@ -361,12 +369,14 @@ impl<'m> Lower<'m> {
         }
         g.settle();
         for (name, ps) in params {
+            steps::add(1 + ps.len());
             let slots = abi.params.get_mut(name).expect("a local function is in the table");
             for (slot, p) in slots.iter_mut().zip(ps) {
                 *slot = p.map_or(State::Limbs, |p| g.state(p));
             }
         }
         for (name, r) in rets {
+            steps::tick();
             abi.rets.insert(name.to_string(), g.state(r));
         }
     }
@@ -377,6 +387,7 @@ impl<'m> Lower<'m> {
     fn truncated_params(&self, funcs: &[String], abi: &mut WordAbi) {
         let i64t = Ty::Int(64);
         for name in funcs {
+            steps::tick();
             let Some(states) = abi.params.get_mut(name) else { continue };
             let f = &self.m.funcs[name];
             let candidate = |t: &Ty, s: &State| *t == i64t && *s != State::Unsigned;
@@ -388,6 +399,7 @@ impl<'m> Lower<'m> {
             let mut trunc: HashSet<&str> = HashSet::new();
             let mut other: HashSet<&str> = HashSet::new();
             for ins in f.blocks.iter().flat_map(|b| &b.instrs) {
+                steps::tick();
                 match &ins.op {
                     Op::Cast { op, from, v: Val::Local(u), to, .. }
                         if op == "trunc"
@@ -400,6 +412,7 @@ impl<'m> Lower<'m> {
                 }
             }
             for ((t, p), s) in f.params.iter().zip(states.iter_mut()) {
+                steps::tick();
                 if candidate(t, s) && trunc.contains(p.as_str()) && !other.contains(p.as_str()) {
                     *s = State::Low32;
                 }
@@ -476,6 +489,7 @@ impl Graph {
     /// The facts of `v` flowing into `to`: the node of a name, or what
     /// a constant is worth. A name with no node is never marked.
     fn input(&mut self, names: &HashMap<&str, usize>, v: &Val, to: usize, e: Edge) {
+        steps::tick();
         match v {
             Val::Local(n) => match names.get(n.as_str()) {
                 Some(from) => self.edge(*from, to, e),
@@ -537,6 +551,7 @@ impl Graph {
             }
         }
         for ins in instrs() {
+            steps::tick();
             let Some(res) = ins.res.as_deref() else { continue };
             if word_source(&ins.op) != Source::No
                 || unsigned_source(&ins.op) != Source::No
@@ -549,6 +564,7 @@ impl Graph {
             }
         }
         for ins in instrs() {
+            steps::tick();
             if let Some(res) = ins.res.as_deref()
                 && let Some(&n) = names.get(res)
             {
@@ -596,12 +612,10 @@ impl Graph {
     fn settle(&mut self) {
         let mut queue: Vec<usize> = (0..self.word.len()).collect();
         while let Some(x) = queue.pop() {
-            #[cfg(test)]
-            super::word::steps::tick();
+            steps::tick();
             let (w, u) = (self.word[x], self.unsigned[x]);
             for &(y, e) in &self.out[x] {
-                #[cfg(test)]
-                super::word::steps::tick();
+                steps::tick();
                 let (cw, cu) = match e {
                     Edge::Both => (w, u),
                     Edge::Word => (w, true),

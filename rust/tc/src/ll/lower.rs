@@ -2868,6 +2868,7 @@ fn successors(f: &Function) -> Vec<Vec<usize>> {
     f.blocks
         .iter()
         .map(|b| {
+            word::steps::tick();
             let labels: Vec<&String> = match b.instrs.last().map(|i| &i.op) {
                 Some(Op::Jump(l)) => vec![l],
                 Some(Op::Br { t, f, .. }) => vec![t, f],
@@ -2885,7 +2886,10 @@ fn successors(f: &Function) -> Vec<Vec<usize>> {
 /// block after those that dominate it.
 fn reverse_postorder(f: &Function) -> Vec<usize> {
     let all = successors(f);
-    let succs = |k: usize| all[k].clone();
+    let succs = |k: usize| {
+        word::steps::add(1 + all[k].len());
+        all[k].clone()
+    };
     let mut seen = vec![false; f.blocks.len()];
     let mut post = Vec::new();
     // Depth first without recursion: (block, successors still to visit).
@@ -2897,6 +2901,7 @@ fn reverse_postorder(f: &Function) -> Vec<usize> {
         stack.push((0, s));
     }
     while let Some((k, rest)) = stack.last_mut() {
+        word::steps::tick();
         if let Some(n) = rest.pop() {
             if !seen[n] {
                 seen[n] = true;
