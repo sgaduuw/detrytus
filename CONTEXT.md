@@ -6280,7 +6280,9 @@ and status as ebe5e90.
   against a fake run (the `Tending` trait, which `Tend` implements):
   a closed console waits on the run before each look; Ctrl-] stops
   before anything is handed over; with no live console the loop waits
-  and takes the output. This covers Ctrl-] without a pseudo-terminal.
+  and takes the output. This covers the loop's handling of Ctrl-];
+  spotting the key itself happens only in raw mode (live.rs) and still
+  needs a pseudo-terminal (checked by hand).
 - **The every-hart-stopped test started no hart** (`--harts 2` gives
   0 and -1); now three harts, hart +1 printing before it stops.
 - **Its files were left in the temporary directory**; each test's are
