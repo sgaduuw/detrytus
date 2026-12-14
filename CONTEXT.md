@@ -6075,3 +6075,239 @@ only: instructions, median ratio [range], rounds higher: boot with the
 JIT 0.9995 [0.9945..1.0056] 1, without 0.9983 [0.9980..1.0003] 1;
 benchmark with the JIT 1.0013 [0.9975..1.0032] 3, without 0.9998
 [0.9991..1.0016] 2: the noise of this host under load.
+
+### 2026-12-14 · `run --threads` (#114, stage 3, PR 4)
+
+Stage 3's fourth PR: parallel mode from the command. The design is the
+approved survey's (2.8, PR plan item 4, D7 to D11). Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The flag** (rust/cli/src/main.rs). `--threads` selects parallel
+   mode; `--harts`, `--plug` and `--unplug` keep their meaning. It is
+   refused, each as a usage error with a transcript in
+   golden/run.toml, with `--max-steps` (D7), `--trace`, `--mix`,
+   `--ram tryte`, and without `--no-jit` (D11, as for `--ram packed`).
+   To tell `--ram tryte` from the default, `--ram` is now kept as an
+   `Option`. The usage line gains `[--threads]`; 22 usage blocks in the
+   transcripts change by that line alone (MEASURED, by diff).
+2. **A module of its own** (rust/cli/src/threads.rs). `main.rs`'s `run`
+   hands a threads run to `threads::run` before anything of rounds
+   mode is built, so rounds mode's `run_on` and its loop are as they
+   were (TRACED). The setup is rounds mode's, on `Parallel::bus()`:
+   the image, the clock, latency, hot-plug, `--input`, console size,
+   disk, link and MAC.
+3. **The console.** The command's thread keeps it inside `run_with`:
+   wait for keys (`Live::take`) while a live console is open, and
+   otherwise, with none or once it has closed, for the end
+   (`Tend::wait`, then a look at `take` that does not wait, for a new
+   size); then under the lock (`Tend::devices`) hand over what was
+   typed, closed and the size, and take the output; stop when
+   `devices` says the run has ended. Ctrl-] stops the run before
+   anything typed with it is handed over. The last output is taken
+   from the bus after the run (TRACED). Where rounds mode's loop wakes
+   every 1 ms with a link (`LIVE_NET_WAIT`), this one does not: the
+   device thread looks at the link (review).
+4. **`--input`** (D8). Its bytes are fed before the run, and without a
+   live console the console is then closed, as in rounds mode; `--live`
+   is not needed (TRACED; a test holds it).
+5. **Outcomes.** Exit gives the low byte, as rounds mode; an unhandled
+   trap and an unsupported instruction give rounds mode's messages and
+   statuses (70, 69). Every hart stopped with nothing powered off gives
+   "every hart has stopped" and 124, rounds mode's status at its step
+   limit, where such a run would end (D9). Ctrl-] on a live terminal
+   gives "stopped" and 130, as rounds mode. A host failure (a panic in
+   a machine thread) gives "internal error: ..." and 70, sysexits'
+   EX_SOFTWARE (REASONED: rounds mode has no such outcome).
+6. **`--stats`** (D10) prints, on exit, `detrytus: W s, exit N, instret
+   H:COUNT ...`: the wall time, `exit N` as rounds mode's line has it,
+   and each hart number's instructions, summed across its restarts by
+   the report. No count of steps, which parallel mode has not.
+   trylobite's benchmark finds rounds mode's line by `steps, exit`;
+   teaching it this one is trylobite #285's, not this PR's.
+7. **Additions to detrytus-parallel**, which the command needed and the
+   survey did not list. `Parallel::use_host_entropy`: without `--seed`
+   rounds mode reads `entropy` from the host, and parallel mode now
+   does too. `Tend::wait(timeout)`: the console's loop without a live
+   console waits on the run's end rather than polling. `Tend::stop` and
+   `Ended::Stopped`: Ctrl-]. The core changes only in how `PackedRam`'s
+   methods are instanced (below).
+8. **`debug` and the WebAssembly module** stay rounds only.
+
+**Tests.** rust/cli/tests/threads.rs, each run bounded at 30 s of wall
+time: every example case under `--threads --no-jit` against rounds
+mode with `--no-jit`, the same status and output but for what the
+schedule or the host decides (harts.s' greetings compared as a set,
+clock.s' seconds only); every hart stopped gives 124 and the message
+(three harts, hart +1 started and printing before it stops: the harts
+of `--harts 2` are 0 and -1, so a first version started no one);
+`--input` there at the first read and then closed (a program that
+waits through empty reads); `--stats` names every hart that ran. In
+rust/parallel/tests/guests.rs: `stop` ends a spinning run that `wait`
+had said was going on; `wait` returns as the run ends; host entropy
+differs between runs where a seed repeats. Ctrl-] was checked by hand
+on a pseudo-terminal: "stopped" and 130 in both modes (MEASURED; the
+command has no pseudo-terminal in its tests). Each test against a
+broken variant, debug build, on a copy of the tree (MEASURED):
+
+| broken variant | test | fails |
+|---|---|---|
+| the `--threads` refusals not checked | the five refusal transcripts | yes |
+| `--ram tryte` not refused | its transcript | yes |
+| every hart stopped mapped to status 0 | every hart stopped gives 124 | yes |
+| the console not closed after `--input` | `--input` then closed | yes, hang |
+| `--input` read but not fed | the same; every example (echo.s) | yes |
+| `--stats` drops a hart | `--stats` names every hart | yes |
+| the output left after the run not written | every example | yes |
+| exit status always 0 | `--input` then closed | yes |
+| `Tend::stop` does nothing | `stop` ends a spinning run | yes, hang |
+| `Tend::wait` never waits | `wait` returns as the run ends | yes |
+| `Tend::wait` ignores the end | the same | yes |
+| hart 0 kept on the seeded stream | host entropy differs | yes |
+
+**Rounds mode, with detrytus-parallel now linked** (MEASURED). The
+risk was the earlier one: more code in the binary can move the
+partitioning of the core's functions. Release builds of ebe5e90 and of
+this branch, from paths of the same length, disassembled function by
+function with addresses masked: `Hart::step` on the default bus and the
+JIT's compiler are unchanged; `Hart::fetch` on the default bus now
+calls `Hart::decode` (the decode cache's miss) where ebe5e90 inlined
+it, and `Machine::round`, `fast_rounds`, `skip_idle_time`,
+`start_and_stop` and `store_conditional` differ by a few instructions.
+`Hart::decode` gained callers in the parallel crate's instances, which
+is the likely reason it is no longer inlined (REASONED). On the binary:
+every example (33 runs, with and without the JIT and on `--ram packed
+--no-jit`) prints the same output, steps and status as ebe5e90;
+trylobite 9a1d1df's images built by each binary boot in 783,875 steps
+and run the benchmark in 162,241,403, the same console. `/usr/bin/time
+-l`, ebe5e90 under two names (control) and this branch, rotated each
+round, 6 rounds: instructions against ebe5e90, median [range], rounds
+higher:
+
+| run | control | this branch |
+|---|---|---|
+| boot, JIT | 0.9996 [0.9777..1.0034] 3 | 1.0006 [0.9915..1.0033] 4 |
+| boot, `--no-jit` | 0.9985 [0.9961..1.0003] 1 | 0.9988 [0.9967..1.0028] 2 |
+| benchmark, JIT | 1.0004 [1.0002..1.0006] 6 | 1.0002 [0.9996..1.0007] 4 |
+| benchmark, `--no-jit` | 1.0001 [0.9988..1.0015] 3 | 0.9998 [0.9994..1.0007] 3 |
+
+**`--ram packed` moved, and was put back** (MEASURED, cause TRACED).
+The same measurement on the benchmark with `--ram packed --no-jit`, 4
+rounds: control 1.0002 [0.9995..1.0002], the first commit 1.0073
+[1.0067..1.0099], higher in all 4, steps and console unchanged.
+`Hart::step` on `Bus<PackedRam>` called `PackedRam::shared_word` and
+`shared_mark_code`, and the packed `Machine::round` called
+`shared_dma_page_out`, where ebe5e90 inlined them: the `ram_through!`
+impl on `Arc<PackedRam>`, which parallel mode's `Port` reaches memory
+through, was now linked into the command and was their second caller.
+
+The fix is structural, with no `#[inline]`: every `shared_` method of
+`PackedRam` takes a type parameter `H`, otherwise unused, which
+`ram_through!` fills with the type it implements `Ram` for
+(rust/core/src/packed.rs). Rounds mode's `PackedRam` and the handle
+each get an instance of their own, so each instance has one caller
+again, as before the command linked the handle's (REASONED).
+Disassembled against ebe5e90 (MEASURED): `Hart::step` on
+`Bus<PackedRam>` calls none of the three again (3,664 instructions to
+ebe5e90's 3,666, 2 differing: where `holds_reservation` is left out of
+line, the `Ram` method rather than the `shared_` one it wraps), and the
+packed `round` is ebe5e90's length (1,376) and no longer calls
+`shared_dma_page_out`. What still differs from ebe5e90, with the
+cause (TRACED from each function's calls):
+
+- Rounds mode on the default layout: `Hart::fetch` calls `Hart::decode`
+  (the decode cache's miss) rather than inlining it, `Hart::decode`
+  having callers in parallel mode's instances now; `Machine::round`,
+  `start_and_stop` (both layouts) and `BTreeMap<i64, Hart>::insert`
+  drop a `Hart` rather than an `Option<Hart>`, the drop glue shared
+  differently; `fast_rounds`, `skip_idle_time`, `store_conditional`
+  (both layouts), `Entropy::read`, `Console::read`, `accel::class` and
+  a few drop glues differ by register choice and block order, with the
+  same calls. `Hart::step` on the default bus and the JIT are
+  unchanged.
+- `PackedRam`'s bus: `read`, `copy_trytes` and `fill_trytes` call
+  `shared_get::<PackedRam>`, the new instance's name, or inline the
+  interrupt controller's `read` that ebe5e90 called.
+- The command: `main`, `run` and `load_or_boot` (`threads::run` is a
+  new caller), `mix::targets`, `write_image`, a `debug` closure, and
+  `UserLink`'s `send` and `receive`: register choice and order.
+
+`/usr/bin/time -l` after the fix, ebe5e90 under two names (control)
+and this branch, rotated each round, 6 rounds; instructions against
+ebe5e90, median [range], rounds higher:
+
+| run | control | this branch |
+|---|---|---|
+| boot, JIT | 0.9999 [0.9897..1.0014] 2 | 1.0007 [0.9911..1.0021] 4 |
+| boot, `--no-jit` | 1.0000 [0.9990..1.0021] 3 | 1.0006 [0.9996..1.0009] 5 |
+| benchmark, JIT | 0.9999 [0.9998..1.0002] 2 | 1.0007 [1.0005..1.0011] 6 |
+| benchmark, `--no-jit` | 0.9999 [0.9998..1.0003] 2 | 1.0003 [1.0001..1.0008] 6 |
+| benchmark, `--ram packed --no-jit` | 0.9999 [0.9996..1.0003] 1 | 1.0004 [1.0000..1.0006] 5 |
+
+The benchmark with the JIT came out above a tight control in all 6, so
+it was run again, 6 rounds, against ebe5e90 and the first commit of
+this PR: ebe5e90's own runs then spread over 0.2% (60.754 to 60.876
+billion), the first commit 1.0001 [0.9989..1.0021], the fix 1.0004
+[0.9991..1.0008] 4; without the JIT 1.0002 [0.9998..1.0004] and 1.0003
+[0.9996..1.0005] 4. A difference of 0.04% or less, if any, is below
+what this host resolves (MEASURED). Steps are unchanged in every run:
+boot 783,875, the benchmark 162,241,403, on images each binary built,
+the same console; the 33 example runs print the same output, steps
+and status as ebe5e90.
+
+**Review round** (Granny). Her findings, each fixed here:
+
+- **A closed live console spun.** Once stdin had ended (Ctrl-D, or the
+  end of a piped `--live`), `Live::take` returned at once and the loop
+  went round `take` and the devices' lock without a pause. `--live` is
+  the default at a terminal, so every session ended by Ctrl-D did this.
+  The loop now remembers the close and waits on the run instead (her
+  patch). With release builds, stdin at its end (MEASURED, 3 or 4 runs
+  each): a guest asleep in `wfi` for 2 s took 1.97 to 1.98 s of user
+  time before and 0.00 after; a guest storing 300,000 characters to the
+  console took 0.20 to 4.49 s of wall time under `--live` before (0.03
+  to 0.04 s without it), and 0.05 to 0.46 s after, 0.05 s in each of 4
+  runs interleaved with the old binary, which took 0.32 to 2.39 s.
+- **Ctrl-] could lose to the guest.** What was typed with it, and the
+  close, reached the machine before the stop, so a guest that powers
+  off at the end of its input could end the run first. The stop now
+  comes first, as rounds mode stops before it steps again.
+- **A wake every 1 ms with a link** (`LIVE_NET_WAIT`) bought nothing:
+  `LIVE_WAIT` always.
+- **The outcomes had no tests.** How a run's end is told is now a
+  function, `told`, unit-tested arm by arm, Ctrl-]'s `Stopped` and a
+  host failure included; the unhandled trap's text is one function
+  (`unhandled`, main.rs) for both modes. The console's loop is tested
+  against a fake run (the `Tending` trait, which `Tend` implements):
+  a closed console waits on the run before each look; Ctrl-] stops
+  before anything is handed over; with no live console the loop waits
+  and takes the output. This covers the loop's handling of Ctrl-];
+  spotting the key itself happens only in raw mode (live.rs) and still
+  needs a pseudo-terminal (checked by hand).
+- **The every-hart-stopped test started no hart** (`--harts 2` gives
+  0 and -1); now three harts, hart +1 printing before it stops.
+- **Its files were left in the temporary directory**; each test's are
+  now removed when it ends.
+- **A Miri flake** in `a_thread_that_panics_halts_the_machine` (it
+  failed at ebe5e90 too, on Miri's default seed and seeds 1 and 2): its
+  panicking thread slept 50 ms for hart 0 to run, which Miri's clock
+  does not promise. Hart 0 now stores to a word first and the thread
+  waits for the store (her patch). Under Miri it passes on seeds 1 to 5
+  and the crate's 8 unit tests pass (MEASURED).
+
+Her tests: a live console whose input ended waits rather than spins
+(under `ulimit -t 1`; it failed on 470403d, killed for processor
+time); an unhandled trap told as in rounds mode; host entropy reaching
+a hart that hart 0 starts (three harts). Each new test against a
+broken variant, debug build, on a copy of the tree (MEASURED):
+
+| broken variant | test | fails |
+|---|---|---|
+| the close not remembered | a closed console waits on the run (unit) | yes |
+| the same | a live console whose input ended (CLI) | yes, killed for processor time |
+| the stop after the hand-over | Ctrl-] stops before the machine sees more (unit) | yes |
+| an exit's status clamped, not its low byte | each way a run ends (unit) | yes |
+| a trap told as on hart 0 | the same | yes |
+| unsupported, every hart stopped, stopped, host: each status wrong | the same | yes, each |
+| threads' trap told in its own words | an unhandled trap as in rounds mode (CLI) | yes |
+| hart +1 not started | every hart stopped gives 124 | yes |
+| a started hart on the seeded stream | host entropy reaches a started hart | yes |

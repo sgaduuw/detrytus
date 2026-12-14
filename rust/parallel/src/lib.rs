@@ -84,6 +84,9 @@ pub enum Ended {
     /// The host failed the machine: a thread panicked (an emulator bug)
     /// or could not be started.
     Host(String),
+    /// The command stopped the run (`Tend::stop`): Ctrl-] on a live
+    /// console.
+    Stopped,
 }
 
 impl Ended {
@@ -434,6 +437,8 @@ fn sleep(shared: &Shared, hart: &mut Hart, port: &Port) -> bool {
 pub struct Parallel {
     shared: Arc<Shared>,
     seed: u32,
+    /// Hart 0 reads `entropy` from the host (`use_host_entropy`).
+    host_entropy: bool,
 }
 
 impl Parallel {
@@ -464,7 +469,7 @@ impl Parallel {
             start: OnceLock::new(),
             device_thread: OnceLock::new(),
         };
-        Parallel { shared: Arc::new(shared), seed }
+        Parallel { shared: Arc::new(shared), seed, host_entropy: false }
     }
 
     /// The devices, before the run or after it.
@@ -477,6 +482,14 @@ impl Parallel {
     /// give it a disk, read the console.
     pub fn bus(&mut self) -> &mut Bus<Arc<PackedRam>> {
         &mut self.devices().bus
+    }
+
+    /// Read the `entropy` CSR from the host's random source on every
+    /// hart, rather than the seeded stream, as `Machine::use_host_entropy`.
+    /// Before the run.
+    pub fn use_host_entropy(&mut self) {
+        self.devices().seeds = Entropy::host();
+        self.host_entropy = true;
     }
 
     /// Plug a hart in, or ask for one to go, when the clock reaches
@@ -517,7 +530,11 @@ impl Parallel {
         assert!(shared.start.set(start).is_ok(), "a machine runs once");
         let devices = {
             let mut d = shared.lock();
-            shared.spawn(&mut d, Hart::new(self.seed), Fpu::default());
+            let mut hart = Hart::new(self.seed);
+            if self.host_entropy {
+                hart.use_host_entropy();
+            }
+            shared.spawn(&mut d, hart, Fpu::default());
             let serving = Arc::clone(shared);
             let devices = thread::Builder::new().name("devices".into()).spawn(move || {
                 let _ = guarded(&serving, "the device thread", || serve(&serving));
@@ -571,6 +588,23 @@ pub struct Tend<'a> {
 }
 
 impl Tend<'_> {
+    /// Wait until the run has ended, or `timeout` has passed: whether it
+    /// has ended.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let d = self.shared.lock();
+        let (d, _) = self
+            .shared
+            .done
+            .wait_timeout_while(d, timeout, |d| d.ended.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        d.ended.is_some()
+    }
+
+    /// End the run as stopped (`Ended::Stopped`), unless it has ended.
+    pub fn stop(&self) {
+        self.shared.end(Ended::Stopped);
+    }
+
     /// Call `f` with the machine's bus under the devices' lock, as a
     /// hart's device access is made: the devices brought to now before
     /// and after (a buffer `f` arms takes a frame that waits), then the

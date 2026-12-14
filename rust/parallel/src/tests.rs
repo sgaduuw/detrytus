@@ -53,20 +53,33 @@ fn after_the_first_outcome_devices_act_as_power_off_and_it_stands() {
     assert_ne!(shared.signals.bits(0) & HALT, 0, "the harts are told");
 }
 
-/// Hart 0 loops on one `jal` for ever; another thread panics once hart
-/// 0 is running. The run must end, with the panic as its outcome.
+/// Hart 0 stores to a word of RAM, then loops on one `jal` for ever;
+/// another thread panics once it sees the store, so hart 0 has retired
+/// instructions whatever the schedule (a sleep did not, under Miri).
+/// The run must end, with the panic as its outcome.
 #[test]
 fn a_thread_that_panics_halts_the_machine() {
+    const SEEN: i64 = 19683; // RAM page 1's centre
     let mut m = Parallel::new(1, 1, 2);
-    let jal = isa::encode(isa::by_name("jal").unwrap(), &[("rd", 0), ("imm", 0)]).unwrap();
-    poke_word(&mut m, 0, jal);
+    let op =
+        |name, fields: &[(&str, i64)]| isa::encode(isa::by_name(name).unwrap(), fields).unwrap();
+    let program = [
+        op("addi", &[("rd", 5), ("rs1", 0), ("imm", 1)]),
+        op("addi", &[("rd", 6), ("rs1", 0), ("imm", SEEN)]),
+        op("sw", &[("rs2", 5), ("rs1", 6), ("imm", 0)]),
+        op("jal", &[("rd", 0), ("imm", 0)]),
+    ];
+    for (at, word) in (0..).step_by(3).zip(program) {
+        poke_word(&mut m, at, word);
+    }
     let shared = Arc::clone(&m.shared);
     let panics = thread::spawn(move || {
-        while shared.lock().lives.is_empty() {
+        // Or until the run has ended some other way, which fails below.
+        while detrytus_core::ram::Ram::word(&*shared.ram, SEEN) == 0
+            && shared.lock().ended.is_none()
+        {
             thread::yield_now();
         }
-        // Long enough for hart 0's loop to retire instructions.
-        thread::sleep(Duration::from_millis(50));
         guarded(&shared, "hart 1's thread", || panic!("on purpose"))
     });
     let report = within(move || m.run());

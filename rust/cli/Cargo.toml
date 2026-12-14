@@ -16,6 +16,7 @@ path = "src/main.rs"
 detrytus-asm = { version = "0.1.0", path = "../asm" }
 detrytus-core = { version = "0.1.0", path = "../core" }
 detrytus-jit = { version = "0.1.0", path = "../jit" }
+detrytus-parallel = { version = "0.1.0", path = "../parallel" }
 detrytus-tc = { version = "0.1.0", path = "../tc" }
 detrytus-tryst = { version = "0.1.0", path = "../tryst" }
 

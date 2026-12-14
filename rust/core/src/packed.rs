@@ -360,26 +360,32 @@ impl Drop for PackedRam {
 
 /// The layout's operations, each through `&self` alone: `Ram`'s, for
 /// `PackedRam` and for an `Arc` of one (`ram_through`, below).
+///
+/// `H` is the type whose `Ram` impl calls the method, and is otherwise
+/// unused: it gives rounds mode's `PackedRam` and parallel mode's handle
+/// an instance each, so that one caller of the other's cannot change
+/// what LLVM inlines into rounds mode (CONTEXT.md, `run --threads`).
+#[allow(clippy::extra_unused_type_parameters)] // `H` is unused on purpose
 impl PackedRam {
-    fn shared_ram_pages(&self) -> Option<i64> {
+    fn shared_ram_pages<H>(&self) -> Option<i64> {
         Some(self.ram_pages)
     }
 
-    fn shared_get(&self, addr: i64) -> i64 {
+    fn shared_get<H>(&self, addr: i64) -> i64 {
         self.page(page_of(addr)).map_or(0, |pg| Self::tryte_in(pg, addr))
     }
 
-    fn shared_word(&self, addr: i64) -> i64 {
+    fn shared_word<H>(&self, addr: i64) -> i64 {
         if aligned(addr) {
             let (page, w, _) = at(addr);
             return self.page(page).map_or(0, |pg| value(pg.words[w].load(Relaxed)));
         }
-        self.shared_get(addr - 1)
-            + self.shared_get(addr) * TRYTE_MOD
-            + self.shared_get(addr + 1) * TRYTE_MOD * TRYTE_MOD
+        self.shared_get::<H>(addr - 1)
+            + self.shared_get::<H>(addr) * TRYTE_MOD
+            + self.shared_get::<H>(addr + 1) * TRYTE_MOD * TRYTE_MOD
     }
 
-    fn shared_store(&self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
+    fn shared_store<H>(&self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
         // An epoch cleared may be any hart's, the storing hart's own
         // included, or one no hart holds now: `broken` counts more than
         // `TryteRam` would, which ends a batch of rounds early, never late.
@@ -405,7 +411,7 @@ impl PackedRam {
         }
     }
 
-    fn shared_update(&self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
+    fn shared_update<H>(&self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
         let (page, w, _) = at(addr);
         let pg = self.page_or_new(page);
         let old = replace(&pg.words[w], SeqCst, |old| pack(f(value(old))));
@@ -418,7 +424,7 @@ impl PackedRam {
         value(old)
     }
 
-    fn shared_load_reserved(&self, ctx: &mut Context, addr: i64) -> i64 {
+    fn shared_load_reserved<H>(&self, ctx: &mut Context, addr: i64) -> i64 {
         let (page, w, _) = at(addr);
         let cell = &self.page_or_new(page).words[w];
         let mut old = cell.load(SeqCst);
@@ -440,7 +446,7 @@ impl PackedRam {
         }
     }
 
-    fn shared_store_conditional(&self, ctx: &mut Context, addr: i64, value: i64) -> bool {
+    fn shared_store_conditional<H>(&self, ctx: &mut Context, addr: i64, value: i64) -> bool {
         // One compare-and-swap of the word `lr` reserved; an `sc` that
         // reaches another word fails (isa.md 7.9 allows it).
         let Some((reserved, seen)) = ctx.reserved.take() else { return false };
@@ -458,20 +464,20 @@ impl PackedRam {
         true
     }
 
-    fn shared_holds_reservation(&self, ctx: &Context) -> bool {
+    fn shared_holds_reservation<H>(&self, ctx: &Context) -> bool {
         ctx.reserved.is_some_and(|(addr, seen)| {
             let (page, w, _) = at(addr);
             self.page(page).is_some_and(|pg| pg.words[w].load(Relaxed) == seen)
         })
     }
 
-    fn shared_take_reservation(&self, ctx: &mut Context) -> bool {
-        let held = self.shared_holds_reservation(ctx);
+    fn shared_take_reservation<H>(&self, ctx: &mut Context) -> bool {
+        let held = self.shared_holds_reservation::<H>(ctx);
         ctx.reserved = None;
         held
     }
 
-    fn shared_copy_trytes(
+    fn shared_copy_trytes<H>(
         &self,
         ctx: &mut Context,
         from: i64,
@@ -489,7 +495,7 @@ impl PackedRam {
             let mut broke = false;
             for j in 0..k {
                 let d = if down { -j } else { j };
-                broke |= self.store_tryte(to + d, self.shared_get(from + d));
+                broke |= self.store_tryte(to + d, self.shared_get::<H>(from + d));
             }
             broke
         } else {
@@ -502,7 +508,7 @@ impl PackedRam {
         true
     }
 
-    fn shared_fill_trytes(&self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
+    fn shared_fill_trytes<H>(&self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
         if !in_page(to, k, false) {
             return false;
         }
@@ -513,7 +519,7 @@ impl PackedRam {
         true
     }
 
-    fn shared_read_trytes<const N: usize>(
+    fn shared_read_trytes<const N: usize, H>(
         &self,
         first: i64,
         chunks: i64,
@@ -534,11 +540,11 @@ impl PackedRam {
         true
     }
 
-    fn shared_poke(&self, addr: i64, tryte: i64) {
+    fn shared_poke<H>(&self, addr: i64, tryte: i64) {
         self.store_tryte(addr, low(tryte, TRYTE_TRITS));
     }
 
-    fn shared_dma_page_in(&self, page: i64, trytes: &[i16]) {
+    fn shared_dma_page_in<H>(&self, page: i64, trytes: &[i16]) {
         let pg = self.page_or_new(page);
         let code = pg.code_at.load(Relaxed) == self.code_writes.load(Relaxed)
             && pg.code.iter().any(|bits| bits.load(Relaxed) != 0);
@@ -550,7 +556,7 @@ impl PackedRam {
         }
     }
 
-    fn shared_dma_page_out(&self, page: i64, out: &mut Vec<i16>) {
+    fn shared_dma_page_out<H>(&self, page: i64, out: &mut Vec<i16>) {
         match self.page(page) {
             Some(pg) => {
                 for cell in &pg.words {
@@ -562,13 +568,13 @@ impl PackedRam {
         }
     }
 
-    fn shared_dma_in(&self, addr: i64, trytes: impl ExactSizeIterator<Item = i64>) {
+    fn shared_dma_in<H>(&self, addr: i64, trytes: impl ExactSizeIterator<Item = i64>) {
         for (i, tryte) in trytes.enumerate() {
             self.store_tryte(addr + i as i64, low(tryte, TRYTE_TRITS));
         }
     }
 
-    fn shared_mark_code(&self, addr: i64) {
+    fn shared_mark_code<H>(&self, addr: i64) {
         let (page, w, _) = at(addr);
         let pg = self.page_or_new(page);
         // Acquire: a hart that sees the page current sets its bit after
@@ -594,7 +600,7 @@ impl PackedRam {
         pg.code[w / 64].fetch_or(1 << (w % 64), Relaxed);
     }
 
-    fn shared_code_writes(&self) -> u64 {
+    fn shared_code_writes<H>(&self) -> u64 {
         self.code_writes.load(Relaxed)
     }
 }
@@ -610,39 +616,39 @@ macro_rules! ram_through {
     ($t:ty, $step:item) => {
         impl Ram for $t {
             fn ram_pages(&self) -> Option<i64> {
-                PackedRam::shared_ram_pages(self)
+                PackedRam::shared_ram_pages::<$t>(self)
             }
 
             fn get(&self, addr: i64) -> i64 {
-                PackedRam::shared_get(self, addr)
+                PackedRam::shared_get::<$t>(self, addr)
             }
 
             fn word(&self, addr: i64) -> i64 {
-                PackedRam::shared_word(self, addr)
+                PackedRam::shared_word::<$t>(self, addr)
             }
 
             fn store(&mut self, ctx: &mut Context, addr: i64, width: u32, value: i64) {
-                PackedRam::shared_store(self, ctx, addr, width, value)
+                PackedRam::shared_store::<$t>(self, ctx, addr, width, value)
             }
 
             fn update(&mut self, ctx: &mut Context, addr: i64, f: impl Fn(i64) -> i64) -> i64 {
-                PackedRam::shared_update(self, ctx, addr, f)
+                PackedRam::shared_update::<$t>(self, ctx, addr, f)
             }
 
             fn load_reserved(&mut self, ctx: &mut Context, addr: i64) -> i64 {
-                PackedRam::shared_load_reserved(self, ctx, addr)
+                PackedRam::shared_load_reserved::<$t>(self, ctx, addr)
             }
 
             fn store_conditional(&mut self, ctx: &mut Context, addr: i64, value: i64) -> bool {
-                PackedRam::shared_store_conditional(self, ctx, addr, value)
+                PackedRam::shared_store_conditional::<$t>(self, ctx, addr, value)
             }
 
             fn holds_reservation(&self, ctx: &Context) -> bool {
-                PackedRam::shared_holds_reservation(self, ctx)
+                PackedRam::shared_holds_reservation::<$t>(self, ctx)
             }
 
             fn take_reservation(&mut self, ctx: &mut Context) -> bool {
-                PackedRam::shared_take_reservation(self, ctx)
+                PackedRam::shared_take_reservation::<$t>(self, ctx)
             }
 
             fn copy_trytes(
@@ -653,11 +659,11 @@ macro_rules! ram_through {
                 k: i64,
                 down: bool,
             ) -> bool {
-                PackedRam::shared_copy_trytes(self, ctx, from, to, k, down)
+                PackedRam::shared_copy_trytes::<$t>(self, ctx, from, to, k, down)
             }
 
             fn fill_trytes(&mut self, ctx: &mut Context, to: i64, k: i64, tryte: i64) -> bool {
-                PackedRam::shared_fill_trytes(self, ctx, to, k, tryte)
+                PackedRam::shared_fill_trytes::<$t>(self, ctx, to, k, tryte)
             }
 
             fn read_trytes<const N: usize>(
@@ -666,31 +672,31 @@ macro_rules! ram_through {
                 chunks: i64,
                 each: impl FnMut(&[i16; N]),
             ) -> bool {
-                PackedRam::shared_read_trytes(self, first, chunks, each)
+                PackedRam::shared_read_trytes::<N, $t>(self, first, chunks, each)
             }
 
             fn poke(&mut self, addr: i64, tryte: i64) {
-                PackedRam::shared_poke(self, addr, tryte)
+                PackedRam::shared_poke::<$t>(self, addr, tryte)
             }
 
             fn dma_page_in(&mut self, page: i64, trytes: &[i16]) {
-                PackedRam::shared_dma_page_in(self, page, trytes)
+                PackedRam::shared_dma_page_in::<$t>(self, page, trytes)
             }
 
             fn dma_page_out(&self, page: i64, out: &mut Vec<i16>) {
-                PackedRam::shared_dma_page_out(self, page, out)
+                PackedRam::shared_dma_page_out::<$t>(self, page, out)
             }
 
             fn dma_in(&mut self, addr: i64, trytes: impl ExactSizeIterator<Item = i64>) {
-                PackedRam::shared_dma_in(self, addr, trytes)
+                PackedRam::shared_dma_in::<$t>(self, addr, trytes)
             }
 
             fn mark_code(&mut self, addr: i64) {
-                PackedRam::shared_mark_code(self, addr)
+                PackedRam::shared_mark_code::<$t>(self, addr)
             }
 
             fn code_writes(&self) -> u64 {
-                PackedRam::shared_code_writes(self)
+                PackedRam::shared_code_writes::<$t>(self)
             }
 
             $step

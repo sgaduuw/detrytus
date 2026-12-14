@@ -484,6 +484,14 @@ its condition comes to hold or the next one (Time, above).
 - **Refused with it:** `--max-steps`, which counts rounds, and `--trace`
   and `--mix`, which read one recorded stream of every instruction in
   the order it ran. Parallel mode has neither rounds nor one order.
+  Also refused: `--ram tryte`, as parallel mode runs on packed RAM,
+  and a run without `--no-jit`, for the reason `--ram packed` needs it
+  (below).
+- **`--input`** is there from the start, and the console is then
+  closed, as in rounds mode.
+- **When every hart has stopped** and nothing has powered off, the run
+  ends with a message and status 124, the status rounds mode gives at
+  its step limit, where such a run would end.
 - **`--stats`** reports the wall time and each hart's `instret` instead
   of a count of rounds.
 - **`debug` and the WebAssembly module** (docs/wasm.md) run rounds
