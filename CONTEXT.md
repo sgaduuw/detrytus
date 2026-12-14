@@ -5904,3 +5904,174 @@ file of nothing it knew was no error.
   becomes) is skipped as a line lowering has no use for, so its code
   is dropped without a word. A program that uses `global_asm!` builds
   without it.
+
+### 2026-12-14 · A thread for the devices (#114, stage 3, PR 3)
+
+Stage 3's third PR: parallel mode's devices that take time move on by
+themselves, on a thread of their own (decision D-A), and hot-plug works.
+The design is the approved survey's (2.5, 2.6, D5, D6). Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+1. **The device thread** (rust/parallel/src/lib.rs, `serve`). `Parallel`
+   spawns it with hart 0. It sleeps (`park_timeout`, or `park` with
+   nothing due) until the first of: the block command or send in flight
+   finishing (`done_at`), the link's next look if a frame could come,
+   the next hot-plug change, a hart to start. It then takes the lock
+   and, at `now` in host microseconds, moves the devices on, makes the
+   hot-plug changes due, gives each hart started since a thread, sets
+   every running hart's lines (waking one whose line rose: a lone hart
+   in `wfi` for a block command's interrupt is woken here), and plans
+   its next wake (TRACED). The halt unparks it; it ends when it finds
+   the outcome recorded. It runs under the same panic guard as a hart
+   thread. It never waits for another thread under the lock: a spawn
+   does not wait, and the run joins it outside the lock before taking
+   the hart threads to join (REASONED, risk 4.1).
+2. **Advance on touch** (rust/parallel/src/port.rs). A device access
+   first brings the devices and the hot-plug schedule to now
+   (`Shared::catch_up`), as before; after the access it does so again
+   at the same `now`, which needs no time: a buffer just armed takes a
+   frame that waits. A hart the access started goes to the device
+   thread. The device thread's planned wake (`Devices::wake_at`) and the
+   next thing due (`Devices::next_event`) are both read and written
+   under the lock, so the access wakes it only when it brought the
+   next thing forward, and no change is missed: an unpark between the
+   device thread's unlock and its park makes the park return at once
+   (REASONED). A plain field under the lock, not the survey's
+   `AtomicI64`: every reader and writer holds the lock already.
+3. **Latency in microseconds** (D5). Nothing changes in the core: the
+   bus already adds `DeviceLatency::rounds` to its `now`, which is host
+   microseconds here, so a block read is 1.1 ms and a send of n octets
+   100 + n us; `none` is 1 us (TRACED, and MEASURED as a lower bound by
+   the realistic test below).
+4. **The link poll** (D6). The core's `Bus::advance_devices(poll)`
+   (stage 3, PR 1) already splits the link's look from the rest: with
+   `poll` false it finishes the send in flight and fills an armed
+   buffer, and rounds mode's `advance` passes its round test
+   unchanged. So `advance_net` is not split further and the core is
+   untouched by this PR (TRACED). The device thread looks every
+   `POLL_ROUNDS` microseconds when a frame could come; whoever brings
+   the devices to now looks if that time has passed.
+5. **`wrs` and DMA.** A block read finishing or a frame put in an armed
+   buffer writes RAM without epochs, which clears any reservation
+   there. `Devices::advance` says when either happened, and the caller
+   then wakes the harts in `wrs` as a store that cleared an epoch does
+   (TRACED).
+6. **Hot-plug.** `Parallel::schedule` takes rounds mode's `Hotplug`
+   changes at host microseconds; the changes are made by
+   `Shared::apply_hotplug` as `Machine::apply_hotplug` makes them. Every
+   plug adds the hart to the numbers a store may wake from `wrs`
+   (`Signals::list`): `add` always leaves the slot present, an absent
+   hart arriving stopped and one plugged in again while its removal
+   waits (#175) staying, to be announced as added only at its stop
+   (TRACED; review found the check for an absent slot after `add` could
+   never fail, so it is gone). The list only grows; an absent hart
+   watches nothing.
+7. **A hook for the console** (`Parallel::run_with`, `Tend`). The
+   command's thread keeps the console in PR 4: `run_with` calls its
+   closure once the threads are under way, and `Tend::devices` hands it
+   the bus under the lock as a hart's access is made: the devices
+   brought to now before and after (so a buffer it arms takes a frame
+   that waits), then the lines set (console input raises one) and the
+   device thread woken if needed; None once the run has ended. The
+   closure runs under the same panic guard as the machine's threads: a
+   panic records `Ended::Host`, the run joins every thread, and the
+   panic then goes on up (review). `run` is `run_with` with nothing to
+   do.
+8. **Where parallel mode still parts from rounds** (REASONED). A
+   command finishes when the device thread or an access gets to it after
+   its `done_at`, so late by host scheduling, never early. A frame on
+   the loopback link waits up to 1 ms for the link's next look, where
+   rounds mode looks every 1,000 rounds. Disk I/O still runs under the
+   lock (survey 2.6, accepted for stage 3).
+
+**Tests.** Guest programs in rust/parallel/tests/guests.rs, each
+bounded at 20 s of wall time and asserting only what no schedule can
+change: a block write then a read back, each waited for in `wfi` with
+no device touched meanwhile, under `--device-latency none` and
+`realistic` (the latter at least 2.2 ms of wall time, D5); a loopback
+frame that waits 10 ms for a buffer and is taken when one is armed,
+then waited for in `wfi`; a hot-plug event waking a hart in `wfi` (at
+least 3 ms); plug, removal and the #175 plug while the removal waits,
+with the events and the state after the stop, and the hart started
+again; console input fed through `run_with` waking a hart in `wfi`.
+The hot-plug guest leans on one margin: hart 0 must start hart 1
+within 0.5 s of the run's start (removal at 0.5 s, the second plug at
+1 s, the stop at 1.5 s; first 50, 100 and 150 ms, widened in review),
+and says so in its exit code if the host held it longer. Unit tests
+in src/tests.rs, each with a sleeper parked 60 s in `wrs`: a block read landing on its word wakes it; a
+frame landing on it wakes it, and is in RAM when the arming access
+returns, with no device thread running; a store wakes a hot-plugged
+hart. Unmutated, 20 of 20 runs of the crate's tests pass, twice, on a
+loaded host. Each test against a broken variant, 5 runs (10 for the
+frame), debug build (MEASURED):
+
+| broken variant | test | fails |
+|---|---|---|
+| an access wakes the device thread only for a start, not an earlier `done_at` | block command wakes `wfi`, none and realistic | 5 of 5 each, hang |
+| no catch-up after the access | arming delivers a frame that waits (unit) | 5 of 5 |
+| the same | frame waits 10 ms, taken on arming (guest) | 10 of 10, hang |
+| no `wrs` wake after DMA | block read wakes a `wrs` sleeper (unit) | 5 of 5 |
+| the same | frame lands and wakes a `wrs` sleeper (unit) | 5 of 5 |
+| the device thread sets no lines | block command wakes `wfi`, both latencies; hot-plug event wakes `wfi` | 5 of 5 each, hang |
+| a plugged-in hart not listed | a store wakes a hot-plugged hart in `wrs` (unit) | 5 of 5 |
+| the device thread does not wake for a hot-plug time | hot-plug event wakes `wfi` | 5 of 5, hang |
+| `Tend::devices` sets no lines | console input wakes `wfi` | 5 of 5, hang |
+
+The guest frame test first armed 2 ms after the send and caught its
+variant 4 of 5: a wake the device thread had planned for the link's
+look came late enough, on a loaded host, to deliver the frame after
+the arming. At 10 ms it caught it 10 of 10 (MEASURED); the unit test
+catches it every time.
+
+**Review round** (Granny, MEASURED by her and again here). With three
+behaviours broken the whole suite still passed: no wake for a send's
+`done_at`, no wake for the link's look, no catch-up before an access.
+Her tests close them: a hart in `wfi` that sends itself a frame over the
+loopback link after a block command has left the device thread asleep
+with nothing due, so the device thread alone ends the send and looks at
+the link; a frame on an outside link that is held back until the hart
+has armed its buffer (her version let it come 20 ms after the run
+began, which a loaded host could reach before the hart armed: 4 of 5,
+so the test's thread now releases it through `run_with` and then leaves
+the devices alone); STATUS read after `done_at` with no device thread
+(unit). Her fourth test found a panic in `run_with`'s closure left the
+machine running (it failed on edba99d, passes now). A last test here
+covers `Tend::devices` catching up after its closure: the command's
+thread hands in a frame for an armed buffer and touches nothing more.
+Unmutated, the crate's tests pass 25 of 25 runs, and 20 of 20
+after the last two tests' changes. Against a broken variant,
+debug build:
+
+| broken variant | test | fails |
+|---|---|---|
+| no wake for a send's `done_at` | loopback send and look for a hart in `wfi` | 5 of 5, hang |
+| the device thread never plans a look at the link | outside frame for a hart in `wfi` | 10 of 10, hang |
+| the same | loopback send and look | 7 of 10 (an access's own look may come after the send) |
+| no catch-up before the access | STATUS after `done_at` reads done (unit) | 5 of 5 |
+| `run_with`'s closure unguarded | a panic in `run_with` leaves no thread running | 5 of 5 |
+| a plug of a hart that is not absent dropped (#175 lost) | plug, removal, plug while it waits | 5 of 5 |
+| a plugged-in hart not listed | a store wakes a hot-plugged hart in `wrs` (unit) | 5 of 5 |
+| `Tend::devices` does not catch up after its closure | a frame the command's thread hands in fills the buffer | 10 of 10, hang |
+| `Tend::devices` sets no lines | the same; console input wakes `wfi` | 5 of 5 each, hang |
+
+**Evidence** (MEASURED). fmt on the touched files, clippy
+`--workspace --all-targets -D warnings` and `cargo test --workspace`
+(895 tests after review) pass, each by its own exit status; the
+WebAssembly build passes with rustup's stable toolchain. Under Miri
+(nightly, called directly) the crate's 8 unit tests pass with no
+undefined behaviour, as did packed_threads.rs's 8 at edba99d (the core
+is unchanged since). The 19 guest tests do not fit Miri, as in PR 2.
+
+Rounds mode cannot have moved: nothing the CLI builds from changed
+(`git diff 4ccbbdc` over rust/core, rust/cli, rust/jit, Cargo.toml and
+Cargo.lock is empty), cargo rebuilt nothing, and the release binary is
+byte for byte 4ccbbdc's (SHA-256 1925ebb0...). On it: every example (33
+runs, with and without the JIT and on `--ram packed --no-jit`) prints
+the same output, steps and status as 4ccbbdc; trylobite 9a1d1df's
+images built by it boot in 783,875 steps and run the benchmark in
+162,241,403, the same console in every run. `/usr/bin/time -l`, the two
+names for the one binary rotated each round, 4 rounds, so a control
+only: instructions, median ratio [range], rounds higher: boot with the
+JIT 0.9995 [0.9945..1.0056] 1, without 0.9983 [0.9980..1.0003] 1;
+benchmark with the JIT 1.0013 [0.9975..1.0032] 3, without 0.9998
+[0.9991..1.0016] 2: the noise of this host under load.

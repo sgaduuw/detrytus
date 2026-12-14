@@ -73,8 +73,11 @@ impl Port {
 
     /// An access to a machine device, under the lock: the devices move on
     /// to now first, and afterwards the machine catches up with what the
-    /// access did. Once the machine has halted, any access acts as
-    /// power-off, so nothing observable happens after it.
+    /// access did: a buffer it armed takes a frame that waits, a hart it
+    /// started is left for the device thread to give a thread, which is
+    /// woken if the access brought its next wake forward. Once the
+    /// machine has halted, any access acts as power-off, so nothing
+    /// observable happens after it.
     fn device<T>(
         &mut self,
         ctx: &mut Context,
@@ -86,7 +89,8 @@ impl Port {
         if d.ended.is_some() {
             return Err(BusError::Halt(0));
         }
-        d.advance(shared.now());
+        let now = shared.now();
+        shared.catch_up(d, now);
         let result = access(&mut d.bus, ctx);
         if let Err(BusError::Halt(code)) = result {
             shared.record(d, Ended::Exit(code));
@@ -106,13 +110,15 @@ impl Port {
         // Stops are read from the state above; the controller's queue of
         // them is rounds mode's, and is emptied so it cannot grow.
         d.bus.harts.take_stops();
-        for start in d.bus.harts.take_starts() {
-            shared.start(d, start);
-        }
+        // Again at the same time, which moves nothing that takes time: a
+        // buffer the access armed takes a frame that waits.
+        shared.catch_up(d, now);
+        d.starts.extend(d.bus.harts.take_starts());
         shared.publish(d);
         if d.bus.harts.running().is_empty() {
             shared.record(d, Ended::AllStopped);
         }
+        shared.wake_devices(d);
         result
     }
 }

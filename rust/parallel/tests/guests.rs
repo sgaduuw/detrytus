@@ -4,13 +4,17 @@
 //! run is bounded in wall time, which only turns a hang into a failure:
 //! a lost wake-up or a missed halt shows as one. Each test was seen to
 //! fail against a broken variant of this crate (CONTEXT.md,
-//! #114 stage 3, PR 2).
+//! #114 stage 3, PRs 2 and 3).
 
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use detrytus_asm::assemble;
+use detrytus_core::block::MemoryDisk;
+use detrytus_core::latency::DeviceLatency;
+use detrytus_core::machine::Hotplug;
+use detrytus_core::net::Loopback;
 use detrytus_parallel::{Ended, Parallel, Report};
 
 /// How long a run may take before the test fails.
@@ -33,16 +37,36 @@ const PRELUDE: &str = r#"
 /// Assemble `program` (after the prelude) and run it on `harts` harts:
 /// the report, the console, and the machine for its RAM.
 fn run(program: &str, harts: i64) -> (Report, String, Parallel) {
+    run_on(program, harts, |_| ())
+}
+
+/// As `run`, with `setup` given the machine first: a disk, a link, a
+/// hot-plug schedule.
+fn run_on(
+    program: &str,
+    harts: i64,
+    setup: impl FnOnce(&mut Parallel),
+) -> (Report, String, Parallel) {
     let source = format!("{PRELUDE}{program}");
-    load_and_run(&source, None, harts)
+    load_and_run_on(&source, None, harts, setup)
 }
 
 fn load_and_run(source: &str, file: Option<&str>, harts: i64) -> (Report, String, Parallel) {
+    load_and_run_on(source, file, harts, |_| ())
+}
+
+fn load_and_run_on(
+    source: &str,
+    file: Option<&str>,
+    harts: i64,
+    setup: impl FnOnce(&mut Parallel),
+) -> (Report, String, Parallel) {
     let image = assemble(source, file).expect("assembles");
     let mut m = Parallel::new(PAGES, 1958, harts);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
+    setup(&mut m);
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let report = m.run();
@@ -346,4 +370,555 @@ stop:   li    t1, LOCAL
     // the controller's queue of stops, rounds mode's, is drained, not
     // left to grow with every stop.
     assert_eq!(m.bus().harts.take_stops(), Vec::<i64>::new());
+}
+
+/// The block device and the interrupt controller, for the tests below.
+const BLOCK: &str = r#"
+        .equ  BLK, -275562
+        .equ  LIST, 0
+        .equ  COMMAND, 3
+        .equ  STATUS, 6
+        .equ  ACK, 9
+        .equ  IRQ, -255879
+        .equ  CLAIM, -3
+        .equ  COMPLETE, 0
+        .equ  ENABLE1, 9
+        .equ  ENABLE2, 18
+        .equ  ENABLE3, 27
+"#;
+
+/// Hart 0 writes a page to block 0 and reads it back into another, and
+/// for each command sleeps in `wfi` until its interrupt, touching no
+/// device meanwhile: the device thread alone can finish the command and
+/// wake it. The second command is given after the device thread has
+/// planned its sleep with nothing to do, so the command's store must
+/// wake it to plan again.
+fn a_block_command_wakes_a_hart_in_wfi(latency: DeviceLatency) -> Report {
+    let program = format!(
+        r#"{BLOCK}
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE2(s0)
+        li    t0, 4242
+        li    t1, DATA
+        sw    t0, 0(t1)           # page 1's centre
+        li    s1, BLK
+        la    t0, out
+        sw    t0, LIST(s1)
+        li    t0, -1              # write page 1 to block 0
+        call  block
+        la    t0, in
+        sw    t0, LIST(s1)
+        li    t0, 1               # read block 0 into page 2
+        call  block
+        li    t1, DATA + 19683    # page 2's centre
+        lw    a0, 0(t1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+block:  sw    t0, COMMAND(s1)
+1:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 1b
+        sw    zero, ACK(s1)
+        sw    t0, COMPLETE(s0)
+        lw    t0, STATUS(s1)
+        bnez  t0, fail
+        ret
+fail:   li    t6, POWER
+        li    a0, 1
+        sw    a0, 0(t6)
+out:    .word 1
+in:     .word 2
+"#
+    );
+    let (report, _, _) = run_on(&program, 1, |m| {
+        m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+        m.bus().latency = latency;
+    });
+    assert_eq!(report.ended, Ended::Exit(4242), "{latency:?}");
+    report
+}
+
+#[test]
+fn a_block_command_wakes_a_hart_in_wfi_with_no_device_latency() {
+    a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Dropped);
+}
+
+/// At the stated figures read as microseconds (decision D5): 1.1 ms a
+/// block, so the run takes at least 2.2 ms.
+#[test]
+fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
+    let report = a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Realistic);
+    assert!(report.wall >= Duration::from_micros(2200), "{:?}", report.wall);
+}
+
+/// Over the loopback link, hart 0 sends a frame of 20 octets and only
+/// then, 10 ms later, arms a buffer. The link has been looked at by then
+/// (a device access at least 1 ms after the send looks if no one has),
+/// so the frame waits: arming must hand it the frame. Then hart 0
+/// sleeps in `wfi` until the receive's interrupt. The 10 ms leave a
+/// wake the device thread planned for that look long past, which would
+/// deliver the frame too if it came after the arming.
+#[test]
+fn a_frame_that_waits_is_delivered_when_a_buffer_is_armed() {
+    let program = format!(
+        r#"{BLOCK}
+        .equ  NET, -314928
+        .equ  TX_ADDR, -12
+        .equ  TX_LEN, -9
+        .equ  TX_COMMAND, -6
+        .equ  TX_STATUS, -3
+        .equ  TX_ACK, 0
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RX_LEN, 15
+        li    s1, NET
+        li    t0, DATA            # the frame: octets 1 to 20
+        li    t1, 1
+        li    t2, 21
+1:      st    t1, 0(t0)
+        addi  t0, t0, 1
+        addi  t1, t1, 1
+        blt   t1, t2, 1b
+        li    t0, DATA
+        sw    t0, TX_ADDR(s1)
+        li    t0, 20
+        sw    t0, TX_LEN(s1)
+        li    t0, 1
+        sw    t0, TX_COMMAND(s1)
+2:      lw    t0, TX_STATUS(s1)   # busy until it is on the link
+        bgtz  t0, 2b
+        bnez  t0, fail
+        sw    zero, TX_ACK(s1)
+        csrr  t1, time
+        li    t2, 10000
+        add   t2, t1, t2
+3:      csrr  t1, time
+        blt   t1, t2, 3b
+        lw    t0, RX_STATUS(s1)   # 10 ms on: the link has been looked at
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE3(s0)
+        li    t0, DATA + 19683
+        sw    t0, RX_ADDR(s1)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        li    t0, 1
+        sw    t0, RX_COMMAND(s1)
+4:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 4b
+        lw    t0, RX_STATUS(s1)
+        bnez  t0, fail
+        lw    a0, RX_LEN(s1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+fail:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+"#
+    );
+    let (report, _, mut m) = run_on(&program, 1, |m| {
+        m.bus().net.link = Some(Box::new(Loopback::default()));
+    });
+    assert_eq!(report.ended, Ended::Exit(20));
+    let frame: Vec<i64> = (0..20).map(|i| m.bus().peek(2 * 19683 + i, 1).unwrap()).collect();
+    assert_eq!(frame, (1..=20).collect::<Vec<i64>>());
+}
+
+/// Hot-plug at host times (#175 included): hart 1 is plugged in at
+/// 0, hart 0 starts it, its removal is asked for at 0.5 s while it runs,
+/// and it is plugged in again at 1 s, which is announced only when it
+/// stops. Hart 0 notes each event, lets hart 1 stop at 1.5 s, and then
+/// finds it stopped, not absent, and starts it again: it powers off.
+/// That hart 0 started hart 1 before 0.5 s is the one thing a host could
+/// upset, by holding hart 0's thread that long; the run says so.
+#[test]
+fn hot_plug_keeps_a_hart_plugged_in_again_while_its_removal_waits() {
+    let program = r#"
+        .equ  EVENT, -33
+        .equ  NOTES, DATA + 3
+        li    s0, SLOTS + 27      # hart 1's slot
+        li    s1, LOCAL
+        li    s2, NOTES
+1:      lw    t0, STATE(s0)       # plugged in at 0
+        bltz  t0, 1b
+        lw    t0, EVENT(s1)       # ADDED + 3 * 1
+        sw    t0, 0(s2)
+        la    t0, worker
+        sw    t0, START_PC(s0)
+        li    t0, 1
+        sw    t0, CONTROL(s0)
+        csrr  t0, time
+        li    t1, 500000
+        bge   t0, t1, late
+2:      lw    t0, EVENT(s1)       # its removal asked for, at 0.5 s
+        beqz  t0, 2b
+        sw    t0, 3(s2)
+3:      csrr  t0, time            # plugged in again at 1 s
+        li    t1, 1500000
+        blt   t0, t1, 3b
+        lw    t0, EVENT(s1)       # not announced while it runs: 0
+        sw    t0, 6(s2)
+        li    t0, DATA
+        li    t1, 1
+        sw    t1, 0(t0)           # hart 1 may stop
+4:      lw    t0, STATE(s0)       # until it has
+        bgtz  t0, 4b
+        sw    t0, 9(s2)           # STOPPED (0), not ABSENT (-1)
+        lw    t0, EVENT(s1)       # ADDED + 3 * 1, at its stop
+        sw    t0, 12(s2)
+        la    t0, again
+        sw    t0, START_PC(s0)
+        li    t0, 1
+        sw    t0, CONTROL(s0)
+5:      j     5b
+late:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+
+worker: li    t0, DATA
+1:      lw    t1, 0(t0)
+        beqz  t1, 1b
+        li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+again:  li    t6, POWER
+        li    a0, 7
+        sw    a0, 0(t6)
+"#;
+    let (report, _, mut m) = run_on(program, 1, |m| {
+        m.schedule(0, Hotplug::Add(1)).unwrap();
+        m.schedule(500_000, Hotplug::Remove(1)).unwrap();
+        m.schedule(1_000_000, Hotplug::Add(1)).unwrap();
+    });
+    assert_ne!(report.ended, Ended::Exit(-1), "the host held hart 0 for 0.5 s: no verdict");
+    assert_eq!(report.ended, Ended::Exit(7));
+    let notes: Vec<i64> = (1..=5).map(|i| word(&mut m, 19683 + 3 * i)).collect();
+    // ADDED + 3h is 4, REMOVAL_REQUESTED + 3h is 2.
+    assert_eq!(notes, [4, 2, 0, 0, 4], "events and the state after the stop");
+    assert!(report.instret.keys().eq(&[0, 1]), "{:?}", report.instret);
+}
+
+/// A hart plugged in at 3 ms raises hart 0's external interrupt with its
+/// event (EVENT_HART is 0): hart 0, asleep in `wfi` with nothing else to
+/// wake it, must be woken by the device thread making the change.
+#[test]
+fn a_hot_plug_event_wakes_a_hart_in_wfi() {
+    let program = r#"
+        .equ  EVENT, -33
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s1, LOCAL
+1:      wfi
+        lw    a0, EVENT(s1)
+        beqz  a0, 1b
+        li    t6, POWER
+        sw    a0, 0(t6)
+"#;
+    let (report, _, _) = run_on(program, 1, |m| m.schedule(3000, Hotplug::Add(1)).unwrap());
+    assert_eq!(report.ended, Ended::Exit(4), "ADDED + 3 * 1");
+    assert!(report.wall >= Duration::from_millis(3), "{:?}", report.wall);
+}
+
+/// The command's thread keeps the console (`Parallel::run_with`): hart 0
+/// sleeps in `wfi` for console input, which the test's thread feeds some
+/// 5 ms on; the feed must wake it. Once the run has ended, the console
+/// is no longer the command's to touch.
+#[test]
+fn console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi() {
+    let program = format!(
+        r#"{BLOCK}
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE1(s0)
+1:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 1b
+        li    t1, CONSOLE + 3     # the input
+        lw    a0, 0(t1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+"#
+    );
+    let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let report = m.run_with(|tend| {
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(tend.devices(|bus| bus.console.feed("A")), Some(()));
+            while tend.devices(|_| ()).is_some() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let _ = tx.send(report);
+    });
+    let report = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+    assert_eq!(report.ended, Ended::Exit('A' as i64));
+}
+
+/// The command's thread hands a frame to the network device itself
+/// (`Tend::devices`) once hart 0 has armed a buffer, and then leaves the
+/// devices alone: the frame must go into the buffer within that call, as
+/// when a hart's access arms the buffer, since nothing else will look
+/// (no link, no device thread wake planned, hart 0 in `wfi`).
+#[test]
+fn a_frame_the_running_thread_hands_in_fills_an_armed_buffer() {
+    let program = format!(
+        r#"{BLOCK}
+        .equ  NET, -314928
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RX_LEN, 15
+        li    s1, NET
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE3(s0)
+        li    t0, DATA
+        sw    t0, RX_ADDR(s1)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        li    t0, 1
+        sw    t0, RX_COMMAND(s1)
+1:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 1b
+        lw    t0, RX_STATUS(s1)
+        bnez  t0, fail
+        lw    a0, RX_LEN(s1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+fail:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+"#
+    );
+    let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let report = m.run_with(|tend| {
+            while tend.devices(|bus| bus.net.armed.is_none()) == Some(true) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            tend.devices(|bus| bus.net.arrive((1..=20).collect()));
+        });
+        let _ = tx.send(report);
+    });
+    let report = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+    assert_eq!(report.ended, Ended::Exit(20));
+}
+
+/// Hart 0 first waits in `wfi` for a block command, so the device thread
+/// has run and planned its sleep with nothing due. A buffer is armed,
+/// the link looked at, and then hart 0 sends a frame
+/// to itself over the loopback link and sleeps in `wfi`, touching no
+/// device but to take each interrupt: the device thread alone must wake
+/// for the send's end (its interrupt) and then for the link's next look
+/// (the frame, into the armed buffer, and its interrupt).
+#[test]
+fn the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi() {
+    let program = format!(
+        r#"{BLOCK}
+        .equ  NET, -314928
+        .equ  TX_ADDR, -12
+        .equ  TX_LEN, -9
+        .equ  TX_COMMAND, -6
+        .equ  TX_ACK, 0
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RX_LEN, 15
+        .equ  RX_ACK, 18
+        li    s1, NET
+        li    t0, DATA            # the frame: octets 1 to 20
+        li    t1, 1
+        li    t2, 21
+1:      st    t1, 0(t0)
+        addi  t0, t0, 1
+        addi  t1, t1, 1
+        blt   t1, t2, 1b
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE2(s0)
+        sw    t0, ENABLE3(s0)
+        li    s2, BLK
+        la    t0, list
+        sw    t0, LIST(s2)
+        li    t0, -1              # write page 1 to block 0
+        sw    t0, COMMAND(s2)
+0:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 0b
+        sw    zero, ACK(s2)
+        sw    t0, COMPLETE(s0)
+        li    t0, DATA + 19683
+        sw    t0, RX_ADDR(s1)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        li    t0, 1
+        sw    t0, RX_COMMAND(s1)  # armed: no frame waits
+        csrr  t1, time
+        li    t2, 2000
+        add   t2, t1, t2
+2:      csrr  t1, time
+        blt   t1, t2, 2b
+        lw    t0, RX_STATUS(s1)   # 2 ms on: the link is looked at here
+        li    t0, DATA
+        sw    t0, TX_ADDR(s1)
+        li    t0, 20
+        sw    t0, TX_LEN(s1)
+        li    t0, 1
+        sw    t0, TX_COMMAND(s1)
+3:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 3b
+        sw    zero, TX_ACK(s1)
+        sw    t0, COMPLETE(s0)
+        lw    t0, RX_STATUS(s1)
+        bgtz  t0, 3b              # the frame has not come yet
+        bnez  t0, fail
+        lw    a0, RX_LEN(s1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+fail:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+list:   .word 1
+"#
+    );
+    let (report, _, _) = run_on(&program, 1, |m| {
+        m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+        m.bus().net.link = Some(Box::new(Loopback::default()));
+        m.bus().latency = DeviceLatency::Dropped;
+    });
+    assert_eq!(report.ended, Ended::Exit(20));
+}
+
+/// The outside world: a link on which one frame of 20 octets turns up
+/// once `come` is set, whether anyone looks or not.
+struct Later {
+    come: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    frame: Option<Vec<u8>>,
+}
+
+impl detrytus_core::net::Link for Later {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        if !self.come.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.frame.take()
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+}
+
+/// Hart 0 arms a buffer and sleeps in `wfi` with no device touched; a
+/// frame turns up on the outside link once the buffer is armed, and the
+/// test's thread then leaves the devices alone. Only the device thread's
+/// look at the link every `POLL_ROUNDS` microseconds can bring it in and
+/// wake the hart.
+#[test]
+fn the_device_thread_looks_at_the_link_for_a_hart_in_wfi() {
+    let program = format!(
+        r#"{BLOCK}
+        .equ  NET, -314928
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RX_LEN, 15
+        li    s1, NET
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE3(s0)
+        li    t0, DATA
+        sw    t0, RX_ADDR(s1)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        li    t0, 1
+        sw    t0, RX_COMMAND(s1)
+1:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 1b
+        lw    t0, RX_STATUS(s1)
+        bnez  t0, fail
+        lw    a0, RX_LEN(s1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+fail:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+"#
+    );
+    let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let come = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let frame = Some((1..=20).collect());
+    m.bus().net.link = Some(Box::new(Later { come: std::sync::Arc::clone(&come), frame }));
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let report = m.run_with(|tend| {
+            while tend.devices(|bus| bus.net.armed.is_none()) == Some(true) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            come.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let _ = tx.send(report);
+    });
+    let report = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+    assert_eq!(report.ended, Ended::Exit(20));
+}
+
+/// The command's closure panics (`run_with`): the run must still end and
+/// join every thread of the machine, as when any other thread panics, so
+/// none is left behind; the machine's bus is then the caller's again.
+#[test]
+fn a_panic_in_run_with_leaves_no_thread_of_the_machine_running() {
+    let source = format!("{PRELUDE}1:      wfi\n        j     1b\n");
+    let image = assemble(&source, None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let run = std::panic::AssertUnwindSafe(|| m.run_with(|_| panic!("the command failed")));
+        let _ = std::panic::catch_unwind(run);
+        let free = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.bus();
+        }));
+        let _ = tx.send(free.is_ok());
+    });
+    let free = rx.recv_timeout(GIVE_UP).expect("run_with returned or unwound in time");
+    assert!(free, "a thread of the machine still holds it");
 }

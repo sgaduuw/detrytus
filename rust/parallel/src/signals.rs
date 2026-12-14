@@ -11,7 +11,7 @@
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, fence};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::thread::Thread;
 
 use detrytus_core::harts::{HARTS, MAX_HART};
@@ -45,8 +45,10 @@ impl Slot {
 /// Every hart number's signals.
 pub(crate) struct Signals {
     slots: Box<[Slot]>,
-    /// The numbers that can run: those whose sleep a store may end.
-    present: Vec<i64>,
+    /// The numbers that can run: those whose sleep a store may end. It
+    /// only grows, under the devices' lock (`list`); a number stays when
+    /// its hart is removed, as nothing of an absent hart watches.
+    present: RwLock<Vec<i64>>,
     /// How many harts sleep in `wrs`: a store need look no further when
     /// none does.
     watchers: AtomicUsize,
@@ -56,11 +58,7 @@ impl Signals {
     pub(crate) fn new(present: &[i64]) -> Self {
         Signals {
             slots: (0..HARTS).map(|_| Slot::default()).collect(),
-            // Fixed here, at construction: the harts a machine is built
-            // with. PR 3, which hot-plugs harts, must add a hart's number
-            // when it is plugged in, or a store cannot wake it from `wrs`
-            // until its re-check.
-            present: present.to_vec(),
+            present: RwLock::new(present.to_vec()),
             watchers: AtomicUsize::new(0),
         }
     }
@@ -75,6 +73,16 @@ impl Signals {
     #[inline]
     pub(crate) fn bits(&self, h: i64) -> u8 {
         self.slot(h).bits.load(Relaxed)
+    }
+
+    /// Hart h is present: a hot-plugged hart, so that a store can wake it
+    /// from `wrs` (and not only its re-check). Under the devices' lock
+    /// only.
+    pub(crate) fn list(&self, h: i64) {
+        let mut present = self.present.write().unwrap_or_else(PoisonError::into_inner);
+        if !present.contains(&h) {
+            present.push(h);
+        }
     }
 
     /// The thread now running hart h, to be woken from here on.
@@ -137,7 +145,7 @@ impl Signals {
 
     #[cold]
     fn wake_watchers(&self) {
-        for &h in &self.present {
+        for &h in self.present.read().unwrap_or_else(PoisonError::into_inner).iter() {
             let slot = self.slot(h);
             if slot.watching.load(Relaxed) {
                 slot.unpark();
