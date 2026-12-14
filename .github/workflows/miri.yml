@@ -17,6 +17,7 @@ on:
       - "rust/core/src/ram.rs"
       - "rust/core/tests/packed_threads.rs"
       - "rust/core/tests/tryte_ram_copy.rs"
+      - "rust/core/tests/jit_pointers.rs"
       - "rust/parallel/**"
       - ".github/workflows/miri.yml"
 
@@ -51,3 +52,7 @@ jobs:
       # TryteRam's block copy: aliasing that only Miri sees (#172).
       - name: Tryte RAM copy
         run: cargo "+$NIGHTLY" miri test -p detrytus-core --test tryte_ram_copy
+      # The pointers the JIT keeps into TryteRam's pages and the hart's
+      # registers, modelled without the JIT (#173).
+      - name: JIT pointers
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test jit_pointers
