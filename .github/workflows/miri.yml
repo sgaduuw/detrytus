@@ -28,7 +28,7 @@ concurrency:
 env:
   # Pinned, so a pull request goes red only for its own change. The
   # weekly run takes the latest nightly and shows when a bump is due.
-  NIGHTLY: ${{ github.event_name == 'schedule' && 'nightly' || 'nightly-2026-12-12' }}
+  NIGHTLY: ${{ github.event_name == 'schedule' && 'nightly' || 'nightly-2026-12-13' }}
 
 jobs:
   miri:

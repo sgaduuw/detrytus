@@ -7007,26 +7007,25 @@ What the runners showed:
   shapes reorder on N2, and it can catch a missing store-to-load
   barrier, the `lr` one from #183 included.
   - For the fence cases the twin is exactly the build whose barrier
-    is missing (an empty-set `fence`), so a twin above 0 is that
-    build failing there.
-  - Each figure is one sample. A twin count does not predict a
-    mutant's: on this core, with `fence(SeqCst)` gone from
-    `Port::fence`, SB+fence's forbidden count over five runs was 30,
-    702, 5, 25 and 19, against twins of 80 to 912; with the `lr`
-    barrier gone, 22,488 against a twin of 31,486 (MEASURED by
-    Granny). A mutant can show 0 in a given run where its twin
-    showed a few. MP+sc.rl and R showed once each and SB+amoswap twice:
-    too few to call them validated on N2. That the `lr` mutant fails
-    on N2 rests on its twin; a mutant run on that runner would settle
-    it.
+    is missing (an empty-set `fence`), so a twin above 0 says,
+    directionally, that such a build can fail there.
+  - Each figure is one sample. A twin count does not predict a mutant's:
+    on this core, with `fence(SeqCst)` gone from `Port::fence`,
+    SB+fence's forbidden count over five runs was 30, 702, 5, 25 and 19,
+    against twins of 80 to 912; with the `lr` barrier gone, 22,488
+    against a twin of 31,486 (MEASURED by Granny). So a mutant may show
+    0 in a run where its twin showed a few (REASONED; none of her runs
+    did). MP+sc.rl and R showed once each and SB+amoswap twice: too few
+    to call them validated on N2. That the `lr` mutant fails on N2 rests
+    on its twin; a mutant run on that runner would settle it.
   - The reader-side, LB, IRIW, 2+2W, S and WRC twins stayed at 0, as
     they do here.
-- **On x86-64 every ordering twin was 0, the SB ones included**,
-  though TSO allows SB. Why is not known. It may be the runner's
-  scheduling (4 vCPUs, by GitHub's docs), or the Port's per-access work
-  between the store and the load; neither is measured. So on x86 the table catches only the
-  atomicity mutants. The earlier sentence that the SB twins "can show
-  there" was too hopeful.
+- **On x86-64 every ordering twin was 0, the SB ones included**, though
+  TSO allows SB. Why is not known. It may be the runner's scheduling (4
+  vCPUs, by GitHub's docs), or the Port's per-access work between the
+  store and the load; neither is measured. So on x86 the table catches
+  only the atomicity mutants. The earlier sentence that the SB twins
+  "can show there" was too hopeful.
 - **The sampled reader for N2** that Granny suggested stays a
   possible next step. Nothing here needs it yet.
 
@@ -7041,10 +7040,14 @@ on ubuntu-latest:
   itself. hart.rs is left out: under Miri no test takes an instruction
   to the Port (the mapping tests are left out, below), so a change
   there gives Miri nothing new;
-- pull requests use a pinned nightly (nightly-2026-12-12, the one the
-  local runs used), so one goes red only for its own change; the
-  weekly run takes the latest nightly, which shows when a bump is due.
-  A new push to a pull request cancels the run before it;
+- pull requests use a pinned nightly, nightly-2026-12-13 (rustc
+  1.102.0-nightly fb83c26bd 2026-12-12, the one the local runs used; its
+  manifest has Miri for x86_64 Linux, MEASURED), so one goes red only
+  for its own change; the weekly run takes the latest nightly, which
+  shows when a bump is due. A new push to a pull request cancels the run
+  before it;
+- (each step runs `cargo +$NIGHTLY miri test`, written below as
+  `+nightly`)
 - `cargo +nightly miri test -p detrytus-parallel --lib --
   --show-output`, which is the litmus table's Miri-OK cases at 20 tries
   each, plus the crate's unit tests;
