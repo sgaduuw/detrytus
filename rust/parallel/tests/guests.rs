@@ -990,3 +990,41 @@ fn host_entropy_differs_between_runs_where_a_seed_repeats() {
     assert_eq!(read(false), read(false), "a seed must repeat its stream");
     assert_ne!(read(true), read(true), "host entropy repeated a word");
 }
+
+/// `use_host_entropy` reaches a hart that hart 0 starts, as
+/// `Machine::use_host_entropy` does for rounds mode: its reads differ
+/// between runs where a seed repeats. Hart 0 waits for hart 1 to stop
+/// (STATE 0) before it powers off; the stop is made under the devices'
+/// lock after hart 1's store, so the store is seen.
+#[test]
+fn host_entropy_reaches_a_started_hart() {
+    let program = "
+        li    s0, SLOTS + 27
+        la    t2, reader
+        sw    t2, START_PC(s0)
+        li    t2, 1
+        sw    t2, CONTROL(s0)
+1:      lw    t0, STATE(s0)
+        bnez  t0, 1b
+        li    t0, POWER
+        sw    zero, 0(t0)
+reader: csrr  t1, entropy
+        li    t0, DATA
+        sw    t1, 0(t0)
+        li    t0, -1
+        li    t1, LOCAL
+        sw    t0, CONTROL(t1)
+";
+    let read = |host: bool| {
+        // Three harts, so that hart +1 is present (0, -1, +1).
+        let (report, _, mut m) = run_on(program, 3, |m| {
+            if host {
+                m.use_host_entropy();
+            }
+        });
+        assert_eq!(report.ended, Ended::Exit(0));
+        word(&mut m, 19683)
+    };
+    assert_eq!(read(false), read(false), "a seed must repeat its stream");
+    assert_ne!(read(true), read(true), "host entropy repeated a word");
+}
