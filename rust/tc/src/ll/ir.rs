@@ -1966,6 +1966,11 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
     };
     let err = |line: usize, msg: String| crate::Error::new(file, line, msg);
     let lines: Vec<&str> = text.lines().collect();
+    // A file with no line of IR in it is a build mistake (the wrong
+    // file, an empty one), not an empty module: read as one, it drops
+    // whatever it should have defined without a word.
+    let mut is_ir = false;
+    let mut first_unknown = None;
     let mut n = 0;
     while n < lines.len() {
         let line = lines[n];
@@ -1973,6 +1978,17 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
         n += 1;
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with(';') {
+            continue;
+        }
+        let word = trimmed.split_whitespace().next().unwrap_or("");
+        if ["define", "declare"].contains(&word) || trimmed.starts_with(['@', '%']) {
+            is_ir = true;
+        } else if TOP_LEVEL.contains(&word) || trimmed.starts_with(['!', '$']) {
+            // Nothing lowering needs, but IR.
+            is_ir = true;
+            continue;
+        } else {
+            first_unknown.get_or_insert((no, trimmed));
             continue;
         }
         if trimmed.starts_with("define") {
@@ -2124,10 +2140,28 @@ pub fn parse(text: &str, file: &str, index: usize, m: &mut Module) -> Result<(),
             let ty = p.ty().map_err(|e| err(no, e))?;
             m.types.insert(name, ty);
         }
-        // target, attributes, metadata, source_filename: nothing needed.
+    }
+    if !is_ir {
+        return Err(match first_unknown {
+            Some((no, line)) => {
+                let shown: String = line.chars().take(SHOWN).collect();
+                let more = if shown.len() < line.len() { "..." } else { "" };
+                err(no, format!("not LLVM IR: {shown}{more}"))
+            }
+            None => err(0, "not LLVM IR: only blank lines and comments".into()),
+        });
     }
     Ok(())
 }
+
+/// The first words of the top-level lines lowering has no use for
+/// (LLVM's LangRef, "Module Structure"); metadata (`!`) and comdats
+/// (`$`) are known by their sigils.
+const TOP_LEVEL: [&str; 6] =
+    ["source_filename", "target", "attributes", "module", "uselistorder", "uselistorder_bb"];
+
+/// How much of a line that is not IR an error shows.
+const SHOWN: usize = 60;
 
 #[cfg(test)]
 mod tests {

@@ -1327,7 +1327,8 @@ The owner wants Rust programs on detrytus. A first step runs a
   access; translating RISC-V machine code, which loses the types, so
   every operation would wrap; and a real LLVM backend for detrytus,
   far too large. The IR's text format can change with LLVM versions;
-  the reader skips what it does not use, which keeps it tolerant.
+  the reader skips what it does not use, which keeps it tolerant
+  (though not of a file with no IR at all: 2026-12-14, below).
 - **Stable Rust.** `-Zbuild-std` (to get core's IR) and
   `-Cpanic=immediate-abort` (so that panics do not pull in
   formatting) are unstable, and `RUSTC_BOOTSTRAP=1` allows them on a
@@ -5869,3 +5870,31 @@ it.
 `take_interrupt` stays inlined (MEASURED: no symbol for it in either
 binary). Cycles and wall time were not used: other sessions loaded
 the host.
+
+### 2026-12-14 · `detrytus ll` refuses a file that is not LLVM IR
+
+trylobite's kernel build once handed `detrytus ll` the wrong `core-*.ll`
+(trylobite #198). A file holding only `this is not IR`, read beside a
+kernel's real modules, was taken as an empty module: the kernel built,
+5,456 bytes smaller, without the functions that file should have
+defined. The reader skipped every top-level line it did not know, so a
+file of nothing it knew was no error.
+
+- **Refused: a file with no line of IR.** IR here is a line that
+  begins as LLVM's top-level entities do: `define`, `declare`, a
+  global (`@`), a type (`%`), metadata (`!`), a comdat (`$`),
+  `source_filename`, `target`, `attributes`, `module`, `uselistorder`.
+  The error names the file and its first other line, or says it holds
+  only blank lines and comments. `--prune` reads the same way.
+- **Not refused (yet): one unknown line in a file of IR.** That would
+  also catch two files run together or a truncated one, and rustc's
+  full IR (core, compiler_builtins, a crate with `global_asm!`) holds
+  nothing outside the list above, so it would not break today's
+  builds. But the 2026-11-24 entry keeps the reader tolerant of what a
+  later LLVM may add, and a new top-level form would then stop every
+  build until the list caught up. Which to prefer is the owner's call;
+  this takes the step both allow.
+- **Seen in passing, not changed:** `module asm` (what `global_asm!`
+  becomes) is skipped as a line lowering has no use for, so its code
+  is dropped without a word. A program that uses `global_asm!` builds
+  without it.

@@ -4033,3 +4033,30 @@ fn an_index_with_a_stride_of_a_power_of_3_is_a_shift_by_its_exponent() {
     }
     assert_eq!(run_text(&src).0, 0, "offsets that are not index times stride");
 }
+
+#[test]
+fn a_file_that_is_not_llvm_ir_is_refused() {
+    // Read beside a real module, a file of no IR at all used to be an
+    // empty module: the program built, without what it should have
+    // defined. Its name, and its first line, are what the error shows.
+    let dir = std::env::temp_dir().join(format!("detrytus-ll-not-ir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("prog.ll");
+    let junk = dir.join("junk.ll");
+    let empty = dir.join("empty.ll");
+    std::fs::write(&real, "define i32 @main(i32 %argc, ptr %argv) {\n  ret i32 0\n}\n").unwrap();
+    std::fs::write(&junk, "\n; a comment is still not IR\nthis is not IR\n").unwrap();
+    std::fs::write(&empty, "").unwrap();
+    // The precondition: the real module translates on its own.
+    detrytus_tc::ll::translate(&[&real], &[]).unwrap();
+    let refused = |paths: &[&Path]| detrytus_tc::ll::translate(paths, &[]).unwrap_err().to_string();
+    let shown = junk.display();
+    assert_eq!(refused(&[&real, &junk]), format!("{shown}:3: not LLVM IR: this is not IR"));
+    assert_eq!(refused(&[&junk]), format!("{shown}:3: not LLVM IR: this is not IR"));
+    assert_eq!(
+        refused(&[&real, &empty]),
+        format!("{}: not LLVM IR: only blank lines and comments", empty.display())
+    );
+    let pruned = detrytus_tc::ll::prune(&[&real, &junk], &["main"]).unwrap_err().to_string();
+    assert_eq!(pruned, format!("{shown}:3: not LLVM IR: this is not IR"));
+}
