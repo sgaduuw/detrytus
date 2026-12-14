@@ -5593,6 +5593,33 @@ rounds, at the same instructions, while this PR's matched the original
 in 3 of 4 (MEASURED). Other work shared the host throughout; wall time
 and cycles from this session do not separate the builds.
 
+### 2026-12-14 · A hart plugged in again while it leaves is kept
+
+trylobite#178: `run --plug` for a hart whose removal was still waiting
+for it to stop did nothing. `add` refuses a hart that is not absent, a
+leaving hart is still running, and `apply_hotplug` ignores the answer,
+so no event came and the hart was gone for good once it stopped. The
+kernel was never told.
+
+- **The plug waits for the stop.** `add` on a running hart with a
+  removal pending marks it (`plug_waiting`) and answers true. When the
+  hart stops itself it stays present, STATE 0, with a fresh slot as a
+  new `add` gives, and the kind +1 event is queued then. The kernel
+  starts it as it starts any added hart; trylobite needs no change.
+- **Not a cancelled removal.** Cancelling would have the kernel learn
+  of the plug while the hart may already be inside its leave, past the
+  point where clearing its mark helps; a stop then left a hart nobody
+  restarts. Deferring keeps one order: removal, stop, then addition.
+- **The last word wins.** A second removal before the stop withdraws
+  the waiting plug, and the hart goes. A second plug while one waits is
+  refused, as a plug of a hart that is there.
+- The events say what happened, in order: removal requested, then added
+  once stopped. Nothing is reported as lost.
+
+**Tests.** `harts::tests`: a plug while removal waits gives no event
+until the stop, then STATE 0 and the added event; a second removal
+withdraws it and the hart goes absent. Both failed before the change.
+
 ### 2026-12-14 · Harts on host threads, through a Port (#114, stage 3, PR 2)
 
 Stage 3's second PR: `Parallel` (rust/parallel/, the crate
