@@ -7082,3 +7082,150 @@ passes under Miri here: 9 tests in 480 s, `forbidden 0` throughout,
 and every Miri-OK case's twin showing in 5 to 20 of 20 tries
 (MEASURED). The counts move with how the other tests interleave:
 Granny's run of the table alone had SB+lr.rl's twin at 3 of 20.
+
+### 2026-12-14 · The JIT's kept pointers stay valid (#173; #114, stage 5, PR 1)
+
+The JIT keeps two kinds of raw pointer across calls back into Rust,
+and both were made in a way that a later Rust borrow invalidates under
+Rust's aliasing rules (TRACED, then MEASURED under Miri):
+- **Page pointers.** `remember` (jit/src/lib.rs) stores the pointer
+  `Hart::jit_page` returns, made in `TryteRam::page_ptr` from
+  `page_mut`'s `&mut [i16]` into the page's `Box<[i16]>`, in the
+  JIT's page table, and compiled code loads and stores through it for
+  as long as the hart's view holds, across calls and across the
+  interpreter's steps between them.
+- **The registers pointer.** `run` made `Ctx.regs` from
+  `(*hart_ptr).regs_mut()`, a pointer under a `&mut Hart`, and every
+  helper then made `&mut *ctx.hart` while compiled code went on using
+  `regs`.
+
+The practical risk was low: the accesses through these pointers are in
+Cranelift's output, which LLVM never sees (REASONED, as in the issue).
+But it was undefined behaviour in Rust's model, of the class #172
+fixed in the block copy, and stage 5 reshapes exactly this pointer API
+(`ram_page`/`jit_page` become per-layout methods in PR 2), so it is
+fixed first, at the storage, not guarded.
+
+**The audit** (TRACED at 96a5256; every borrow of a page that can
+happen while compiled code holds a pointer into it, which, since the
+page table outlives each call, is any Rust access between two compiled
+ones):
+
+| where | borrow | reached from |
+|---|---|---|
+| ram.rs:209, `page_ptr` | `page_mut`'s `&mut [i16]` | `Bus::ram_page` <- `Hart::jit_page` <- `remember` (a second slot for the same page: the store slot after the load slot); `copy_trytes`, `fill_trytes`, `read_trytes` <- the bus's block runs <- `Hart::jit_memory` (`helper_memory`: `tmove`, `tfill`, `bsum`, `wsum`) and the interpreter |
+| ram.rs:405, `fill_trytes` | `from_raw_parts_mut` over the run | as above, `tfill` |
+| ram.rs:326, `store` (word) | `page_mut` | `Bus::write` <- `sw`, `swm`, AMOs, `sc`, `helper_store`'s slow path |
+| ram.rs:433, `poke` | `page_mut` | tryte stores (`st`, binary and network stores), a word store across a page edge, `dma_in` (a received frame, bus.rs:398), `Bus::poke` (loaders: cli main.rs:510, threads.rs:36, debug engine.rs:156, wasm lib.rs:76) |
+| ram.rs:438, `dma_page_in` | `page_mut` | a block read (bus.rs:448) |
+| ram.rs:292, :302, :450, :215 (`get`, `word`, `dma_page_out`, `trytes`) | shared, through the box | every load, a block write, the debugger; under Tree Borrows a foreign read freezes the kept pointer's `&mut` parent, so a later compiled store is forbidden |
+| jit lib.rs:1203, `Ctx.regs` | `regs_mut`'s `&mut self` | invalidated by `&mut *ctx.hart` in `helper_load` (:314), `helper_store` (:337), `helper_system` (:373), `helper_memory` (:391), `helper_compute` (:409) |
+
+Not affected: `Ctx.load_pages`/`store_pages` (made from the JIT's own
+`Views` each call; nothing reborrows them during it), `Ctx.insns`
+(shared), `Ctx` itself (helpers reborrow it from the pointer compiled
+code was called with), and `PackedRam` (atomics behind `&self`).
+
+**The fix.**
+- **Pages:** a `TryteRam` page is a `Page`, a `NonNull<i16>` to its
+  `PAGE` trytes, allocated once (a leaked `Box<[i16]>`) and freed on
+  drop. Rust reads and writes through that pointer by offset, as
+  compiled code does, so every pointer into a page carries the
+  allocation's own provenance, and no access invalidates another.
+  Nothing makes a `&mut` into a page; shared slices are made only for
+  reads that end within a call (`trytes`, `dma_page_out`,
+  `read_trytes`). `tfill` writes a tryte at a time through the pointer
+  instead of through a `&mut` slice. `Page::get` and `set` keep the
+  index check the slices had. `TryteRam` stays `Send` and `Sync`,
+  asserted at compile time.
+- **Registers:** `Hart::regs_ptr(hart: *mut Hart)` names the field
+  through the raw pointer (`&raw mut (*hart).regs`), so the pointer
+  carries `hart_ptr`'s own provenance, which a helper's
+  `&mut *hart_ptr` leaves valid. It replaces `regs_mut`, whose only
+  user this was.
+
+**Why a raw allocation, not `Cell` or `UnsafeCell` elements.** Each
+would make Rust's own accesses safe code, but the page would still be
+a `Box`, and a `Box` is retagged as unique when it moves through a
+function argument, under both models: the kept pointers would rest on
+the map never passing its boxes by value, which nothing enforces
+(REASONED). A pointer from a raw allocation has no such parent. The
+speed is the same either way (REASONED: `Cell<i16>` and a raw `i16`
+access compile to the same load or store); the raw allocation keeps
+the rule in one small type whose every method is one pointer access.
+
+**Shape for PR 2.** `page_ptr`'s promise is now the layout's: a
+pointer valid as long as the RAM, which no access the RAM makes
+invalidates. `ram_page`/`jit_page` can become per-layout methods
+carrying that promise; `PackedRam` already keeps it (atomics behind
+`&self`). Nothing else here is layout-specific.
+
+**Tests.** tests/jit_pointers.rs models compiled code without the JIT:
+it keeps `jit_page`'s pointer and then stores through the bus (words
+and trytes), pokes, takes a second `jit_page` for the same page, runs
+`tfill` and `tmove`, receives a frame and does a block read, reading
+and writing through the kept pointer around each; and it keeps
+`regs_ptr`'s pointer across `jit_compute` through `&mut *hart_ptr`, as
+`helper_compute` does. Natively all 7 pass before and after. Under
+Miri, each test run alone failed before the fix, with Stacked Borrows
+and with Tree Borrows (14 of 14, MEASURED; the page pointer made at
+ram.rs:211 and invalidated by `page_mut`, the registers pointer by the
+helper's `&mut *hart_ptr`), and all pass after, with both, as does
+tests/tryte_ram_copy.rs (MEASURED). A `regs_ptr` that goes through an
+autoref `&mut` fails the registers test under both (MEASURED, a
+mutant). The Miri workflow runs the file, and has it in its path
+filter; ram.rs already was. hart.rs, where `regs_ptr` and `jit_page`
+live, stays out of the filter, as stage 4 left it, so a change to
+either is checked by the weekly run, not on its own pull request.
+Adding hart.rs would run Miri on most core pull requests; that is
+Eelco's call.
+
+**No behaviour change.** Every gate passes: fmt, clippy
+`--workspace --all-targets -D warnings`, `cargo test --workspace` (924
+tests), `cargo test --release -p detrytus-parallel --lib`, the
+WebAssembly build with rustup's stable toolchain, and Miri on
+jit_pointers and tryte_ram_copy (MEASURED). The eleven example cases,
+each with the JIT, `--no-jit` and `--ram packed --no-jit`, print the
+same output, step count and exit status as 96a5256 (33 runs, `diff` of
+the transcripts; MEASURED at 66ce565 and 3cd28ac). trylobite 9a1d1df
+(the commit the earlier stages measured on; a scratch worktree), its
+image and generated code built by each binary: boot (`run --disk
+--stats --clock 1767225600 --seed 1958`, stdin /dev/null) 783,875
+steps and `make benchmark`'s run 162,241,403, JIT and `--no-jit`, the
+same console and `wc`, and trykern.s, fsd-rust.s and ipd-rust.s
+byte-identical between 96a5256, 66ce565 and 3cd28ac (MEASURED).
+trylobite's main, 69b4a4e, gives 800,965 and 152,903,079 on 96a5256
+and 66ce565 (MEASURED). The
+timing runs below check every run's steps and output too.
+
+**Speed.** MEASURED on an Apple A18 Pro, trylobite 9a1d1df's image:
+interleaved pairs, order alternating, only the detrytus process
+timed, under `/usr/bin/time -l`, against a 96a5256 release build;
+"control" is that build against a copy of itself, run beside each
+set. Per-pair ratio medians over the pairs counted, the first pair
+left out (in brackets, how many pairs ran higher than the base):
+
+| workload | build | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark, JIT | 3cd28ac | 14 | 0.9931 | 0.9953 (0/14) | 0.9947 |
+| the same | control | 14 | 1.0120 | 1.0000 | 1.0030 |
+| benchmark, `--no-jit` | 3cd28ac | 20 | 0.9978 | 0.9952 (0/20) | 1.0017 |
+| the same | control | 20 | 1.0005 | 1.0000 | 1.0011 |
+| boot, JIT | 3cd28ac | 60 | 1.0062 | 0.9966 (0/60) | 1.0005 |
+| the same | control | 60 | 1.0063 | 1.0000 | 0.9999 |
+
+So rounds got no slower: about 0.5% fewer instructions on the
+benchmark both ways and 0.3% on boot, with wall time and cycles within
+what the control moves (its wall IQRs were 2% to 5%; the load average
+was 2 to 4, with a file sync running).
+
+**The index check's message.** At 66ce565, `Page::get` and `set`
+checked with `assert!(i < PAGE, "tryte {i} of a page")`, and the
+interpreter ran 0.19% more instructions than 96a5256 (`--no-jit`,
+14/14 pairs; JIT 1.0005, boot 1.0025; wall and cycles within the
+control). Single-change variants, medians of 3 runs of `--no-jit`
+(MEASURED): `tfill` back to a slice fill, 1.00196, no change; no
+check, 0.99250; the check without a message, 0.99542. So the message
+was the cost; why a message costs more than a slice's own bounds check
+is not traced (the disassembly was not read). 3cd28ac keeps the check,
+without a message: an index past the page panics, as the slice's did.
