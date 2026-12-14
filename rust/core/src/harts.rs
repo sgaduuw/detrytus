@@ -70,6 +70,9 @@ struct Slot {
     span: i64,
     last: i64,
     removal_requested: bool,
+    /// Plugged in again while its removal waited for it to stop: it
+    /// stays, and is announced as added once it has stopped.
+    plug_waiting: bool,
 }
 
 /// A request to start a hart, captured when CONTROL was written.
@@ -156,14 +159,23 @@ impl HartController {
 
     // --- hot-plug, driven by the platform -----------------------------------
 
-    /// Plug in hart `h`: it arrives stopped. False if it is already there.
+    /// Plug in hart `h`: it arrives stopped. A hart still running while
+    /// its removal waits for it to stop is kept, and arrives stopped once
+    /// it has. False if it is already there to stay.
     pub fn add(&mut self, h: i64) -> bool {
-        if self.slot(h).state != ABSENT {
-            return false;
+        let slot = self.slot_mut(h);
+        match slot.state {
+            ABSENT => {
+                *slot = Slot { state: STOPPED, ..Slot::default() };
+                self.events.push_back(ADDED + 3 * h);
+                true
+            }
+            RUNNING if slot.removal_requested && !slot.plug_waiting => {
+                slot.plug_waiting = true;
+                true
+            }
+            _ => false,
         }
-        *self.slot_mut(h) = Slot { state: STOPPED, ..Slot::default() };
-        self.events.push_back(ADDED + 3 * h);
-        true
     }
 
     /// Ask for hart `h` to be removed. A stopped hart goes at once; a
@@ -173,7 +185,10 @@ impl HartController {
         match slot.state {
             ABSENT => return false,
             STOPPED => slot.state = ABSENT,
-            _ => slot.removal_requested = true,
+            _ => {
+                slot.removal_requested = true;
+                slot.plug_waiting = false; // the last word is removal
+            }
         }
         self.events.push_back(REMOVAL_REQUESTED + 3 * h);
         true
@@ -252,9 +267,16 @@ impl HartController {
                 self.running.insert(at, h);
             }
             -1 if h == current && slot.state == RUNNING => {
-                slot.mailbox.clear();
-                slot.state = if slot.removal_requested { ABSENT } else { STOPPED };
-                slot.removal_requested = false;
+                let replug = slot.plug_waiting;
+                if replug {
+                    // Removed and added at once: a fresh slot, as `add`.
+                    *slot = Slot { state: STOPPED, ..Slot::default() };
+                    self.events.push_back(ADDED + 3 * h);
+                } else {
+                    slot.mailbox.clear();
+                    slot.state = if slot.removal_requested { ABSENT } else { STOPPED };
+                    slot.removal_requested = false;
+                }
                 self.stops.push(h);
                 self.running.retain(|&r| r != h);
             }
@@ -376,5 +398,34 @@ mod tests {
         assert!(c.event_pending(0));
         assert_eq!(c.read(LOCAL + EVENT, 0), ADDED + 3);
         assert_eq!(c.state(1), STOPPED);
+    }
+
+    #[test]
+    fn a_plug_while_removal_waits_comes_when_the_hart_stops() {
+        let mut c = HartController::new(&[0, 1]);
+        c.write(slot_addr(1, CONTROL), 0, 1);
+        assert!(c.request_removal(1));
+        assert_eq!(c.read(LOCAL + EVENT, 0), REMOVAL_REQUESTED + 3);
+        assert!(c.add(1), "taken, for when it stops");
+        assert!(!c.event_pending(0), "no event while it still runs");
+        c.write(LOCAL + CONTROL, 1, -1);
+        assert_eq!(c.state(1), STOPPED, "present, ready to start again");
+        assert_eq!(c.take_stops(), vec![1]);
+        assert_eq!(c.read(LOCAL + EVENT, 0), ADDED + 3);
+        assert!(!c.add(1), "there already");
+    }
+
+    #[test]
+    fn a_second_removal_withdraws_a_waiting_plug() {
+        let mut c = HartController::new(&[0, 1]);
+        c.write(slot_addr(1, CONTROL), 0, 1);
+        assert!(c.request_removal(1));
+        assert!(c.add(1));
+        assert!(c.request_removal(1));
+        assert_eq!(c.read(LOCAL + EVENT, 0), REMOVAL_REQUESTED + 3);
+        assert_eq!(c.read(LOCAL + EVENT, 0), REMOVAL_REQUESTED + 3);
+        c.write(LOCAL + CONTROL, 1, -1);
+        assert_eq!(c.state(1), ABSENT, "the last word was removal");
+        assert_eq!(c.read(LOCAL + EVENT, 0), 0);
     }
 }
