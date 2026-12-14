@@ -6976,3 +6976,109 @@ tests finish in 0.00 s, long before IRIW (MEASURED, review). Parking
 the harts in the meets was left out: futex wakes would start each try
 less closely together and could blunt the SB cases, which are the ones
 that catch mutants (REASONED).
+
+### 2026-12-14 · The litmus table on CI's hosts; Miri in CI (#114, stage 4, PR E)
+
+**What the runners showed.** These are the first CI figures for the
+litmus table: #185's run 49367705972 at e267c24, release, 200,000
+tries per case (MEASURED). Every case gave `forbidden 0` on both
+runners.
+
+The twin counts were:
+
+| case | ubuntu-latest (x86-64) | ubuntu-24.04-arm (Neoverse N2) |
+|---|---|---|
+| SB+fence w,r+fence w,r | 0 | 14 |
+| SB+lr.rl+fence w,r | 0 | 577 |
+| SB+amoswap.aqrl+fence w,r | 0 | 2 |
+| SB+amoadd.aqrl z between+fence w,r | 0 | 79 |
+| MP+sc.rl+fence r,r | 0 | 1 |
+| R+fence w,w+fence w,r | 0 | 1 |
+| lr/sc increments | 140,421 | 103,901 |
+| amoadd increments | 159,045 | 105,293 |
+| tfill beside an st | 51,925 | 86,097 |
+| every other case with a twin | 0 | 0 |
+
+The release step's tests took 8.85 s on x86-64 and 7.59 s on arm64.
+
+What the runners showed:
+- **On N2**, the SB-shaped twins show, though far less often than on
+  this core (2 to 577, against thousands here). So the store-to-load
+  shapes reorder on N2, and it can catch a missing store-to-load
+  barrier, the `lr` one from #183 included.
+  - For the fence cases the twin is exactly the build whose barrier
+    is missing (an empty-set `fence`), so a twin above 0 says,
+    directionally, that such a build can fail there.
+  - Each figure is one sample. A twin count does not predict a mutant's:
+    on this core, with `fence(SeqCst)` gone from `Port::fence`,
+    SB+fence's forbidden count over five runs was 30, 702, 5, 25 and 19,
+    against twins of 80 to 912; with the `lr` barrier gone, 22,488
+    against a twin of 31,486 (MEASURED by Granny). So a mutant may show
+    0 in a run where its twin showed a few (REASONED; none of her runs
+    did). MP+sc.rl and R showed once each and SB+amoswap twice: too few
+    to call them validated on N2. That the `lr` mutant fails on N2 rests
+    on its twin; a mutant run on that runner would settle it.
+  - The reader-side, LB, IRIW, 2+2W, S and WRC twins stayed at 0, as
+    they do here.
+- **On x86-64 every ordering twin was 0, the SB ones included**, though
+  TSO allows SB. Why is not known. It may be the runner's scheduling (4
+  vCPUs, by GitHub's docs), or the Port's per-access work between the
+  store and the load; neither is measured. So on x86 the table catches
+  only the atomicity mutants. The earlier sentence that the SB twins
+  "can show there" was too hopeful.
+- **The sampled reader for N2** that Granny suggested stays a
+  possible next step. Nothing here needs it yet.
+
+(The runner models, Neoverse N2 and the x86 VM, come from GitHub's
+runner docs, not the logs: REASONED.)
+
+**Miri in CI.** A new workflow, .github/workflows/miri.yml, runs Miri
+on ubuntu-latest:
+- on a weekly schedule, on manual dispatch, and on pull requests that
+  touch packed.rs, memory.rs (the epochs behind `after_store`),
+  ram.rs, the two Miri test files, the parallel crate or the workflow
+  itself. hart.rs is left out: under Miri no test takes an instruction
+  to the Port (the mapping tests are left out, below), so a change
+  there gives Miri nothing new;
+- pull requests use a pinned nightly, nightly-2026-12-13 (rustc
+  1.102.0-nightly fb83c26bd 2026-12-12, the one the local runs used; its
+  manifest has Miri for x86_64 Linux, MEASURED), so one goes red only
+  for its own change; the weekly run takes the latest nightly, which
+  shows when a bump is due. A new push to a pull request cancels the run
+  before it;
+- (each step runs `cargo +$NIGHTLY miri test`, written below as
+  `+nightly`)
+- `cargo +nightly miri test -p detrytus-parallel --lib --
+  --show-output`, which is the litmus table's Miri-OK cases at 20 tries
+  each, plus the crate's unit tests;
+- `cargo +nightly miri test -p detrytus-core --test packed_threads`,
+  which ran here in 78 s with 8 passed (MEASURED);
+- `cargo +nightly miri test -p detrytus-core --test tryte_ram_copy`,
+  TryteRam's block copy, whose aliasing only Miri sees (#172): 3
+  passed in 15 s here (MEASURED).
+
+Miri's seed is fixed, so a rerun on the same code and nightly explores
+the same interleavings. It still has the power: on the litmus table,
+Miri caught each of three mutants Granny made, `walk_load` Relaxed
+(10 of 20), `Port::fence`'s Release and Acquire arms gone (6 cases, 6
+to 12 of 20), and `fence_i`'s Acquire gone (13 of 20) (MEASURED by
+Granny). More seeds (`-Zmiri-many-seeds`) would multiply the time; left
+out.
+
+It is a workflow of its own so that CI's per-PR time does not grow;
+the parallel crate alone took 493 s under Miri here (PR B). With it,
+the "validated under Miri" line in PR B's entry holds on CI and not
+only locally: MP+fences, MP+sc.rl, MP+lr.aq, MP+page walk,
+MP+fence.i and WRC. Miri is the only check that a Release or Acquire
+in the Port is still there, on every host we run.
+
+**The mapping tests are left out under Miri.** The first run of this
+workflow's command, made here, stopped at the mapping tests from PR B:
+the assembler calls `current_dir`, which Miri's isolation refuses
+(MEASURED). Those tests step one hart on one thread, so Miri has
+nothing to judge in them. `mod mapping` is `#[cfg(not(miri))]`, and
+every other build still runs them. With that change the parallel crate
+passes under Miri here: 9 tests in 480 s, `forbidden 0` throughout,
+and every Miri-OK case's twin showing in 5 to 20 of 20 tries
+(MEASURED). The counts move with how the other tests interleave:
+Granny's run of the table alone had SB+lr.rl's twin at 3 of 20.

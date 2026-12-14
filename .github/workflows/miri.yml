@@ -1,0 +1,53 @@
+name: Miri
+
+# Parallel mode's Release and Acquire orderings are checked only here:
+# on the hosts CI and we run, the litmus table's reader-side twins never
+# show natively (CONTEXT.md, #114 stage 4), and Miri catches a missing
+# one. Miri is slow, so it runs weekly, on demand, and on pull requests
+# that touch the shared RAM or the parallel crate.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "rust/core/src/packed.rs"
+      - "rust/core/src/memory.rs"
+      - "rust/core/src/ram.rs"
+      - "rust/core/tests/packed_threads.rs"
+      - "rust/core/tests/tryte_ram_copy.rs"
+      - "rust/parallel/**"
+      - ".github/workflows/miri.yml"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run for the one before.
+concurrency:
+  group: miri-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned, so a pull request goes red only for its own change. The
+  # weekly run takes the latest nightly and shows when a bump is due.
+  NIGHTLY: ${{ github.event_name == 'schedule' && 'nightly' || 'nightly-2026-12-13' }}
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      # The table runs the cases Rust's model can judge, 20 tries each;
+      # their twins print, so the log shows Miri can see each shape.
+      - name: Parallel crate
+        run: cargo "+$NIGHTLY" miri test -p detrytus-parallel --lib -- --show-output
+      # PackedRam's threads tests cut their counts under Miri (miri_or).
+      - name: Shared RAM
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test packed_threads
+      # TryteRam's block copy: aliasing that only Miri sees (#172).
+      - name: Tryte RAM copy
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test tryte_ram_copy
