@@ -270,7 +270,10 @@ impl Context {
 /// not an older one or another hart's, stays the caller's job.
 /// For detrytus-parallel, not a stable interface.
 ///
-/// ```compile_fail,E0423
+/// Only the constructor's privacy stops this (E0603); the path itself
+/// is good, as `first_life`'s example shows:
+///
+/// ```compile_fail,E0603
 /// let _ = detrytus_core::memory::Epochs(719);
 /// ```
 #[doc(hidden)]
@@ -279,6 +282,10 @@ pub struct Epochs(pub(crate) u32);
 
 impl Epochs {
     /// The count of a hart's first life: none made yet.
+    ///
+    /// ```
+    /// let _ = detrytus_core::memory::Epochs::first_life();
+    /// ```
     pub fn first_life() -> Self {
         Epochs(0)
     }

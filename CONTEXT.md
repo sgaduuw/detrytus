@@ -5710,7 +5710,8 @@ the approved survey's (P-A, T-A, W-A, D6, D9, D10). Labels:
    `set_epochs` is never handed a count past the 719 epochs a hart
    has, which would wrap into another hart's epochs and let a stale
    `sc` succeed (review, REASONED). Handing a hart its own latest
-   count stays the caller's job (port.rs, under the lock). The CLI does not
+   count stays the caller's job: port.rs keeps it at the stop and
+   `Shared::start` hands it back, both under the lock. The CLI does not
    use the crate until `run --threads` (PR 4).
 
 **Tests.** rust/parallel/tests/guests.rs (rust/cli/tests/parallel.rs
