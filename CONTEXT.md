@@ -6648,3 +6648,34 @@ expected; the demo, not the machine, assumes rounds (REASONED).
 trylobite's harness (tests/kernel.py) passes `--max-steps` and parses
 `N steps, exit`, so these boots were driven by a scratch script; that
 is trylobite #285.
+
+### 2026-12-14 · The tests run on arm64 too (#114, stage 4, PR A)
+
+Stage 4 (litmus tests and arm64 CI) was approved as surveyed, all eight
+recommendations:
+- Litmus tests sit at the Port. Guest programs wait for the JIT
+  (stage 5): the interpreter puts about 22 ns between two guest
+  accesses, which hid every reordering (0 of 1,000,000 for guest SB and
+  MP, with the harts overlapping in about 44% of tries) (MEASURED).
+- Keep the weakest host fence per ISA fence, and document which
+  guarantees rest on the hardware.
+- A case is validated when a broken build fails it on at least one host
+  where its allowed twin shows.
+- arm64 Linux in CI now; macOS later.
+- Miri in its own workflow.
+- MMIO shapes are left out of the table.
+- A test of the instruction-to-Port mapping.
+- 200,000 to 1,000,000 tries a case, at most about 10 s a host.
+
+PR A adds `ubuntu-24.04-arm` to CI as a matrix. That runner is free
+and unlimited for a public repository (GitHub's docs). Rust's aarch64
+Linux target uses outline atomics, which pick LSE at run time, while
+the macOS target has LSE inline (MEASURED from the target specs). So
+the runner tests a path no Mac does.
+
+Both hosts run `cargo test` and the release tests of the parallel
+crate. Format, lint and the wasm build run on x86-64 only, since they
+do not depend on the host. The arm64 leg first checks
+`/proc/cpuinfo` for `atomics`, because parallel mode does not target
+arm64 without LSE. The runner is Neoverse N2 (Armv9), so it should
+pass (REASONED).
