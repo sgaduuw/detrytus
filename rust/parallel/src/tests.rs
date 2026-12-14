@@ -7,9 +7,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
+use detrytus_core::block::{MemoryDisk, Transfer};
 use detrytus_core::bus::{Access, BusError, CONSOLE_OUT};
 use detrytus_core::isa;
 use detrytus_core::memory::Context;
+use detrytus_core::net::net_addr;
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 /// How long a test waits for a run: it only turns a hang into a failure.
@@ -65,7 +67,7 @@ fn a_thread_that_panics_halts_the_machine() {
         }
         // Long enough for hart 0's loop to retire instructions.
         thread::sleep(Duration::from_millis(50));
-        guarded(&shared, 1, || panic!("on purpose"))
+        guarded(&shared, "hart 1's thread", || panic!("on purpose"))
     });
     let report = within(move || m.run());
     panics.join().unwrap();
@@ -85,7 +87,7 @@ fn a_panic_under_the_devices_lock_reports_its_message() {
     let shared = Arc::clone(&m.shared);
     let panics = Arc::clone(&shared);
     within(move || {
-        guarded(&panics, 0, || {
+        guarded(&panics, "hart 0's thread", || {
             let _devices = panics.lock();
             panic!("a device bug")
         })
@@ -96,32 +98,101 @@ fn a_panic_under_the_devices_lock_reports_its_message() {
     }
 }
 
-/// A store that clears the epoch a `wrs` sleeper holds wakes it at once,
-/// not only at its re-check: here the sleeper parks for 60 s, and the
-/// store lands after it has looked at its reservation and found it held.
-#[test]
-fn a_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
-    let m = Parallel::new(2, 1, 2);
-    let shared = Arc::clone(&m.shared);
+/// Hart `h`, on a thread of its own, reserves the word at `addr` and
+/// sleeps in `wrs` for 60 s, far past any re-check: the receiver says
+/// when it woke. Returns once it has looked at its reservation and found
+/// it held, so whatever clears the epoch next lands while it sleeps (or
+/// just before, when `held` sees it).
+fn sleeper(shared: &Arc<Shared>, h: i64, addr: i64) -> mpsc::Receiver<()> {
     let (looked_tx, looked_rx) = mpsc::channel();
     let (woke_tx, woke_rx) = mpsc::channel();
-    let sleeper = Arc::clone(&shared);
+    let sleeper = Arc::clone(shared);
     thread::spawn(move || {
-        sleeper.signals.attach(0, thread::current());
+        sleeper.signals.attach(h, thread::current());
         let mut port = Port::new(Arc::clone(&sleeper), Fpu::default());
-        let mut ctx = Context::new(0);
-        port.load_reserved(&mut ctx, 19683).unwrap();
+        let mut ctx = Context::new(h);
+        port.load_reserved(&mut ctx, addr).unwrap();
         let held = || {
             let held = port.holds_reservation(&ctx);
             looked_tx.send(held).unwrap();
             held
         };
-        sleeper.signals.watch(0, held, || thread::park_timeout(Duration::from_secs(60)));
+        sleeper.signals.watch(h, held, || thread::park_timeout(Duration::from_secs(60)));
         let _ = woke_tx.send(());
     });
     assert!(looked_rx.recv_timeout(GIVE_UP).expect("the sleeper looked"), "its reservation held");
+    woke_rx
+}
+
+/// A store that clears the epoch a `wrs` sleeper holds wakes it at once,
+/// not only at its re-check.
+#[test]
+fn a_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
+    let m = Parallel::new(2, 1, 2);
+    let shared = Arc::clone(&m.shared);
+    let woke = sleeper(&shared, 0, 19683);
     let mut port = Port::new(Arc::clone(&shared), Fpu::default());
     let mut ctx = Context::new(1);
     port.update(&mut ctx, 19683, |_| 7).unwrap();
-    woke_rx.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
+    woke.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
+}
+
+/// A block read that lands on a word a `wrs` sleeper reserved clears its
+/// epoch as a store would, and wakes it as a store does: here as the
+/// device thread finishes the read.
+#[test]
+fn a_block_read_into_ram_wakes_a_wrs_sleeper() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+    let shared = Arc::clone(&m.shared);
+    let woke = sleeper(&shared, 0, 19683);
+    let mut d = shared.lock();
+    d.bus.block.transfer =
+        Some(Transfer { command: BLOCK_READ, first: 0, pages: vec![1], done_at: 5 });
+    shared.catch_up(&mut d, 5);
+    assert!(d.bus.block.finished, "the read finished");
+    drop(d);
+    woke.recv_timeout(Duration::from_secs(10)).expect("the read woke the sleeper");
+}
+
+/// A frame waits for a buffer; a hart arms one over a word a `wrs`
+/// sleeper reserved. The access that arms it hands it the frame (no
+/// device thread runs here to do it later), and the frame landing wakes
+/// the sleeper.
+#[test]
+fn arming_a_buffer_delivers_a_frame_that_waits_and_wakes_a_wrs_sleeper() {
+    const RX_ADDR: i64 = 3;
+    const RX_SIZE: i64 = 6;
+    const RX_COMMAND: i64 = 9;
+    let mut m = Parallel::new(2, 1, 2);
+    m.bus().net.arrived.push_back((1..=20).collect());
+    let shared = Arc::clone(&m.shared);
+    let woke = sleeper(&shared, 0, 19683);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let ctx = &mut Context::new(1);
+    port.write(ctx, net_addr(RX_ADDR), 3, 19683 - 6).unwrap();
+    port.write(ctx, net_addr(RX_SIZE), 3, 100).unwrap();
+    port.write(ctx, net_addr(RX_COMMAND), 3, 1).unwrap();
+    {
+        let mut d = shared.lock();
+        assert!(d.bus.net.armed.is_none(), "the buffer took the frame");
+        assert_eq!(d.bus.peek(19683 + 13, 1).unwrap(), 20, "the frame's last octet");
+    }
+    woke.recv_timeout(Duration::from_secs(10)).expect("the frame woke the sleeper");
+}
+
+/// A hart plugged in while the machine runs is one a store can wake from
+/// `wrs`, as the harts it was built with are.
+#[test]
+fn a_store_wakes_a_hot_plugged_hart_in_wrs() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.schedule(0, Hotplug::Add(1)).unwrap();
+    let shared = Arc::clone(&m.shared);
+    shared.catch_up(&mut shared.lock(), 0);
+    assert_eq!(shared.lock().bus.harts.state(1), harts::STOPPED, "plugged in");
+    let woke = sleeper(&shared, 1, 19683);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut ctx = Context::new(0);
+    port.update(&mut ctx, 19683, |_| 7).unwrap();
+    woke.recv_timeout(Duration::from_secs(10)).expect("the store woke the sleeper");
 }

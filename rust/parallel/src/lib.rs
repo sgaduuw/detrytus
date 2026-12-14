@@ -13,15 +13,27 @@
 //! nothing (an unfinished block operation, a trap) and around each
 //! sleep. `wfi` and `wrs` park the thread.
 //!
+//! A thread of its own serves the devices that take time (decision D-A):
+//! it sleeps until the first thing due (a block command or a send
+//! finishing, the link's next look, a hot-plug change, a hart to start)
+//! and then, under the lock, moves the devices on to now, makes the
+//! hot-plug changes due, starts the harts asked for and sets the lines,
+//! so a hart sleeping in `wfi` for a device's interrupt is woken. A
+//! hart's device access does the same catching up first, and after it
+//! the part that needs no time (a buffer just armed takes a frame that
+//! waits); it wakes the device thread only when the access brought the
+//! next thing due forward. The devices state their latency in rounds;
+//! here those figures are microseconds (decision D5), and the link is
+//! looked at every `POLL_ROUNDS` microseconds (D6).
+//!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
 //! A thread that panics records an outcome too, so the rest never wait
 //! for it. Time is microseconds of the host's monotonic clock since the
 //! run began.
 //!
-//! Not here yet: a thread for the devices (timed completions move on
-//! only when a hart touches a device), hot-plug, and the command's
-//! `run --threads` (#114, stage 3, PRs 3 and 4).
+//! Not here yet: the command's `run --threads`, whose thread keeps the
+//! console through [`Parallel::run_with`] (#114, stage 3, PR 4).
 
 mod port;
 mod signals;
@@ -29,16 +41,17 @@ mod signals;
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use detrytus_core::advance;
+use detrytus_core::block::BLOCK_READ;
 use detrytus_core::bus::Bus;
 use detrytus_core::entropy::Entropy;
 use detrytus_core::fpu::Fpu;
 use detrytus_core::hart::{Hart, Stop};
-use detrytus_core::harts::{self, MAX_HART, Start};
-use detrytus_core::machine::{can_wake, hart_numbers, wake};
+use detrytus_core::harts::{self, ABSENT, MAX_HART, Start};
+use detrytus_core::machine::{Hotplug, can_wake, hart_numbers, wake};
 use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
 use detrytus_core::packed::PackedRam;
@@ -118,18 +131,48 @@ struct Devices {
     lives: Vec<JoinHandle<Life>>,
     /// When the link is next looked at for frames.
     next_poll: i64,
+    /// Hot-plug changes still to come, by time (`Parallel::schedule`).
+    schedule: Vec<(i64, Hotplug)>,
+    /// Harts a CONTROL write started, for the device thread to give
+    /// threads.
+    starts: Vec<Start>,
+    /// When the device thread wakes next, if nothing wakes it first;
+    /// `i64::MAX` while it sleeps until woken.
+    wake_at: i64,
 }
 
 impl Devices {
     /// Move the devices on to `now`, host microseconds (never back),
-    /// looking at the link every `POLL_ROUNDS` of them (decision D6).
-    fn advance(&mut self, now: i64) {
+    /// looking at the link every `POLL_ROUNDS` of them (decision D6):
+    /// whether a block read or a frame landed in RAM.
+    fn advance(&mut self, now: i64) -> bool {
         self.bus.now = self.bus.now.max(now);
         let poll = self.bus.now >= self.next_poll;
         if poll {
             self.next_poll = self.bus.now + POLL_ROUNDS;
         }
+        let reading = self.bus.block.transfer.as_ref().is_some_and(|t| t.command == BLOCK_READ);
+        let armed = self.bus.net.armed.is_some();
         self.bus.advance_devices(poll);
+        reading && self.bus.block.transfer.is_none() || armed && self.bus.net.armed.is_none()
+    }
+
+    /// The first time the device thread has something to do: a hart to
+    /// start (at once), a block command or send finishing, the link's
+    /// next look if a frame could come, a hot-plug change. `i64::MAX`
+    /// for nothing.
+    fn next_event(&self) -> i64 {
+        if !self.starts.is_empty() {
+            return i64::MIN;
+        }
+        let net = &self.bus.net;
+        let poll = net.link.as_ref().filter(|l| l.may_receive()).map(|_| self.next_poll);
+        let plug = self.schedule.first().map(|&(t, _)| t);
+        [poll, self.bus.block.done_at(), net.done_at(), plug]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(i64::MAX)
     }
 }
 
@@ -142,6 +185,8 @@ struct Shared {
     ram: Arc<PackedRam>,
     /// When the run began: time 0.
     start: OnceLock<Instant>,
+    /// The device thread, to wake. Set under the lock, read under it.
+    device_thread: OnceLock<Thread>,
 }
 
 /// Where hart number h's count of epochs is kept.
@@ -170,6 +215,9 @@ impl Shared {
         if d.ended.is_none() {
             d.ended = Some(ended);
             self.signals.halt();
+            if let Some(devices) = self.device_thread.get() {
+                devices.unpark();
+            }
             self.done.notify_all();
         }
     }
@@ -178,6 +226,55 @@ impl Shared {
     fn end(&self, ended: Ended) {
         let mut d = self.lock();
         self.record(&mut d, ended);
+    }
+
+    /// Bring the devices and the hot-plug schedule to `now`: what a device
+    /// access sees first, and what the device thread does when it wakes.
+    /// A block read or a frame put in RAM clears the epochs it wrote
+    /// over, so it wakes the harts in `wrs` as a store does. Under the
+    /// lock.
+    fn catch_up(&self, d: &mut Devices, now: i64) {
+        if d.advance(now) {
+            self.signals.cleared();
+        }
+        if d.schedule.first().is_some_and(|&(t, _)| t <= d.bus.now) {
+            self.apply_hotplug(d);
+        }
+    }
+
+    /// Make the hot-plug changes due by now, as `Machine::apply_hotplug`.
+    /// A hart plugged in can run from then on, even one plugged in again
+    /// while its removal waits, which is announced only when it stops
+    /// (#175): its slot is no longer absent either way, so it is listed
+    /// for the stores that wake harts in `wrs`. Under the lock.
+    fn apply_hotplug(&self, d: &mut Devices) {
+        let due = d.schedule.partition_point(|&(t, _)| t <= d.bus.now);
+        for (_, change) in d.schedule.drain(..due) {
+            match change {
+                Hotplug::Add(h) => {
+                    d.bus.harts.add(h);
+                    if d.bus.harts.state(h) != ABSENT {
+                        self.signals.list(h);
+                    }
+                }
+                Hotplug::Remove(h) => {
+                    d.bus.harts.request_removal(h);
+                }
+            }
+        }
+    }
+
+    /// Wake the device thread if something is now due before it was to
+    /// wake. Under the lock, which it reads its next wake under too, so
+    /// no change is missed; its park keeps an unpark made before it.
+    fn wake_devices(&self, d: &mut Devices) {
+        let next = d.next_event();
+        if next < d.wake_at {
+            d.wake_at = next;
+            if let Some(devices) = self.device_thread.get() {
+                devices.unpark();
+            }
+        }
     }
 
     /// Start a hart a CONTROL write asked for, as `Machine::start_and_stop`
@@ -199,9 +296,10 @@ impl Shared {
         let h = hart.context().hart();
         hart.time = self.now();
         let shared = Arc::clone(self);
-        let thread = thread::Builder::new()
-            .name(format!("hart {h}"))
-            .spawn(move || guarded(&shared, h, || live(&shared, hart, fpu)));
+        let thread = thread::Builder::new().name(format!("hart {h}")).spawn(move || {
+            let life = guarded(&shared, &format!("hart {h}'s thread"), || live(&shared, hart, fpu));
+            life.unwrap_or(Life { hart: h, instret: 0 })
+        });
         match thread {
             Ok(thread) => {
                 self.signals.attach(h, thread.thread().clone());
@@ -224,18 +322,49 @@ impl Shared {
     }
 }
 
-/// Run `life` on this thread, recording an outcome if it panics, so the
-/// other harts and the run never wait for a thread that is gone.
-fn guarded(shared: &Shared, h: i64, life: impl FnOnce() -> Life) -> Life {
-    panic::catch_unwind(AssertUnwindSafe(life)).unwrap_or_else(|panic| {
-        let what = panic
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        shared.end(Ended::Host(format!("hart {h}'s thread panicked: {what}")));
-        Life { hart: h, instret: 0 }
-    })
+/// Run `work` on this thread, `who`, recording an outcome if it panics,
+/// so the other threads and the run never wait for one that is gone:
+/// None then.
+fn guarded<T>(shared: &Shared, who: &str, work: impl FnOnce() -> T) -> Option<T> {
+    panic::catch_unwind(AssertUnwindSafe(work))
+        .map_err(|panic| {
+            let what = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            shared.end(Ended::Host(format!("{who} panicked: {what}")));
+        })
+        .ok()
+}
+
+/// The device thread: sleep until the first thing due, then bring the
+/// devices to now, start the harts asked for and set the lines, until
+/// the machine halts. It never waits for another thread under the lock
+/// (a spawn does not wait), so no thread can wait for it there.
+fn serve(shared: &Arc<Shared>) {
+    loop {
+        let wait = {
+            let mut d = shared.lock();
+            if d.ended.is_some() {
+                return;
+            }
+            let now = shared.now();
+            shared.catch_up(&mut d, now);
+            for start in std::mem::take(&mut d.starts) {
+                if d.ended.is_none() {
+                    shared.start(&mut d, start);
+                }
+            }
+            shared.publish(&d);
+            d.wake_at = d.next_event();
+            (d.wake_at != i64::MAX).then(|| Duration::from_micros((d.wake_at - now).max(0) as u64))
+        };
+        match wait {
+            Some(wait) => thread::park_timeout(wait),
+            None => thread::park(),
+        }
+    }
 }
 
 /// Step `hart` until it stops itself, the program stops it, or the
@@ -327,6 +456,9 @@ impl Parallel {
             seeds: Entropy::new(seed.wrapping_add(1)),
             lives: Vec::new(),
             next_poll: 0,
+            schedule: Vec::new(),
+            starts: Vec::new(),
+            wake_at: i64::MAX,
         };
         let shared = Shared {
             devices: Mutex::new(devices),
@@ -334,35 +466,91 @@ impl Parallel {
             signals: Signals::new(&present),
             ram,
             start: OnceLock::new(),
+            device_thread: OnceLock::new(),
         };
         Parallel { shared: Arc::new(shared), seed }
+    }
+
+    /// The devices, before the run or after it.
+    fn devices(&mut self) -> &mut Devices {
+        let shared = Arc::get_mut(&mut self.shared).expect("no hart thread is running");
+        shared.devices.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The machine's bus, before the run or after it: to load a program,
     /// give it a disk, read the console.
     pub fn bus(&mut self) -> &mut Bus<Arc<PackedRam>> {
-        let shared = Arc::get_mut(&mut self.shared).expect("no hart thread is running");
-        &mut shared.devices.get_mut().unwrap_or_else(PoisonError::into_inner).bus
+        &mut self.devices().bus
+    }
+
+    /// Plug a hart in, or ask for one to go, when the clock reaches
+    /// `time` microseconds, as `Machine::schedule` in rounds. Hart 0
+    /// cannot be removed. Before the run.
+    pub fn schedule(&mut self, time: i64, change: Hotplug) -> Result<(), String> {
+        let h = match change {
+            Hotplug::Add(h) | Hotplug::Remove(h) => h,
+        };
+        if !harts::valid(h) {
+            return Err(format!("no hart {h}: harts are numbered -364 to 364"));
+        }
+        if change == Hotplug::Remove(0) {
+            return Err("hart 0 cannot be removed".into());
+        }
+        let schedule = &mut self.devices().schedule;
+        let at = schedule.partition_point(|(t, _)| *t <= time);
+        schedule.insert(at, (time, change));
+        Ok(())
     }
 
     /// Run until the program powers off, a hart stops with a trap or
     /// something not implemented, every hart has stopped, or a thread
-    /// fails; then join every hart thread. A machine runs once.
+    /// fails; then join every thread. A machine runs once.
     pub fn run(&mut self) -> Report {
+        self.run_with(|_| ())
+    }
+
+    /// Run as `run`, calling `main` on this thread once the harts and the
+    /// device thread are under way: the command keeps the console from
+    /// there (`Tend`). The run ends when the outcome is recorded and
+    /// `main` has returned.
+    pub fn run_with(&mut self, main: impl FnOnce(&Tend)) -> Report {
         let shared = &self.shared;
         let start = Instant::now();
         assert!(shared.start.set(start).is_ok(), "a machine runs once");
-        let (ended, lives) = {
+        let devices = {
             let mut d = shared.lock();
             shared.spawn(&mut d, Hart::new(self.seed), Fpu::default());
+            let serving = Arc::clone(shared);
+            let devices = thread::Builder::new().name("devices".into()).spawn(move || {
+                guarded(&serving, "the device thread", || serve(&serving));
+            });
+            match devices {
+                Ok(devices) => {
+                    let _ = shared.device_thread.set(devices.thread().clone());
+                    Some(devices)
+                }
+                Err(e) => {
+                    shared.record(&mut d, Ended::Host(format!("no device thread: {e}")));
+                    None
+                }
+            }
+        };
+        main(&Tend { shared });
+        let ended = {
+            let mut d = shared.lock();
             // A loop, not `wait_while`: a wait that returns poisoned is
             // taken as it is, and the check must run again after it.
             while d.ended.is_none() {
                 d = shared.done.wait(d).unwrap_or_else(PoisonError::into_inner);
             }
-            (d.ended.clone().expect("waited for it"), std::mem::take(&mut d.lives))
+            d.ended.clone().expect("waited for it")
         };
         // Never joined under the lock: a thread may be waiting for it.
+        // The device thread first: once it has gone, no hart is started.
+        if let Some(devices) = devices {
+            devices.join().expect("the device thread's panic is caught");
+        }
+        let lives = std::mem::take(&mut shared.lock().lives);
         let mut instret = BTreeMap::new();
         for life in lives {
             // `guarded` returns even from a panic.
@@ -370,6 +558,33 @@ impl Parallel {
             *instret.entry(life.hart).or_insert(0) += life.instret;
         }
         Report { ended, wall: start.elapsed(), instret }
+    }
+}
+
+/// What the thread that runs the machine may do while it runs
+/// (`Parallel::run_with`): the command's console.
+pub struct Tend<'a> {
+    shared: &'a Arc<Shared>,
+}
+
+impl Tend<'_> {
+    /// Call `f` with the machine's bus under the devices' lock, the
+    /// devices first brought to now, and then set the harts' lines as `f`
+    /// left the devices (console input raises one). None, and `f` not
+    /// called, once the run has ended.
+    pub fn devices<T>(&self, f: impl FnOnce(&mut Bus<Arc<PackedRam>>) -> T) -> Option<T> {
+        let shared = self.shared;
+        let mut guard = shared.lock();
+        let d: &mut Devices = &mut guard;
+        if d.ended.is_some() {
+            return None;
+        }
+        shared.catch_up(d, shared.now());
+        let result = f(&mut d.bus);
+        d.starts.extend(d.bus.harts.take_starts());
+        shared.publish(d);
+        shared.wake_devices(d);
+        Some(result)
     }
 }
 
