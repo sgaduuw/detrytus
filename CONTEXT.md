@@ -6724,8 +6724,8 @@ for the JIT (stage 5).
   `cargo test --release -p detrytus-parallel --lib` runs it, and CI now
   passes `--show-output` so the counts reach the log.
 - **The time**: 3.37 to 3.58 s for the whole table, twins included,
-  over 3 runs (MEASURED, load average 3 to 4). IRIW makes 500,000
-  tries, every other case 200,000.
+  over 3 runs (MEASURED, load average 3 to 4), with IRIW at 500,000
+  tries. IRIW now makes 200,000 like every other case (below).
 
 **Giving up** (Granny's review). The first version gave a case's run
 20 s in all, which failed a correct build on a busy host. With busy
@@ -6778,7 +6778,7 @@ core is that rare, so the reader-side cases are not validated here
 | LB+fence r,w+fence r,w | rule 2 | no | 0; 0; 0 |
 | LB+data dependencies | rule 7 | no | 0; 0; 0 |
 | LB+control dependencies | rule 7 | no | 0; 0; 0 |
-| IRIW+fence r,r+fence r,r | rule 2, LV | no | 0; 0; 0 (500,000) |
+| IRIW+fence r,r+fence r,r | rule 2, LV | no | 0; 0; 0 (at 500,000) |
 | WRC+fence r,w+fence r,r | rule 2, LV | yes | 0; 0; 0 |
 | 2+2W+fence w,w+fence w,w | rule 2 | no | 0; 0; 0 |
 | S+fence w,w+fence r,w | rule 2 | no | 0; 0; 0 |
@@ -6961,3 +6961,18 @@ That is also why the table has no device shapes.
 **Rounds mode.** Only test code (`#[cfg(test)] mod tests`, lib.rs),
 CI and docs changed, so no build of the machine changes and there is
 no disassembly to compare (TRACED).
+
+**IRIW's tries and a CI backstop** (Granny's re-review). IRIW went
+from 500,000 tries to 200,000, which cuts its worst case 2.5 times
+under load (4 to 9 minutes in the busy runs above). The extra tries
+bought nothing: its twin was 0 at 500,000 here, x86 TSO cannot show
+IRIW, Miri cannot judge it, and no load-to-load reordering showed
+through the Port on this core even with a sampling reader (MEASURED,
+review). It stays a guard, validated nowhere. If N2's twin ever shows,
+raise its tries for that runner. CI's release step also gets
+`timeout-minutes: 15` as a backstop for a stuck run. Running the table
+alone (`--test-threads=1`) would buy nothing, because the other 13
+tests finish in 0.00 s, long before IRIW (MEASURED, review). Parking
+the harts in the meets was left out: futex wakes would start each try
+less closely together and could blunt the SB cases, which are the ones
+that catch mutants (REASONED).

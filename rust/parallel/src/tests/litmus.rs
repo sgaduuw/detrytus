@@ -390,7 +390,7 @@ static CASES: &[Case] = &[
         name: "IRIW+fence r,r+fence r,r",
         rule: "5.5 rule 2, LV (multi-copy atomic)",
         miri: false,
-        tries: 500_000,
+        tries: 200_000,
         reset: &[&[], &[], &[St(Y, 0)], &[St(X, 0)]],
         harts: &[
             &[St(X, 1)],
