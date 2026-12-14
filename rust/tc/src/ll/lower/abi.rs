@@ -596,8 +596,12 @@ impl Graph {
     fn settle(&mut self) {
         let mut queue: Vec<usize> = (0..self.word.len()).collect();
         while let Some(x) = queue.pop() {
+            #[cfg(test)]
+            super::word::steps::tick();
             let (w, u) = (self.word[x], self.unsigned[x]);
             for &(y, e) in &self.out[x] {
+                #[cfg(test)]
+                super::word::steps::tick();
                 let (cw, cu) = match e {
                     Edge::Both => (w, u),
                     Edge::Word => (w, true),

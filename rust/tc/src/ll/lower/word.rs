@@ -67,6 +67,26 @@ pub(super) fn const_in_word(v: i128) -> bool {
     (-WORD_MAX..=WORD_MAX).contains(&as_i64(v))
 }
 
+/// A count of the steps of the worklists of this module and of abi.rs
+/// (one for each node taken off, one for each edge looked at), so a
+/// test can hold the work of a pass to its size, a number that does
+/// not depend on the host the way a time does (#181). Per thread, as
+/// tests run in parallel; absent from a release build.
+#[cfg(test)]
+pub(super) mod steps {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    pub(in crate::ll::lower) fn tick() {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+
+    /// The steps taken on this thread since the last call.
+    pub(in crate::ll::lower) fn take() -> usize {
+        COUNT.with(|c| c.replace(0))
+    }
+}
+
 /// The names of the `i64` values of `func` that fit a word.
 #[cfg(test)]
 pub(super) fn in_word(func: &Function) -> HashSet<String> {
@@ -470,8 +490,13 @@ fn closure(
         .map(|(res, _)| *res)
         .collect();
     while let Some(r) = bad.pop() {
+        #[cfg(test)]
+        steps::tick();
         if set.remove(r) {
-            bad.extend(users.get(r).into_iter().flatten().filter(|u| set.contains(**u)));
+            let us = users.get(r).into_iter().flatten();
+            #[cfg(test)]
+            let us = us.inspect(|_| steps::tick());
+            bad.extend(us.filter(|u| set.contains(**u)));
         }
     }
     set
@@ -1262,41 +1287,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_chain_of_joins_twice_as_long_takes_about_twice_as_long() {
         // The analysis alone, where translating a whole function would
         // bury it in other work: a pass of the fixed point per join made
-        // this chain quadratic (#127). Linear growth doubles the time,
-        // quadratic quadruples it; so the test takes the ratio, of this
-        // thread's CPU time (waiting for a core does not count), each
-        // size the least of fifteen runs taken in turn.
-        // The twin for whole functions is
-        // `translating_a_function_twice_the_size_takes_about_twice_as_long`
-        // (tests/ll.rs): CPU clock, least of N, the 3.0 limit kept in step.
-        let cpu = || {
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: t is a valid timespec for clock_gettime to fill.
-            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
-            std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-        };
-        let time = |f: &Function| {
-            let start = cpu();
-            let (words, unsigned) = (in_word(f), unsigned(f));
-            let took = cpu() - start;
+        // this chain quadratic (#127). Linear growth doubles the steps
+        // of the worklist, quadratic quadruples them, so the test takes
+        // the ratio. Steps, not time, which on a busy host gave 3.2 for
+        // a linear pass (#181).
+        let count = |n: usize| {
+            let f = freeze_chain(n);
+            steps::take();
+            let (words, unsigned) = (in_word(&f), unsigned(&f));
+            let took = steps::take();
             // Nothing in the chain fits.
             assert!(words.is_empty() && unsigned.is_empty());
             took
         };
-        // A few tens of milliseconds for n in a debug build.
         let n = 2000;
-        let (one, two) = (freeze_chain(n), freeze_chain(2 * n));
-        let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
-        for _ in 0..15 {
-            small = small.min(time(&one));
-            large = large.min(time(&two));
-        }
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        assert!(ratio < 3.0, "{n} joins took {small:?}, {} took {large:?}: {ratio:.2}x", 2 * n);
+        let (small, large) = (count(n), count(2 * n));
+        let ratio = large as f64 / small as f64;
+        assert!(ratio < 2.5, "{n} joins took {small} steps, {} took {large}: {ratio:.2}x", 2 * n);
     }
 
     /// `@f` as `n` diamonds in a row, each adding to `%p` and then testing
@@ -1321,8 +1331,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_chain_of_guards_twice_as_long_takes_about_twice_as_long() {
-        // The method of `a_chain_of_joins_twice_as_long_takes_about_twice_as_long`:
-        // the analysis alone, CPU time of this thread, least of several runs.
+        // The analysis alone, CPU time of this thread, least of several runs.
         // The walk down the dominator tree made this linear; a guard that
         // was looked for from each add made it cubic (#119).
         let cpu = || {

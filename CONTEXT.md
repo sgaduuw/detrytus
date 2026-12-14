@@ -6311,3 +6311,53 @@ broken variant, debug build, on a copy of the tree (MEASURED):
 | threads' trap told in its own words | an unhandled trap as in rounds mode (CLI) | yes |
 | hart +1 not started | every hart stopped gives 124 | yes |
 | a started hart on the seeded stream | host entropy reaches a started hart | yes |
+
+### 2026-12-14 · The tc scaling tests count steps, not time (#181)
+
+Two of the `abi_time` tests failed on GitHub's runners at 3.20 against
+a limit of 3.0 (runs 49184091661 on main and 49263785192 on #180, which
+does not touch tc). The pass is linear (#123), so the cause is the
+method: the ratio of two CPU times, each the least of 15 runs, moves
+with the host (REASONED from the two failures at the same 3.20 on a
+pass whose logic did not change; not reproduced locally).
+
+The worklists now count their steps, and the tests hold the ratio of
+the counts for `shape(2n)` over `shape(n)` under 2.5 (2 is linear, 4
+quadratic):
+
+- **The counter** is `word::steps`, a `#[cfg(test)]` thread-local
+  `usize` with `tick` and `take`. It is not in a release build, and it
+  is per thread because tests run in parallel. A field on the state was
+  the other choice; it would have put a counter in a release struct
+  that only tests read (REASONED).
+- **A step** is a node taken off a worklist plus each edge looked at:
+  `Graph::settle` in abi.rs (pops and edge visits) and the unmarking
+  loop of `closure` in word.rs (pops and users visited). Those are
+  where a quadratic pass would multiply work (TRACED from the two
+  loops).
+- **Tests changed**: the three of abi_time.rs and
+  `a_chain_of_joins_twice_as_long_takes_about_twice_as_long` (word.rs).
+  Names, shapes and `check(&abi, n)` kept. No time is measured or
+  printed any more, and the `cfg(unix)` gates on them went with it.
+- **The counts are exact** at 2.00x on the three call shapes (MEASURED,
+  n = 1000 links): chain 16,011 and 32,011; hub 11,999 and 23,999;
+  mirror 22,010 and 44,010. The joins test passes under 2.5 (its count
+  is not printed).
+
+Each changed test against a quadratic mutant, debug build (MEASURED):
+
+| mutant | tests | ratio |
+|---|---|---|
+| `Graph::settle` re-queues every node on each fall | chain, hub, mirror (all fail) | 4.00x each |
+| `closure` takes a pass over all joins per round of removals (#127) | joins (fails) | 4.00x |
+
+Each mutant alone: the other pass's tests stayed green, so each test
+sees only its own pass. Unmutated, the four tests passed 20 of 20 runs
+(MEASURED).
+
+A count sees only the work that goes through a tick. A mutant that
+rescans a table without a tick would pass, so a new loop in these
+passes needs its own (REASONED). `a_chain_of_guards_twice_as_long_takes_about_twice_as_long`
+(word.rs) and `translating_a_function_twice_the_size_takes_about_twice_as_long`
+(tests/ll.rs) still assert a CPU-time ratio under 3.0, with the same
+exposure; neither has failed on CI yet and they are left as they are.
