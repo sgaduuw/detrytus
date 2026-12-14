@@ -483,19 +483,14 @@ impl Ram for TryteRam {
 
 /// Whether a run of k trytes, at least one, from addr up (or down,
 /// `down`) lies within addr's page: what the block runs' raw pointers
-/// rest on, and `PackedRam`'s runs too. Inline, as `page_of` is: the
-/// block runs are hot, and without it how they compile turns on which
-/// codegen unit this lands in, which any new module can change (#114:
-/// the parallel module alone cost the benchmark 0.1% here).
-#[inline]
+/// rest on, and `PackedRam`'s runs too.
 pub(crate) fn in_page(addr: i64, k: i64, down: bool) -> bool {
     let at = from_centre(addr) as i64;
     k >= 1 && if down { at - (k - 1) >= -HALF_PAGE } else { at + (k - 1) <= HALF_PAGE }
 }
 
 /// Where a physical address is from its page's centre, which is where
-/// `TryteRam::page_ptr` points. Inline, as `in_page` is.
-#[inline]
+/// `TryteRam::page_ptr` points.
 fn from_centre(physical: i64) -> isize {
     (physical - page_of(physical) * PAGE) as isize
 }
