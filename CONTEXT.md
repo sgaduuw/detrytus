@@ -7747,11 +7747,11 @@ redesign, agreed (1.0625 and 1.0636).
 ### 2026-12-15 · `run --profile`: steps per function (#179)
 
 Decided with the owner: self steps per pc, named by the nearest label at
-or below it (a compiler's `$L`/`$S` local labels folded into their
-function), split by ring with `--trace`'s tags, harts merged with a total
+or below it (a compiler's local labels left out, so their code is
+the function's before them), split by ring with `--trace`'s tags, harts merged with a total
 line per hart, text only, written to the file at the end. User code (ring
 -1, translated) is keyed by the translation root as well, and named from
-`--symbols [ROOT=]FILE`, any file `run` loads, normally the program's
+`--symbols ROOT=FILE` (ROOT required, once per space), any file `run` loads, normally the program's
 `.dti` from the trylobite build; rows it does not name print
 `space N, 0xADDR`. Details: `docs/profile.md`.
 

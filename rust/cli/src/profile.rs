@@ -19,38 +19,40 @@ pub struct Labels(Vec<(i64, String)>);
 
 impl Labels {
     /// Where several labels share an address the first listed wins, as the
-    /// debugger names it.
+    /// debugger names it. Local labels are left out, so what follows one
+    /// is charged to the function before it, an inlined tail to its caller.
     pub fn new(labels: &[(String, i64)]) -> Self {
         let mut by_addr = BTreeMap::new();
         for (name, addr) in labels {
-            // rustc's own local labels (`.L3.0`) are not functions.
-            if name.starts_with(".L") {
-                continue;
+            if !is_local(name) {
+                by_addr.entry(*addr).or_insert(name);
             }
-            by_addr.entry(*addr).or_insert(name);
         }
         Labels(by_addr.into_iter().map(|(a, n)| (a, n.clone())).collect())
     }
 
-    /// The function `pc` is in: the nearest label's name, the local label
-    /// suffix of the compilers (`f$L3`, `f$S1`) taken off.
+    /// The function `pc` is in: the nearest label at or below it.
     fn function(&self, pc: i64) -> Option<&str> {
         let i = self.0.partition_point(|(addr, _)| *addr <= pc);
-        let name = &self.0.get(i.checked_sub(1)?)?.1;
-        Some(match name.rfind('$') {
-            Some(at) if is_local(&name[at + 1..]) => &name[..at],
-            _ => name,
-        })
+        Some(&self.0.get(i.checked_sub(1)?)?.1)
     }
 }
 
-/// `L3`, `S12` or `ret`: the tail of a compiler's local label.
-fn is_local(suffix: &str) -> bool {
-    let mut chars = suffix.chars();
-    suffix == "ret"
-        || matches!(chars.next(), Some('L' | 'S'))
-            && !chars.as_str().is_empty()
-            && chars.all(|c| c.is_ascii_digit())
+/// A compiler's local label: rustc's `.L3.0`, the ll translator's `f$L3`,
+/// `f$S1` and `f$ret`, tc's and tryst's `f$12`, and tc's inliner's
+/// `callee$12_3` and `callee$ret_3`. A name with another tail, such as
+/// `ll$udiv64`, is a function.
+fn is_local(name: &str) -> bool {
+    let numbers =
+        |t: &str| t.split('_').all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    if name.starts_with(".L") {
+        return true;
+    }
+    let Some((_, tail)) = name.rsplit_once('$') else { return false };
+    tail == "ret"
+        || tail.strip_prefix("ret_").is_some_and(numbers)
+        || tail.strip_prefix(['L', 'S']).is_some_and(numbers)
+        || numbers(tail)
 }
 
 /// What `--symbols` gave for one program.
@@ -152,5 +154,26 @@ mod tests {
         }
         assert_eq!(l.function(30), Some("ll$udiv64"));
         assert_eq!(l.function(-1), None);
+    }
+
+    /// tc and tryst number their local labels (`main$1`: `new_label` in
+    /// tc's codegen.rs and tryst's lower.rs). tc's inliner leaves a copied
+    /// callee's labels in its caller (`ab$1_1`, `ab$ret_1`: alloc.rs
+    /// `inline`), where they label the caller's own code after the copy.
+    /// All of these steps are the caller's.
+    #[test]
+    fn numbered_and_inlined_local_labels_are_part_of_their_function() {
+        let l = labels(&[
+            ("main", 0),
+            ("main$1", 3),
+            ("ab$1_1", 12),
+            ("ab$ret_1", 12),
+            ("main$2", 18),
+            ("ll$udiv64", 30),
+        ]);
+        for pc in [0, 3, 12, 15, 18] {
+            assert_eq!(l.function(pc), Some("main"), "pc {pc}");
+        }
+        assert_eq!(l.function(30), Some("ll$udiv64"));
     }
 }

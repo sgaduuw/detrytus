@@ -262,6 +262,12 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
     if run.profile.is_none() && !run.symbols.is_empty() {
         return Err(usage("--symbols needs --profile"));
     }
+    // Two files for one space would leave it to the order which names a row.
+    for (i, (space, _)) in run.symbols.iter().enumerate() {
+        if run.symbols[..i].iter().any(|(s, _)| s == space) {
+            return Err(usage(&format!("--symbols names address space {space} twice")));
+        }
+    }
     // Steps are counted as the harts report them, which compiled code does not.
     run.no_jit |= run.profile.is_some();
     if run.threads {
@@ -609,17 +615,19 @@ fn run_on<R: Ram>(
         for (h, event) in machine.take_events() {
             if let Event::Execute { pc, word } = event {
                 mix.add(word);
+                if args.profile.is_none() && !args.trace {
+                    continue;
+                }
                 // A hart started this step has no mode recorded: it began in +1, untranslated.
                 let (ring, space) =
                     modes.iter().find(|m| m.0 == h).map_or((1, None), |m| (m.1, m.2));
                 if args.profile.is_some() {
                     profile.add(h, ring, space, pc);
                 }
-                if !args.trace {
-                    continue;
+                if args.trace {
+                    let who = if several { format!("{h:>4} ") } else { String::new() };
+                    eprintln!("[{who}{pc:>12} r{ring:+}] {}", disassemble(word, Some(pc)));
                 }
-                let who = if several { format!("{h:>4} ") } else { String::new() };
-                eprintln!("[{who}{pc:>12} r{ring:+}] {}", disassemble(word, Some(pc)));
             }
         }
         let text = machine.bus.console.text();

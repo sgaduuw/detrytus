@@ -49,8 +49,10 @@ profile: 63 steps
 ## Names
 
 A step belongs to the nearest label at or below its pc, from the image's
-labels. A compiler's local labels, `f$L3`, `f$S1` and `f$ret`, belong to `f`, and
-rustc's `.L3.0` labels are not functions at all.
+labels. The compilers' local labels are not functions, so the code after one
+belongs to the function before it: `f$L3`, `f$S1`, `f$ret`, `f$12`, an inlined
+`callee$12_3` or `callee$ret_3`, and rustc's `.L3.0`. A name such as `ll$udiv64`
+is a function.
 Code before the first label has no name and shows as its address, in hex.
 
 User code is different. Each process has its own virtual addresses, so a
@@ -69,7 +71,7 @@ code without saying so. It names that address space only.
 
 Two runs, then. The first, without `--symbols`, shows rows such as
 `space 7, 0x4cec`. The second passes `7=FILE` for each program. One `--symbols`
-per program; the same space cannot be named by two files (the first wins).
+per program; naming one space twice is a usage error.
 
 N is the page the kernel chose for the process's root table, so it is the
 same on identical runs of a deterministic machine (`--seed`, a fixed
