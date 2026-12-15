@@ -633,7 +633,7 @@ impl Hart {
     /// which compiled code runs; the RAM's part is the RAM's to say
     /// (`JitMemory::ram_view`: on `TryteRam`, a store's page stops
     /// qualifying once code is decoded in it or another hart reserves a
-    /// word).
+    /// word). It names the RAM, as pages found in one are not another's.
     pub fn jit_view<M: JitMemory>(&self, bus: &M) -> crate::accel::MemoryView {
         crate::accel::MemoryView {
             hart: self.context.hart,
@@ -641,6 +641,7 @@ impl Hart {
             ptbr: self.ptbr,
             sua: field(self.banks[0][isa::TSTATUS], isa::ST_SUA, 1) == 1,
             generation: self.mmu.generation(),
+            ram: bus.ram_id(),
             layout: bus.ram_view(self.context.hart),
         }
     }

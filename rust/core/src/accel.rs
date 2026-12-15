@@ -15,7 +15,7 @@ use crate::bus::Bus;
 use crate::hart::Hart;
 use crate::isa::{self, Decoded, Kind};
 use crate::memory::Memory;
-use crate::ram::TryteRam;
+use crate::ram::{RamId, TryteRam};
 
 /// Runs compiled code for a hart on a memory `M`: rounds mode's bus on
 /// its own RAM by default.
@@ -33,6 +33,10 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
     /// instruction that broke another hart's reservation
     /// ([`Hart::reservations_broken`]), as that hart may be waiting in
     /// `wrs` and wake in this round.
+    ///
+    /// `bus` may be another memory than the last call's: nothing
+    /// compiled code kept from one memory reaches another
+    /// ([`JitMemory::ram_id`]).
     fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64;
 }
 
@@ -44,6 +48,12 @@ pub trait JitMemory: Memory {
     /// how compiled code reads and writes them: the JIT has a lowering
     /// of loads and stores per layout.
     type Layout;
+
+    /// Which RAM this is. A pointer from [`ram_page`](Self::ram_page)
+    /// is valid only while that RAM lives, and no other RAM ever has
+    /// its id, so compiled code keeps its pointers by it
+    /// ([`MemoryView`]), as it does its code.
+    fn ram_id(&self) -> RamId;
 
     /// Where a RAM page lives in host memory, for compiled code to load
     /// and store directly, in the layout's own form (`TryteRam`: the
@@ -139,7 +149,8 @@ pub fn class(d: &Decoded) -> Class {
 
 /// What a hart's map from virtual pages to RAM depends on
 /// ([`Hart::jit_view`]): compiled code keeps pages it found only while
-/// this is unchanged.
+/// this is unchanged. It names the RAM, so pages found in one RAM are
+/// never taken for another's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryView {
     pub(crate) hart: i64,
@@ -147,6 +158,7 @@ pub struct MemoryView {
     pub(crate) ptbr: crate::mmu::Ptbr,
     pub(crate) sua: bool,
     pub(crate) generation: u64,
+    pub(crate) ram: RamId,
     pub(crate) layout: RamView,
 }
 

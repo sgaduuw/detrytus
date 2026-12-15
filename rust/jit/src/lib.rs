@@ -47,6 +47,11 @@
 //!     machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
 //! }
 //! ```
+//!
+//! Nothing it keeps from one memory reaches another: compiled code is
+//! dropped, and pages found are kept apart, by the RAM's id
+//! (`JitMemory::ram_id`), so a JIT run on another machine's bus runs as
+//! a new one would.
 
 use std::marker::PhantomData;
 
@@ -63,6 +68,7 @@ use detrytus_core::bus::{Bus, PAGE, page_of};
 use detrytus_core::fastmap::FastMap;
 use detrytus_core::hart::Hart;
 use detrytus_core::isa::{self, Kind};
+use detrytus_core::ram::RamId;
 use detrytus_core::trits::{WORD_MAX, WORD_MOD, low, pow3, wrap};
 
 mod lower;
@@ -265,7 +271,9 @@ pub struct Jit<M = Bus> {
     /// compiled once it is hot, so code run a few times costs no
     /// compile.
     visits: FastMap<(i64, i64), u32>,
-    /// `code_writes` when the blocks were made.
+    /// The RAM the blocks were made from, once there is one.
+    ram: Option<RamId>,
+    /// Its `code_writes` when they were made.
     writes: u64,
     helpers: Helpers,
     /// Visits before code at a pc is compiled.
@@ -476,6 +484,7 @@ impl<M: JitMemory> Jit<M> {
             builder: FunctionBuilderContext::new(),
             blocks: FastMap::default(),
             visits: FastMap::default(),
+            ram: None,
             writes: 0,
             helpers,
             hot: HOT,
@@ -1002,6 +1011,17 @@ where
     M::Layout: Lower,
 {
     fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64 {
+        // Code compiled from another RAM is not this one's, though it
+        // may be at the same addresses: drop it. (Pages found in another
+        // RAM are kept apart by the view, which names the RAM.)
+        let ram = bus.ram_id();
+        if self.ram != Some(ram) {
+            if self.ram.is_some() {
+                self.flush();
+                self.writes = bus.code_writes();
+            }
+            self.ram = Some(ram);
+        }
         let mut total = 0;
         loop {
             if bus.code_writes() != self.writes || self.blocks.len() >= BLOCKS_MAX {
@@ -1197,6 +1217,46 @@ mod pointers_under_miri {
         assert_eq!(hart.regs()[14], 42);
         let c = &mut detrytus_core::memory::Context::new(0);
         assert_eq!(bus.read(c, AT + 3, 1, detrytus_core::bus::Access::Load).unwrap(), 42);
+    }
+
+    /// What compiled code does for a tryte load at AT: through its page
+    /// slot if the slot names AT's page, else through the helper.
+    unsafe extern "C" fn load_at(ctx: *mut Ctx<Bus>) -> i64 {
+        // SAFETY: ctx is the one the test made, as `run` makes it.
+        unsafe {
+            let slot = *(*ctx).load_pages.add(slot_of(page_of(AT)));
+            if slot.vpage == page_of(AT) {
+                *slot.host.cast::<i16>() as i64
+            } else {
+                helper_load(ctx, AT, 1)
+            }
+        }
+    }
+
+    /// One JIT's page slots, filled on one bus, then used with another
+    /// after the first is gone, as `run` would use them with a hart
+    /// whose view of memory is alike in every other way: the slots must
+    /// not lead into the first bus's freed pages (#114, stage 5, PR 2).
+    #[test]
+    fn page_slots_from_a_dropped_bus_are_not_used() {
+        let insns: Box<[Insn]> = Box::new([]);
+        let mut views = Views::new();
+        let mut call = |bus: &mut Bus| {
+            let mut hart = Hart::new(0);
+            let hart = &mut hart;
+            let view = hart.jit_view(bus);
+            let pages = views.get(view);
+            let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
+            // SAFETY: load_at takes the Ctx `run` would pass.
+            unsafe { load_at(&mut ctx) }
+        };
+        let mut first = Bus::new(4);
+        first.poke(AT, 5);
+        assert_eq!(call(&mut first), 5);
+        drop(first);
+        let mut second = Bus::new(4);
+        second.poke(AT, 9);
+        assert_eq!(call(&mut second), 9);
     }
 
     /// A `tlut`'s table pointer, taken as `compile` takes it and then

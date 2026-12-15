@@ -26,7 +26,7 @@ use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
-use crate::ram::{Ram, TryteRam};
+use crate::ram::{Ram, RamId, TryteRam};
 use crate::trits::split_high;
 
 pub const PAGE_TRITS: u32 = 9;
@@ -210,6 +210,11 @@ impl Bus {
 /// `TryteRam`'s, `i16` trytes (`TryteRam::page_ptr`).
 impl JitMemory for Bus {
     type Layout = TryteRam;
+
+    #[inline]
+    fn ram_id(&self) -> RamId {
+        self.ram.id()
+    }
 
     /// A pointer to the tryte at the page's centre, so tryte `addr` is
     /// at `addr - page * PAGE` from it. The page is allocated if it was
