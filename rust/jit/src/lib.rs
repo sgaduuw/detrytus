@@ -551,6 +551,21 @@ impl<M: JitMemory> Jit<M> {
         code
     }
 
+    /// Compile the code at `key`'s pc, now hot, and keep it (or that
+    /// nothing compiles there). Out of `run`'s line: it is rare, and
+    /// inlined there its setup cost every call `run` declines.
+    #[cold]
+    #[inline(never)]
+    fn add(&mut self, hart: &mut Hart, bus: &mut M, key: (i64, i64))
+    where
+        M::Layout: Lower,
+    {
+        self.visits.remove(&key);
+        let code = Self::gather(hart, bus, key.0);
+        let block = self.compile(code, key.0);
+        self.blocks.insert(key, block);
+    }
+
     /// Compile the code found from pc into one function entered at pc.
     /// Jumps within it are jumps in host code; leaving it returns.
     fn compile(&mut self, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
@@ -1039,10 +1054,7 @@ where
                 if *seen < self.hot {
                     break;
                 }
-                self.visits.remove(&key);
-                let code = Self::gather(hart, bus, pc);
-                let block = self.compile(code, pc);
-                self.blocks.insert(key, block);
+                self.add(hart, bus, key);
             }
             let Some(Some(block)) = self.blocks.get(&key) else { break };
             let view = hart.jit_view(bus);
