@@ -7290,3 +7290,145 @@ was the cost. Granny TRACED why with `nm`: with the formatted message,
 `<TryteRam as Ram>::get` was no longer inlined at 66ce565, so every
 tryte load became a call. 3cd28ac keeps the check, without a message:
 an index past the page panics, as the slice's did.
+
+### 2026-12-15 · The JIT generic over memory (#114, stage 5, PR 2)
+
+The JIT compiles for any memory that says how compiled code reaches
+its pages, so the packed layout (PR 3) and the hart threads' `Port`
+(PR 4) can get it without a second backend. This PR adds no layout:
+only `Bus<TryteRam>` has a lowering, and rounds' compiled code is the
+same, instruction for instruction (MEASURED, the snapshot below).
+Option A of the stage 5 survey, as decided.
+
+**As built.**
+- `Accelerator<M: Memory = Bus<TryteRam>>`: `run` takes `&mut M`.
+  `Machine<R>` holds a `Box<dyn Accelerator<Bus<R>>>`.
+- `accel::JitMemory: Memory`, the core side: `type Layout`, the RAM
+  type whose lowering compiled code uses; `ram_page`, a page's host
+  pointer (the #173 promise: valid as long as the RAM, which no access
+  invalidates); `ram_view`, the layout's part of the view (`RamView`:
+  code pages, others' reservations); `ram_id`, below; and `cleared`, a
+  cold hook for a store from compiled code that cleared a reservation.
+  Only `Bus<TryteRam>` implements it; `Bus::ram_page`,
+  `reserved_by_others` and `code_pages` moved into that impl.
+  `Hart::jit_view` and `jit_page` are generic over it.
+- The JIT crate: `Jit<M = Bus>`, `Ctx<M>` with `bus: *mut M` and one
+  constructor, `Block<M>`; the helpers are `helper_*::<M>`, registered
+  per `M` in `new_module` (`helper_tlut` touches no memory and stays
+  as it was). `Gen` keeps arithmetic and control flow. Loads and
+  stores go through `lower::Lower`, implemented per layout:
+  lower/tryte.rs holds TryteRam's six arms (`bld`/`blds`, `bst`,
+  `bldn`/`bldnh`, `bstn`/`bstnh`, `lt`/`lw`, `st`/`sw`) and
+  `find_page`, moved verbatim (`self.` became `g.`). `compile` and the
+  `Accelerator` impl carry `M::Layout: Lower`; `Lower` stays
+  crate-private, so the bound is on those two, not on the public impl
+  (a public bound on a private trait is the `private_bounds` lint).
+- The `compile_fail` doc pair now says a JIT exists only for memories
+  with a lowering; `Bus<R>` for any `R`, and `Bus<PackedRam>`, still
+  fail with E0277 (`Bus<R>: JitMemory`).
+
+Differences from the survey: `JitMemory` names its layout
+(`type Layout`) so the lowering is chosen at compile time by the RAM
+type, and has `ram_id`, which the survey did not have (the hazard
+below). `cleared` exists with no caller; the packed lowering is its
+first. Compiling a hot block moved out of `run` (the speed section).
+
+**The reuse hazard** (#173's review, REASONED there, not reachable
+then): `run` is safe and `MemoryView` did not name the memory, so a
+`Jit` given to a second machine whose view compared equal would load
+and store through page slots pointing into the first machine's freed
+pages, and run blocks compiled from the first machine's code.
+Reproduced (MEASURED): tests/reuse.rs runs a `Jit` on one bus, drops
+it, and runs the same `Jit` on a second bus with other data and other
+code; on 1d3e3c5 and 5c62626 both tests fail (the second bus's word
+read 0, wanted 222; the first bus's code ran), and the JIT's
+`page_slots_from_a_dropped_bus_are_not_used`, through the real helpers,
+is undefined behaviour under Miri ("alloc has been freed, so this
+pointer is dangling") on both, while it reads 0 natively.
+
+The fix, at the type: each `TryteRam` has a `RamId`, from a global
+counter, never reused, and `MemoryView` carries the bus's. Page slots
+are kept per view, so another memory's view never finds them, whatever
+else compares equal. Compiled blocks are kept per (pc, physical page)
+and were compiled from a memory's code, so `run` drops them, and takes
+the new bus's code-write count, when the RAM id differs from the last
+call's: a compare per call, a flush once per change. An id, not the
+bus's address: an address can be reused after a drop (ABA); an id
+cannot. Rejected: `unsafe fn run` (moves the rule to every caller), a
+`Jit` bound by lifetime to its bus (`Machine` would hold a borrow of
+itself). Mutants (MEASURED): without the flush, the code test fails;
+with a view that leaves the RAM out (one id for all), both reuse tests
+fail and the Miri test is UB again. After the fix all pass, the Miri
+test under Stacked and Tree Borrows. miri-fast.yml also watches
+core's accel.rs now (`rust/jit/src/**` covers lower/).
+
+**The CLIF snapshot**, committed first, on unchanged code (1d3e3c5):
+jit/src/clif.rs, a test-only module, compiles five programs (loads,
+stores, arithmetic, system instructions, and code at a page's end) and
+compares the Cranelift IR of every function built with
+tests/clif/tryte.clif, line by line, the calling convention and the
+tlut table addresses normalised. `UPDATE_CLIF=1` rewrites it. It
+passes at every commit since. A one-instruction mutant in a moved arm
+(`lw`'s `sload16` offset -2 to -4 in lower/tryte.rs) fails it at line
+217 (MEASURED).
+
+**No behaviour change** (MEASURED at 33dcaf6, earlier at ac18751).
+Gates: fmt, clippy `--workspace --all-targets -D warnings`, `cargo
+test --workspace` (931 tests), `cargo test --release -p
+detrytus-parallel --lib`, the WebAssembly build with rustup's stable,
+the three miri-fast steps, actionlint. The 33 example runs print the
+same as 25459fa (`diff` of the transcripts). trylobite 9a1d1df in a
+scratch worktree, built by each binary: boot 783,875 steps and the
+benchmark's run 162,241,403, JIT and `--no-jit`, the same console and
+stderr; trykern.s, fsd-rust.s and ipd-rust.s byte-identical; all 64
+programs on the image the same (the images differ in 3,964 bytes at
+ac18751 and 4,600 at 33dcaf6, outside the programs: REASONED, build
+metadata; two builds by one binary were not compared).
+
+**Speed.** MEASURED on an Apple A18 Pro, trylobite 9a1d1df's image, as in
+PR 1: interleaved pairs, order alternating, only the detrytus process
+timed under `/usr/bin/time -l`, against a 25459fa release build;
+"control" is that build against a copy of itself, run beside each
+set. Per-pair ratio medians, the first pair left out (in brackets, how
+many pairs ran more instructions than the base):
+
+| workload | build | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark, JIT | ac18751 | 13 | 0.9339 | 0.9983 (0/13) | 0.9213 |
+| the same | control | 13 | 0.9705 | 1.0001 (7/13) | 0.9127 |
+| benchmark, `--no-jit` | ac18751 | 19 | 0.9981 | 0.9998 (5/19) | 0.9986 |
+| the same | control | 19 | 0.9602 | 0.9998 (4/19) | 0.9909 |
+| boot, JIT | ac18751 | 59 | 1.0126 | 1.0027 (51/59) | 1.0029 |
+| the same | control | 59 | 1.0006 | 0.9996 (29/59) | 0.9967 |
+| benchmark, JIT | 33dcaf6 | 13 | 0.9027 | 0.9951 (0/13) | 0.9143 |
+| the same | control | 13 | 0.9029 | 0.9998 (4/13) | 0.9016 |
+| benchmark, `--no-jit` | 33dcaf6 | 19 | 0.9871 | 1.0000 (7/19) | 0.9936 |
+| the same | control | 19 | 0.9928 | 0.9999 (7/19) | 0.9981 |
+| boot, JIT | 33dcaf6 | 59 | 0.9944 | 0.9993 (16/59) | 0.9991 |
+| the same | control | 59 | 0.9944 | 0.9999 (24/59) | 0.9978 |
+
+Wall time and cycles move as much in the controls (the benchmark's
+control ran 10% faster than its own base: the machine's load, 2 to 6,
+not the code), so instructions are the measure; their IQRs were 0.0003
+to 0.0043.
+
+**Boot ran 0.27% more instructions at ac18751.** Bisected (MEASURED,
+21 runs per build, round robin, medians against 25459fa): 1d3e3c5
+1.00002, 5c62626 (the refactor) 1.00117, ac18751 (the fix) 1.00268;
+`--no-jit` 0.9996 to 0.9999 for all, so the interpreter was not it.
+Not the work added: a scratch counting build showed boot calls `run`
+99,728 times and enters compiled code 1,299 times, and a build of
+ac18751 without `run`'s RAM check still ran 1.0017. It was `run`'s
+setup (TRACED with objdump): with the compile path (`gather`,
+`compile`, the insert) inlined into `run`, LLVM hoisted three 16-byte
+constants and their stack stores into its entry, paid on every call,
+most of which return at the first check. The generic code moved the
+inlining, and the fix's flush grew the function: `run` was 1,513
+instructions at 25459fa, 1,583 at 5c62626, 1,678 at ac18751. Compiling
+is once per block, so 33dcaf6 moves it to a `#[cold]`,
+`#[inline(never)]` method, `add`: `run` is 716 instructions, and boot
+runs 0.9990 of 25459fa's instructions in the bisect harness, 0.9993 in
+the gate above. `nm` otherwise (TRACED): the same out-of-line helpers
+as 25459fa, now `::<Bus>`; `Hart::jit_page`, `jit_view` and `Views`'
+drop now inline; the lowering (`<TryteRam as Lower>::access`,
+`find_page`) is out of line, on the compile path only.
