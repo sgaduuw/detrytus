@@ -246,14 +246,12 @@ unsafe impl JitMemory for Bus {
 // SAFETY: `ram_page` gives a `PackedRam` page's first word
 // (`PackedRam::jit_page`), the form PackedRam's lowering reads; pages
 // are freed only with the RAM, and Rust reaches them only through
-// `&self`, to atomics, so no access invalidates the pointer. The lowering's
-// accesses are plain loads and stores of whole aligned host words and a
-// compare-and-swap for part of one, each a single host access, which in
-// rounds one thread makes; under threads they are the accesses
-// `Relaxed` atomics make. The id is the RAM's own, made fresh in
-// `PackedRam::new`, and PackedRam is not `Clone`; every handle to one
-// RAM (an `Arc`) gives that one id, which is right, as they share its
-// pages.
+// `&self`, to atomics, so no access invalidates the pointer. The bus
+// owns its RAM and one thread runs it, so compiled code's accesses never
+// overlap the RAM's own: the contract's clause for a RAM threads share
+// does not arise here, and belongs on parallel mode's `Port` (#114,
+// stage 5, PR 4). The id is the RAM's own, made fresh in
+// `PackedRam::new`, and PackedRam is not `Clone`.
 unsafe impl JitMemory for Bus<PackedRam> {
     type Layout = PackedRam;
 
