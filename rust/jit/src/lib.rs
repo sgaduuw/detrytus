@@ -1019,6 +1019,8 @@ impl Jit {
             g.b.seal_all_blocks();
             g.b.finalize(target);
         }
+        #[cfg(test)]
+        clif::capture(&ctx.func);
         let id = self.module.declare_anonymous_function(&ctx.func.signature).ok()?;
         self.module.define_function(id, &mut ctx).ok()?;
         self.module.clear_context(&mut ctx);
@@ -1257,6 +1259,9 @@ impl Accelerator for Jit {
         total
     }
 }
+
+#[cfg(test)]
+mod clif;
 
 #[cfg(test)]
 mod tests {
