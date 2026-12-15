@@ -331,6 +331,13 @@ impl Hart {
         &self.context
     }
 
+    /// The address space the hart's accesses are translated in: the page
+    /// `ptbr` names as the root, or None while translation is off (ring +1,
+    /// or paging not enabled), when addresses are physical.
+    pub fn space(&self) -> Option<i64> {
+        (self.ring <= 0 && self.ptbr.mode == 1).then_some(self.ptbr.root)
+    }
+
     pub fn step_ring(&self) -> Option<i64> {
         self.step_ring
     }

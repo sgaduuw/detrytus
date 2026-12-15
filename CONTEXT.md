@@ -7743,3 +7743,34 @@ redesign, agreed (1.0625 and 1.0636).
   an older count and miss a code write. The interpreter has had this
   since stage 2 (best effort). `>=` there, as in the lowering, closes
   it and is the same in rounds.
+
+### 2026-12-15 · `run --profile`: steps per function (#179)
+
+Decided with the owner: self steps per pc, named by the nearest label at
+or below it (a compiler's local labels left out, so their code is
+the function's before them), split by ring with `--trace`'s tags, harts merged with a total
+line per hart, text only, written to the file at the end. User code (ring
+-1, translated) is keyed by the translation root as well, and named from
+`--symbols ROOT=FILE` (ROOT required, once per space), any file `run` loads, normally the program's
+`.dti` from the trylobite build; rows it does not name print
+`space N, 0xADDR`. Details: `docs/profile.md`.
+
+- **The ring is -1 for user code**, not +1 (isa.md 8.1; the issue's
+  wording had them the other way round). Ring +1 never translates, so
+  code that runs with translation off, at any ring, is named from the
+  loaded images' labels: physical is the link address there.
+- **A profiled run steps one at a time, like `--trace`.** The ring and
+  the address space are read from the harts before each step, which is
+  exact (an interrupt takes its own step). The alternative was to carry
+  them on `Event::Execute`, or to report a mode change as an event, so
+  that the harts run in chunks. MEASURED (9 interleaved runs, medians,
+  `--no-jit`, a 80M-step loop, Apple M-series): either costs
+  every run, profiled or not, 1.5 to 4% in the interpreter's fetch loop,
+  from how LLVM then lays out `Machine::fast_rounds`, though the loop
+  itself is untouched (a rebuild of the unchanged tree measures the same
+  as the base, so it is not noise, and padding the CLI crate alone moves
+  nothing). Stepping one at a time leaves the core's hot path as it was
+  (the only core change is `Hart::space`, which measures the same as the
+  base) and costs the profiled run about 20x (330 ns a step). If that
+  proves too slow for suite-sized workloads, the mode-change event is the
+  way, at that cost.
