@@ -299,9 +299,11 @@ struct Ctx<M> {
     stop: i64,
     /// The memory's code-write count (`Memory::code_writes`) as the call
     /// began, for a lowering that checks its stores against the RAM's
-    /// code marks (`PackedRam`'s). It cannot move during the call: each
-    /// helper that may write memory ends the block when it moved, and a
-    /// system instruction ends the run.
+    /// code marks (`PackedRam`'s). In rounds mode it cannot move during
+    /// the call: each helper that may write memory ends the block when
+    /// it moved, and a system instruction ends the run. Under threads
+    /// another hart may move it; marks made at a newer count then send
+    /// the store to the core (lower/packed.rs, `marked`).
     code_writes: u64,
     /// The view of memory `load_pages` and `store_pages` belong to: the
     /// one the call began in.
@@ -1433,5 +1435,55 @@ mod pointers_under_miri {
         let blocks = vec![block];
         assert_eq!(helper_tlut(at, 5, -7), want);
         drop(blocks);
+    }
+}
+
+#[cfg(test)]
+mod marks_newer_than_the_call {
+    use super::*;
+    use detrytus_core::memory::{Context, Memory};
+    use detrytus_core::packed::PackedRam;
+
+    /// The centre of RAM page 2.
+    const D: i64 = 2 * PAGE;
+
+    /// Under threads the RAM's count can move during a call and a word
+    /// be decoded again at the new count; a compiled store to it must
+    /// still count a code write. State set up as it would be mid-call.
+    #[test]
+    fn a_store_over_code_decoded_after_the_call_began_counts_a_code_write() {
+        let source = format!(
+            "
+        li    t0, {D}
+        li    t1, 7
+        sw    t1, 6(t0)
+        sw    t1, 3(t0)
+        wfi
+"
+        );
+        let image = detrytus_asm::assembler::assemble(&source, None).expect("assembles");
+        let mut bus = Bus::with_ram(9, &[0], PackedRam::new(9));
+        for (&addr, &tryte) in &image.trytes {
+            bus.poke(addr, tryte);
+        }
+        bus.mark_code(D + 3);
+        let began = bus.code_writes();
+        bus.write(&mut Context::new(1), D + 3, 3, 5).expect("RAM");
+        bus.mark_code(D + 3);
+        assert_eq!(bus.code_writes(), began + 1);
+        let (mut hart, mut views) = (Hart::new(0), Views::new());
+        let mut jit = Jit::<Bus<PackedRam>>::new();
+        let code = Jit::gather(&mut hart, &mut bus, 0);
+        let block = jit.compile(code, 0).expect("compiles");
+        let (hart, bus) = (&mut hart, &mut bus);
+        let view = hart.jit_view(bus);
+        let pages = views.get(view);
+        let mut ctx = Ctx::new(hart, bus, &block.insns, pages, view, 0, 100, 0, began);
+        // SAFETY: the block was compiled for this Ctx's memory.
+        let ran = unsafe { (block.f)(&mut ctx) };
+        assert_eq!(ran, 4, "both stores ran compiled, the block ending at wfi");
+        let c = &mut Context::new(0);
+        assert_eq!(bus.read(c, D + 3, 3, detrytus_core::bus::Access::Load).unwrap(), 7);
+        assert_eq!(bus.code_writes(), began + 2, "the second store counted a code write");
     }
 }

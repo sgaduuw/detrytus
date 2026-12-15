@@ -17,9 +17,10 @@
 //!   break, or counts the code write, as it does for any store, and the
 //!   helper ends the block, or the run, after it (decision 5, (a)). So
 //!   compiled code never clears an epoch or passes over a mark itself,
-//!   and needs no helper of its own. The count the marks are checked
-//!   against is the one the call began with (`Ctx::code_writes`): in
-//!   rounds mode it cannot move during a call.
+//!   and needs no helper of its own. The marks are checked against
+//!   the count the call began with (`Ctx::code_writes`): in rounds
+//!   mode it cannot move during a call; under threads it can, and marks
+//!   made at a newer count go to the core, which checks them exactly.
 //!
 //! The layout's offsets and widths are packed.rs's (`packed::jit`).
 
@@ -363,14 +364,19 @@ fn has_epoch(g: &mut Gen<'_>, w: Value) -> Value {
     g.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, w, layout::TRYTE_BITS as i64)
 }
 
-/// Whether word `w` (an index) of the page at base is decoded code:
-/// its mark is set and the page's marks are current, the RAM's own
-/// test (`PackedRam::is_code`), against the code-write count the call
-/// began with (`Ctx::code_writes`, which cannot move during it).
+/// Whether word `w` (an index) of the page at base may be decoded code,
+/// so that its store must go to the core: its mark is set and the
+/// page's marks were made at the count the call began with
+/// (`Ctx::code_writes`) or later. In rounds mode the count cannot move
+/// during a call and no page's `code_at` is ever above it, so this is
+/// the RAM's own test (`PackedRam::is_code`) exactly. Under threads
+/// another hart may move the count and decode the word again during
+/// the call; `>=` sends such a store to the core, whose test is exact,
+/// where `==` would store over the fresh mark uncounted.
 fn marked(g: &mut Gen<'_>, cx: Value, base: Value, w: Value) -> Value {
     let at = g.b.ins().load(types::I64, g.trusted, base, layout::CODE_AT);
     let count = g.b.ins().load(types::I64, g.trusted, cx, CTX_CODE_WRITES);
-    let current = g.b.ins().icmp(IntCC::Equal, at, count);
+    let current = g.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, count);
     let bits = g.b.ins().ushr_imm_s(w, 6);
     let bits = word_at(g, base, bits);
     let bits = g.b.ins().load(types::I64, g.trusted, bits, layout::CODE);
