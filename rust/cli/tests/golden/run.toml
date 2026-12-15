@@ -1889,3 +1889,24 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --symbols needs ROOT=FILE, the address space (the N of a `space N` row) and the file
 '''
+
+[[case]]
+name = "profile on packed RAM is the table tryte RAM gives"
+args = ["run", "--ram", "packed", "--profile", "/dev/stdout", "{here}/programs/profile.s"]
+status = 0
+stdout = '''
+profile: 63 steps
+
+       steps   share  mode  name
+          32   50.8%  r+1   g
+          18   28.6%  r+1   again
+          12   19.0%  r+1   f
+           1    1.6%  r+1   start
+
+       steps   share  mode
+          63  100.0%  r+1
+
+       steps  hart
+          63  0
+'''
+stderr = ""
