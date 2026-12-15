@@ -71,12 +71,6 @@ pub trait JitMemory: Memory {
     /// besides the hart's translations, decides which pages compiled
     /// code may reach directly.
     fn ram_view(&self, h: i64) -> RamView;
-
-    /// A store compiled code made itself cleared a reservation epoch, on
-    /// a layout that keeps them in the words: do what the memory does
-    /// after such a store (on a `Port`, wake harts in `wrs`). Cold: such
-    /// a store is rare.
-    fn cleared(&mut self);
 }
 
 /// How compiled code may treat an instruction.

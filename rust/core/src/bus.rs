@@ -231,11 +231,6 @@ impl JitMemory for Bus {
     fn ram_view(&self, h: i64) -> RamView {
         RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
     }
-
-    /// Never called: `TryteRam` keeps reservations in a table, not in
-    /// the words, and no page takes stores directly while another hart
-    /// holds one (`ram_page`).
-    fn cleared(&mut self) {}
 }
 
 impl<R: Ram> Bus<R> {
