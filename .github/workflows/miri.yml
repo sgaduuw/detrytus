@@ -4,7 +4,8 @@ name: Miri
 # on the hosts CI and we run, the litmus table's reader-side twins never
 # show natively (CONTEXT.md, #114 stage 4), and Miri catches a missing
 # one. Miri is slow, so it runs weekly, on demand, and on pull requests
-# that touch the shared RAM or the parallel crate.
+# that touch the shared RAM or the parallel crate. The quick checks of
+# TryteRam's and the JIT's pointers are in miri-fast.yml.
 
 on:
   schedule:
@@ -16,7 +17,6 @@ on:
       - "rust/core/src/memory.rs"
       - "rust/core/src/ram.rs"
       - "rust/core/tests/packed_threads.rs"
-      - "rust/core/tests/tryte_ram_copy.rs"
       - "rust/parallel/**"
       - ".github/workflows/miri.yml"
 
@@ -48,6 +48,3 @@ jobs:
       # PackedRam's threads tests cut their counts under Miri (miri_or).
       - name: Shared RAM
         run: cargo "+$NIGHTLY" miri test -p detrytus-core --test packed_threads
-      # TryteRam's block copy: aliasing that only Miri sees (#172).
-      - name: Tryte RAM copy
-        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test tryte_ram_copy

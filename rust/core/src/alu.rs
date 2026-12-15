@@ -2,6 +2,8 @@
 //! Each implements one rule of docs/isa.md section 7 and returns a value
 //! already in word range. Ported from the original Python tools.
 
+use std::ptr::NonNull;
+
 use crate::trits::{WORD_MAX, WORD_MOD, WORD_TRITS, field, low, pow3, split_high, wrap, wrap_wide};
 
 /// (high, low) words of the 54-trit product: a·b = hi·3²⁷ + lo.
@@ -105,7 +107,22 @@ pub fn tlut(a: i64, b: i64, table: i64) -> i64 {
 /// for each pair of 3-trit groups, so applying it takes 9 lookups
 /// rather than 27. Groups and results are read as plain base-3 digits,
 /// each trit plus one.
-pub struct TlutGroups(Box<[u8; 729]>);
+///
+/// The JIT embeds a pointer to the spread table in compiled code, taken
+/// before the `TlutGroups` moves into its block. A `Box` would be
+/// retagged as unique by that move, which invalidates the pointer under
+/// Stacked Borrows (#173, tests/jit_pointers.rs under Miri). So the
+/// table is an allocation of its own, reached through a raw pointer
+/// that a move only copies: a pointer from `groups` stays valid, wherever
+/// this moves, for as long as it lives. Nothing writes to the table
+/// after `new`.
+pub struct TlutGroups(NonNull<[u8; 729]>);
+
+// SAFETY: TlutGroups owns its table as the `Box` it replaced did, and
+// the table is never written after `new`, so it moves and shares as that
+// box did.
+unsafe impl Send for TlutGroups {}
+unsafe impl Sync for TlutGroups {}
 
 impl TlutGroups {
     pub fn new(table: i64) -> Self {
@@ -128,17 +145,19 @@ impl TlutGroups {
             }
             *g = out;
         }
-        TlutGroups(groups)
+        TlutGroups(NonNull::from(Box::leak(groups)))
     }
 
     /// `tlut(a, b, table)` for the table this was made from.
     pub fn apply(&self, a: i64, b: i64) -> i64 {
-        Self::apply_groups(&self.0, a, b)
+        Self::apply_groups(self.groups(), a, b)
     }
 
-    /// The spread table itself, which stays put while this lives.
+    /// The spread table itself, which stays put while this lives: a
+    /// pointer from it stays valid wherever this moves.
     pub fn groups(&self) -> &[u8; 729] {
-        &self.0
+        // SAFETY: the table lives as long as self and is never written.
+        unsafe { self.0.as_ref() }
     }
 
     /// `apply`, given `groups()`.
@@ -152,6 +171,14 @@ impl TlutGroups {
             place *= 27;
         }
         out as i64 - WORD_MAX
+    }
+}
+
+impl Drop for TlutGroups {
+    fn drop(&mut self) {
+        // SAFETY: the table came from a leaked Box (`new`), taken back
+        // once, here.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
     }
 }
 

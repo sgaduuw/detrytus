@@ -193,6 +193,41 @@ struct Ctx {
     view: MemoryView,
 }
 
+impl Ctx {
+    /// The context for one call of compiled code: the one place its
+    /// pointers are made, `run`'s and the tests'. Every pointer to the
+    /// hart comes from one raw pointer, and `regs` from that one through
+    /// `Hart::regs_ptr`, so each helper's `&mut *ctx.hart` leaves `regs`
+    /// valid (#173). `next_pc` starts at pc, where the call begins.
+    #[allow(clippy::too_many_arguments)] // one per field the caller decides
+    fn new(
+        hart: &mut Hart,
+        bus: &mut Bus,
+        insns: &[Insn],
+        pages: &mut Pages,
+        view: MemoryView,
+        pc: i64,
+        budget: i64,
+        before: i64,
+    ) -> Ctx {
+        let hart: *mut Hart = hart;
+        Ctx {
+            // SAFETY: hart comes from a live &mut Hart.
+            regs: unsafe { Hart::regs_ptr(hart) },
+            hart,
+            bus,
+            insns: insns.as_ptr(),
+            next_pc: pc,
+            budget,
+            load_pages: pages.load.as_mut_ptr(),
+            store_pages: pages.store.as_mut_ptr(),
+            before,
+            stop: 0,
+            view,
+        }
+    }
+}
+
 const CTX_REGS: i32 = 0;
 const CTX_NEXT_PC: i32 = 32;
 const CTX_BUDGET: i32 = 40;
@@ -660,8 +695,9 @@ impl Jit {
                         continue;
                     }
                     Kind::Tlut => {
-                        // The spread table is on the heap, so it stays
-                        // put when its owner moves into the Block.
+                        // The spread table stays put, and this pointer
+                        // valid, when its owner moves into the Block
+                        // (`TlutGroups::groups`).
                         let groups = TlutGroups::new(d.fn_);
                         let at = g.b.ins().iconst(ptr, groups.groups().as_ptr() as i64);
                         tables.push(groups);
@@ -1197,21 +1233,16 @@ impl Accelerator for Jit {
             let Some(Some(block)) = self.blocks.get(&key) else { break };
             let view = hart.jit_view(bus);
             let pages = self.pages.get(view);
-            let hart_ptr: *mut Hart = hart;
-            let mut ctx = Ctx {
-                // SAFETY: hart_ptr comes from a live &mut Hart.
-                regs: unsafe { (*hart_ptr).regs_mut().as_mut_ptr() },
-                hart: hart_ptr,
+            let mut ctx = Ctx::new(
+                hart,
                 bus,
-                insns: block.insns.as_ptr(),
-                next_pc: pc,
-                budget: (budget - total) as i64,
-                load_pages: pages.load.as_mut_ptr(),
-                store_pages: pages.store.as_mut_ptr(),
-                before: total as i64,
-                stop: 0,
+                &block.insns,
+                pages,
                 view,
-            };
+                pc,
+                (budget - total) as i64,
+                total as i64,
+            );
             // SAFETY: the function was compiled for a Ctx like this one,
             // and hart and bus are not otherwise used during the call.
             let ran = unsafe { (block.f)(&mut ctx) } as u64;
@@ -1315,5 +1346,69 @@ mod tests {
             let x = ((offset + PAGE / 2 + 2) as u64).wrapping_mul(INV3);
             assert_eq!(x <= u64::MAX / 3, offset % 3 == 0, "{offset}");
         }
+    }
+}
+
+/// The pointers compiled code keeps, through the real helpers and
+/// `Ctx::new`, with a stand-in for compiled code that Miri can run
+/// (`cargo miri test -p detrytus-jit --lib pointers_under_miri`; #173).
+#[cfg(test)]
+mod pointers_under_miri {
+    use super::*;
+
+    const AT: i64 = 3 * PAGE;
+
+    /// What compiled code does with its page slot, its registers and
+    /// the helpers, in Rust.
+    unsafe extern "C" fn fake_block(ctx: *mut Ctx) -> i64 {
+        // SAFETY: ctx is the one the test made, as `run` makes it.
+        unsafe {
+            assert_eq!(helper_store(ctx, AT, 1, 5), 0);
+            let slot = *(*ctx).store_pages.add(slot_of(page_of(AT)));
+            assert_eq!(slot.vpage, page_of(AT));
+            let p = slot.centre;
+            *p.add(1) = 6;
+            assert_eq!(helper_load(ctx, AT + 1, 1), 6);
+            assert_eq!(helper_store(ctx, AT + 2, 1, 7), 0);
+            assert_eq!(*p.add(2), 7);
+            let regs = (*ctx).regs;
+            *regs.add(15) = 40;
+            *regs.add(10) = 2;
+            assert_eq!(helper_compute(ctx, 0, 0), 0);
+            assert_eq!(*regs.add(14), 42);
+            *p.add(3) = *regs.add(14) as i16;
+        }
+        1
+    }
+
+    #[test]
+    fn helpers_leave_compiled_codes_pointers_good() {
+        // add r1, r2, r-3: registers 14, 15 and 10 of the 27.
+        let add = isa::by_name("add").unwrap();
+        let d = isa::encode(add, &[("rd", 1), ("rs1", 2), ("rs2", -3)]).unwrap();
+        let insns: Box<[Insn]> = vec![Insn { d: isa::decode(d).unwrap(), advance: 3 }].into();
+        let (mut bus, mut hart, mut views) = (Bus::new(4), Hart::new(0), Views::new());
+        let (hart, bus) = (&mut hart, &mut bus);
+        let view = hart.jit_view(bus);
+        let pages = views.get(view);
+        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
+        // SAFETY: fake_block takes the Ctx `run` would pass.
+        assert_eq!(unsafe { fake_block(&mut ctx) }, 1);
+        assert_eq!(hart.regs()[14], 42);
+        let c = &mut detrytus_core::memory::Context::new(0);
+        assert_eq!(bus.read(c, AT + 3, 1, detrytus_core::bus::Access::Load).unwrap(), 42);
+    }
+
+    /// A `tlut`'s table pointer, taken as `compile` takes it and then
+    /// moved into the block, read through `helper_tlut`.
+    #[test]
+    fn a_tlut_tables_pointer_survives_the_block_it_moves_into() {
+        let groups = TlutGroups::new(1234);
+        let at: *const [u8; 729] = groups.groups();
+        let want = groups.apply(5, -7);
+        let block = Block { f: fake_block, insns: Box::new([]), _tables: vec![groups] };
+        let blocks = vec![block];
+        assert_eq!(helper_tlut(at, 5, -7), want);
+        drop(blocks);
     }
 }

@@ -7082,3 +7082,211 @@ passes under Miri here: 9 tests in 480 s, `forbidden 0` throughout,
 and every Miri-OK case's twin showing in 5 to 20 of 20 tries
 (MEASURED). The counts move with how the other tests interleave:
 Granny's run of the table alone had SB+lr.rl's twin at 3 of 20.
+
+### 2026-12-14 · The JIT's kept pointers stay valid (#173; #114, stage 5, PR 1)
+
+The JIT keeps three kinds of raw pointer across calls back into Rust,
+and each was made in a way that a later Rust borrow or move
+invalidates under Rust's aliasing rules (TRACED, then MEASURED under
+Miri):
+- **Page pointers.** `remember` (jit/src/lib.rs) stores the pointer
+  `Hart::jit_page` returns, made in `TryteRam::page_ptr` from
+  `page_mut`'s `&mut [i16]` into the page's `Box<[i16]>`, in the
+  JIT's page table, and compiled code loads and stores through it for
+  as long as the hart's view holds, across calls and across the
+  interpreter's steps between them.
+- **The registers pointer.** `run` made `Ctx.regs` from
+  `(*hart_ptr).regs_mut()`, a pointer under a `&mut Hart`, and every
+  helper then made `&mut *ctx.hart` while compiled code went on using
+  `regs`.
+- **The tlut table pointer.** `compile` embeds each `tlut`'s spread
+  table, `TlutGroups::groups()`, as a constant in the code, then moves
+  the `TlutGroups`, a `Box<[u8; 729]>`, into the block's table list
+  (jit lib.rs:665 to :667, from 0433b74). The move retags the Box as
+  unique, and `helper_tlut`'s `&*groups` is then invalid under Stacked
+  Borrows (Tree Borrows allows it). The first audit missed this one;
+  Granny's review found it (MEASURED by her and here).
+
+The practical risk was low: the accesses through these pointers are in
+Cranelift's output, which LLVM never sees (REASONED, as in the issue).
+But it was undefined behaviour in Rust's model, of the class #172
+fixed in the block copy, and stage 5 reshapes exactly this pointer API
+(`ram_page`/`jit_page` become per-layout methods in PR 2), so it is
+fixed first, at the storage, not guarded.
+
+**The audit** (TRACED at 96a5256; every borrow of a page that can
+happen while compiled code holds a pointer into it, which, since the
+page table outlives each call, is any Rust access between two compiled
+ones):
+
+| where | borrow | reached from |
+|---|---|---|
+| ram.rs:209, `page_ptr` | `page_mut`'s `&mut [i16]` | `Bus::ram_page` <- `Hart::jit_page` <- `remember` (a second slot for the same page: the store slot after the load slot); `copy_trytes`, `fill_trytes`, `read_trytes` <- the bus's block runs <- `Hart::jit_memory` (`helper_memory`: `tmove`, `tfill`, `bsum`, `wsum`) and the interpreter |
+| ram.rs:405, `fill_trytes` | `from_raw_parts_mut` over the run | as above, `tfill` |
+| ram.rs:326, `store` (word) | `page_mut` | `Bus::write` <- `sw`, `swm`, AMOs, `sc`, `helper_store`'s slow path |
+| ram.rs:433, `poke` | `page_mut` | tryte stores (`st`, binary and network stores), a word store across a page edge, `dma_in` (a received frame, bus.rs:398), `Bus::poke` (loaders: cli main.rs:510, threads.rs:36, debug engine.rs:156, wasm lib.rs:76) |
+| ram.rs:438, `dma_page_in` | `page_mut` | a block read (bus.rs:448) |
+| ram.rs:292, :302, :450, :215 (`get`, `word`, `dma_page_out`, `trytes`) | shared, through the box | every load, a block write, the debugger; under Tree Borrows a foreign read would freeze the kept pointer's `&mut` parent, so a later compiled store would be forbidden (REASONED: Granny's Tree Borrows probe of it did not fail) |
+| jit lib.rs:1203, `Ctx.regs` | `regs_mut`'s `&mut self` | invalidated by `&mut *ctx.hart` in `helper_load` (:314), `helper_store` (:337), `helper_system` (:373), `helper_memory` (:391), `helper_compute` (:409) |
+| jit lib.rs:665 to :667, `Kind::Tlut` | the `Box<[u8; 729]>` moved into `tables`, retagged unique | `helper_tlut`'s `&*groups` (:362), every compiled `tlut`; Stacked Borrows only |
+
+Not affected: `Ctx.load_pages`/`store_pages` (made from the JIT's own
+`Views` each call; nothing reborrows them during it), `Ctx.insns`
+(shared), `Ctx` itself (helpers reborrow it from the pointer compiled
+code was called with), and `PackedRam` (atomics behind `&self`).
+
+**The fix.**
+- **Pages:** a `TryteRam` page is a `Page`, a `NonNull<i16>` to its
+  `PAGE` trytes, allocated once (a leaked `Box<[i16]>`) and freed on
+  drop. Rust reads and writes through that pointer by offset, as
+  compiled code does, so every pointer into a page carries the
+  allocation's own provenance, and no access invalidates another.
+  Nothing makes a `&mut` into a page; shared slices are made only for
+  reads that end within a call (`trytes`, `dma_page_out`,
+  `read_trytes`). `tfill` writes a tryte at a time through the pointer
+  instead of through a `&mut` slice. `Page::get` and `set` keep the
+  index check the slices had. `TryteRam` stays `Send` and `Sync`,
+  asserted at compile time.
+- **Registers:** `Hart::regs_ptr(hart: *mut Hart)` names the field
+  through the raw pointer (`&raw mut (*hart).regs`), so the pointer
+  carries `hart_ptr`'s own provenance, which a helper's
+  `&mut *hart_ptr` leaves valid. It replaces `regs_mut`, whose only
+  user this was. `Ctx::new` makes every pointer in a call's context,
+  for `run` and for the JIT's own test, so the derivation has one
+  source.
+- **tlut tables:** `TlutGroups` holds a `NonNull` to its table, a leaked
+  `Box` freed on drop, as `Page` does: a move copies the pointer and
+  retags nothing, so a pointer from `groups()` stays valid wherever the
+  `TlutGroups` moves. That is `groups()`' contract now. The table is
+  never written after `new`. `apply_groups` and `helper_tlut` are
+  unchanged.
+
+**Why a raw allocation, not `Cell` or `UnsafeCell` elements.** Each
+would make Rust's own accesses safe code, but the page would still be
+a `Box`, and a `Box` is retagged as unique when it moves through a
+function argument, under both models: the kept pointers would rest on
+the map never passing its boxes by value, which nothing enforces
+(REASONED). A pointer from a raw allocation has no such parent. The
+speed is the same either way (REASONED: `Cell<i16>` and a raw `i16`
+access compile to the same load or store); the raw allocation keeps
+the rule in one small type whose every method is one pointer access.
+
+**Shape for PR 2.** `page_ptr`'s promise is now the layout's: a
+pointer valid as long as the RAM, which no access the RAM makes
+invalidates. `ram_page`/`jit_page` can become per-layout methods
+carrying that promise; `PackedRam` already keeps it (atomics behind
+`&self`). Nothing else here is layout-specific.
+
+One hazard for PR 2 to close in the API (REASONED by Granny, not
+reproduced; not reachable today): `Accelerator::run` is safe, and `MemoryView` does not
+name the bus. A `Jit` given to a new `Machine` whose view compares
+equal would load and store through slots pointing into the old
+machine's freed pages. Nothing reuses a `Jit` so today; PR 2 should
+bind the view to the bus, or make reuse impossible.
+
+**Tests.** tests/jit_pointers.rs models compiled code without the JIT:
+it keeps `jit_page`'s pointer and then stores through the bus (words
+and trytes), pokes, takes a second `jit_page` for the same page, runs
+`tfill` and `tmove`, receives a frame and does a block read, reading
+and writing through the kept pointer around each; and it keeps
+`regs_ptr`'s pointer across `jit_compute` through `&mut *hart_ptr`, as
+`helper_compute` does. Natively all 7 pass before and after. Under
+Miri, each test run alone failed before the fix, with Stacked Borrows
+and with Tree Borrows (14 of 14, MEASURED; the page pointer made at
+ram.rs:211 and invalidated by `page_mut`, the registers pointer by the
+helper's `&mut *hart_ptr`), and all pass after, with both, as does
+tests/tryte_ram_copy.rs (MEASURED). A `regs_ptr` that goes through an
+autoref `&mut` fails the registers test under both (MEASURED, a
+mutant). The same file has Granny's tlut test: on 1e3d868 it failed
+under Stacked Borrows at `&*at` (the Unique retag at the push) and
+passed under Tree Borrows; after the fix it passes under both
+(MEASURED).
+
+jit lib.rs's `pointers_under_miri` (Granny's test) drives the real
+helpers through `Ctx::new` with a stand-in for compiled code: stores
+and loads through the page slot `remember` fills, through `regs`
+across `helper_compute`, and a tlut table's pointer taken as `compile`
+takes it, moved into a `Block`, read through `helper_tlut`. Under Miri
+with both models (MEASURED):
+- both tests pass, about 4 s each, the module alone;
+- on 96a5256, with its `Ctx` literal, the helpers test fails under
+  both at `*p.add(2)`, after the second `remember` (the page pointer
+  invalidated at ram.rs:281), and the tlut test under Stacked Borrows
+  at `&*groups` in `helper_tlut`;
+- with `regs: Hart::regs_ptr(&mut *hart)` in `Ctx::new` (a mutant),
+  the helpers test fails under both.
+
+**Two Miri workflows.** Per Granny, the quick pointer checks run on
+every pull request that touches what they cover, hart.rs and the JIT
+included, without paying for the slow ones. miri.yml keeps the
+parallel crate and packed_threads, with its path filter less the two
+test files that left it. miri-fast.yml runs tryte_ram_copy,
+jit_pointers and the JIT's `pointers_under_miri`, on pull requests
+touching ram.rs, hart.rs, bus.rs, alu.rs, rust/jit/src, those tests
+or itself, weekly and on demand, with the same pinned nightly. Two
+files, not one with a paths-filter action: no third-party action, and
+each keeps its own schedule and concurrency. The JIT crate's other
+unit tests take minutes under Miri (the whole lib: 409 s with Stacked
+Borrows, MEASURED), so only the module runs. Locally, each step from
+a cold target directory, wall time: tryte_ram_copy 6 s, jit_pointers
+11 s, the JIT module 17 s, its Cranelift build included (MEASURED;
+a second, loaded run took 15 s, 29 s and 4 s for the tests alone).
+miri.yml's two steps: the parallel crate 400 s, packed_threads 75 s
+(MEASURED, the same way).
+
+**No behaviour change.** Every gate passes: fmt, clippy
+`--workspace --all-targets -D warnings`, `cargo test --workspace` (927
+tests at 6cba075), `cargo test --release -p detrytus-parallel --lib`,
+the WebAssembly build with rustup's stable toolchain, every step of
+both Miri workflows, and actionlint on both (MEASURED). The eleven
+example cases, each with the JIT, `--no-jit` and `--ram packed
+--no-jit`, print the same output, step count and exit status as
+96a5256 (33 runs, `diff` of the transcripts; MEASURED at 66ce565,
+3cd28ac and 6cba075). trylobite 9a1d1df
+(the commit the earlier stages measured on; a scratch worktree), its
+image and generated code built by each binary: boot (`run --disk
+--stats --clock 1767225600 --seed 1958`, stdin /dev/null) 783,875
+steps and `make benchmark`'s run 162,241,403, JIT and `--no-jit`, the
+same console and `wc`, and trykern.s, fsd-rust.s and ipd-rust.s
+byte-identical between 96a5256, 66ce565, 3cd28ac and 6cba075
+(MEASURED). trylobite's main, 69b4a4e, gives 800,965 and 152,903,079,
+and the same console, on 96a5256, 66ce565 and 6cba075 (MEASURED). The
+timing runs below check every run's steps and output too.
+
+**Speed.** MEASURED on an Apple A18 Pro, trylobite 9a1d1df's image:
+interleaved pairs, order alternating, only the detrytus process
+timed, under `/usr/bin/time -l`, against a 96a5256 release build;
+"control" is that build against a copy of itself, run beside each
+set. Per-pair ratio medians over the pairs counted, the first pair
+left out (in brackets, how many pairs ran higher than the base):
+
+| workload | build | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark, JIT | 3cd28ac | 14 | 0.9931 | 0.9953 (0/14) | 0.9947 |
+| the same | control | 14 | 1.0120 | 1.0000 | 1.0030 |
+| benchmark, `--no-jit` | 3cd28ac | 20 | 0.9978 | 0.9952 (0/20) | 1.0017 |
+| the same | control | 20 | 1.0005 | 1.0000 | 1.0011 |
+| boot, JIT | 3cd28ac | 60 | 1.0062 | 0.9966 (0/60) | 1.0005 |
+| the same | control | 60 | 1.0063 | 1.0000 | 0.9999 |
+| benchmark, JIT | 6cba075 | 14 | 0.9927 | 0.9952 (0/14) | 0.9935 |
+| benchmark, `--no-jit` | 6cba075 | 14 | 0.9997 | 0.9952 (0/14) | 1.0061 |
+
+So rounds got no slower: about 0.5% fewer instructions on the
+benchmark both ways and 0.3% on boot, with wall time and cycles within
+what the control moves (its wall IQRs were 2% to 5%; the load average
+was 2 to 4, with a file sync running). The review's commits, TlutGroups
+among them, left the instruction counts where 3cd28ac had them
+(6cba075: IQR 0.0002 with the JIT, 0.0003 without; its `--no-jit`
+wall IQR was 0.058).
+
+**The index check's message.** At 66ce565, `Page::get` and `set`
+checked with `assert!(i < PAGE, "tryte {i} of a page")`, and the
+interpreter ran 0.19% more instructions than 96a5256 (`--no-jit`,
+14/14 pairs; JIT 1.0005, boot 1.0025; wall and cycles within the
+control). Single-change variants, medians of 3 runs of `--no-jit`
+(MEASURED): `tfill` back to a slice fill, 1.00196, no change; no
+check, 0.99250; the check without a message, 0.99542. So the message
+was the cost. Granny TRACED why with `nm`: with the formatted message,
+`<TryteRam as Ram>::get` was no longer inlined at 66ce565, so every
+tryte load became a call. 3cd28ac keeps the check, without a message:
+an index past the page panics, as the slice's did.

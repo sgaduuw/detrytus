@@ -1,0 +1,58 @@
+name: Miri (pointers)
+
+# The raw pointers that outlive a borrow: TryteRam's block copy (#172),
+# and the pointers the JIT keeps into TryteRam's pages, the hart's
+# registers and each tlut's table (#173). Only Miri sees their aliasing.
+# These checks take seconds, so they run on every pull request that
+# touches the code they cover, hart.rs and the JIT included; the slow
+# parallel checks are in miri.yml.
+
+on:
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "rust/core/src/ram.rs"
+      - "rust/core/src/hart.rs"
+      - "rust/core/src/hart/**"
+      - "rust/core/src/memory.rs"
+      - "rust/core/src/bus.rs"
+      - "rust/core/src/alu.rs"
+      - "rust/jit/src/**"
+      - "rust/core/tests/tryte_ram_copy.rs"
+      - "rust/core/tests/jit_pointers.rs"
+      - ".github/workflows/miri-fast.yml"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run for the one before.
+concurrency:
+  group: miri-fast-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned as in miri.yml, so a pull request goes red only for its own
+  # change; the weekly run takes the latest nightly.
+  NIGHTLY: ${{ github.event_name == 'schedule' && 'nightly' || 'nightly-2026-12-13' }}
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      # TryteRam's block copy: aliasing that only Miri sees (#172).
+      - name: Tryte RAM copy
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test tryte_ram_copy
+      # The pointers the JIT keeps, modelled without the JIT (#173).
+      - name: JIT pointers, modelled
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test jit_pointers
+      # The same through the JIT's own helpers and Ctx::new. The crate's
+      # other unit tests loop over hundreds of thousands of values and
+      # take minutes under Miri, so only this module runs.
+      - name: JIT pointers, through the helpers
+        run: cargo "+$NIGHTLY" miri test -p detrytus-jit --lib pointers_under_miri
