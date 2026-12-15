@@ -208,8 +208,11 @@ impl Bus {
 
 /// Rounds mode's bus on its own RAM: compiled code's pages are
 /// `TryteRam`'s, `i16` trytes (`TryteRam::page_ptr`).
-// SAFETY: TryteRam's pages are never freed while it lives (`page_ptr`),
-// and its id is fresh (`RamId::fresh`).
+// SAFETY: `ram_page` gives the centre `i16` of a whole TryteRam page
+// (`page_ptr`), the form TryteRam's lowering reads; pages are never freed
+// while the RAM lives and never borrowed `&mut` (#173, `Page`), so no
+// access invalidates it; the id is `RamId::fresh`'s, by `Default`, and
+// TryteRam is not `Clone`, so no other RAM has it.
 unsafe impl JitMemory for Bus {
     type Layout = TryteRam;
 
