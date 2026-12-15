@@ -7303,13 +7303,12 @@ Option A of the stage 5 survey, as decided.
 **As built.**
 - `Accelerator<M: Memory = Bus<TryteRam>>`: `run` takes `&mut M`.
   `Machine<R>` holds a `Box<dyn Accelerator<Bus<R>>>`.
-- `accel::JitMemory: Memory`, the core side: `type Layout`, the RAM
-  type whose lowering compiled code uses; `ram_page`, a page's host
-  pointer (the #173 promise: valid as long as the RAM, which no access
-  invalidates); `ram_view`, the layout's part of the view (`RamView`:
-  code pages, others' reservations); `ram_id`, below; and `cleared`, a
-  cold hook for a store from compiled code that cleared a reservation.
-  Only `Bus<TryteRam>` implements it; `Bus::ram_page`,
+- `accel::JitMemory: Memory`, the core side, an `unsafe` trait (below):
+  `type Layout`, the RAM type whose lowering compiled code uses;
+  `ram_page`, a page's host pointer (the #173 promise: valid as long as
+  the RAM, which no access invalidates); `ram_view`, the layout's part
+  of the view (`RamView`: code pages, others' reservations); and
+  `ram_id`, below. Only `Bus<TryteRam>` implements it; `Bus::ram_page`,
   `reserved_by_others` and `code_pages` moved into that impl.
   `Hart::jit_view` and `jit_page` are generic over it.
 - The JIT crate: `Jit<M = Bus>`, `Ctx<M>` with `bus: *mut M` and one
@@ -7324,27 +7323,34 @@ Option A of the stage 5 survey, as decided.
   crate-private, so the bound is on those two, not on the public impl
   (a public bound on a private trait is the `private_bounds` lint).
 - The `compile_fail` doc pair now says a JIT exists only for memories
-  with a lowering; `Bus<R>` for any `R`, and `Bus<PackedRam>`, still
-  fail with E0277 (`Bus<R>: JitMemory`).
+  with a lowering. Stable rustdoc does not check a `compile_fail`'s
+  error code, and the old example stands for any `R`, so a second one
+  names `Machine<PackedRam>`: with `TryteRam` in its place it compiles,
+  and the compiler's error is `Bus<PackedRam>: JitMemory` not satisfied
+  (E0277; MEASURED, through a scratch example).
 
 Differences from the survey: `JitMemory` names its layout
 (`type Layout`) so the lowering is chosen at compile time by the RAM
 type, and has `ram_id`, which the survey did not have (the hazard
-below). `cleared` exists with no caller; the packed lowering is its
-first. Compiling a hot block moved out of `run` (the speed section).
+below). It is an `unsafe` trait. It has no `cleared` hook yet: nothing
+would call it, as a lowering is given only the load and store helpers,
+so the PR that adds its first caller adds it with its route (widening
+`Lower::access` or `Gen`, both crate-private). Compiling a hot block
+moved out of `run` (the speed section).
 
 **The reuse hazard** (#173's review, REASONED there, not reachable
 then): `run` is safe and `MemoryView` did not name the memory, so a
 `Jit` given to a second machine whose view compared equal would load
 and store through page slots pointing into the first machine's freed
 pages, and run blocks compiled from the first machine's code.
-Reproduced (MEASURED): tests/reuse.rs runs a `Jit` on one bus, drops
-it, and runs the same `Jit` on a second bus with other data and other
-code; on 1d3e3c5 and 5c62626 both tests fail (the second bus's word
-read 0, wanted 222; the first bus's code ran), and the JIT's
+Reproduced (MEASURED): tests/reuse.rs runs a `Jit` on one bus and then
+the same `Jit` on a second, both alive, with other data or other code;
+on 1d3e3c5 and 5c62626 both tests fail (the second bus's word read 0,
+wanted 222; the first bus's code ran). The JIT's own
 `page_slots_from_a_dropped_bus_are_not_used`, through the real helpers,
-is undefined behaviour under Miri ("alloc has been freed, so this
-pointer is dangling") on both, while it reads 0 natively.
+drops the first bus before the second is used: it is undefined
+behaviour under Miri ("alloc has been freed, so this pointer is
+dangling") on both, while it reads 0 natively.
 
 The fix, at the type: each `TryteRam` has a `RamId`, from a global
 counter, never reused, and `MemoryView` carries the bus's. Page slots
@@ -7362,6 +7368,34 @@ fail and the Miri test is UB again. After the fix all pass, the Miri
 test under Stacked and Tree Borrows. miri-fast.yml also watches
 core's accel.rs now (`rust/jit/src/**` covers lower/).
 
+**`JitMemory` is `unsafe`** (Granny's review). Safe `Accelerator::run`
+dereferences whatever `ram_page` gives and relies on no two RAMs
+sharing a `ram_id`, so a safe impl could break either with no `unsafe`
+anywhere: her `Bus` wrapper whose `ram_page` gives `0x1000` segfaulted
+through `Jit::with_threshold(1)` (MEASURED by her). The trait is
+`unsafe`, its contract in a `# Safety` section, and `Bus`'s `unsafe
+impl` says why it keeps it (pages never freed while the RAM lives; a
+fresh id). Her wrapper is the trait's `compile_fail` doctest: before
+the change it compiled ("compiled successfully, but marked
+compile_fail"), after it is refused, and with `unsafe impl` it
+compiles, so it fails only for the missing `unsafe` (MEASURED).
+`RamId::fresh` is `pub(crate)`: nothing outside core calls it.
+`RamId`'s `Default`, which `TryteRam`'s derive needs, still makes one
+in public, which is harmless: a fresh id cannot collide; sharing one,
+which `Copy` allows, is what the unsafe impl promises not to do.
+
+**For PR 3 and 4** (TRACED unless marked):
+- On a `Port`, the RAM id is the shared `PackedRam`'s, so all of its
+  Ports report one id. That is right for page pointers, one RAM, and
+  each hart's `Jit` keeps its own blocks (REASONED).
+- `RamView`'s fields are TryteRam's (code pages, others' reservations
+  from a table); the packed lowering needs code-mark checks inline on
+  stores instead (survey decision 5).
+- `cleared` comes back with its first caller, as above.
+- Older than this PR: a hart moved to another bus keeps its
+  `CodeCache`, which `code_writes` invalidates and the RAM id does
+  not. `Machine` cannot move a hart today.
+
 **The CLIF snapshot**, committed first, on unchanged code (1d3e3c5):
 jit/src/clif.rs, a test-only module, compiles five programs (loads,
 stores, arithmetic, system instructions, and code at a page's end) and
@@ -7372,18 +7406,29 @@ passes at every commit since. A one-instruction mutant in a moved arm
 (`lw`'s `sload16` offset -2 to -4 in lower/tryte.rs) fails it at line
 217 (MEASURED).
 
-**No behaviour change** (MEASURED at 33dcaf6, earlier at ac18751).
+**No behaviour change** (MEASURED at 33dcaf6, earlier at ac18751;
+the gates again at db9d1b2, after the review's changes, 933 tests).
 Gates: fmt, clippy `--workspace --all-targets -D warnings`, `cargo
-test --workspace` (931 tests), `cargo test --release -p
+test --workspace` (931 tests at 33dcaf6), `cargo test --release -p
 detrytus-parallel --lib`, the WebAssembly build with rustup's stable,
-the three miri-fast steps, actionlint. The 33 example runs print the
+the three miri-fast steps (under Stacked and Tree Borrows at
+db9d1b2), actionlint. The 33 example runs print the
 same as 25459fa (`diff` of the transcripts). trylobite 9a1d1df in a
 scratch worktree, built by each binary: boot 783,875 steps and the
 benchmark's run 162,241,403, JIT and `--no-jit`, the same console and
 stderr; trykern.s, fsd-rust.s and ipd-rust.s byte-identical; all 64
-programs on the image the same (the images differ in 3,964 bytes at
-ac18751 and 4,600 at 33dcaf6, outside the programs: REASONED, build
-metadata; two builds by one binary were not compared).
+programs on the image the same. The images differed (3,964 bytes at
+ac18751, 4,600 at 33dcaf6) because tryfs stamps nodes with the wall
+clock unless `TRYFS_TIME` is set: two such builds by the same base
+binary differ by 3,939 bytes (MEASURED by Granny). With
+`TRYFS_TIME=1767225600`, base and the branch give byte-identical
+disk.img, trykern.s, fsd-rust.s and ipd-rust.s (MEASURED by Granny at
+67eee5e, and here at db9d1b2), and the same console and stderr: boot
+850,387 steps and the benchmark 162,320,961, JIT and `--no-jit`
+(MEASURED here; other counts than above because the image's times
+differ, REASONED). `run` is 716 instructions at db9d1b2 as at 33dcaf6, and the
+JIT's and core's out-of-line functions are the same set (`nm`), so the
+review's changes did not need a speed rerun.
 
 **Speed.** MEASURED on an Apple A18 Pro, trylobite 9a1d1df's image, as in
 PR 1: interleaved pairs, order alternating, only the detrytus process
