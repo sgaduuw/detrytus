@@ -7496,3 +7496,204 @@ the gate above. `nm` otherwise (TRACED): the same out-of-line helpers
 as 25459fa, now `::<Bus>`; `Hart::jit_page`, `jit_view` and `Views`'
 drop now inline; the lowering (`<TryteRam as Lower>::access`,
 `find_page`) is out of line, on the compile path only.
+
+### 2026-12-15 · The JIT on packed RAM (#114, stage 5, PR 3)
+
+`run --ram packed` compiles hot code as the default layout does: the
+packed lowering (rust/jit/src/lower/packed.rs), decisions 5 to 7 of
+the stage 5 survey as approved. `--threads` still refuses the JIT
+(PR 4). Rounds mode on `TryteRam` compiles the same code as before
+(tests/clif/tryte.clif unchanged) and is no slower (below).
+
+**As built.**
+- `Bus<PackedRam>` is `JitMemory` (an `unsafe impl`, its SAFETY
+  comment covering pointer validity, the races of a RAM threads share,
+  and the id). `Layout = PackedRam`; `ram_page` gives the page's first
+  word (`PackedRam::jit_page`, allocating the page if need be), for
+  loads and stores alike; `ram_view` adds nothing (no page stops
+  qualifying); `ram_id` is the PackedRam's own (`jit_id`), so every
+  handle to one RAM, as parallel mode's Ports will hold, gives one id.
+  `RamView` was not widened. `Page` is `repr(C)`, and `packed::jit`
+  gives compiled code the lane width, the epoch threshold and the
+  marks' offsets, so the encoding stays in packed.rs.
+- Decision 7: loads, and stores of a whole word, are plain aligned
+  64-bit accesses (`MemFlags` trusted), lanes decoded inline with
+  shifts. A word's index is the aligned-word test's own product (for
+  a multiple of 3, `(offset + PAGE/2 + 2) * INV3` is the index plus 1),
+  and a tryte's is `(i * 43691) >> 17`, exact over a page (a unit test
+  checks every index). `opt_level` stays `none`, which is what keeps
+  these plain accesses single host accesses (a comment says so).
+- Decision 6: `st`, `bst`, `bstn` and `bstnh` swap one tryte at a time
+  in an inline `atomic_cas` loop, keeping the other lanes and never
+  writing an epoch. Binary stores reach at most two words; both are
+  checked before any tryte is stored, so a store the core must make is
+  made whole by it.
+- Decision 5, (a) kept (measured below): before storing, compiled code
+  tests the word for an epoch and for a current code mark (the page's
+  `code_at` against the count, and the word's bit). Either sends the
+  store down the existing slow path, the store helper, as a page miss
+  does: the core clears the epoch and counts the break (the helper
+  ends the run), or counts the code write (the helper ends the block).
+  No new helper, and no `cleared` hook: PR 4's Port store is the slow
+  path there, so the hook stays with PR 4.
+- The count the marks are checked against is `Ctx::code_writes`, the
+  value `run` already compares before each call (`self.writes`). It
+  cannot move during a call: every helper that may write memory ends
+  the block when it moved, and a system instruction ends the run
+  (TRACED, lib.rs `helper_store`, `helper_memory`, `helper_system`).
+  Under threads another hart's code write during a call is seen at
+  the next call, a best effort like the global count itself.
+
+Differences from the survey: the mark and epoch checks come before
+the store and reuse the slow path, rather than a cold helper after
+it; binary stores swap per tryte, checked up front; the count comes
+from `Ctx`, not a fixed address. The first version did embed the
+count's address (`JitMemory::code_writes_ptr`, the count moved to an
+allocation of its own, as #173's rule wants), and it cost parallel
+mode's interpreter 0.25% more instructions (`--threads --no-jit`, 6/6
+pairs; with the count inline again 1.0002, control 1.0000; MEASURED),
+so b23503c replaced it.
+
+Two inlining shifts, both from a second `Jit` instantiation (TRACED,
+`nm` on both release builds): LLVM stopped inlining
+`Hart::jit_view::<Bus>` and `Views::get` into `Jit::run`, called on
+every entry to compiled code. The tryte benchmark with the JIT ran
+1.0040 of 89e1538's instructions (13/13 pairs), then 1.0006 with
+`#[inline]` on `jit_view` (6d02de3); `Views::get` keeps its usual case
+(the last view again) inline and the rest in a cold `switch`
+(cd868ee), and the benchmark runs 0.9989.
+
+**Tests** (each seen to fail first, by a mutant where the code
+already existed; MEASURED):
+- same.rs runs every case on both layouts: compiled against
+  interpreted on the layout, and against TryteRam's compiled run
+  (state and output). The reservation test is generic over the RAM.
+- tests/packed.rs: a store over decoded code counts a code write at
+  each width and lane, and one beside it none; the same after a code
+  write and a fresh decode (the count as it stands); tryte stores in
+  each lane, the others kept; stores at a page's edges; a store over
+  an epoch breaks the reservation and ends the run.
+- lockstep.rs: each program compiled on PackedRam ends where
+  TryteRam's compiled run does, snapshot for snapshot, with as many
+  instructions compiled; the parked-harts case on both.
+- reuse.rs on both layouts; `a_ram_has_its_own_id_and_its_handles_share_it`.
+- tests/clif/packed.clif pins the IR; a mutant (`CODE_AT + 8`) fails it.
+- Mutants of the lowering, each failing at least one test: no code
+  check; the count read from `Ctx::stop` (only the fresh-decode test
+  and the snapshot catch it); no epoch check (also two lockstep
+  tests); a tryte load or store in lane 0; a tryte store keeping no
+  lanes; a binary store across a page's edge inline; a word store's
+  lanes swapped.
+- Miri: core/tests/packed_jit_pointers.rs models the kept page
+  pointer around the bus's stores, block runs, `lr`/`sc`, marks, a
+  second page pointer and a move of the bus; the JIT's
+  `helpers_leave_a_packed_page_slot_good` does it through the real
+  helpers. Both pass under Stacked and Tree Borrows. miri-fast runs
+  the new test and now watches packed.rs.
+- The `Machine<PackedRam>` compile_fail doctest is now a passing one;
+  a stand-in RAM with no lowering keeps the refusal pinned (its error
+  `Bus<Other>: JitMemory` not satisfied, E0277, checked by hand), with
+  a twin that compiles without the JIT.
+
+**Gates** at b23503c, all passing: fmt; clippy `--workspace
+--all-targets -D warnings`; `cargo test --workspace` (948 tests);
+`cargo test --release -p detrytus-parallel --lib`; the WebAssembly
+build with stable first on PATH; the miri-fast steps under Stacked
+and Tree Borrows with nightly first on PATH; actionlint. Every commit
+of the branch builds and passes clippy and the tests.
+
+**Steps** (MEASURED, b23503c against 89e1538): trylobite 9a1d1df in a
+scratch worktree built by the branch's binary with
+`TRYFS_TIME=1767225600 make -B disk kernel`: disk.img byte-identical
+to base's; trykern.s, fsd-rust.s and ipd-rust.s identical but for the
+build's temporary directory name in their comments, which differs per
+checkout. Boot 850,387 steps and the benchmark 162,320,961, with the
+same console and final disk image, in all six runs: tryte and packed,
+JIT and `--no-jit`, and base's two. The 33 example runs print the
+same as base's, and packed with the JIT matches tryte with the JIT in
+all 11 programs.
+
+The benchmark needs `TRYFS_TIME` exported to its run too, not only to
+the build: benchmark.py stores the words file with `fs.py put`, which
+stamps it with the host's date unless pinned. Unpinned the run takes
+162,416,828 steps on base and branch alike (MEASURED). trylobite now
+pins it by default (trylobite #306, fd20553, which stamps images
+2026-01-01).
+
+**Speed.** MEASURED on an Apple A18 Pro, b23503c, trylobite 9a1d1df's
+image, as in PR 2: interleaved pairs, order alternating, the detrytus
+process alone under `/usr/bin/time -l`; per-pair ratio medians, the
+first pair left out, against an 89e1538 release build ("control": that
+build against a copy of itself). In brackets, how many pairs ran more
+instructions than the first build named.
+
+| workload | builds | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark, JIT | branch / base | 13 | 0.9754 | 0.9989 (0/13) | 0.9620 |
+| the same | control | 13 | 1.0000 | 1.0001 (8/13) | 1.0010 |
+| benchmark, `--no-jit` | branch / base | 11 | 1.0055 | 1.0002 (8/11) | 1.0043 |
+| boot, JIT | branch / base | 39 | 1.0000 | 0.9992 (5/39) | 0.9960 |
+| boot, `--no-jit` | branch / base | 39 | 1.0000 | 0.9999 (18/39) | 1.0057 |
+| boot, JIT | control | 39 | 1.0000 | 1.0001 (21/39) | 0.9998 |
+| `--threads --no-jit` | branch / base | 7 | 0.9898 | 1.0003 (6/7) | 0.9765 |
+| the same | control | 7 | 1.0021 | 1.0000 (3/7) | 1.0003 |
+| benchmark, `--ram packed --no-jit` | branch / base | 9 | 0.9860 | 1.0073 (9/9) | 1.0054 |
+
+Boot takes 40 ms, below `time`'s resolution, so its wall time says
+nothing; instructions are the measure throughout, IQRs 0.0003 to
+0.0017. Packed `--no-jit` runs 0.73% more instructions (REASONED from
+`nm`: with the JIT's helpers instantiated for `Bus<PackedRam>`,
+`Hart::fetch`, `PackedRam`'s `store`, `mark_code`, `copy_trytes` and
+`fill_trytes` left their callers; the Port's path, parallel mode's, is
+the same size as base's, and runs at 1.0003 above). It is a rounds
+diagnostic; left as it is.
+
+Packed with the JIT, the same binary:
+
+| workload | against | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark | packed `--no-jit` | 7 | 0.6602 | 0.6654 | 0.6832 |
+| benchmark | tryte, JIT | 11 | 1.0161 | 1.0109 | 1.0110 |
+| boot | tryte, JIT | 29 | n/a | 1.0367 | 1.0284 |
+| spin loop | packed `--no-jit` | 11 | 0.1273 | 0.1641 | 0.1303 |
+| spin loop, tryte | tryte `--no-jit` | 11 | 0.1171 | 0.1454 | 0.1210 |
+| spin loop | tryte, JIT | 11 | 1.0769 | 1.0976 | 1.0652 |
+
+The spin loop is the survey's: `lw`, `add`, `sw`, `addi`, `addi`,
+`bne` over 3,000 words, 3,000 times, one hart. Packed keeps the JIT's
+gain: 7.9 times as fast as packed `--no-jit` in wall time (tryte 8.5),
+6.1 times fewer instructions (tryte 6.9).
+
+**Decision 5** (MEASURED, b23503c against variant (b) built on it:
+store slots only for pages with no current marks, a count of pages
+that gained marks in the view, no inline check):
+
+| workload | (b) / (a) | pairs | wall | instructions | cycles |
+|---|---|---|---|---|---|
+| benchmark, packed JIT | | 11 | 1.0584 | 1.0573 (11/11) | 1.0617 |
+| the same | (a) control | 11 | 0.9821 | 0.9997 (1/11) | 0.9937 |
+| spin loop | | 11 | 0.9286 | 0.9503 (0/11) | 0.8634 |
+
+(a) costs nothing on the benchmark: it is 5.7% cheaper than (b), far
+from the 1% that would have switched to (b). On the spin loop, all
+stores to a code-free page, (b) is 5% fewer instructions and 14% fewer
+cycles: that is the check's own cost where it never fires. Why (b)
+loses on the benchmark is REASONED, not measured: every store to a page
+holding current marks takes the helper under (b), and in trylobite
+code and data share pages. The first measurement, before the
+redesign, agreed (1.0625 and 1.0636).
+
+**For PR 4** (REASONED unless marked):
+- The Port's `JitMemory`: forward `ram_page`, `ram_view` and `ram_id`
+  to the shared `PackedRam` (`jit_page`, `jit_id`); the lowering's
+  accesses are already the ones `Relaxed` atomics make, and its tryte
+  stores a CAS loop.
+- A binary store's up-front check and its per-tryte CASes are not one
+  atomic step: under threads, an `lr` between them sends the rest to
+  the slow path, which stores the whole value again. Binary stores are
+  not atomic in the ISA, so the result is allowed; it wants a litmus
+  case.
+- `Ctx::code_writes` is the count as the call began; another hart's
+  code write during a call is seen at the next.
+- `cleared` comes with the Port's slow path, if it needs it at all.
+- Packed `--no-jit` in rounds runs 0.73% more instructions (above).
