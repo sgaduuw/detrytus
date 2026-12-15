@@ -3,13 +3,15 @@
 //! the result must be what single rounds give (`Machine::step`), round
 //! for round. Each program here has a different way for a waiting hart
 //! to wake, and each is checked at many points a run can stop: the
-//! clock, every hart, the hart controller, memory and the console.
+//! clock, every hart, the hart controller, memory and the console. On
+//! `PackedRam` too, interpreted and compiled, which must end where
+//! `TryteRam` does.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use detrytus_asm::assemble;
-use detrytus_core::accel::Accelerator;
+use detrytus_core::accel::{Accelerator, JitMemory};
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
@@ -284,14 +286,27 @@ impl<M: Memory> Accelerator<M> for Offered {
 }
 
 /// The JIT, counting the instructions it ran.
-struct Counting(Jit, Rc<Cell<u64>>);
+struct Counting<M = Bus>(Jit<M>, Rc<Cell<u64>>);
 
-impl Accelerator for Counting {
-    fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64 {
+impl<M: JitMemory> Accelerator<M> for Counting<M>
+where
+    Jit<M>: Accelerator<M>,
+{
+    fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64 {
         let ran = self.0.run(hart, bus, budget);
         self.1.set(self.1.get() + ran);
         ran
     }
+}
+
+/// The JIT on layout R, compiling from the first visit, counting into
+/// `ran`.
+fn compiled<R: Layout + 'static>(ran: &Rc<Cell<u64>>) -> Box<dyn Accelerator<Bus<R>>>
+where
+    Bus<R>: JitMemory,
+    Jit<Bus<R>>: Accelerator<Bus<R>>,
+{
+    Box::new(Counting(Jit::<Bus<R>>::with_threshold(1), ran.clone()))
 }
 
 /// A RAM layout the tests run on, fresh for a machine of 9 pages.
@@ -458,9 +473,9 @@ fn outcome_steps(outcome: &Outcome) -> u64 {
 }
 
 /// Check `program` in lock step, interpreted and compiled, stopping at
-/// odd points and running through: the machine from each. Interpreted,
-/// on `PackedRam` too, which must end where `TryteRam` does (the JIT runs
-/// on `TryteRam` only).
+/// odd points and running through: the machine from each. On `PackedRam`
+/// too, interpreted and compiled, each of which must end where
+/// `TryteRam` does.
 fn check(program: &str, setup: Setup) -> Vec<Machine> {
     let mut out = Vec::new();
     for chunk in [997, 10_000_000] {
@@ -471,8 +486,18 @@ fn check(program: &str, setup: Setup) -> Vec<Machine> {
         let (a, b) = (snapshot(&mut tryte), snapshot(&mut packed));
         assert!(a == b, "in chunks of {chunk}, TryteRam vs PackedRam:\n{}", differences(&a, &b));
         out.push(tryte);
-        let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
-        out.push(lockstep(program, setup.0, compiled, chunk));
+        let ran = Rc::new(Cell::new(0));
+        let mut tryte = lockstep(program, setup.0, compiled(&ran), chunk);
+        let ran_packed = Rc::new(Cell::new(0));
+        let mut packed = lockstep(program, setup.1, compiled(&ran_packed), chunk);
+        let (a, b) = (snapshot(&mut tryte), snapshot(&mut packed));
+        assert!(
+            a == b,
+            "in chunks of {chunk}, compiled, TryteRam vs PackedRam:\n{}",
+            differences(&a, &b)
+        );
+        assert_eq!(ran.get(), ran_packed.get(), "as many instructions ran compiled on each");
+        out.push(tryte);
     }
     out
 }
@@ -617,9 +642,18 @@ fn a_hot_plug_event_ends_a_batch() {
 /// compiled, as it would alone.
 #[test]
 fn one_hart_running_among_waiting_ones_runs_compiled() {
-    let mut m = machine(PARKED, nothing);
+    runs_compiled::<TryteRam>();
+    runs_compiled::<PackedRam>();
+}
+
+fn runs_compiled<R: Layout + 'static>()
+where
+    Bus<R>: JitMemory,
+    Jit<Bus<R>>: Accelerator<Bus<R>>,
+{
+    let mut m = machine::<R>(PARKED, nothing);
     let compiled = Rc::new(Cell::new(0));
-    m.set_accelerator(Some(Box::new(Counting(Jit::new(), compiled.clone()))));
+    m.set_accelerator(Some(Box::new(Counting(Jit::<Bus<R>>::new(), compiled.clone()))));
     let Outcome::Exit { code: 0, steps } = m.run(10_000_000) else { panic!("no power-off") };
     assert!(m.hart(1).unwrap().waiting() && m.hart(-1).unwrap().waiting(), "both parked");
     assert!(compiled.get() > steps * 9 / 10, "{} of {steps} steps compiled", compiled.get());
@@ -677,9 +711,16 @@ fn stopping_at_any_round_agrees() {
         lockstep::<TryteRam>(RING_OFTEN, nothing, offers, chunk);
         let offers = Box::new(Offered(Rc::new(Cell::new(0))));
         lockstep::<PackedRam>(RING_OFTEN, nothing, offers, chunk);
-        let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
-        let m = lockstep(RING_OFTEN, nothing, compiled, chunk);
+        let ran = Rc::new(Cell::new(0));
+        let mut m = lockstep(RING_OFTEN, nothing, compiled::<TryteRam>(&ran), chunk);
         assert_eq!((reg(&m, 1, "s5"), reg(&m, -1, "s5")), (6, 6), "every message seen");
+        let mut p = lockstep(RING_OFTEN, nothing, compiled::<PackedRam>(&ran), chunk);
+        let (a, b) = (snapshot(&mut m), snapshot(&mut p));
+        assert!(
+            a == b,
+            "chunks of {chunk}, compiled, TryteRam vs PackedRam:\n{}",
+            differences(&a, &b)
+        );
     }
 }
 
@@ -1106,9 +1147,16 @@ fn stopping_at_any_round_with_watchers_agrees() {
         lockstep::<TryteRam>(WRS_OFTEN, nothing, offers, chunk);
         let offers = Box::new(Offered(Rc::new(Cell::new(0))));
         lockstep::<PackedRam>(WRS_OFTEN, nothing, offers, chunk);
-        let compiled = Box::new(Counting(Jit::with_threshold(1), Rc::new(Cell::new(0))));
-        let m = lockstep(WRS_OFTEN, nothing, compiled, chunk);
+        let ran = Rc::new(Cell::new(0));
+        let mut m = lockstep(WRS_OFTEN, nothing, compiled::<TryteRam>(&ran), chunk);
         assert_eq!((reg(&m, 1, "s5"), reg(&m, -1, "s5")), (6, 6), "every store seen");
+        let mut p = lockstep(WRS_OFTEN, nothing, compiled::<PackedRam>(&ran), chunk);
+        let (a, b) = (snapshot(&mut m), snapshot(&mut p));
+        assert!(
+            a == b,
+            "chunks of {chunk}, compiled, TryteRam vs PackedRam:\n{}",
+            differences(&a, &b)
+        );
     }
     assert_batched(WRS_OFTEN, nothing);
 }
