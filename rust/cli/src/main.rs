@@ -27,6 +27,7 @@ mod ll;
 mod mix;
 mod nat;
 mod net;
+mod profile;
 mod program;
 mod tc;
 mod threads;
@@ -39,6 +40,7 @@ use program::{Loaded, load_one, load_or_boot, strerror};
 const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
        detrytus link [-o FILE] [--map] FILE...
        detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols [ROOT=]FILE]...]
                     [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
@@ -86,6 +88,10 @@ struct RunArgs {
     stats: bool,
     trace: bool,
     mix: bool,
+    /// `--profile FILE`: where the table of steps per function goes, and
+    /// `--symbols`: what names user code (profile.rs).
+    profile: Option<String>,
+    symbols: Vec<(Option<i64>, String)>,
     harts: i64,
     hotplug: Vec<(i64, Hotplug)>,
     input: Option<String>,
@@ -197,6 +203,8 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         stats: false,
         trace: false,
         mix: false,
+        profile: None,
+        symbols: Vec::new(),
         harts: 1,
         hotplug: Vec::new(),
         input: None,
@@ -226,6 +234,10 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--stats" => run.stats = true,
             "--trace" => run.trace = true,
             "--mix" => run.mix = true,
+            "--profile" => {
+                run.profile = Some(args.next().ok_or_else(|| usage("--profile needs a file"))?)
+            }
+            "--symbols" => run.symbols.push(symbols_option(args.next())?),
             "--input" => {
                 run.input = Some(args.next().ok_or_else(|| usage("--input needs a file"))?)
             }
@@ -247,6 +259,11 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         }
     }
     run.disk = disk.spec()?;
+    if run.profile.is_none() && !run.symbols.is_empty() {
+        return Err(usage("--symbols needs --profile"));
+    }
+    // Steps are counted as the harts report them, which compiled code does not.
+    run.no_jit |= run.profile.is_some();
     if run.threads {
         threads_refusals(&run)?;
     }
@@ -289,6 +306,8 @@ fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
         "--threads takes no --trace: parallel mode has no one order of instructions"
     } else if run.mix {
         "--threads takes no --mix: parallel mode has no one order of instructions"
+    } else if run.profile.is_some() {
+        "--threads takes no --profile: parallel mode has no one order of instructions"
     } else if run.packed == Some(false) {
         "--threads runs on packed RAM, not --ram tryte"
     } else if !run.no_jit {
@@ -506,7 +525,9 @@ fn run_on<R: Ram>(
     for &(time, change) in &args.hotplug {
         machine.schedule(time, change).expect("checked when parsed");
     }
-    for (addr, tryte) in load_or_boot(&args.files)?.trytes {
+    let program = load_or_boot(&args.files)?;
+    let symbols = read_symbols(&args.symbols)?;
+    for (&addr, &tryte) in &program.trytes {
         machine.bus.poke(addr, tryte);
     }
     if let Some(path) = &args.input {
@@ -539,14 +560,15 @@ fn run_on<R: Ram>(
     }
     // With more than one hart, trace lines say which ran each instruction.
     let several = args.harts > 1 || !args.hotplug.is_empty();
-    if args.trace || args.mix {
+    if args.trace || args.mix || args.profile.is_some() {
         machine.record_events(true);
     }
     machine.set_accelerator(jit);
     let mut mix = mix::Mix::default();
+    let mut profile = profile::Profile::default();
     let mut stdout = std::io::stdout();
     let (mut done, mut printed) = (0u64, 0usize);
-    let result = loop {
+    let mut result = loop {
         if let Some(live) = &mut live {
             // A machine waiting on the outside waits a little for a key,
             // rather than spin.
@@ -570,10 +592,14 @@ fn run_on<R: Ram>(
                 break Err(Fail::after_output("stopped".to_string(), STOPPED));
             }
         }
-        // Tracing runs one step at a time, printing what each executed.
+        // Tracing runs one step at a time, printing what each executed, and
+        // so does profiling: the ring and the address space a step ran in
+        // are read before it, and the harts take them elsewhere after.
         let size = if live.is_some() { LIVE_CHUNK } else { CHUNK };
-        let chunk = if args.trace { 1 } else { size.min(max_steps - done) };
-        let rings: Vec<(i64, i64)> = machine.harts().map(|(h, hart)| (h, hart.ring)).collect();
+        let chunk =
+            if args.trace || args.profile.is_some() { 1 } else { size.min(max_steps - done) };
+        let modes: Vec<(i64, i64, Option<i64>)> =
+            machine.harts().map(|(h, hart)| (h, hart.ring, hart.space())).collect();
         // A live run stops as soon as the machine waits on the outside.
         let (outcome, ran) = if live.is_some() {
             machine.run_until_stalled(chunk)
@@ -583,11 +609,15 @@ fn run_on<R: Ram>(
         for (h, event) in machine.take_events() {
             if let Event::Execute { pc, word } = event {
                 mix.add(word);
+                // A hart started this step has no mode recorded: it began in +1, untranslated.
+                let (ring, space) =
+                    modes.iter().find(|m| m.0 == h).map_or((1, None), |m| (m.1, m.2));
+                if args.profile.is_some() {
+                    profile.add(h, ring, space, pc);
+                }
                 if !args.trace {
                     continue;
                 }
-                // A hart started this step has no ring recorded: it began in +1.
-                let ring = rings.iter().find(|(r, _)| *r == h).map_or(1, |(_, ring)| *ring);
                 let who = if several { format!("{h:>4} ") } else { String::new() };
                 eprintln!("[{who}{pc:>12} r{ring:+}] {}", disassemble(word, Some(pc)));
             }
@@ -624,7 +654,35 @@ fn run_on<R: Ram>(
     if args.mix {
         eprint!("\n{}", mix.report("executed"));
     }
+    if let Some(path) = &args.profile {
+        // A run that failed is the one most worth profiling, so a failure
+        // writing the table does not replace the run's own.
+        let table = profile.report(&profile::Labels::new(&program.labels), &symbols);
+        if let Err(e) = program::write_file(path, table.as_bytes()) {
+            result = result.and(Err(e));
+        }
+    }
     result
+}
+
+/// `--symbols [ROOT=]FILE`: the address space it names, if one, and the file.
+fn symbols_option(value: Option<String>) -> Result<(Option<i64>, String), Fail> {
+    let value = value.ok_or_else(|| usage("--symbols needs a file"))?;
+    match value.split_once('=') {
+        Some((root, file)) => {
+            let root = root.parse().map_err(|_| usage("--symbols ROOT= needs a number"))?;
+            Ok((Some(root), file.to_string()))
+        }
+        None => Ok((None, value)),
+    }
+}
+
+/// The `--symbols` files, read before the run so that a bad one costs no run.
+fn read_symbols(symbols: &[(Option<i64>, String)]) -> Result<Vec<profile::Symbols>, Fail> {
+    let one = |(space, file): &(Option<i64>, String)| {
+        Ok(profile::Symbols::new(*space, &program::load(std::slice::from_ref(file))?))
+    };
+    symbols.iter().map(one).collect()
 }
 
 /// `--seed N`: the entropy CSR's seed, 0 to 2^32 - 1.
