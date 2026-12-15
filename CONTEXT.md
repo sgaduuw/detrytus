@@ -7407,16 +7407,18 @@ passes at every commit since. A one-instruction mutant in a moved arm
 217 (MEASURED).
 
 **No behaviour change** (MEASURED at 33dcaf6, earlier at ac18751;
-the gates again at db9d1b2, after the review's changes, 933 tests).
+the gates again at db9d1b2, after the review's changes, 933 tests, and
+at 25a0045, 934).
 Gates: fmt, clippy `--workspace --all-targets -D warnings`, `cargo
 test --workspace` (931 tests at 33dcaf6), `cargo test --release -p
 detrytus-parallel --lib`, the WebAssembly build with rustup's stable,
 the three miri-fast steps (under Stacked and Tree Borrows at
 db9d1b2), actionlint. The 33 example runs print the
 same as 25459fa (`diff` of the transcripts). trylobite 9a1d1df in a
-scratch worktree, built by each binary: boot 783,875 steps and the
-benchmark's run 162,241,403, JIT and `--no-jit`, the same console and
-stderr; trykern.s, fsd-rust.s and ipd-rust.s byte-identical; all 64
+scratch worktree, built by each binary, its image unpinned: boot
+783,875 steps and the benchmark's run 162,241,403, JIT and `--no-jit`,
+the same console and stderr (historical: not comparable with the
+pinned figures below); trykern.s, fsd-rust.s and ipd-rust.s byte-identical; all 64
 programs on the image the same. The images differed (3,964 bytes at
 ac18751, 4,600 at 33dcaf6) because tryfs stamps nodes with the wall
 clock unless `TRYFS_TIME` is set: two such builds by the same base
@@ -7425,8 +7427,25 @@ binary differ by 3,939 bytes (MEASURED by Granny). With
 disk.img, trykern.s, fsd-rust.s and ipd-rust.s (MEASURED by Granny at
 67eee5e, and here at db9d1b2), and the same console and stderr: boot
 850,387 steps and the benchmark 162,320,961, JIT and `--no-jit`
-(MEASURED here; other counts than above because the image's times
-differ, REASONED). `run` is 716 instructions at db9d1b2 as at 33dcaf6, and the
+(MEASURED here). These are the gate's figures from now on, the image
+built by `TRYFS_TIME=1767225600 make disk kernel` (1767225600 is
+benchmark.py's `CLOCK`).
+
+Why the counts moved (TRACED and MEASURED by Granny): tryfs keeps
+relatime (crates/tryfs/src/ops.rs:482, `Fs::accessed`,
+`past_changes`). Unpinned, the files carry the December 2026 build
+date, after the guest's clock (1767225600), so a read never writes an
+atime; pinned to 1767225600, each file's first read writes one and
+commits it. Boot by `TRYFS_TIME`, the console the same in both:
+
+| `TRYFS_TIME` | boot steps |
+|---|---|
+| 1800000000 | 783,875 (the unpinned count, exactly) |
+| 1767225600 | 850,387 |
+
+The benchmark's +79,558 has the same cause (REASONED). trylobite
+should pin `TRYFS_TIME` in its own build; that is for Eelco to decide.
+`run` is 716 instructions at db9d1b2 as at 33dcaf6, and the
 JIT's and core's out-of-line functions are the same set (`nm`), so the
 review's changes did not need a speed rerun.
 
