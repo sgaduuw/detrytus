@@ -23,6 +23,10 @@ impl Labels {
     pub fn new(labels: &[(String, i64)]) -> Self {
         let mut by_addr = BTreeMap::new();
         for (name, addr) in labels {
+            // rustc's own local labels (`.L3.0`) are not functions.
+            if name.starts_with(".L") {
+                continue;
+            }
             by_addr.entry(*addr).or_insert(name);
         }
         Labels(by_addr.into_iter().map(|(a, n)| (a, n.clone())).collect())
@@ -40,12 +44,13 @@ impl Labels {
     }
 }
 
-/// `L3` or `S12`: the tail of a compiler's local label.
+/// `L3`, `S12` or `ret`: the tail of a compiler's local label.
 fn is_local(suffix: &str) -> bool {
     let mut chars = suffix.chars();
-    matches!(chars.next(), Some('L' | 'S'))
-        && !chars.as_str().is_empty()
-        && chars.all(|c| c.is_ascii_digit())
+    suffix == "ret"
+        || matches!(chars.next(), Some('L' | 'S'))
+            && !chars.as_str().is_empty()
+            && chars.all(|c| c.is_ascii_digit())
 }
 
 /// What `--symbols` gave for one program.
@@ -120,5 +125,32 @@ impl Profile {
             out += &format!("{count:>12}  {hart}\n");
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(names: &[(&str, i64)]) -> Labels {
+        Labels::new(&names.iter().map(|(n, a)| (n.to_string(), *a)).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_functions_local_labels_are_part_of_it() {
+        let l = labels(&[
+            ("f", 0),
+            ("f$L3", 9),
+            ("f$S1", 12),
+            ("f$ret", 15),
+            (".L1.0", 18),
+            // Runtime functions that merely contain a $ are functions.
+            ("ll$udiv64", 30),
+        ]);
+        for pc in [0, 9, 12, 15, 18, 27] {
+            assert_eq!(l.function(pc), Some("f"), "pc {pc}");
+        }
+        assert_eq!(l.function(30), Some("ll$udiv64"));
+        assert_eq!(l.function(-1), None);
     }
 }

@@ -49,7 +49,8 @@ profile: 63 steps
 ## Names
 
 A step belongs to the nearest label at or below its pc, from the image's
-labels. A compiler's local labels, `f$L3` and `f$S1`, belong to `f`.
+labels. A compiler's local labels, `f$L3`, `f$S1` and `f$ret`, belong to `f`, and
+rustc's `.L3.0` labels are not functions at all.
 Code before the first label has no name and shows as its address, in hex.
 
 User code is different. Each process has its own virtual addresses, so a
@@ -79,3 +80,14 @@ again after a change.
 ```
 detrytus run --profile /dev/stdout --symbols 2=examples/paging.s examples/paging.s
 ```
+
+Kernel names come from the labels of the files the run loads. A disk boot
+loads none, so pass the kernel's image or source as the program (for
+trylobite, `detrytus run shell.s --disk disk.img --profile ...`).
+
+A wrong ROOT names plausibly, so check one. Several programs can run in the
+same session; the right space is the one whose rows land on the program's
+functions with no hex rows left. A trylobite session of `ls`, `echo`, a
+pipeline and `ps`, run with `--symbols 149=sh.dti`, gave rows like
+`space 149, _RNvMNtCsl6cQT47HgRT_2sh3runNtB4_5Shell8pipeline`. Names are
+printed as the image holds them (mangled, not demangled).
