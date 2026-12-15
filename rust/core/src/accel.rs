@@ -133,8 +133,10 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// code makes to its page for as long as the RAM `ram_id` names lives,
 /// and no access that RAM makes invalidates it; accesses through it
 /// never race with any other access the RAM allows, as `Layout`'s
-/// lowering makes them (plain on a RAM only one thread uses). No two
-/// RAMs ever share a `ram_id`.
+/// lowering makes them (plain on a RAM only one thread uses; on one
+/// threads share, each tryte in one host word that every access, the
+/// RAM's own and compiled code's, reaches whole, with stores that keep
+/// the RAM's own rules). No two RAMs ever share a `ram_id`.
 pub unsafe trait JitMemory: Memory {
     /// How the RAM's pages are laid out in host memory, which decides
     /// how compiled code reads and writes them: the JIT has a lowering

@@ -26,6 +26,7 @@ use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
+use crate::packed::PackedRam;
 use crate::ram::{Ram, RamId, TryteRam};
 use crate::trits::split_high;
 
@@ -235,6 +236,43 @@ unsafe impl JitMemory for Bus {
     #[inline]
     fn ram_view(&self, h: i64) -> RamView {
         RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
+    }
+}
+
+/// Rounds mode's bus on parallel mode's layout (`run --ram packed`):
+/// compiled code's pages are `PackedRam`'s, a host word to a word, and
+/// it checks epochs and code marks itself on each store, so every RAM
+/// page takes stores directly and the RAM adds nothing to the view.
+// SAFETY: `ram_page` gives a `PackedRam` page's first word
+// (`PackedRam::jit_page`), the form PackedRam's lowering reads; pages
+// are freed only with the RAM, and Rust reaches them only through
+// `&self`, to atomics, so no access invalidates the pointer. The lowering's
+// accesses are plain loads and stores of whole aligned host words and a
+// compare-and-swap for part of one, each a single host access, which in
+// rounds one thread makes; under threads they are the accesses
+// `Relaxed` atomics make. The id is the RAM's own, made fresh in
+// `PackedRam::new`, and PackedRam is not `Clone`; every handle to one
+// RAM (an `Arc`) gives that one id, which is right, as they share its
+// pages.
+unsafe impl JitMemory for Bus<PackedRam> {
+    type Layout = PackedRam;
+
+    #[inline]
+    fn ram_id(&self) -> RamId {
+        self.ram.jit_id()
+    }
+
+    /// The page's first word, so word `w` of the page is `8 w` bytes
+    /// from it (`packed::jit`). The page is allocated if it was not yet.
+    /// A store needs nothing of the page beyond that: compiled code
+    /// leaves a store over an epoch or a decoded word to the core.
+    fn ram_page(&mut self, page: i64, _store_by: Option<i64>) -> Option<*mut u8> {
+        (1..=self.ram_pages).contains(&page).then(|| self.ram.jit_page(page))
+    }
+
+    #[inline]
+    fn ram_view(&self, _: i64) -> RamView {
+        RamView { code_pages: 0, reserved: false }
     }
 }
 
