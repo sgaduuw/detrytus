@@ -15,6 +15,7 @@
 
 use std::collections::VecDeque;
 
+use crate::accel::{JitMemory, RamView};
 use crate::block::{BLOCK_PAGE, BLOCK_READ, BLOCK_TRYTES, BlockDevice, Request, Transfer};
 use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS};
 use crate::clock::Clock;
@@ -25,7 +26,7 @@ use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
-use crate::ram::{Ram, TryteRam};
+use crate::ram::{Ram, RamId, TryteRam};
 use crate::trits::split_high;
 
 pub const PAGE_TRITS: u32 = 9;
@@ -203,34 +204,37 @@ impl Bus {
     pub fn trytes(&self) -> Vec<(i64, i64)> {
         self.ram.trytes()
     }
+}
 
-    /// Where a RAM page's trytes live in host memory, for compiled code
-    /// to load and store directly: a pointer to the tryte at the page's
-    /// centre, so tryte `addr` is at `addr - page * PAGE` from it. The
-    /// page is allocated if it was not yet; pages are never freed, so
-    /// the pointer stays valid as long as the bus.
-    ///
-    /// For a store, by hart `store_by`, None where the page holds decoded
-    /// code or another hart holds a reservation, as such a store must do
-    /// more than write (`write`).
-    ///
-    /// Only this layout has such pointers, so only a machine on it can
-    /// be given the JIT (accel.rs).
-    pub(crate) fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
+/// Rounds mode's bus on its own RAM: compiled code's pages are
+/// `TryteRam`'s, `i16` trytes (`TryteRam::page_ptr`).
+// SAFETY: `ram_page` gives the centre `i16` of a whole TryteRam page
+// (`page_ptr`), the form TryteRam's lowering reads; pages are never freed
+// while the RAM lives and never borrowed `&mut` (#173, `Page`), so no
+// access invalidates it; the id is `RamId::fresh`'s, by `Default`, and
+// TryteRam is not `Clone`, so no other RAM has it.
+unsafe impl JitMemory for Bus {
+    type Layout = TryteRam;
+
+    #[inline]
+    fn ram_id(&self) -> RamId {
+        self.ram.id()
+    }
+
+    /// A pointer to the tryte at the page's centre, so tryte `addr` is
+    /// at `addr - page * PAGE` from it. The page is allocated if it was
+    /// not yet; pages are never freed, so the pointer stays valid as long
+    /// as the RAM.
+    fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut u8> {
         if !(1..=self.ram_pages).contains(&page) {
             return None;
         }
-        self.ram.page_ptr(page, store_by)
+        self.ram.page_ptr(page, store_by).map(<*mut i16>::cast)
     }
 
-    /// Whether a hart other than hart h holds a reservation.
-    pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
-        self.ram.reserved_by_others(h)
-    }
-
-    /// How many times a page first had a word decoded in it.
-    pub(crate) fn code_pages(&self) -> u64 {
-        self.ram.code_pages()
+    #[inline]
+    fn ram_view(&self, h: i64) -> RamView {
+        RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
     }
 }
 

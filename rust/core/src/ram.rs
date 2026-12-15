@@ -20,6 +20,7 @@
 //! [`Context`], as for `Memory`.
 
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
 use crate::fastmap::FastMap as HashMap;
@@ -146,15 +147,42 @@ pub trait Ram {
         Self: Sized;
 }
 
+/// Which RAM this is, for pointers into it kept across calls: compiled
+/// code's ([`JitMemory`](crate::accel::JitMemory)). Each RAM is given
+/// its own when it is made, and no other RAM is ever given it, so a
+/// pointer kept with the id of a RAM can never be taken for one into
+/// another, even one made where the first was after it was dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RamId(u64);
+
+impl RamId {
+    /// An id no RAM has had.
+    pub(crate) fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A u64 counted up by 1 never wraps in practice.
+        RamId(NEXT.fetch_add(1, Relaxed))
+    }
+}
+
+/// A fresh id: each RAM made with `Default` is a RAM of its own.
+impl Default for RamId {
+    fn default() -> Self {
+        Self::fresh()
+    }
+}
+
 /// Rounds mode's RAM: one `i16` per tryte, a page allocated on first
 /// write so that a large RAM costs nothing until it is touched; each
 /// hart's reservation in a table that a store looks in; the decoded
 /// words in a bitmap per page. Compiled code loads and stores the pages
-/// directly ([`Bus::ram_page`](crate::bus::Bus)), through pointers it
-/// keeps across calls, which is why the JIT runs on this layout only,
-/// and why a page is never borrowed as `&mut` ([`Page`]).
+/// directly ([`JitMemory::ram_page`](crate::accel::JitMemory)), through
+/// pointers it keeps across calls, which is why a page is never
+/// borrowed as `&mut` ([`Page`]).
 #[derive(Default)]
 pub struct TryteRam {
+    /// Which RAM this is: compiled code's pointers into its pages are
+    /// kept with it.
+    id: RamId,
     pages: HashMap<i64, Page>,
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
@@ -290,6 +318,10 @@ impl TryteRam {
 
     pub(crate) fn code_pages(&self) -> u64 {
         self.code_pages
+    }
+
+    pub(crate) fn id(&self) -> RamId {
+        self.id
     }
 
     /// Where a page's trytes live in host memory: a pointer to the

@@ -276,8 +276,8 @@ park:   wfi
 /// ran. Declining leaves everything to the interpreter.
 struct Offered(Rc<Cell<u64>>);
 
-impl<R: Ram> Accelerator<R> for Offered {
-    fn run(&mut self, _: &mut Hart, _: &mut Bus<R>, _: u64) -> u64 {
+impl<M: Memory> Accelerator<M> for Offered {
+    fn run(&mut self, _: &mut Hart, _: &mut M, _: u64) -> u64 {
         self.0.set(self.0.get() + 1);
         0
     }
@@ -429,7 +429,7 @@ fn step_up_to<R: Ram>(m: &mut Machine<R>, n: u64) -> Outcome {
 fn lockstep<R: Layout>(
     program: &str,
     setup: fn(&mut Machine<R>),
-    accel: Box<dyn Accelerator<R>>,
+    accel: Box<dyn Accelerator<Bus<R>>>,
     chunk: u64,
 ) -> Machine<R> {
     let mut ran = machine(program, setup);
