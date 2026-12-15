@@ -7177,8 +7177,8 @@ invalidates. `ram_page`/`jit_page` can become per-layout methods
 carrying that promise; `PackedRam` already keeps it (atomics behind
 `&self`). Nothing else here is layout-specific.
 
-One hazard for PR 2 to close in the API (TRACED by Granny, not
-reachable today): `Accelerator::run` is safe, and `MemoryView` does not
+One hazard for PR 2 to close in the API (REASONED by Granny, not
+reproduced; not reachable today): `Accelerator::run` is safe, and `MemoryView` does not
 name the bus. A `Jit` given to a new `Machine` whose view compares
 equal would load and store through slots pointing into the old
 machine's freed pages. Nothing reuses a `Jit` so today; PR 2 should
@@ -7229,7 +7229,8 @@ each keeps its own schedule and concurrency. The JIT crate's other
 unit tests take minutes under Miri (the whole lib: 409 s with Stacked
 Borrows, MEASURED), so only the module runs. Locally, each step from
 a cold target directory, wall time: tryte_ram_copy 6 s, jit_pointers
-11 s, the JIT module 17 s, its Cranelift build included (MEASURED).
+11 s, the JIT module 17 s, its Cranelift build included (MEASURED;
+a second, loaded run took 15 s, 29 s and 4 s for the tests alone).
 miri.yml's two steps: the parallel crate 400 s, packed_threads 75 s
 (MEASURED, the same way).
 
