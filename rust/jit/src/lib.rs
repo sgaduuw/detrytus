@@ -15,8 +15,8 @@
 //! (`Hart::jit_compute`).
 //!
 //! Loads and stores to RAM are compiled inline too, through a small
-//! direct-mapped table from virtual page to the host memory holding the
-//! RAM page (`Hart::jit_page`), kept while the hart's view of memory
+//! direct-mapped table from virtual page to where the RAM page lives in
+//! host memory (`Hart::jit_page`), kept while the hart's view of memory
 //! (`Hart::jit_view`) is unchanged. An access the table misses calls
 //! back into the core (`Hart::jit_load`, `Hart::jit_store`), which
 //! refuses devices and anything that would trap, and fills the table
@@ -26,17 +26,20 @@
 //! be waiting in `wrs`. Such a store never takes the inline path: no
 //! page qualifies for stores while another hart holds a reservation.
 //!
-//! Those inline accesses go straight to the `i16` pages of rounds mode's
-//! RAM layout, `TryteRam`, so the JIT is an `Accelerator<TryteRam>` and
-//! nothing else. A machine on its default RAM takes it:
+//! The JIT is generic over the memory it runs on: everything but those
+//! inline accesses is the same for every memory, and they are lowered
+//! per RAM layout (`lower`), so it is an `Accelerator<M>` for each
+//! memory `M` that is a `JitMemory` on a layout with a lowering, and for
+//! nothing else. Rounds mode's bus on its own RAM, `TryteRam`, is one,
+//! and a machine on it takes the JIT:
 //!
 //! ```
 //! let mut machine = detrytus_core::Machine::new(1, 1);
 //! machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
 //! ```
 //!
-//! and a machine on any other layout cannot be given it; the compiler
-//! refuses, as here for any `R`:
+//! A machine on a memory without a lowering cannot be given it; the
+//! compiler refuses, as here for any `R`:
 //!
 //! ```compile_fail,E0277
 //! use detrytus_core::{Machine, ram::Ram};
@@ -45,6 +48,8 @@
 //! }
 //! ```
 
+use std::marker::PhantomData;
+
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Type, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
@@ -52,14 +57,16 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 
-use detrytus_core::accel::{self, Accelerator, Class, Insn, MemoryView};
+use detrytus_core::accel::{self, Accelerator, Class, Insn, JitMemory, MemoryView};
 use detrytus_core::alu::TlutGroups;
 use detrytus_core::bus::{Bus, PAGE, page_of};
 use detrytus_core::fastmap::FastMap;
 use detrytus_core::hart::Hart;
 use detrytus_core::isa::{self, Kind};
-use detrytus_core::memory::Memory;
-use detrytus_core::trits::{TRYTE_MOD, WORD_MAX, WORD_MOD, low, pow3, wrap};
+use detrytus_core::trits::{WORD_MAX, WORD_MOD, low, pow3, wrap};
+
+mod lower;
+use lower::Lower;
 
 /// The most instructions in one compiled function.
 const REGION_MAX: usize = 256;
@@ -88,19 +95,20 @@ const NETWORK: i64 = 16;
 const PAGE_SLOTS: usize = 256;
 
 /// A page table slot: a virtual page number and where the RAM page it
-/// maps to has its centre tryte, or `EMPTY`.
+/// maps to lives in host memory, in the layout's form
+/// (`JitMemory::ram_page`; `TryteRam`: its centre tryte), or `EMPTY`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Slot {
     vpage: i64,
-    centre: *mut i16,
+    host: *mut u8,
 }
 
 const SLOT_BYTES: i64 = 16;
-const SLOT_CENTRE: i32 = 8;
+const SLOT_HOST: i32 = 8;
 
 /// No page number is this small.
-const EMPTY: Slot = Slot { vpage: i64::MIN, centre: std::ptr::null_mut() };
+const EMPTY: Slot = Slot { vpage: i64::MIN, host: std::ptr::null_mut() };
 
 /// Pages compiled code loads from and stores to directly, by virtual
 /// page number, found while the hart's view of memory was `view`.
@@ -171,10 +179,10 @@ const INV3: u64 = 0xAAAA_AAAA_AAAA_AAAB;
 /// What compiled code is called with. Its layout is fixed: compiled
 /// code reads `regs` and `insns` and writes `next_pc` at these offsets.
 #[repr(C)]
-struct Ctx {
+struct Ctx<M> {
     regs: *mut i64,
     hart: *mut Hart,
-    bus: *mut Bus,
+    bus: *mut M,
     insns: *const Insn,
     next_pc: i64,
     /// The most instructions the call may run.
@@ -193,7 +201,7 @@ struct Ctx {
     view: MemoryView,
 }
 
-impl Ctx {
+impl<M> Ctx<M> {
     /// The context for one call of compiled code: the one place its
     /// pointers are made, `run`'s and the tests'. Every pointer to the
     /// hart comes from one raw pointer, and `regs` from that one through
@@ -202,14 +210,14 @@ impl Ctx {
     #[allow(clippy::too_many_arguments)] // one per field the caller decides
     fn new(
         hart: &mut Hart,
-        bus: &mut Bus,
+        bus: &mut M,
         insns: &[Insn],
         pages: &mut Pages,
         view: MemoryView,
         pc: i64,
         budget: i64,
         before: i64,
-    ) -> Ctx {
+    ) -> Ctx<M> {
         let hart: *mut Hart = hart;
         Ctx {
             // SAFETY: hart comes from a live &mut Hart.
@@ -236,32 +244,35 @@ const CTX_STORE_PAGES: i32 = 56;
 
 /// A compiled block: returns how many of its instructions ran, having
 /// written the pc to go on from into `next_pc`.
-type BlockFn = unsafe extern "C" fn(*mut Ctx) -> i64;
+type BlockFn<M> = unsafe extern "C" fn(*mut Ctx<M>) -> i64;
 
-struct Block {
-    f: BlockFn,
+struct Block<M> {
+    f: BlockFn<M>,
     /// The function's instructions, for helpers that run one.
     insns: Box<[Insn]>,
     /// Truth tables its `tlut`s use, which compiled code points at.
     _tables: Vec<TlutGroups>,
 }
 
-/// The JIT: compiled blocks and the Cranelift module holding their code.
-pub struct Jit {
+/// The JIT, for memory `M`: compiled blocks and the Cranelift module
+/// holding their code.
+pub struct Jit<M = Bus> {
     module: JITModule,
     builder: FunctionBuilderContext,
     /// By (virtual pc, physical address); None where nothing compiles.
-    blocks: FastMap<(i64, i64), Option<Block>>,
+    blocks: FastMap<(i64, i64), Option<Block<M>>>,
     /// How often each pc not yet compiled was asked for: code is
     /// compiled once it is hot, so code run a few times costs no
     /// compile.
     visits: FastMap<(i64, i64), u32>,
-    /// `Bus::code_writes` when the blocks were made.
+    /// `code_writes` when the blocks were made.
     writes: u64,
     helpers: Helpers,
     /// Visits before code at a pc is compiled.
     hot: u32,
     pages: Views,
+    /// Compiled code and the helpers it calls take an `M`.
+    memory: PhantomData<fn(&mut M)>,
 }
 
 #[derive(Clone, Copy)]
@@ -274,7 +285,8 @@ struct Helpers {
     memory: FuncId,
 }
 
-fn new_module() -> (JITModule, Helpers) {
+/// A module whose compiled code calls the helpers for memory `M`.
+fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     let mut flags = settings::builder();
     flags.set("opt_level", "none").unwrap();
     // The verifier checks Cranelift itself, at a cost of compile time.
@@ -288,12 +300,12 @@ fn new_module() -> (JITModule, Helpers) {
         .finish(settings::Flags::new(flags))
         .expect("the host's flags are valid");
     let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
-    jb.symbol("detrytus_load", helper_load as *const u8);
-    jb.symbol("detrytus_store", helper_store as *const u8);
-    jb.symbol("detrytus_compute", helper_compute as *const u8);
+    jb.symbol("detrytus_load", helper_load::<M> as *const u8);
+    jb.symbol("detrytus_store", helper_store::<M> as *const u8);
+    jb.symbol("detrytus_compute", helper_compute::<M> as *const u8);
     jb.symbol("detrytus_tlut", helper_tlut as *const u8);
-    jb.symbol("detrytus_system", helper_system as *const u8);
-    jb.symbol("detrytus_memory", helper_memory as *const u8);
+    jb.symbol("detrytus_system", helper_system::<M> as *const u8);
+    jb.symbol("detrytus_memory", helper_memory::<M> as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
     let sig = |params: &[Type], ret: bool| {
@@ -326,23 +338,23 @@ fn new_module() -> (JITModule, Helpers) {
 
 /// Note the page an access at addr just reached, if compiled code may
 /// reach it directly from now on.
-fn remember(ctx: &mut Ctx, hart: &mut Hart, bus: &mut Bus, addr: i64, store: bool) {
+fn remember<M: JitMemory>(ctx: &mut Ctx<M>, hart: &mut Hart, bus: &mut M, addr: i64, store: bool) {
     // What holds in another view is not for the one the tables belong
     // to, which can come back. (A store that broke another hart's
     // reservation changed the view, but returns before it gets here.)
     if hart.jit_view(bus) != ctx.view {
         return;
     }
-    if let Some(centre) = hart.jit_page(bus, addr, store) {
+    if let Some(host) = hart.jit_page(bus, addr, store) {
         let vpage = page_of(addr);
         let table = if store { ctx.store_pages } else { ctx.load_pages };
         // SAFETY: the table has PAGE_SLOTS slots and outlives the call.
-        unsafe { *table.add(slot_of(vpage)) = Slot { vpage, centre } };
+        unsafe { *table.add(slot_of(vpage)) = Slot { vpage, host } };
     }
 }
 
 /// A load: the value, or REFUSED.
-extern "C" fn helper_load(ctx: *mut Ctx, addr: i64, width: i64) -> i64 {
+extern "C" fn helper_load<M: JitMemory>(ctx: *mut Ctx<M>, addr: i64, width: i64) -> i64 {
     // SAFETY: compiled code passes the Ctx `run` made, whose pointers
     // are live for the call; nothing else touches the hart or bus then.
     let ctx = unsafe { &mut *ctx };
@@ -366,7 +378,12 @@ extern "C" fn helper_load(ctx: *mut Ctx, addr: i64, width: i64) -> i64 {
 /// it changed decoded code (so the block, and every other, may be
 /// stale), or it broke another hart's reservation, which may end that
 /// hart's `wrs`, so the run ends too and the machine finishes the round.
-extern "C" fn helper_store(ctx: *mut Ctx, addr: i64, width: i64, value: i64) -> i64 {
+extern "C" fn helper_store<M: JitMemory>(
+    ctx: *mut Ctx<M>,
+    addr: i64,
+    width: i64,
+    value: i64,
+) -> i64 {
     // SAFETY: as for helper_load.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
@@ -401,7 +418,7 @@ extern "C" fn helper_tlut(groups: *const [u8; 729], a: i64, b: i64) -> i64 {
 /// Run system instruction `index` of the block, at pc, after `n` of
 /// the block's instructions: the pc to go on from, or REFUSED if it
 /// would trap. Either way the run ends after it.
-extern "C" fn helper_system(ctx: *mut Ctx, index: i64, pc: i64, n: i64) -> i64 {
+extern "C" fn helper_system<M: JitMemory>(ctx: *mut Ctx<M>, index: i64, pc: i64, n: i64) -> i64 {
     // SAFETY: as for helper_load; insns has the block's instructions.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus, insn) =
@@ -419,7 +436,7 @@ extern "C" fn helper_system(ctx: *mut Ctx, index: i64, pc: i64, n: i64) -> i64 {
 /// Run memory instruction `index` of the block (`Class::Memory`), at
 /// pc, whole: as `helper_store` answers, 0 done, 1 refused (nothing
 /// changed), 2 done but the block, or the run, must end after it.
-extern "C" fn helper_memory(ctx: *mut Ctx, index: i64, pc: i64) -> i64 {
+extern "C" fn helper_memory<M: JitMemory>(ctx: *mut Ctx<M>, index: i64, pc: i64) -> i64 {
     // SAFETY: as for helper_load; insns has the block's instructions.
     let ctx = unsafe { &mut *ctx };
     let (hart, bus, insn) =
@@ -438,22 +455,22 @@ extern "C" fn helper_memory(ctx: *mut Ctx, index: i64, pc: i64) -> i64 {
     }
 }
 
-extern "C" fn helper_compute(ctx: *mut Ctx, index: i64, pc: i64) -> i64 {
+extern "C" fn helper_compute<M>(ctx: *mut Ctx<M>, index: i64, pc: i64) -> i64 {
     // SAFETY: as for helper_load; insns has the block's instructions.
     let ctx = unsafe { &mut *ctx };
     let (hart, insn) = unsafe { (&mut *ctx.hart, &*ctx.insns.add(index as usize)) };
     if hart.jit_compute(&insn.d, pc) { 0 } else { 1 }
 }
 
-impl Default for Jit {
+impl<M: JitMemory> Default for Jit<M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Jit {
+impl<M: JitMemory> Jit<M> {
     pub fn new() -> Self {
-        let (module, helpers) = new_module();
+        let (module, helpers) = new_module::<M>();
         Jit {
             module,
             builder: FunctionBuilderContext::new(),
@@ -463,6 +480,7 @@ impl Jit {
             helpers,
             hot: HOT,
             pages: Views::new(),
+            memory: PhantomData,
         }
     }
 
@@ -475,7 +493,7 @@ impl Jit {
     fn flush(&mut self) {
         self.blocks.clear();
         self.visits.clear();
-        let (module, helpers) = new_module();
+        let (module, helpers) = new_module::<M>();
         let old = std::mem::replace(&mut self.module, module);
         // SAFETY: every block made from the old module was just dropped.
         unsafe { old.free_memory() };
@@ -486,7 +504,7 @@ impl Jit {
     /// fall-throughs and branch and jump targets, stopping at what
     /// compiled code leaves to the interpreter. Instructions in address
     /// order, with their pcs.
-    fn gather(hart: &mut Hart, bus: &mut Bus, pc: i64) -> Vec<(i64, Insn)> {
+    fn gather(hart: &mut Hart, bus: &mut M, pc: i64) -> Vec<(i64, Insn)> {
         let page = page_of(pc);
         let mut found: FastMap<i64, Insn> = FastMap::default();
         let mut work = vec![pc];
@@ -526,7 +544,10 @@ impl Jit {
 
     /// Compile the code found from pc into one function entered at pc.
     /// Jumps within it are jumps in host code; leaving it returns.
-    fn compile(&mut self, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block> {
+    fn compile(&mut self, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
+    where
+        M::Layout: Lower,
+    {
         if code.is_empty() {
             return None;
         }
@@ -747,122 +768,8 @@ impl Jit {
                         let v = g.b.ins().select(is_neg, neg, v);
                         g.set(regs, d.rd, v);
                     }
-                    Kind::Bld | Kind::Blds => {
-                        let signed = d.op.kind == Kind::Blds;
-                        let a = g.reg(regs, d.rs1);
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, BINARY, false);
-                        let join = g.b.create_block();
-                        g.b.append_block_param(join, types::I64);
-                        g.b.switch_to_block(fast);
-                        // t0 + t1*256 + t2*256^2 + t3*256^3, the top byte
-                        // signed for blds (alu::binary_join).
-                        let mut v = g.b.ins().sload16(types::I64, trusted, host, 6);
-                        if signed {
-                            let big = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, v, 128);
-                            let less = g.b.ins().iadd_imm_s(v, -256);
-                            v = g.b.ins().select(big, less, v);
-                        }
-                        for k in [2, 1, 0] {
-                            let t = g.b.ins().sload16(types::I64, trusted, host, 2 * k);
-                            let up = g.b.ins().imul_imm_s(v, 256);
-                            v = g.b.ins().iadd(up, t);
-                        }
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(slow);
-                        let code = if signed { BINARY_SIGNED } else { BINARY };
-                        let w = g.b.ins().iconst(types::I64, code);
-                        let call = g.b.ins().call(load, &[cx, addr, w]);
-                        let v = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, v, REFUSED);
-                        g.exit_if(refused, 0, pc);
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(join);
-                        let v = g.b.block_params(join)[0];
-                        g.set(regs, d.rd, v);
-                    }
-                    Kind::Bst => {
-                        let (a, value) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, BINARY, true);
-                        let join = g.b.create_block();
-                        g.b.switch_to_block(fast);
-                        // The bytes of value mod 2^32, low first
-                        // (alu::binary_split): in two's complement the
-                        // low 32 bits are exactly that.
-                        for k in 0..BINARY {
-                            let shifted = g.b.ins().ushr_imm_s(value, 8 * k);
-                            let byte = g.b.ins().band_imm_s(shifted, 255);
-                            g.b.ins().istore16(trusted, byte, host, 2 * k as i32);
-                        }
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(slow);
-                        let w = g.b.ins().iconst(types::I64, BINARY);
-                        let call = g.b.ins().call(store, &[cx, addr, w, value]);
-                        let status = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
-                        g.exit_if(refused, 0, pc);
-                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                        g.exit_if(ends, 1, next);
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(join);
-                    }
-                    Kind::Bldn | Kind::Bldnh => {
-                        let n = if d.op.kind == Kind::Bldn { 4 } else { 2 };
-                        let a = g.reg(regs, d.rs1);
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, n, false);
-                        let join = g.b.create_block();
-                        g.b.append_block_param(join, types::I64);
-                        g.b.switch_to_block(fast);
-                        // Most significant first (alu::network_join).
-                        let mut v = g.b.ins().sload16(types::I64, trusted, host, 0);
-                        for k in 1..n as i32 {
-                            let t = g.b.ins().sload16(types::I64, trusted, host, 2 * k);
-                            let up = g.b.ins().imul_imm_s(v, 256);
-                            v = g.b.ins().iadd(up, t);
-                        }
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(slow);
-                        let w = g.b.ins().iconst(types::I64, NETWORK + n);
-                        let call = g.b.ins().call(load, &[cx, addr, w]);
-                        let v = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, v, REFUSED);
-                        g.exit_if(refused, 0, pc);
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(join);
-                        let v = g.b.block_params(join)[0];
-                        g.set(regs, d.rd, v);
-                    }
-                    Kind::Bstn | Kind::Bstnh => {
-                        let n = if d.op.kind == Kind::Bstn { 4 } else { 2 };
-                        let (a, value) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, n, true);
-                        let join = g.b.create_block();
-                        g.b.switch_to_block(fast);
-                        // The low 8n bits of the two's complement value,
-                        // most significant byte first (alu::network_split).
-                        for k in 0..n {
-                            let shifted = g.b.ins().ushr_imm_s(value, 8 * (n - 1 - k));
-                            let byte = g.b.ins().band_imm_s(shifted, 255);
-                            g.b.ins().istore16(trusted, byte, host, 2 * k as i32);
-                        }
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(slow);
-                        let w = g.b.ins().iconst(types::I64, NETWORK + n);
-                        let call = g.b.ins().call(store, &[cx, addr, w, value]);
-                        let status = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
-                        g.exit_if(refused, 0, pc);
-                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                        g.exit_if(ends, 1, next);
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(join);
+                    _ if matches!(accel::class(d), Class::Load(_) | Class::Store(_)) => {
+                        M::Layout::access(&mut g, cx, load, store, d, pc, next);
                     }
                     _ if accel::class(d) == Class::Memory => {
                         // Run whole by the core, or left to the
@@ -876,70 +783,6 @@ impl Jit {
                         g.exit_if(refused, 0, pc);
                         let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
                         g.exit_if(ends, 1, next);
-                    }
-                    Kind::Lt | Kind::Lw => {
-                        let width = if d.op.kind == Kind::Lt { 1 } else { 3 };
-                        let a = g.reg(regs, d.rs1);
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, width, false);
-                        let join = g.b.create_block();
-                        g.b.append_block_param(join, types::I64);
-                        g.b.switch_to_block(fast);
-                        let v = if width == 1 {
-                            g.b.ins().sload16(types::I64, trusted, host, 0)
-                        } else {
-                            let lo = g.b.ins().sload16(types::I64, trusted, host, -2);
-                            let mid = g.b.ins().sload16(types::I64, trusted, host, 0);
-                            let hi = g.b.ins().sload16(types::I64, trusted, host, 2);
-                            let v = g.b.ins().imul_imm_s(hi, TRYTE_MOD);
-                            let v = g.b.ins().iadd(v, mid);
-                            let v = g.b.ins().imul_imm_s(v, TRYTE_MOD);
-                            g.b.ins().iadd(v, lo)
-                        };
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(slow);
-                        let w = g.b.ins().iconst(types::I64, width);
-                        let call = g.b.ins().call(load, &[cx, addr, w]);
-                        let v = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, v, REFUSED);
-                        g.exit_if(refused, 0, pc);
-                        g.b.ins().jump(join, &[BlockArg::Value(v)]);
-                        g.b.switch_to_block(join);
-                        let v = g.b.block_params(join)[0];
-                        g.set(regs, d.rd, v);
-                    }
-                    Kind::St | Kind::Sw => {
-                        let width = if d.op.kind == Kind::St { 1 } else { 3 };
-                        let (a, value) = (g.reg(regs, d.rs1), g.reg(regs, d.rs2));
-                        let addr = g.b.ins().iadd_imm_s(a, d.imm);
-                        let addr = g.reduce(addr);
-                        let (host, fast, slow) = g.find_page(addr, width, true);
-                        let join = g.b.create_block();
-                        g.b.switch_to_block(fast);
-                        // The value's trytes, low first, as Bus::write
-                        // splits it.
-                        let (rest, lo) = g.split(value);
-                        if width == 1 {
-                            g.b.ins().istore16(trusted, lo, host, 0);
-                        } else {
-                            let (rest, mid) = g.split(rest);
-                            let (_, hi) = g.split(rest);
-                            g.b.ins().istore16(trusted, lo, host, -2);
-                            g.b.ins().istore16(trusted, mid, host, 0);
-                            g.b.ins().istore16(trusted, hi, host, 2);
-                        }
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(slow);
-                        let w = g.b.ins().iconst(types::I64, width);
-                        let call = g.b.ins().call(store, &[cx, addr, w, value]);
-                        let status = g.b.inst_results(call)[0];
-                        let refused = g.b.ins().icmp_imm_s(IntCC::Equal, status, 1);
-                        g.exit_if(refused, 0, pc);
-                        let ends = g.b.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                        g.exit_if(ends, 1, next);
-                        g.b.ins().jump(join, &[]);
-                        g.b.switch_to_block(join);
                     }
                     Kind::Jal => {
                         let v = g.b.ins().iconst(types::I64, next);
@@ -1027,7 +870,7 @@ impl Jit {
         self.module.finalize_definitions().ok()?;
         let code = self.module.get_finalized_function(id);
         // SAFETY: the function was built with exactly BlockFn's signature.
-        let f = unsafe { std::mem::transmute::<*const u8, BlockFn>(code) };
+        let f = unsafe { std::mem::transmute::<*const u8, BlockFn<M>>(code) };
         Some(Block { f, insns: insns.into_boxed_slice(), _tables: tables })
     }
 }
@@ -1129,60 +972,6 @@ impl Gen<'_> {
         (q, r)
     }
 
-    /// Look up the page an access of `width` trytes at addr reaches.
-    /// Ends in a branch to `fast`, where the host address of addr's
-    /// tryte is the value returned, when the page is known and a word
-    /// is aligned; otherwise to `slow`, which must make the access
-    /// through the core. Leaves neither block current.
-    fn find_page(
-        &mut self,
-        addr: Value,
-        width: i64,
-        store: bool,
-    ) -> (Value, cranelift_codegen::ir::Block, cranelift_codegen::ir::Block) {
-        let (vpage, offset) = self.split(addr);
-        let table = if store { self.store_pages } else { self.load_pages };
-        let index = self.b.ins().band_imm_s(vpage, PAGE_SLOTS as i64 - 1);
-        let index = self.b.ins().imul_imm_s(index, SLOT_BYTES);
-        let index =
-            if self.ptr == types::I64 { index } else { self.b.ins().ireduce(self.ptr, index) };
-        let slot = self.b.ins().iadd(table, index);
-        let known = self.b.ins().load(types::I64, self.trusted, slot, 0);
-        let hit = self.b.ins().icmp(IntCC::Equal, known, vpage);
-        let hit = if width != 1 && width != 3 {
-            // A binary access (4 trytes, or 2 for bldnh and bstnh)
-            // starts at addr: its last tryte must be in the page too, or
-            // the slow path makes it, all or nothing.
-            let inside = self.b.ins().icmp_imm_s(
-                IntCC::SignedLessThanOrEqual,
-                offset,
-                PAGE / 2 - (width - 1),
-            );
-            self.b.ins().band(hit, inside)
-        } else if width == 3 {
-            // Aligned: addr, and so its offset, a multiple of 3; offset
-            // + PAGE/2 + 2 is one too and never negative.
-            let x = self.b.ins().iadd_imm_s(offset, PAGE / 2 + 2);
-            let x = self.b.ins().imul_imm_s(x, INV3 as i64);
-            let aligned =
-                self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, x, (u64::MAX / 3) as i64);
-            self.b.ins().band(hit, aligned)
-        } else {
-            hit
-        };
-        let (fast, slow, found) =
-            (self.b.create_block(), self.b.create_block(), self.b.create_block());
-        self.b.ins().brif(hit, found, &[], slow, &[]);
-        self.b.switch_to_block(found);
-        let centre = self.b.ins().load(self.ptr, self.trusted, slot, SLOT_CENTRE);
-        let bytes = self.b.ins().imul_imm_s(offset, 2);
-        let bytes =
-            if self.ptr == types::I64 { bytes } else { self.b.ins().ireduce(self.ptr, bytes) };
-        let host = self.b.ins().iadd(centre, bytes);
-        self.b.ins().jump(fast, &[]);
-        (host, fast, slow)
-    }
-
     /// One more instruction has run.
     fn count(&mut self) {
         let n = self.b.use_var(self.n);
@@ -1208,8 +997,11 @@ impl Gen<'_> {
     }
 }
 
-impl Accelerator for Jit {
-    fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64 {
+impl<M: JitMemory> Accelerator<M> for Jit<M>
+where
+    M::Layout: Lower,
+{
+    fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64 {
         let mut total = 0;
         loop {
             if bus.code_writes() != self.writes || self.blocks.len() >= BLOCKS_MAX {
@@ -1267,13 +1059,15 @@ mod clif;
 mod tests {
     #[test]
     fn ctx_offsets_match_the_layout() {
-        assert_eq!(std::mem::offset_of!(super::Ctx, regs), super::CTX_REGS as usize);
-        assert_eq!(std::mem::offset_of!(super::Ctx, next_pc), super::CTX_NEXT_PC as usize);
-        assert_eq!(std::mem::offset_of!(super::Ctx, budget), super::CTX_BUDGET as usize);
-        assert_eq!(std::mem::offset_of!(super::Ctx, load_pages), super::CTX_LOAD_PAGES as usize);
-        assert_eq!(std::mem::offset_of!(super::Ctx, store_pages), super::CTX_STORE_PAGES as usize);
+        // The memory's type changes only what `bus` points to.
+        type Ctx = super::Ctx<super::Bus>;
+        assert_eq!(std::mem::offset_of!(Ctx, regs), super::CTX_REGS as usize);
+        assert_eq!(std::mem::offset_of!(Ctx, next_pc), super::CTX_NEXT_PC as usize);
+        assert_eq!(std::mem::offset_of!(Ctx, budget), super::CTX_BUDGET as usize);
+        assert_eq!(std::mem::offset_of!(Ctx, load_pages), super::CTX_LOAD_PAGES as usize);
+        assert_eq!(std::mem::offset_of!(Ctx, store_pages), super::CTX_STORE_PAGES as usize);
         assert_eq!(std::mem::size_of::<super::Slot>(), super::SLOT_BYTES as usize);
-        assert_eq!(std::mem::offset_of!(super::Slot, centre), super::SLOT_CENTRE as usize);
+        assert_eq!(std::mem::offset_of!(super::Slot, host), super::SLOT_HOST as usize);
     }
 
     /// The split compiled code makes, done the same way on the host.
@@ -1360,18 +1154,19 @@ mod tests {
 #[cfg(test)]
 mod pointers_under_miri {
     use super::*;
+    use detrytus_core::memory::Memory;
 
     const AT: i64 = 3 * PAGE;
 
     /// What compiled code does with its page slot, its registers and
     /// the helpers, in Rust.
-    unsafe extern "C" fn fake_block(ctx: *mut Ctx) -> i64 {
+    unsafe extern "C" fn fake_block(ctx: *mut Ctx<Bus>) -> i64 {
         // SAFETY: ctx is the one the test made, as `run` makes it.
         unsafe {
             assert_eq!(helper_store(ctx, AT, 1, 5), 0);
             let slot = *(*ctx).store_pages.add(slot_of(page_of(AT)));
             assert_eq!(slot.vpage, page_of(AT));
-            let p = slot.centre;
+            let p = slot.host.cast::<i16>();
             *p.add(1) = 6;
             assert_eq!(helper_load(ctx, AT + 1, 1), 6);
             assert_eq!(helper_store(ctx, AT + 2, 1, 7), 0);

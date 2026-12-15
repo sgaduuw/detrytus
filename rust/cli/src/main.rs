@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use detrytus_asm::disasm::disassemble;
 use detrytus_core::accel::Accelerator;
-use detrytus_core::bus::MAX_RAM_PAGES;
+use detrytus_core::bus::{Bus, MAX_RAM_PAGES};
 use detrytus_core::clock::Source;
 use detrytus_core::hart::Event;
 use detrytus_core::latency::DeviceLatency;
@@ -496,7 +496,7 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
 fn run_on<R: Ram>(
     args: &RunArgs,
     mut machine: Machine<R>,
-    jit: Option<Box<dyn Accelerator<R>>>,
+    jit: Option<Box<dyn Accelerator<Bus<R>>>>,
 ) -> Result<u8, Fail> {
     if args.seed.is_none() {
         machine.use_host_entropy();

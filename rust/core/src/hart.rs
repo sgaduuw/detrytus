@@ -19,8 +19,9 @@ use crate::fastmap::FastMap as HashMap;
 
 mod block_ops;
 
+use crate::accel::JitMemory;
 use crate::alu;
-use crate::bus::{Access, Bus, BusError, PAGE, page_of};
+use crate::bus::{Access, BusError, PAGE, page_of};
 use crate::compressed;
 use crate::entropy::Entropy;
 use crate::float::{self, Rounding};
@@ -629,27 +630,34 @@ impl Hart {
     /// while it stays the same, a page found earlier is still where an
     /// access would go, and still allowed. The hart's translations
     /// change only with its ring, `ptbr`, SUA or a `fence.vm`, none of
-    /// which compiled code runs; a store's page also stops qualifying
-    /// once code is decoded in it or another hart reserves a word.
-    pub fn jit_view(&self, bus: &Bus) -> crate::accel::MemoryView {
+    /// which compiled code runs; the RAM's part is the RAM's to say
+    /// (`JitMemory::ram_view`: on `TryteRam`, a store's page stops
+    /// qualifying once code is decoded in it or another hart reserves a
+    /// word).
+    pub fn jit_view<M: JitMemory>(&self, bus: &M) -> crate::accel::MemoryView {
         crate::accel::MemoryView {
             hart: self.context.hart,
             ring: self.ring,
             ptbr: self.ptbr,
             sua: field(self.banks[0][isa::TSTATUS], isa::ST_SUA, 1) == 1,
             generation: self.mmu.generation(),
-            code_pages: bus.code_pages(),
-            reserved: bus.reserved_by_others(self.context.hart),
+            layout: bus.ram_view(self.context.hart),
         }
     }
 
     /// The RAM page that a load (or store) at addr reaches, for compiled
     /// code to read (or write) directly while `jit_view` is unchanged:
-    /// a pointer to the tryte at its centre (`Bus::ram_page`). None
-    /// where the access would trap, or reaches anything but plain RAM.
-    /// Call it only for an access just made, so the translation adds
-    /// nothing the interpreter would not have.
-    pub fn jit_page(&mut self, bus: &mut Bus, addr: i64, store: bool) -> Option<*mut i16> {
+    /// where it lives in host memory, in the layout's form
+    /// (`JitMemory::ram_page`). None where the access would trap, or
+    /// reaches anything but plain RAM. Call it only for an access just
+    /// made, so the translation adds nothing the interpreter would not
+    /// have.
+    pub fn jit_page<M: JitMemory>(
+        &mut self,
+        bus: &mut M,
+        addr: i64,
+        store: bool,
+    ) -> Option<*mut u8> {
         let access = if store { mmu::Access::Store } else { mmu::Access::Load };
         let physical = self.translate(bus, addr, access).ok()?;
         bus.ram_page(page_of(physical), store.then_some(self.context.hart))

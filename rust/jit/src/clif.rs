@@ -113,7 +113,7 @@ fn built(source: &str, entry: i64) -> String {
         bus.poke(addr, tryte);
     }
     let mut hart = Hart::new(0);
-    let mut jit = Jit::new();
+    let mut jit = Jit::<Bus>::new();
     let code = Jit::gather(&mut hart, &mut bus, entry);
     BUILT.with(|b| b.borrow_mut().clear());
     let block = jit.compile(code, entry).expect("compiles");

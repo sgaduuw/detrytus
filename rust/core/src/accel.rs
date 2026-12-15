@@ -14,15 +14,18 @@
 use crate::bus::Bus;
 use crate::hart::Hart;
 use crate::isa::{self, Decoded, Kind};
-use crate::ram::{Ram, TryteRam};
+use crate::memory::Memory;
+use crate::ram::TryteRam;
 
-/// Runs compiled code for a hart on a bus whose RAM is laid out as `R`.
+/// Runs compiled code for a hart on a memory `M`: rounds mode's bus on
+/// its own RAM by default.
 ///
-/// Compiled code loads and stores RAM through pointers into the `i16`
-/// pages of [`TryteRam`] (`Hart::jit_page`), so the JIT implements this
-/// for `TryteRam` alone: a machine on another layout cannot be given it,
-/// which the compiler checks rather than a test at run time.
-pub trait Accelerator<R: Ram = TryteRam> {
+/// The JIT implements this for memories whose RAM it can load from and
+/// store to directly, those that are [`JitMemory`] on a layout it has a
+/// lowering for, and for no other: a machine on another memory cannot
+/// be given it, which the compiler checks rather than a test at run
+/// time.
+pub trait Accelerator<M: Memory = Bus<TryteRam>> {
     /// Run the hart from its pc for at most `budget` instructions,
     /// leaving pc at the next one, and say how many ran (0: the
     /// interpreter should run the next one). The machine counts the
@@ -30,7 +33,40 @@ pub trait Accelerator<R: Ram = TryteRam> {
     /// instruction that broke another hart's reservation
     /// ([`Hart::reservations_broken`]), as that hart may be waiting in
     /// `wrs` and wake in this round.
-    fn run(&mut self, hart: &mut Hart, bus: &mut Bus<R>, budget: u64) -> u64;
+    fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64;
+}
+
+/// A memory whose RAM compiled code loads from and stores to directly,
+/// through pointers into its pages that it keeps across calls: what the
+/// JIT needs of a memory beyond [`Memory`].
+pub trait JitMemory: Memory {
+    /// How the RAM's pages are laid out in host memory, which decides
+    /// how compiled code reads and writes them: the JIT has a lowering
+    /// of loads and stores per layout.
+    type Layout;
+
+    /// Where a RAM page lives in host memory, for compiled code to load
+    /// and store directly, in the layout's own form (`TryteRam`: the
+    /// `i16` tryte at the page's centre). None for a page outside RAM.
+    ///
+    /// For a store, by hart `store_by`, None where such a store must do
+    /// more than write: on `TryteRam`, where the page holds decoded code
+    /// or another hart holds a reservation.
+    ///
+    /// The pointer is valid as long as the RAM, and no access the RAM
+    /// makes, to that page or another, invalidates it (#173).
+    fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut u8>;
+
+    /// The RAM's part of hart h's view of memory ([`MemoryView`]): what,
+    /// besides the hart's translations, decides which pages compiled
+    /// code may reach directly.
+    fn ram_view(&self, h: i64) -> RamView;
+
+    /// A store compiled code made itself cleared a reservation epoch, on
+    /// a layout that keeps them in the words: do what the memory does
+    /// after such a store (on a `Port`, wake harts in `wrs`). Cold: such
+    /// a store is rare.
+    fn cleared(&mut self);
 }
 
 /// How compiled code may treat an instruction.
@@ -111,7 +147,17 @@ pub struct MemoryView {
     pub(crate) ptbr: crate::mmu::Ptbr,
     pub(crate) sua: bool,
     pub(crate) generation: u64,
+    pub(crate) layout: RamView,
+}
+
+/// The RAM's part of a [`MemoryView`] ([`JitMemory::ram_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamView {
+    /// How many times a page first had a word decoded in it: on
+    /// `TryteRam` a store slot is only for a page with no decoded code.
     pub(crate) code_pages: u64,
+    /// Whether a hart other than the viewing one holds a reservation:
+    /// on `TryteRam` no page takes stores directly then.
     pub(crate) reserved: bool,
 }
 

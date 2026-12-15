@@ -27,12 +27,13 @@ use detrytus_core::trits::TRYTE_MOD;
 const AT: i64 = 3 * PAGE;
 
 /// A bus of 4 pages, a hart in its reset state (ring +1, no paging),
-/// and the pointer compiled code would keep for a load at `AT`.
+/// and the pointer compiled code would keep for a load at `AT`: on
+/// `TryteRam`, to the page's centre tryte.
 fn kept() -> (Bus, Hart, *mut i16) {
     let mut bus = Bus::new(4);
     let mut hart = Hart::new(0);
     let p = hart.jit_page(&mut bus, AT, false).expect("RAM, so a page");
-    (bus, hart, p)
+    (bus, hart, p.cast())
 }
 
 /// The tryte at addr on `AT`'s page, read as compiled code reads it.
@@ -89,7 +90,7 @@ fn a_poke_is_seen_through_a_kept_page() {
 #[test]
 fn a_second_pointer_to_the_page_leaves_the_first_good() {
     let (mut bus, mut hart, p) = kept();
-    let q = hart.jit_page(&mut bus, AT + 30, true).expect("no code, no reservation");
+    let q = hart.jit_page(&mut bus, AT + 30, true).expect("no code, no reservation").cast();
     store(q, AT + 30, 11);
     assert_eq!(tryte(p, AT + 30), 11);
     store(p, AT + 31, 12);

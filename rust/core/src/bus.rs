@@ -15,6 +15,7 @@
 
 use std::collections::VecDeque;
 
+use crate::accel::{JitMemory, RamView};
 use crate::block::{BLOCK_PAGE, BLOCK_READ, BLOCK_TRYTES, BlockDevice, Request, Transfer};
 use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS};
 use crate::clock::Clock;
@@ -203,35 +204,33 @@ impl Bus {
     pub fn trytes(&self) -> Vec<(i64, i64)> {
         self.ram.trytes()
     }
+}
 
-    /// Where a RAM page's trytes live in host memory, for compiled code
-    /// to load and store directly: a pointer to the tryte at the page's
-    /// centre, so tryte `addr` is at `addr - page * PAGE` from it. The
-    /// page is allocated if it was not yet; pages are never freed, so
-    /// the pointer stays valid as long as the bus.
-    ///
-    /// For a store, by hart `store_by`, None where the page holds decoded
-    /// code or another hart holds a reservation, as such a store must do
-    /// more than write (`write`).
-    ///
-    /// Only this layout has such pointers, so only a machine on it can
-    /// be given the JIT (accel.rs).
-    pub(crate) fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut i16> {
+/// Rounds mode's bus on its own RAM: compiled code's pages are
+/// `TryteRam`'s, `i16` trytes (`TryteRam::page_ptr`).
+impl JitMemory for Bus {
+    type Layout = TryteRam;
+
+    /// A pointer to the tryte at the page's centre, so tryte `addr` is
+    /// at `addr - page * PAGE` from it. The page is allocated if it was
+    /// not yet; pages are never freed, so the pointer stays valid as long
+    /// as the RAM.
+    fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut u8> {
         if !(1..=self.ram_pages).contains(&page) {
             return None;
         }
-        self.ram.page_ptr(page, store_by)
+        self.ram.page_ptr(page, store_by).map(<*mut i16>::cast)
     }
 
-    /// Whether a hart other than hart h holds a reservation.
-    pub(crate) fn reserved_by_others(&self, h: i64) -> bool {
-        self.ram.reserved_by_others(h)
+    #[inline]
+    fn ram_view(&self, h: i64) -> RamView {
+        RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
     }
 
-    /// How many times a page first had a word decoded in it.
-    pub(crate) fn code_pages(&self) -> u64 {
-        self.ram.code_pages()
-    }
+    /// Never called: `TryteRam` keeps reservations in a table, not in
+    /// the words, and no page takes stores directly while another hart
+    /// holds one (`ram_page`).
+    fn cleared(&mut self) {}
 }
 
 impl<R: Ram> Bus<R> {

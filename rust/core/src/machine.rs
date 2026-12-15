@@ -63,7 +63,7 @@ pub struct Machine<R: Ram = TryteRam> {
     /// Set when a skip stopped at that limit, short of the wake-up.
     paced: bool,
     /// Compiled code, if a compiler is attached (`set_accelerator`).
-    accel: Option<Box<dyn Accelerator<R>>>,
+    accel: Option<Box<dyn Accelerator<Bus<R>>>>,
     /// Ticks skipped since the last skip stopped at the limit: short
     /// skips add up to a paced one, so a link polled every few ticks is
     /// paced too.
@@ -210,7 +210,7 @@ impl<R: Ram> Machine<R> {
 
     /// Run compiled code where it can stand in for the interpreter
     /// (accel.rs), or with None, interpret everything.
-    pub fn set_accelerator(&mut self, accel: Option<Box<dyn Accelerator<R>>>) {
+    pub fn set_accelerator(&mut self, accel: Option<Box<dyn Accelerator<Bus<R>>>>) {
         self.accel = accel;
     }
 

@@ -150,9 +150,9 @@ pub trait Ram {
 /// write so that a large RAM costs nothing until it is touched; each
 /// hart's reservation in a table that a store looks in; the decoded
 /// words in a bitmap per page. Compiled code loads and stores the pages
-/// directly ([`Bus::ram_page`](crate::bus::Bus)), through pointers it
-/// keeps across calls, which is why the JIT runs on this layout only,
-/// and why a page is never borrowed as `&mut` ([`Page`]).
+/// directly ([`JitMemory::ram_page`](crate::accel::JitMemory)), through
+/// pointers it keeps across calls, which is why a page is never
+/// borrowed as `&mut` ([`Page`]).
 #[derive(Default)]
 pub struct TryteRam {
     pages: HashMap<i64, Page>,

@@ -14,6 +14,7 @@ on:
   pull_request:
     paths:
       - "rust/core/src/ram.rs"
+      - "rust/core/src/accel.rs"
       - "rust/core/src/hart.rs"
       - "rust/core/src/hart/**"
       - "rust/core/src/memory.rs"
