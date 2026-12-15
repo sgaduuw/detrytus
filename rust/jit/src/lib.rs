@@ -48,6 +48,15 @@
 //! }
 //! ```
 //!
+//! and for the packed layout, which has no lowering yet:
+//!
+//! ```compile_fail
+//! use detrytus_core::{Machine, packed::PackedRam};
+//! fn give(machine: &mut Machine<PackedRam>) {
+//!     machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
+//! }
+//! ```
+//!
 //! Nothing it keeps from one memory reaches another: compiled code is
 //! dropped, and pages found are kept apart, by the RAM's id
 //! (`JitMemory::ram_id`), so a JIT run on another machine's bus runs as
