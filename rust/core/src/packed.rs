@@ -42,7 +42,7 @@ use crate::bus::{Bus, HALF_PAGE, PAGE, page_of};
 use crate::hart::{Hart, Stop};
 use crate::harts::{HARTS, MAX_HART};
 use crate::memory::Context;
-use crate::ram::{Ram, in_page};
+use crate::ram::{Ram, RamId, in_page};
 use crate::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 /// Bits a tryte takes in a host word: 9 trits need 15 (±9,841).
@@ -129,6 +129,10 @@ fn aligned(addr: i64) -> bool {
 }
 
 /// A page: its words, and which of them some hart has decoded.
+///
+/// `repr(C)`: compiled code reads a page's words and its marks at fixed
+/// offsets from the page's address ([`jit`]).
+#[repr(C)]
 struct Page {
     words: [AtomicU64; PAGE_WORDS],
     /// One bit a word, current only while `code_at` equals the RAM's
@@ -136,6 +140,30 @@ struct Page {
     /// once, as `TryteRam` forgets all its marks.
     code: [AtomicU64; CODE_WORDS],
     code_at: AtomicU64,
+}
+
+/// What compiled code needs to know of the layout to load and store a
+/// page's words in place and check its marks, as the methods above do
+/// (the JIT's lowering, rust/jit/src/lower/packed.rs). For the JIT,
+/// not a stable interface.
+#[doc(hidden)]
+pub mod jit {
+    use super::{CODE_WORDS, Page};
+    use std::mem::offset_of;
+
+    /// Bits a tryte takes in a host word; tryte `l` is at `l * LANE`.
+    pub const LANE: u32 = super::LANE;
+    /// The trytes of a host word: a word above this has an epoch.
+    pub const TRYTE_BITS: u64 = super::TRYTE_BITS;
+    /// Where a page's decoded-code map starts, in bytes from the page's
+    /// address, which is that of its first word.
+    pub const CODE: i32 = offset_of!(Page, code) as i32;
+    /// Where the RAM's code-write count stood when the page's marks were
+    /// last made current: they are current while it equals the count
+    /// now (`Ram::code_writes`).
+    pub const CODE_AT: i32 = offset_of!(Page, code_at) as i32;
+    const _: () = assert!(offset_of!(Page, words) == 0);
+    const _: () = assert!(CODE_WORDS * 64 >= super::PAGE_WORDS);
 }
 
 /// A directory chunk: pointers to `CHUNK` pages, null until first written.
@@ -190,6 +218,9 @@ fn installed<T>(slot: &AtomicPtr<T>, make: impl FnOnce() -> Box<T>) -> &T {
 /// `&self` but `Ram`'s, so the layout can be shared between threads
 /// (parallel mode); it is `Send` and `Sync`.
 pub struct PackedRam {
+    /// Which RAM this is: compiled code keeps its pointers into the pages
+    /// with it, and every handle to one RAM (parallel mode's) gives it.
+    id: RamId,
     ram_pages: i64,
     chunks: Box<[AtomicPtr<Chunk>]>,
     /// How many stores have hit a decoded word.
@@ -206,6 +237,7 @@ impl PackedRam {
         assert!(ram_pages >= 0, "a RAM of {ram_pages} pages");
         let chunks = (ram_pages as usize + 1).div_ceil(CHUNK);
         PackedRam {
+            id: RamId::fresh(),
             ram_pages,
             chunks: (0..chunks).map(|_| AtomicPtr::new(null_mut())).collect(),
             code_writes: AtomicU64::new(0),
@@ -312,6 +344,25 @@ impl PackedRam {
     fn tryte_in(pg: &Page, addr: i64) -> i64 {
         let (_, w, l) = at(addr);
         lane(pg.words[w].load(Relaxed), l)
+    }
+
+    /// Which RAM this is ([`JitMemory::ram_id`](crate::accel::JitMemory)).
+    /// For the JIT and detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn jit_id(&self) -> RamId {
+        self.id
+    }
+
+    /// Where page `page` lives in host memory, for compiled code to load
+    /// and store its words in place ([`jit`] gives the layout): its
+    /// first word. The page is allocated if it was not yet; pages are
+    /// freed only with the RAM, and every access Rust makes to one is
+    /// through `&self`, to atomics, so the pointer stays valid as long as
+    /// the RAM and no access invalidates it. A page not in this RAM
+    /// panics. For the JIT and detrytus-parallel, not a stable interface.
+    #[doc(hidden)]
+    pub fn jit_page(&self, page: i64) -> *mut u8 {
+        std::ptr::from_ref(self.page_or_new(page)).cast_mut().cast()
     }
 
     /// A tryte (width 1) or a word as the page walk reads it in parallel
@@ -807,6 +858,15 @@ mod tests {
     #[should_panic(expected = "page 6 is not in a RAM of 5 pages")]
     fn a_page_past_the_ram_is_refused() {
         ram().get(6 * PAGE);
+    }
+
+    /// Each RAM its own id; every handle to one RAM, the one id, as the
+    /// pages compiled code keeps are the same through each.
+    #[test]
+    fn a_ram_has_its_own_id_and_its_handles_share_it() {
+        let (a, b) = (Arc::new(ram()), ram());
+        assert_ne!(a.jit_id(), b.jit_id());
+        assert_eq!(Arc::clone(&a).jit_id(), a.jit_id());
     }
 
     #[test]

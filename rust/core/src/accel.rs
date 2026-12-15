@@ -131,10 +131,22 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// `Layout` describes the memory `ram_page`'s pointer points into.
 /// That pointer, in `Layout`'s form, is valid for every access compiled
 /// code makes to its page for as long as the RAM `ram_id` names lives,
-/// and no access that RAM makes invalidates it; accesses through it
-/// never race with any other access the RAM allows, as `Layout`'s
-/// lowering makes them (plain on a RAM only one thread uses). No two
-/// RAMs ever share a `ram_id`.
+/// and no access that RAM makes invalidates it. No two RAMs ever share
+/// a `ram_id`.
+///
+/// On a RAM one thread uses, compiled code's accesses never overlap any
+/// other access to it. On a RAM threads share they can, and that is a
+/// data race in Rust's memory model: a plain store compiled code makes
+/// may meet a Rust atomic on the same host word on another thread.
+/// Such a memory is sound only by the host's guarantee for code Rust
+/// does not compile: every access to a tryte, Rust's and compiled
+/// code's, must be one aligned access to the one host word holding it,
+/// single-copy atomic on the host (Cranelift at `opt_level` "none"
+/// emits each plain load and store as one instruction, and each CAS as
+/// one atomic access: one instruction with LSE or `lock cmpxchg`, an
+/// exclusive loop without), and compiled code's stores must
+/// keep the RAM's own rules for the word's other trytes and its
+/// epoch.
 pub unsafe trait JitMemory: Memory {
     /// How the RAM's pages are laid out in host memory, which decides
     /// how compiled code reads and writes them: the JIT has a lowering

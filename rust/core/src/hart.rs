@@ -634,6 +634,11 @@ impl Hart {
     /// (`JitMemory::ram_view`: on `TryteRam`, a store's page stops
     /// qualifying once code is decoded in it or another hart reserves a
     /// word). It names the RAM, as pages found in one are not another's.
+    ///
+    /// Compiled code's every entry builds one: `#[inline]` keeps it in
+    /// the JIT's `run` once two memories have a JIT (#114, stage 5,
+    /// PR 3), where LLVM stopped inlining it unasked.
+    #[inline]
     pub fn jit_view<M: JitMemory>(&self, bus: &M) -> crate::accel::MemoryView {
         crate::accel::MemoryView {
             hart: self.context.hart,

@@ -581,8 +581,9 @@ its condition comes to hold or the next one (Time, above).
   and `--mix`, which read one recorded stream of every instruction in
   the order it ran. Parallel mode has neither rounds nor one order.
   Also refused: `--ram tryte`, as parallel mode runs on packed RAM,
-  and a run without `--no-jit`, for the reason `--ram packed` needs it
-  (below).
+  and a run without `--no-jit`: the JIT does not run on hart threads
+  yet, and turning it off quietly would pass an interpreted run off as
+  a compiled one.
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run
@@ -610,10 +611,11 @@ that the layout is tried on every program before any thread shares it.
 A run on it gives what the default gives, output, steps and exit status
 alike, except where isa.md 7.9 lets an `sc` fail and only `packed`
 takes the leave: after the reserving hart's own store to the word, and
-on a word a page table change moved. It needs `--no-jit`, and is
-refused without it: the JIT compiles its accesses to the default
-layout's pages, and turning it off quietly would pass a packed run off
-as a JIT one, or the other way round. `debug` and the WebAssembly
+on a word a page table change moved. The JIT runs on it as on the
+default, unless `--no-jit`: compiled code loads and stores the packed
+words in place, and leaves to the interpreter's code a store to a word
+that holds a reservation or that some hart has decoded, so a compiled
+run gives what an interpreted one does. `debug` and the WebAssembly
 module run on the default layout only.
 
 `run --device-latency realistic|none`, in either mode, sets how long a

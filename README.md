@@ -249,7 +249,7 @@ likely to want:
 | `--console-size 24x80` | tell the program the terminal's size |
 | `--no-jit` | interpret every instruction instead of compiling hot code |
 | `--threads` | run each core on a thread of its own, for speed with several cores; runs then differ from one to the next (needs `--no-jit`; see [`docs/platform.md`](docs/platform.md), Rounds and parallel mode) |
-| `--ram packed` | run on the RAM layout `--threads` uses, one step at a time, to check it gives the same result (needs `--no-jit`) |
+| `--ram packed` | run on the RAM layout `--threads` uses, one step at a time, to check it gives the same result, with the JIT or without |
 | `--mix` | count the instructions executed, by kind |
 
 ### The network

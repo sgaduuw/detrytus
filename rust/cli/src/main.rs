@@ -247,12 +247,8 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         }
     }
     run.disk = disk.spec()?;
-    // The JIT compiles accesses to `TryteRam`'s pages; refused rather than
-    // turned off quietly, so a packed run is never taken for a JIT one.
     if run.threads {
         threads_refusals(&run)?;
-    } else if run.packed == Some(true) && !run.no_jit {
-        return Err(usage("--ram packed needs --no-jit: the JIT runs on tryte RAM only"));
     }
     if run.mac.is_some() && run.net.is_none() {
         return Err(usage("--mac needs --net"));
@@ -284,7 +280,8 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
 /// What `--threads` cannot be given with (platform.md, Options): what
 /// counts rounds or reads one order of every instruction, which parallel
 /// mode has not, the RAM layout it does not run on, and the JIT, refused
-/// rather than turned off quietly, as for `--ram packed`.
+/// rather than turned off quietly, so a run without it is never taken for
+/// one with it.
 fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
     let refused = if run.max_steps.is_some() {
         "--threads takes no --max-steps: parallel mode has no rounds to count"
@@ -486,7 +483,10 @@ fn run(args: RunArgs) -> Result<u8, Fail> {
     let seed = args.seed.unwrap_or(0);
     if args.packed == Some(true) {
         let ram = PackedRam::new(args.ram_pages);
-        return run_on(&args, Machine::with_ram(args.ram_pages, seed, args.harts, ram), None);
+        let jit = (!args.no_jit).then(|| {
+            Box::new(detrytus_jit::Jit::<Bus<PackedRam>>::new()) as Box<dyn Accelerator<_>>
+        });
+        return run_on(&args, Machine::with_ram(args.ram_pages, seed, args.harts, ram), jit);
     }
     let jit = (!args.no_jit).then(|| Box::new(detrytus_jit::Jit::new()) as Box<dyn Accelerator>);
     run_on(&args, Machine::with_harts(args.ram_pages, seed, args.harts), jit)

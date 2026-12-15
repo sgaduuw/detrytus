@@ -9,6 +9,7 @@ use detrytus_core::isa::Decoded;
 
 use crate::Gen;
 
+pub(crate) mod packed;
 pub(crate) mod tryte;
 
 /// The inline loads and stores for one RAM layout.

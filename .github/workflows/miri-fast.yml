@@ -1,8 +1,9 @@
 name: Miri (pointers)
 
 # The raw pointers that outlive a borrow: TryteRam's block copy (#172),
-# and the pointers the JIT keeps into TryteRam's pages, the hart's
-# registers and each tlut's table (#173). Only Miri sees their aliasing.
+# the pointers the JIT keeps into TryteRam's pages, the hart's registers
+# and each tlut's table (#173), and into PackedRam's pages (#114,
+# stage 5). Only Miri sees their aliasing.
 # These checks take seconds, so they run on every pull request that
 # touches the code they cover, hart.rs and the JIT included; the slow
 # parallel checks are in miri.yml.
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - "rust/core/src/ram.rs"
+      - "rust/core/src/packed.rs"
       - "rust/core/src/accel.rs"
       - "rust/core/src/hart.rs"
       - "rust/core/src/hart/**"
@@ -23,6 +25,7 @@ on:
       - "rust/jit/src/**"
       - "rust/core/tests/tryte_ram_copy.rs"
       - "rust/core/tests/jit_pointers.rs"
+      - "rust/core/tests/packed_jit_pointers.rs"
       - ".github/workflows/miri-fast.yml"
 
 permissions:
@@ -52,6 +55,9 @@ jobs:
       # The pointers the JIT keeps, modelled without the JIT (#173).
       - name: JIT pointers, modelled
         run: cargo "+$NIGHTLY" miri test -p detrytus-core --test jit_pointers
+      # The pointers the JIT keeps into PackedRam, modelled likewise.
+      - name: Packed JIT pointers, modelled
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test packed_jit_pointers
       # The same through the JIT's own helpers and Ctx::new. The crate's
       # other unit tests loop over hundreds of thousands of values and
       # take minutes under Miri, so only this module runs.
