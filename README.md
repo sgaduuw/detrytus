@@ -251,7 +251,7 @@ likely to want:
 | `--threads` | run each core on a thread of its own, for speed with several cores; runs then differ from one to the next (needs `--no-jit`; see [`docs/platform.md`](docs/platform.md), Rounds and parallel mode) |
 | `--ram packed` | run on the RAM layout `--threads` uses, one step at a time, to check it gives the same result, with the JIT or without |
 | `--mix` | count the instructions executed, by kind |
-| `--profile FILE`, `--symbols [ROOT=]FILE` | write the steps each function ran to FILE when the run ends; `--symbols` names user code (implies `--no-jit`; see [`docs/profile.md`](docs/profile.md)) |
+| `--profile FILE`, `--symbols ROOT=FILE` | write the steps each function ran to FILE when the run ends; `--symbols` names user code (implies `--no-jit`; see [`docs/profile.md`](docs/profile.md)) |
 
 ### The network
 

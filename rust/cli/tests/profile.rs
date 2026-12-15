@@ -44,3 +44,23 @@ fn steps_land_on_the_function_that_ran_them() {
     // Precondition: the rows account for every step the run took.
     assert!(table.contains("63 steps"), "{table}");
 }
+
+/// The root a program's rows name is the same on identical runs, which is
+/// what lets a second run pass it to `--symbols`.
+#[test]
+fn the_address_space_of_identical_runs_is_the_same() {
+    let paging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/paging.s");
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_detrytus"))
+            .args(["run", "--seed", "1", "--profile", "/dev/stdout"])
+            .arg(&paging)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        // Precondition: user rows exist, so there is a space to compare.
+        assert!(text.contains("r-1   space 2, "), "{text}");
+        text
+    };
+    assert_eq!(run(), run());
+}

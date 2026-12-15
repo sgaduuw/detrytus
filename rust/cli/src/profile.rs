@@ -50,18 +50,18 @@ fn is_local(suffix: &str) -> bool {
 
 /// What `--symbols` gave for one program.
 pub struct Symbols {
-    /// The address space it names, or None for any.
-    space: Option<i64>,
+    /// The address space it names.
+    space: i64,
     labels: Labels,
 }
 
 impl Symbols {
-    pub fn new(space: Option<i64>, program: &Program) -> Self {
+    pub fn new(space: i64, program: &Program) -> Self {
         Symbols { space, labels: Labels::new(&program.labels) }
     }
 
     fn function(&self, space: i64, pc: i64) -> Option<&str> {
-        self.space.is_none_or(|s| s == space).then(|| self.labels.function(pc)).flatten()
+        (self.space == space).then(|| self.labels.function(pc)).flatten()
     }
 }
 

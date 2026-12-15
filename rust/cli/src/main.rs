@@ -40,7 +40,7 @@ use program::{Loaded, load_one, load_or_boot, strerror};
 const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
        detrytus link [-o FILE] [--map] FILE...
        detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
-                    [--profile FILE [--symbols [ROOT=]FILE]...]
+                    [--profile FILE [--symbols ROOT=FILE]...]
                     [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
@@ -91,7 +91,7 @@ struct RunArgs {
     /// `--profile FILE`: where the table of steps per function goes, and
     /// `--symbols`: what names user code (profile.rs).
     profile: Option<String>,
-    symbols: Vec<(Option<i64>, String)>,
+    symbols: Vec<(i64, String)>,
     harts: i64,
     hotplug: Vec<(i64, Hotplug)>,
     input: Option<String>,
@@ -665,21 +665,23 @@ fn run_on<R: Ram>(
     result
 }
 
-/// `--symbols [ROOT=]FILE`: the address space it names, if one, and the file.
-fn symbols_option(value: Option<String>) -> Result<(Option<i64>, String), Fail> {
-    let value = value.ok_or_else(|| usage("--symbols needs a file"))?;
-    match value.split_once('=') {
-        Some((root, file)) => {
-            let root = root.parse().map_err(|_| usage("--symbols ROOT= needs a number"))?;
-            Ok((Some(root), file.to_string()))
-        }
-        None => Ok((None, value)),
-    }
+/// `--symbols ROOT=FILE`: the address space it names and the file. The root
+/// is required: programs share link addresses, so a file without one would
+/// name other processes' code without saying so.
+fn symbols_option(value: Option<String>) -> Result<(i64, String), Fail> {
+    let value = value.ok_or_else(|| usage("--symbols needs ROOT=FILE"))?;
+    let (root, file) = value.split_once('=').ok_or_else(|| {
+        usage(
+            "--symbols needs ROOT=FILE, the address space (the N of a `space N` row) and the file",
+        )
+    })?;
+    let root = root.parse().map_err(|_| usage("--symbols ROOT= needs a number"))?;
+    Ok((root, file.to_string()))
 }
 
 /// The `--symbols` files, read before the run so that a bad one costs no run.
-fn read_symbols(symbols: &[(Option<i64>, String)]) -> Result<Vec<profile::Symbols>, Fail> {
-    let one = |(space, file): &(Option<i64>, String)| {
+fn read_symbols(symbols: &[(i64, String)]) -> Result<Vec<profile::Symbols>, Fail> {
+    let one = |(space, file): &(i64, String)| {
         Ok(profile::Symbols::new(*space, &program::load(std::slice::from_ref(file))?))
     };
     symbols.iter().map(one).collect()

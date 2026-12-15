@@ -60,13 +60,21 @@ as by pc: the **translation root**, the physical page number that
 only once `ptbr` enables it; code that runs with translation off is
 named like the kernel's, from the labels of the files the run loaded.
 
-`--symbols [ROOT=]FILE` names user code. FILE is anything `run` can load,
+`--symbols ROOT=FILE` names user code. FILE is anything `run` can load,
 normally the `.dti` that a trylobite build makes of a program, whose
-labels are the program's virtual addresses. With `ROOT`, it names that
-address space only; without, any space, which is enough when one program
-runs. Name a program once; to find its `ROOT`, run without `--symbols`
-first and read the `space N` of its rows. Two programs that share link
-addresses need a `ROOT` each, or the first listed names both.
+labels are the program's virtual addresses. ROOT is required: programs
+share link addresses, so a file without one would name other processes'
+code without saying so. It names that address space only.
+
+Two runs, then. The first, without `--symbols`, shows rows such as
+`space 7, 0x4cec`. The second passes `7=FILE` for each program. One `--symbols`
+per program; the same space cannot be named by two files (the first wins).
+
+N is the page the kernel chose for the process's root table, so it is the
+same on identical runs of a deterministic machine (`--seed`, a fixed
+`--clock`; tests hold this for `examples/paging.s`) but moves if the kernel's
+allocation changes, with the kernel, the program mix or its entropy. Read it
+again after a change.
 
 ```
 detrytus run --profile /dev/stdout --symbols 2=examples/paging.s examples/paging.s
