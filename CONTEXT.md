@@ -7507,8 +7507,10 @@ the stage 5 survey as approved. `--threads` still refuses the JIT
 
 **As built.**
 - `Bus<PackedRam>` is `JitMemory` (an `unsafe impl`, its SAFETY
-  comment covering pointer validity, the races of a RAM threads share,
-  and the id). `Layout = PackedRam`; `ram_page` gives the page's first
+  comment covering pointer validity and the id; the bus owns its RAM,
+  so the trait contract's clause for a RAM threads share, which says
+  that is sound only by the host's single-copy atomicity, is PR 4's
+  Port's to argue). `Layout = PackedRam`; `ram_page` gives the page's first
   word (`PackedRam::jit_page`, allocating the page if need be), for
   loads and stores alike; `ram_view` adds nothing (no page stops
   qualifying); `ram_id` is the PackedRam's own (`jit_id`), so every
@@ -7526,8 +7528,8 @@ the stage 5 survey as approved. `--threads` still refuses the JIT
 - Decision 6: `st`, `bst`, `bstn` and `bstnh` swap one tryte at a time
   in an inline `atomic_cas` loop, keeping the other lanes and never
   writing an epoch. Binary stores reach at most two words; both are
-  checked before any tryte is stored, so a store the core must make is
-  made whole by it.
+  checked before any tryte is stored, so in rounds mode a store the
+  core must make is made whole by it (under threads, see PR 4 below).
 - Decision 5, (a) kept (measured below): before storing, compiled code
   tests the word for an epoch and for a current code mark (the page's
   `code_at` against the count, and the word's bit). Either sends the
@@ -7537,12 +7539,19 @@ the stage 5 survey as approved. `--threads` still refuses the JIT
   No new helper, and no `cleared` hook: PR 4's Port store is the slow
   path there, so the hook stays with PR 4.
 - The count the marks are checked against is `Ctx::code_writes`, the
-  value `run` already compares before each call (`self.writes`). It
-  cannot move during a call: every helper that may write memory ends
-  the block when it moved, and a system instruction ends the run
-  (TRACED, lib.rs `helper_store`, `helper_memory`, `helper_system`).
-  Under threads another hart's code write during a call is seen at
-  the next call, a best effort like the global count itself.
+  value `run` already compares before each call (`self.writes`). In
+  rounds mode it cannot move during a call: every helper that may
+  write memory ends the block when it moved, and a system instruction
+  ends the run (TRACED, lib.rs `helper_store`, `helper_memory`,
+  `helper_system`), and no page's `code_at` is ever above it. The test
+  is `code_at >= count`, not `==`: under threads another hart may move
+  the count and decode the word again during the call, and with `==`
+  a store over that fresh mark went inline and counted nothing
+  (Granny's review, I1); with `>=` it goes to the core, whose test is
+  exact. In rounds `>=` is `==`: the same steps, packed.clif differs
+  in its 13 compares only, and the packed-JIT benchmark runs 0.9999 of
+  the instructions of the tree before (11 pairs, 4 higher; control
+  1.0000; MEASURED, and 0.9999 by Granny).
 
 Differences from the survey: the mark and epoch checks come before
 the store and reuse the slow path, rather than a cold helper after
@@ -7552,16 +7561,16 @@ count's address (`JitMemory::code_writes_ptr`, the count moved to an
 allocation of its own, as #173's rule wants), and it cost parallel
 mode's interpreter 0.25% more instructions (`--threads --no-jit`, 6/6
 pairs; with the count inline again 1.0002, control 1.0000; MEASURED),
-so b23503c replaced it.
+so it was replaced before review (the history folded since).
 
 Two inlining shifts, both from a second `Jit` instantiation (TRACED,
 `nm` on both release builds): LLVM stopped inlining
 `Hart::jit_view::<Bus>` and `Views::get` into `Jit::run`, called on
 every entry to compiled code. The tryte benchmark with the JIT ran
 1.0040 of 89e1538's instructions (13/13 pairs), then 1.0006 with
-`#[inline]` on `jit_view` (6d02de3); `Views::get` keeps its usual case
+`#[inline]` on `jit_view` (7bf4aff); `Views::get` keeps its usual case
 (the last view again) inline and the rest in a cold `switch`
-(cd868ee), and the benchmark runs 0.9989.
+(1a8531f), and the benchmark runs 0.9989.
 
 **Tests** (each seen to fail first, by a mutant where the code
 already existed; MEASURED):
@@ -7573,6 +7582,9 @@ already existed; MEASURED):
   write and a fresh decode (the count as it stands); tryte stores in
   each lane, the others kept; stores at a page's edges; a store over
   an epoch breaks the reservation and ends the run.
+- lib.rs `marks_newer_than_the_call` (Granny's): a store over a word
+  decoded again at a count newer than the call's counts a code write.
+  It failed with `==` (`left: 1, right: 2`) and passes with `>=`.
 - lockstep.rs: each program compiled on PackedRam ends where
   TryteRam's compiled run does, snapshot for snapshot, with as many
   instructions compiled; the parked-harts case on both.
@@ -7595,14 +7607,15 @@ already existed; MEASURED):
   `Bus<Other>: JitMemory` not satisfied, E0277, checked by hand), with
   a twin that compiles without the JIT.
 
-**Gates** at b23503c, all passing: fmt; clippy `--workspace
---all-targets -D warnings`; `cargo test --workspace` (948 tests);
+**Gates** at 3e75d04, all passing: fmt; clippy `--workspace
+--all-targets -D warnings`; `cargo test --workspace` (949 tests);
 `cargo test --release -p detrytus-parallel --lib`; the WebAssembly
 build with stable first on PATH; the miri-fast steps under Stacked
 and Tree Borrows with nightly first on PATH; actionlint. Every commit
 of the branch builds and passes clippy and the tests.
 
-**Steps** (MEASURED, b23503c against 89e1538): trylobite 9a1d1df in a
+**Steps** (MEASURED against 89e1538, before review and again at
+3e75d04): trylobite 9a1d1df in a
 scratch worktree built by the branch's binary with
 `TRYFS_TIME=1767225600 make -B disk kernel`: disk.img byte-identical
 to base's; trykern.s, fsd-rust.s and ipd-rust.s identical but for the
@@ -7620,7 +7633,8 @@ stamps it with the host's date unless pinned. Unpinned the run takes
 pins it by default (trylobite #306, fd20553, which stamps images
 2026-01-01).
 
-**Speed.** MEASURED on an Apple A18 Pro, b23503c, trylobite 9a1d1df's
+**Speed.** MEASURED on an Apple A18 Pro, before review (the tree of
+1a8531f), trylobite 9a1d1df's
 image, as in PR 2: interleaved pairs, order alternating, the detrytus
 process alone under `/usr/bin/time -l`; per-pair ratio medians, the
 first pair left out, against an 89e1538 release build ("control": that
@@ -7641,12 +7655,21 @@ instructions than the first build named.
 
 Boot takes 40 ms, below `time`'s resolution, so its wall time says
 nothing; instructions are the measure throughout, IQRs 0.0003 to
-0.0017. Packed `--no-jit` runs 0.73% more instructions (REASONED from
-`nm`: with the JIT's helpers instantiated for `Bus<PackedRam>`,
+0.0017.
+
+Packed `--no-jit` runs 0.73% more instructions, and only instructions
+moved. With the JIT's helpers instantiated for `Bus<PackedRam>`,
 `Hart::fetch`, `PackedRam`'s `store`, `mark_code`, `copy_trytes` and
-`fill_trytes` left their callers; the Port's path, parallel mode's, is
-the same size as base's, and runs at 1.0003 above). It is a rounds
-diagnostic; left as it is.
+`fill_trytes` left their callers (TRACED, `nm`), and so did
+`Bus<PackedRam>`'s `read`, `write`, `load_reserved` and `update` and a
+second `Mmu::translate` (TRACED by Granny): the shape TryteRam's
+interpreter has always had. Granny MEASURED it over 16 pairs:
+instructions 1.0073 and 1.0075, cycles 0.9834 and 0.9905, wall 0.9674
+and 0.9945. `#[inline]` on `store`, `mark_code`, `copy_trytes` and
+`fill_trytes` brings instructions back to 1.0002 but costs about 1%
+in cycles and wall time (MEASURED by Granny), so the code stays as it
+is. The Port's path, parallel mode's, is the same size as base's and
+runs at 1.0003 above.
 
 Packed with the JIT, the same binary:
 
@@ -7664,7 +7687,8 @@ The spin loop is the survey's: `lw`, `add`, `sw`, `addi`, `addi`,
 gain: 7.9 times as fast as packed `--no-jit` in wall time (tryte 8.5),
 6.1 times fewer instructions (tryte 6.9).
 
-**Decision 5** (MEASURED, b23503c against variant (b) built on it:
+**Decision 5** (MEASURED before review, against variant (b) built on
+the same tree:
 store slots only for pages with no current marks, a count of pages
 that gained marks in the view, no inline check):
 
@@ -7688,12 +7712,26 @@ redesign, agreed (1.0625 and 1.0636).
   to the shared `PackedRam` (`jit_page`, `jit_id`); the lowering's
   accesses are already the ones `Relaxed` atomics make, and its tryte
   stores a CAS loop.
-- A binary store's up-front check and its per-tryte CASes are not one
-  atomic step: under threads, an `lr` between them sends the rest to
-  the slow path, which stores the whole value again. Binary stores are
-  not atomic in the ISA, so the result is allowed; it wants a litmus
-  case.
-- `Ctx::code_writes` is the count as the call began; another hart's
-  code write during a call is seen at the next.
-- `cleared` comes with the Port's slow path, if it needs it at all.
-- Packed `--no-jit` in rounds runs 0.73% more instructions (above).
+- I2 (Granny's review, Important, PR 4's to fix): a binary store can
+  write a tryte twice under threads. Its CAS loop bails out mid-store
+  when the second word gains an epoch (another hart's `lr` after the
+  up-front check), and `helper_store` then runs `jit_binary_write`,
+  which writes all n trytes again, those already swapped included.
+  Between the two writes another hart can store the same tryte, and
+  the redo overwrites it: hart B's `lt r1, X` (sees a), `st X, b`,
+  `lt r2, X` can give r2 = a, which isa.md 5.5's rule 1 (coherence)
+  forbids. Binary stores may tear, but a tryte written twice is not
+  tearing. Safe in rounds mode (TRACED: one thread, no `lr` between
+  the check and the stores). The long-lived fix, the survey's shape:
+  the CAS writes through an epoch and clears it, as
+  `PackedRam::store_tryte` does, and a cold helper afterwards counts
+  the break, ends the run and calls `cleared` on a Port; the bail-out
+  on the first word, before any tryte is stored, can stay.
+- Tests PR 4 needs for it: a threaded CoWR stress test (the sequence
+  above), and a threaded lost-update test with harts on different
+  lanes of the same words. Granny's mutant m2, a failed CAS counted as
+  a success, survives every behaviour test today.
+- Under threads `Ctx::code_writes` can be older than the RAM's count
+  during a call; marks made at a newer count send the store to the
+  core (`>=`, above), which checks it exactly.
+- `cleared` comes with the Port's slow path and the I2 fix above.
