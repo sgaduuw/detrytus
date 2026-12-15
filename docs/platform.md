@@ -318,7 +318,7 @@ parts below say what to rely on instead.
 | Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after the same figures in microseconds of host time (by default) |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
-| `--max-steps`, `--trace`, `--mix` | yes | refused |
+| `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
 | `--stats` | a count of rounds and the exit status | wall time, the exit status and each hart number's `instret` |
 | The JIT | on unless `--no-jit` | not available: `--no-jit` is required |
 | `debug`, the WebAssembly module | always | not available |
@@ -577,9 +577,9 @@ its condition comes to hold or the next one (Time, above).
 `run --threads` selects parallel mode; `--harts`, `--plug` and
 `--unplug` keep their meaning.
 
-- **Refused with it:** `--max-steps`, which counts rounds, and `--trace`
-  and `--mix`, which read one recorded stream of every instruction in
-  the order it ran. Parallel mode has neither rounds nor one order.
+- **Refused with it:** `--max-steps`, which counts rounds, `--trace`,
+  `--mix` and `--profile`, which read one recorded stream of every
+  instruction in the order it ran. Parallel mode has neither rounds nor one order.
   Also refused: `--ram tryte`, as parallel mode runs on packed RAM,
   and a run without `--no-jit`: the JIT does not run on hart threads
   yet, and turning it off quietly would pass an interpreted run off as
