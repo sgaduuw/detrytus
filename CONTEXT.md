@@ -7661,13 +7661,15 @@ Packed `--no-jit` runs 0.73% more instructions, and only instructions
 moved. With the JIT's helpers instantiated for `Bus<PackedRam>`,
 `Hart::fetch`, `PackedRam`'s `store`, `mark_code`, `copy_trytes` and
 `fill_trytes` left their callers (TRACED, `nm`), and so did
-`Bus<PackedRam>`'s `read`, `write`, `load_reserved` and `update` and a
+`Bus<PackedRam>`'s `read`, `write`, `load_reserved`, `update` and
+`store_conditional` (and `PackedRam`'s), and a
 second `Mmu::translate` (TRACED by Granny): the shape TryteRam's
 interpreter has always had. Granny MEASURED it over 16 pairs:
 instructions 1.0073 and 1.0075, cycles 0.9834 and 0.9905, wall 0.9674
 and 0.9945. `#[inline]` on `store`, `mark_code`, `copy_trytes` and
-`fill_trytes` brings instructions back to 1.0002 but costs about 1%
-in cycles and wall time (MEASURED by Granny), so the code stays as it
+`fill_trytes` brings instructions back to 1.0002 but costs cycles
+1.0081 to 1.0112 and wall 1.0055 to 1.0075 against this branch
+(MEASURED by Granny, load average 3 to 6), so the code stays as it
 is. The Port's path, parallel mode's, is the same size as base's and
 runs at 1.0003 above.
 
@@ -7735,3 +7737,9 @@ redesign, agreed (1.0625 and 1.0636).
   during a call; marks made at a newer count send the store to the
   core (`>=`, above), which checks it exactly.
 - `cleared` comes with the Port's slow path and the I2 fix above.
+- Pre-existing, optional (REASONED by Granny): the core's `is_code`
+  (packed.rs) loads `code_at` and then the count, both `Relaxed`, and
+  compares with `==`; under threads it can see a fresh `code_at` with
+  an older count and miss a code write. The interpreter has had this
+  since stage 2 (best effort). `>=` there, as in the lowering, closes
+  it and is the same in rounds.

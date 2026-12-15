@@ -142,7 +142,9 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// does not compile: every access to a tryte, Rust's and compiled
 /// code's, must be one aligned access to the one host word holding it,
 /// single-copy atomic on the host (Cranelift at `opt_level` "none"
-/// emits each as one instruction), and compiled code's stores must
+/// emits each plain load and store as one instruction, and each CAS as
+/// one atomic access: one instruction with LSE or `lock cmpxchg`, an
+/// exclusive loop without), and compiled code's stores must
 /// keep the RAM's own rules for the word's other trytes and its
 /// epoch.
 pub unsafe trait JitMemory: Memory {
