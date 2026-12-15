@@ -229,7 +229,22 @@ impl Views {
     /// The pages for a view: those found in it earlier, or none. A view
     /// that differs in anything (a fence, newly decoded code) shares
     /// nothing with an older one, which is never current again.
+    ///
+    /// Each entry to compiled code asks, nearly always for the view it
+    /// asked for last: that case stays inline in `run`, which LLVM no
+    /// longer inlined the whole of once two memories had a JIT.
+    #[inline]
     fn get(&mut self, view: MemoryView) -> &mut Pages {
+        if self.0[0].view == Some(view) {
+            return &mut self.0[0];
+        }
+        self.switch(view)
+    }
+
+    /// `get` for a view other than the last one.
+    #[cold]
+    #[inline(never)]
+    fn switch(&mut self, view: MemoryView) -> &mut Pages {
         let i = match self.0.iter().position(|p| p.view == Some(view)) {
             Some(i) => i,
             None => {
