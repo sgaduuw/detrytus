@@ -1,19 +1,23 @@
 //! The code the JIT builds, pinned: a fixed set of blocks covering every
 //! inline load and store, `tlut`, the arithmetic, branches and the
 //! helper calls, compiled and compared, as Cranelift IR, with
-//! tests/clif/tryte.clif. Moving code between modules must leave every
-//! line the same; a change to what compiled code does shows here first.
+//! tests/clif/tryte.clif, and on `PackedRam` with tests/clif/packed.clif.
+//! Moving code between modules must leave every line the same; a change
+//! to what compiled code does shows here first.
 //!
 //! `UPDATE_CLIF=1 cargo test -p detrytus-jit --lib clif` rewrites the
-//! file, for a change that means to alter the code.
+//! files, for a change that means to alter the code.
 
 use std::cell::RefCell;
 
 use cranelift_codegen::ir::Function;
 use cranelift_module::Module;
 
+use detrytus_core::accel::JitMemory;
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::Ram;
 
 use super::Jit;
 
@@ -103,17 +107,21 @@ const PAGE_END: &str = r#"
         addi  t1, t1, 3
 "#;
 
-/// The IR the JIT builds for the code at `entry` in `source`, with what
-/// differs between hosts and runs made the same: the calling convention
-/// and the addresses of `tlut` tables.
-fn built(source: &str, entry: i64) -> String {
+/// The IR the JIT builds for the code at `entry` in `source`, on a bus
+/// of 9 pages on `ram`, with what differs between hosts and runs made
+/// the same: the calling convention and the addresses of `tlut` tables.
+fn built<R: Ram>(ram: R, source: &str, entry: i64) -> String
+where
+    Bus<R>: JitMemory,
+    <Bus<R> as JitMemory>::Layout: super::lower::Lower,
+{
     let image = detrytus_asm::assembler::assemble(source, None).expect("assembles");
-    let mut bus = Bus::new(9);
+    let mut bus = Bus::with_ram(9, &[0], ram);
     for (&addr, &tryte) in &image.trytes {
         bus.poke(addr, tryte);
     }
     let mut hart = Hart::new(0);
-    let mut jit = Jit::<Bus>::new();
+    let mut jit = Jit::<Bus<R>>::new();
     let code = Jit::gather(&mut hart, &mut bus, entry);
     BUILT.with(|b| b.borrow_mut().clear());
     let block = jit.compile(code, entry).expect("compiles");
@@ -138,27 +146,40 @@ fn shown(v: i64) -> String {
     format!("0x{}", groups.join("_"))
 }
 
-#[test]
-fn the_code_built_matches_the_snapshot() {
-    let cases = [
-        ("loads", LOADS, 0),
-        ("stores", STORES, 0),
-        ("compute", COMPUTE, 0),
-        ("system", SYSTEM, 0),
-        ("page end", PAGE_END, 9834),
-    ];
+const CASES: [(&str, &str, i64); 5] = [
+    ("loads", LOADS, 0),
+    ("stores", STORES, 0),
+    ("compute", COMPUTE, 0),
+    ("system", SYSTEM, 0),
+    ("page end", PAGE_END, 9834),
+];
+
+/// Compare what `build` gives for each case with tests/clif/`file`.
+fn matches_the_snapshot(file: &str, build: impl Fn(&str, i64) -> String) {
     let mut all = String::new();
-    for (name, source, entry) in cases {
-        all.push_str(&format!("; === {name}\n{}\n", built(source, entry)));
+    for (name, source, entry) in CASES {
+        all.push_str(&format!("; === {name}\n{}\n", build(source, entry)));
     }
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clif/tryte.clif");
+    let path = format!("{}/tests/clif/{file}", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UPDATE_CLIF").is_some() {
-        std::fs::write(path, &all).expect("writes the snapshot");
+        std::fs::write(&path, &all).expect("writes the snapshot");
     }
-    let want = std::fs::read_to_string(path).expect("the snapshot");
+    let want = std::fs::read_to_string(&path).expect("the snapshot");
     // Line by line, so a failure names the first line that differs.
     for (i, (got, want)) in all.lines().zip(want.lines()).enumerate() {
-        assert_eq!(got, want, "line {} of tests/clif/tryte.clif", i + 1);
+        assert_eq!(got, want, "line {} of tests/clif/{file}", i + 1);
     }
-    assert_eq!(all.lines().count(), want.lines().count(), "lines in tests/clif/tryte.clif");
+    assert_eq!(all.lines().count(), want.lines().count(), "lines in tests/clif/{file}");
+}
+
+#[test]
+fn the_code_built_matches_the_snapshot() {
+    matches_the_snapshot("tryte.clif", |source, entry| {
+        built(detrytus_core::ram::TryteRam::default(), source, entry)
+    });
+}
+
+#[test]
+fn the_code_built_on_packed_ram_matches_its_snapshot() {
+    matches_the_snapshot("packed.clif", |source, entry| built(PackedRam::new(9), source, entry));
 }

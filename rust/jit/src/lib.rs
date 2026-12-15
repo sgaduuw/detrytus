@@ -23,8 +23,10 @@
 //! if the page qualifies. A refusal ends the block before that
 //! instruction, and the interpreter runs it. A store that breaks
 //! another hart's reservation ends the run after it, as that hart may
-//! be waiting in `wrs`. Such a store never takes the inline path: no
-//! page qualifies for stores while another hart holds a reservation.
+//! be waiting in `wrs`. Such a store never takes the inline path: on
+//! `TryteRam` no page qualifies for stores while another hart holds a
+//! reservation, and on `PackedRam` a store to a word holding an epoch
+//! is left to the core.
 //!
 //! The JIT is generic over the memory it runs on: everything but those
 //! inline accesses is the same for every memory, and they are lowered
@@ -38,6 +40,15 @@
 //! machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
 //! ```
 //!
+//! and so is one on parallel mode's layout, `PackedRam`, which has a
+//! lowering of its own (`run --ram packed`):
+//!
+//! ```
+//! use detrytus_core::{Machine, packed::PackedRam};
+//! let mut machine = Machine::with_ram(1, 1, 1, PackedRam::new(1));
+//! machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
+//! ```
+//!
 //! A machine on a memory without a lowering cannot be given it; the
 //! compiler refuses, as here for any `R`:
 //!
@@ -48,13 +59,73 @@
 //! }
 //! ```
 //!
-//! and for the packed layout, which has no lowering yet:
+//! and for a layout of its own, which has none (stable rustdoc does not
+//! check a `compile_fail`'s error code: it is `Bus<Other>: JitMemory`
+//! not satisfied, E0277):
 //!
 //! ```compile_fail
-//! use detrytus_core::{Machine, packed::PackedRam};
-//! fn give(machine: &mut Machine<PackedRam>) {
+//! # use detrytus_core::bus::Bus;
+//! # use detrytus_core::hart::{Hart, Stop};
+//! # use detrytus_core::memory::Context;
+//! # use detrytus_core::ram::{Ram, TryteRam};
+//! struct Other(TryteRam);
+//! # impl Ram for Other {
+//! #     fn ram_pages(&self) -> Option<i64> { self.0.ram_pages() }
+//! #     fn get(&self, a: i64) -> i64 { self.0.get(a) }
+//! #     fn word(&self, a: i64) -> i64 { self.0.word(a) }
+//! #     fn store(&mut self, c: &mut Context, a: i64, w: u32, v: i64) { self.0.store(c, a, w, v) }
+//! #     fn update(&mut self, c: &mut Context, a: i64, f: impl Fn(i64) -> i64) -> i64 { self.0.update(c, a, f) }
+//! #     fn load_reserved(&mut self, c: &mut Context, a: i64) -> i64 { self.0.load_reserved(c, a) }
+//! #     fn store_conditional(&mut self, c: &mut Context, a: i64, v: i64) -> bool { self.0.store_conditional(c, a, v) }
+//! #     fn holds_reservation(&self, c: &Context) -> bool { self.0.holds_reservation(c) }
+//! #     fn take_reservation(&mut self, c: &mut Context) -> bool { self.0.take_reservation(c) }
+//! #     fn copy_trytes(&mut self, c: &mut Context, f: i64, t: i64, k: i64, d: bool) -> bool { self.0.copy_trytes(c, f, t, k, d) }
+//! #     fn fill_trytes(&mut self, c: &mut Context, t: i64, k: i64, v: i64) -> bool { self.0.fill_trytes(c, t, k, v) }
+//! #     fn read_trytes<const N: usize>(&mut self, f: i64, n: i64, e: impl FnMut(&[i16; N])) -> bool { self.0.read_trytes(f, n, e) }
+//! #     fn poke(&mut self, a: i64, t: i64) { self.0.poke(a, t) }
+//! #     fn dma_page_in(&mut self, p: i64, t: &[i16]) { self.0.dma_page_in(p, t) }
+//! #     fn dma_page_out(&self, p: i64, o: &mut Vec<i16>) { self.0.dma_page_out(p, o) }
+//! #     fn dma_in(&mut self, a: i64, t: impl ExactSizeIterator<Item = i64>) { self.0.dma_in(a, t) }
+//! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
+//! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
+//! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
+//! # }
+//! fn give(machine: &mut detrytus_core::Machine<Other>) {
 //!     machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
 //! }
+//! ```
+//!
+//! while a machine on that layout, without the JIT, compiles:
+//!
+//! ```
+//! # use detrytus_core::bus::Bus;
+//! # use detrytus_core::hart::{Hart, Stop};
+//! # use detrytus_core::memory::Context;
+//! # use detrytus_core::ram::{Ram, TryteRam};
+//! struct Other(TryteRam);
+//! # impl Ram for Other {
+//! #     fn ram_pages(&self) -> Option<i64> { self.0.ram_pages() }
+//! #     fn get(&self, a: i64) -> i64 { self.0.get(a) }
+//! #     fn word(&self, a: i64) -> i64 { self.0.word(a) }
+//! #     fn store(&mut self, c: &mut Context, a: i64, w: u32, v: i64) { self.0.store(c, a, w, v) }
+//! #     fn update(&mut self, c: &mut Context, a: i64, f: impl Fn(i64) -> i64) -> i64 { self.0.update(c, a, f) }
+//! #     fn load_reserved(&mut self, c: &mut Context, a: i64) -> i64 { self.0.load_reserved(c, a) }
+//! #     fn store_conditional(&mut self, c: &mut Context, a: i64, v: i64) -> bool { self.0.store_conditional(c, a, v) }
+//! #     fn holds_reservation(&self, c: &Context) -> bool { self.0.holds_reservation(c) }
+//! #     fn take_reservation(&mut self, c: &mut Context) -> bool { self.0.take_reservation(c) }
+//! #     fn copy_trytes(&mut self, c: &mut Context, f: i64, t: i64, k: i64, d: bool) -> bool { self.0.copy_trytes(c, f, t, k, d) }
+//! #     fn fill_trytes(&mut self, c: &mut Context, t: i64, k: i64, v: i64) -> bool { self.0.fill_trytes(c, t, k, v) }
+//! #     fn read_trytes<const N: usize>(&mut self, f: i64, n: i64, e: impl FnMut(&[i16; N])) -> bool { self.0.read_trytes(f, n, e) }
+//! #     fn poke(&mut self, a: i64, t: i64) { self.0.poke(a, t) }
+//! #     fn dma_page_in(&mut self, p: i64, t: &[i16]) { self.0.dma_page_in(p, t) }
+//! #     fn dma_page_out(&self, p: i64, o: &mut Vec<i16>) { self.0.dma_page_out(p, o) }
+//! #     fn dma_in(&mut self, a: i64, t: impl ExactSizeIterator<Item = i64>) { self.0.dma_in(a, t) }
+//! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
+//! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
+//! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
+//! # }
+//! let machine = detrytus_core::Machine::with_ram(1, 1, 1, Other(TryteRam::default()));
+//! # drop(machine);
 //! ```
 //!
 //! Nothing it keeps from one memory reaches another: compiled code is
@@ -211,6 +282,12 @@ struct Ctx<M> {
     /// Set by a system instruction, or a store that broke another hart's
     /// reservation: return to the machine.
     stop: i64,
+    /// The memory's code-write count (`Memory::code_writes`) as the call
+    /// began, for a lowering that checks its stores against the RAM's
+    /// code marks (`PackedRam`'s). It cannot move during the call: each
+    /// helper that may write memory ends the block when it moved, and a
+    /// system instruction ends the run.
+    code_writes: u64,
     /// The view of memory `load_pages` and `store_pages` belong to: the
     /// one the call began in.
     view: MemoryView,
@@ -232,6 +309,7 @@ impl<M> Ctx<M> {
         pc: i64,
         budget: i64,
         before: i64,
+        code_writes: u64,
     ) -> Ctx<M> {
         let hart: *mut Hart = hart;
         Ctx {
@@ -246,6 +324,7 @@ impl<M> Ctx<M> {
             store_pages: pages.store.as_mut_ptr(),
             before,
             stop: 0,
+            code_writes,
             view,
         }
     }
@@ -256,6 +335,7 @@ const CTX_NEXT_PC: i32 = 32;
 const CTX_BUDGET: i32 = 40;
 const CTX_LOAD_PAGES: i32 = 48;
 const CTX_STORE_PAGES: i32 = 56;
+const CTX_CODE_WRITES: i32 = 80;
 
 /// A compiled block: returns how many of its instructions ran, having
 /// written the pc to go on from into `next_pc`.
@@ -305,6 +385,13 @@ struct Helpers {
 /// A module whose compiled code calls the helpers for memory `M`.
 fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     let mut flags = settings::builder();
+    // Not only for compile time: a lowering's plain loads and stores of
+    // host words that other threads may store to at once (PackedRam's)
+    // rest on each staying one aligned 64-bit access, in program order,
+    // as a `Relaxed` atomic's does. At `none` Cranelift neither splits
+    // nor merges such an access, hoists a load out of a loop, nor turns
+    // a branch into a select (survey decision 7). Raise it only with a
+    // lowering that uses atomics for those.
     flags.set("opt_level", "none").unwrap();
     // The verifier checks Cranelift itself, at a cost of compile time.
     flags.set("enable_verifier", "false").unwrap();
@@ -1077,6 +1164,7 @@ where
                 pc,
                 (budget - total) as i64,
                 total as i64,
+                self.writes,
             );
             // SAFETY: the function was compiled for a Ctx like this one,
             // and hart and bus are not otherwise used during the call.
@@ -1107,6 +1195,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Ctx, budget), super::CTX_BUDGET as usize);
         assert_eq!(std::mem::offset_of!(Ctx, load_pages), super::CTX_LOAD_PAGES as usize);
         assert_eq!(std::mem::offset_of!(Ctx, store_pages), super::CTX_STORE_PAGES as usize);
+        assert_eq!(std::mem::offset_of!(Ctx, code_writes), super::CTX_CODE_WRITES as usize);
         assert_eq!(std::mem::size_of::<super::Slot>(), super::SLOT_BYTES as usize);
         assert_eq!(std::mem::offset_of!(super::Slot, host), super::SLOT_HOST as usize);
     }
@@ -1232,7 +1321,7 @@ mod pointers_under_miri {
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);
-        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
+        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
         // SAFETY: fake_block takes the Ctx `run` would pass.
         assert_eq!(unsafe { fake_block(&mut ctx) }, 1);
         assert_eq!(hart.regs()[14], 42);
@@ -1267,7 +1356,7 @@ mod pointers_under_miri {
             let hart = &mut hart;
             let view = hart.jit_view(bus);
             let pages = views.get(view);
-            let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
+            let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
             // SAFETY: load_at takes the Ctx `run` would pass.
             unsafe { load_at(&mut ctx) }
         };
@@ -1278,6 +1367,44 @@ mod pointers_under_miri {
         let mut second = Bus::new(4);
         second.poke(AT, 9);
         assert_eq!(call(&mut second), 9);
+    }
+
+    type PackedBus = Bus<detrytus_core::packed::PackedRam>;
+
+    /// What compiled code on packed RAM does with its page slot: stores
+    /// through the helper, which fills the slot, then plain loads and
+    /// stores of host words through it, and a load through the helper.
+    unsafe extern "C" fn packed_block(ctx: *mut Ctx<PackedBus>) -> i64 {
+        // SAFETY: ctx is the one the test made, as `run` makes it.
+        unsafe {
+            assert_eq!(helper_store(ctx, AT, 3, 5), 0);
+            let slot = *(*ctx).store_pages.add(slot_of(page_of(AT)));
+            assert_eq!(slot.vpage, page_of(AT));
+            // Word AT is the page's middle one: 3,280.
+            let w = slot.host.cast::<u64>().add(3280);
+            assert_eq!(w.read(), 5);
+            w.add(1).write(6 << 15);
+            assert_eq!(helper_load(ctx, AT + 3, 3), 6 * 19_683);
+            assert_eq!(helper_store(ctx, AT + 6, 1, 7), 0);
+            assert_eq!(w.add(2).read(), 7 << 15, "the middle lane");
+        }
+        1
+    }
+
+    #[test]
+    fn helpers_leave_a_packed_page_slot_good() {
+        let insns: Box<[Insn]> = Box::new([]);
+        let ram = detrytus_core::packed::PackedRam::new(4);
+        let (mut bus, mut hart, mut views) =
+            (Bus::with_ram(4, &[0], ram), Hart::new(0), Views::new());
+        let (hart, bus) = (&mut hart, &mut bus);
+        let view = hart.jit_view(bus);
+        let pages = views.get(view);
+        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
+        // SAFETY: packed_block takes the Ctx `run` would pass.
+        assert_eq!(unsafe { packed_block(&mut ctx) }, 1);
+        let c = &mut detrytus_core::memory::Context::new(0);
+        assert_eq!(bus.read(c, AT + 3, 3, detrytus_core::bus::Access::Load).unwrap(), 6 * 19_683);
     }
 
     /// A `tlut`'s table pointer, taken as `compile` takes it and then

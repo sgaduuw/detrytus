@@ -1,26 +1,74 @@
 //! Compiled code must do exactly what the interpreter does: the same
 //! output, exit, step count and registers, for every example and for
-//! code that rewrites itself.
+//! code that rewrites itself, on each RAM layout the JIT has a lowering
+//! for (`TryteRam`, and `PackedRam` as `run --ram packed` uses it).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use detrytus_core::accel::Accelerator;
+use detrytus_core::accel::{Accelerator, JitMemory};
 use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
 use detrytus_core::memory::{Context, Memory};
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::Ram;
 use detrytus_core::{Machine, Outcome};
 use detrytus_jit::Jit;
 
 /// The JIT, counting the instructions it ran.
-struct Counting(Jit, Rc<Cell<u64>>);
+struct Counting<M = Bus>(Jit<M>, Rc<Cell<u64>>);
 
-impl Accelerator for Counting {
-    fn run(&mut self, hart: &mut Hart, bus: &mut Bus, budget: u64) -> u64 {
+impl<M: JitMemory> Accelerator<M> for Counting<M>
+where
+    Jit<M>: Accelerator<M>,
+{
+    fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64 {
         let ran = self.0.run(hart, bus, budget);
         self.1.set(self.1.get() + ran);
         ran
     }
+}
+
+/// The RAM layouts compiled code runs on.
+#[derive(Clone, Copy, Debug)]
+enum Layout {
+    Tryte,
+    Packed,
+}
+
+const LAYOUTS: [Layout; 2] = [Layout::Tryte, Layout::Packed];
+
+/// A machine of 729 pages on `layout`, handed to `then`, which is given
+/// each layout's instance.
+macro_rules! on_layout {
+    ($layout:expr, |$m:ident| $then:expr) => {
+        match $layout {
+            Layout::Tryte => {
+                let $m = Machine::new(729, 1);
+                $then
+            }
+            Layout::Packed => {
+                let $m = Machine::with_ram(729, 1, 1, PackedRam::new(729));
+                $then
+            }
+        }
+    };
+}
+
+/// The JIT, compiling from the first visit and counting into COMPILED.
+fn counting<R: Ram + 'static>() -> Box<dyn Accelerator<Bus<R>>>
+where
+    Bus<R>: JitMemory,
+    Jit<Bus<R>>: Accelerator<Bus<R>>,
+{
+    Box::new(Counting(Jit::<Bus<R>>::with_threshold(1), COMPILED.with(Rc::clone)))
+}
+
+/// Instructions compiled code ran during `f`.
+fn compiled_in<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let before = COMPILED.with(|c| c.get());
+    let out = f();
+    (out, COMPILED.with(|c| c.get()) - before)
 }
 
 thread_local! {
@@ -199,35 +247,51 @@ after:  csrr  t1, cycle
         csrw  time, s1           # read-only: traps
 "#;
 
-fn run_file(
+type Run = (Outcome, String, [i64; 27]);
+
+fn run_file(source: &str, file: Option<&str>, input: &str, jit: bool, layout: Layout) -> Run {
+    let image = detrytus_asm::assembler::assemble(source, file).expect("assembles");
+    on_layout!(layout, |m| {
+        let mut m = m;
+        for (&addr, &tryte) in &image.trytes {
+            m.bus.poke(addr, tryte);
+        }
+        m.bus.console.feed(input);
+        m.bus.console.closed = true;
+        if jit {
+            m.set_accelerator(Some(counting()));
+        }
+        let outcome = m.run(10_000_000);
+        (outcome, m.bus.console.text(), m.boot_hart().regs())
+    })
+}
+
+fn run(source: &str, input: &str, jit: bool, layout: Layout) -> Run {
+    run_file(source, None, input, jit, layout)
+}
+
+/// The program compiled, on `layout`, as the interpreter runs it there,
+/// and as the JIT runs it on `TryteRam`: how many instructions ran
+/// compiled, and the run.
+fn same_on(
+    name: &str,
     source: &str,
     file: Option<&str>,
     input: &str,
-    jit: bool,
-) -> (Outcome, String, [i64; 27]) {
-    let image = detrytus_asm::assembler::assemble(source, file).expect("assembles");
-    let mut m = Machine::new(729, 1);
-    for (&addr, &tryte) in &image.trytes {
-        m.bus.poke(addr, tryte);
-    }
-    m.bus.console.feed(input);
-    m.bus.console.closed = true;
-    if jit {
-        let count = COMPILED.with(Rc::clone);
-        m.set_accelerator(Some(Box::new(Counting(Jit::with_threshold(1), count))));
-    }
-    let outcome = m.run(10_000_000);
-    (outcome, m.bus.console.text(), m.boot_hart().regs())
-}
-
-fn run(source: &str, input: &str, jit: bool) -> (Outcome, String, [i64; 27]) {
-    run_file(source, None, input, jit)
+    layout: Layout,
+) -> (u64, Run) {
+    let plain = run_file(source, file, input, false, layout);
+    let (compiled, ran) = compiled_in(|| run_file(source, file, input, true, layout));
+    assert_eq!(plain, compiled, "{name} on {layout:?}");
+    let tryte = run_file(source, file, input, true, Layout::Tryte);
+    assert_eq!(compiled, tryte, "{name}: {layout:?} against Tryte");
+    (ran, compiled)
 }
 
 fn same(name: &str, source: &str, file: Option<&str>, input: &str) {
-    let plain = run_file(source, file, input, false);
-    let compiled = run_file(source, file, input, true);
-    assert_eq!(plain, compiled, "{name}");
+    for layout in LAYOUTS {
+        same_on(name, source, file, input, layout);
+    }
 }
 
 #[test]
@@ -238,41 +302,41 @@ fn compiled_code_matches_the_interpreter() {
         let source = std::fs::read_to_string(&path).unwrap();
         same(name, &source, Some(&path), "Setun, 1958\n");
     }
-    let before = COMPILED.with(|c| c.get());
-    same("loop", LOOP, None, "");
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(ran > 2000, "the loop ran compiled ({ran} instructions)");
+    for layout in LAYOUTS {
+        let (ran, _) = same_on("loop", LOOP, None, "", layout);
+        assert!(ran > 2000, "the loop ran compiled on {layout:?} ({ran} instructions)");
+    }
 }
 
 #[test]
 fn rewritten_code_runs_as_rewritten() {
-    let (outcome, _, _) = run(SELF_MODIFYING, "", true);
-    assert_eq!(outcome, run(SELF_MODIFYING, "", false).0);
-    assert!(matches!(outcome, Outcome::Exit { code: 21, .. }), "{outcome:?}");
+    for layout in LAYOUTS {
+        let ((outcome, _, _), ran) = compiled_in(|| run(SELF_MODIFYING, "", true, layout));
+        assert_eq!(outcome, run(SELF_MODIFYING, "", false, layout).0, "{layout:?}");
+        assert!(matches!(outcome, Outcome::Exit { code: 21, .. }), "{layout:?}: {outcome:?}");
+        assert!(ran > 100, "{layout:?}: ran compiled ({ran} instructions)");
+    }
 }
 
 #[test]
 fn memory_and_arithmetic_match_the_interpreter() {
-    let (outcome, _, regs) = run(MEMORY, "", true);
-    assert!(matches!(outcome, Outcome::Unhandled { cause: 2, .. }), "{outcome:?}");
-    assert_eq!((outcome, regs), {
-        let (o, _, r) = run(MEMORY, "", false);
-        (o, r)
-    });
+    for layout in LAYOUTS {
+        let (ran, (outcome, _, _)) = same_on("memory", MEMORY, None, "", layout);
+        assert!(matches!(outcome, Outcome::Unhandled { cause: 2, .. }), "{outcome:?}");
+        assert!(ran > 1000, "{layout:?}: the loop ran compiled ({ran} instructions)");
+    }
 }
 
 #[test]
 fn division_by_zero_traps_as_in_the_interpreter() {
-    let before = COMPILED.with(|c| c.get());
-    let (compiled, _, regs) = run(DIVISION, "", true);
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(matches!(compiled, Outcome::Unhandled { cause: 10, .. }), "{compiled:?}");
-    // regs() runs from r-13 to r13.
-    let s2 = (detrytus_core::isa::reg_number("s2").unwrap() + 13) as usize;
-    assert_eq!(regs[s2], 120, "four traps on each of 30 passes");
-    assert!(ran > 1000, "the loop ran compiled ({ran} instructions)");
-    let (plain, _, plain_regs) = run(DIVISION, "", false);
-    assert_eq!((compiled, regs), (plain, plain_regs));
+    for layout in LAYOUTS {
+        let (ran, (compiled, _, regs)) = same_on("division", DIVISION, None, "", layout);
+        assert!(matches!(compiled, Outcome::Unhandled { cause: 10, .. }), "{compiled:?}");
+        // regs() runs from r-13 to r13.
+        let s2 = (detrytus_core::isa::reg_number("s2").unwrap() + 13) as usize;
+        assert_eq!(regs[s2], 120, "four traps on each of 30 passes");
+        assert!(ran > 1000, "{layout:?}: the loop ran compiled ({ran} instructions)");
+    }
 }
 
 /// Binary loads and stores (isa.md 7.8) in a hot loop: every residue
@@ -307,16 +371,14 @@ again:  add   t0, s4, s5
 
 #[test]
 fn binary_loads_and_stores_match_the_interpreter() {
-    let before = COMPILED.with(|c| c.get());
-    let (compiled, _, regs) = run(BINARY, "", true);
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(
-        matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
-        "{compiled:?}"
-    );
-    assert!(ran > 2000, "the loop ran compiled ({ran} instructions)");
-    let (plain, _, plain_regs) = run(BINARY, "", false);
-    assert_eq!((compiled, regs), (plain, plain_regs));
+    for layout in LAYOUTS {
+        let (ran, (compiled, _, _)) = same_on("binary", BINARY, None, "", layout);
+        assert!(
+            matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
+            "{compiled:?}"
+        );
+        assert!(ran > 2000, "{layout:?}: the loop ran compiled ({ran} instructions)");
+    }
 }
 
 /// The ISA 0.15 additions in a hot loop: network-order loads and
@@ -393,29 +455,23 @@ second: addi  s3, s3, 7
 
 #[test]
 fn isa_0_15_instructions_match_the_interpreter() {
-    let before = COMPILED.with(|c| c.get());
-    let (compiled, _, regs) = run(ISA_0_15, "", true);
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(
-        matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
-        "{compiled:?}"
-    );
-    assert!(ran > 3000, "the loop ran compiled ({ran} instructions)");
-    let (plain, _, plain_regs) = run(ISA_0_15, "", false);
-    assert_eq!((compiled, regs), (plain, plain_regs));
+    for layout in LAYOUTS {
+        let (ran, (compiled, _, _)) = same_on("isa 0.15", ISA_0_15, None, "", layout);
+        assert!(
+            matches!(compiled, Outcome::Unhandled { cause: 3, tval: 14358749, .. }),
+            "{compiled:?}"
+        );
+        assert!(ran > 3000, "{layout:?}: the loop ran compiled ({ran} instructions)");
+    }
 }
 
 #[test]
 fn system_instructions_match_the_interpreter() {
-    let before = COMPILED.with(|c| c.get());
-    let (outcome, _, regs) = run(SYSTEM, "", true);
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(matches!(outcome, Outcome::Unhandled { cause: 1, .. }), "{outcome:?}");
-    assert!(ran > 1000, "ran compiled ({ran} instructions)");
-    assert_eq!((outcome, regs), {
-        let (o, _, r) = run(SYSTEM, "", false);
-        (o, r)
-    });
+    for layout in LAYOUTS {
+        let (ran, (outcome, _, _)) = same_on("system", SYSTEM, None, "", layout);
+        assert!(matches!(outcome, Outcome::Unhandled { cause: 1, .. }), "{outcome:?}");
+        assert!(ran > 1000, "{layout:?}: ran compiled ({ran} instructions)");
+    }
 }
 
 /// Two stores to a word another hart has reserved, then a spin.
@@ -434,24 +490,38 @@ second: sw    t0, 3(s0)
 /// view: a page found once the store had broken the reservation belongs
 /// to the new view, not to the one the call began in, or the next time
 /// that hart reserves, stores skip breaking it.
+///
+/// On `PackedRam` the reservation is an epoch in the word, which every
+/// page's store slot reaches: compiled code must see it and leave the
+/// store to the core, which clears it and counts the break.
 #[test]
 fn a_compiled_store_breaks_another_harts_reservation() {
+    breaks_a_reservation(Bus::with_harts(9, &[0, 1]));
+    breaks_a_reservation(Bus::with_ram(9, &[0, 1], PackedRam::new(9)));
+}
+
+fn breaks_a_reservation<R: Ram>(mut bus: Bus<R>)
+where
+    Bus<R>: JitMemory,
+    Jit<Bus<R>>: Accelerator<Bus<R>>,
+{
     let image = detrytus_asm::assembler::assemble(STORES, None).expect("assembles");
-    let mut bus = Bus::with_harts(9, &[0, 1]);
     for (&addr, &tryte) in &image.trytes {
         bus.poke(addr, tryte);
     }
-    let mut hart = Hart::new(1);
-    let mut jit = Jit::with_threshold(1);
-    let reserve = |bus: &mut Bus| bus.reserve(1, 19683);
+    // Hart 0 runs the stores; hart 1 reserves.
+    let mut hart = Hart::new(0);
+    let mut jit = Jit::<Bus<R>>::with_threshold(1);
     let second = image.labels["second"] as i64;
     for run in 0..2 {
-        reserve(&mut bus);
+        let mut reserver = Context::new(1);
+        bus.load_reserved(&mut reserver, 19683).expect("RAM");
+        assert!(bus.holds_reservation(&reserver), "run {run}: reserved");
         hart.pc = 0;
         let ran = jit.run(&mut hart, &mut bus, 20);
         assert!(ran >= 3, "run {run}: the first store ran compiled ({ran})");
         assert!(
-            !bus.holds_reservation(&Context::new(1)),
+            !bus.holds_reservation(&reserver),
             "run {run}: the store broke hart 1's reservation"
         );
         assert_eq!(hart.pc, second, "run {run}: the run ended after the store");
@@ -482,27 +552,28 @@ const WIDE_TIME: &str = r#"
 #[test]
 fn the_wide_time_reads_the_same_compiled_across_plus_h27() {
     let word_max = 3_812_798_742_493;
-    let run_wide = |jit: bool| {
+    let run_wide = |jit: bool, layout: Layout| {
         let image = detrytus_asm::assembler::assemble(WIDE_TIME, None).expect("assembles");
-        let mut m = Machine::new(729, 1);
-        for (&addr, &tryte) in &image.trytes {
-            m.bus.poke(addr, tryte);
-        }
-        // 200 ticks before the last word, so the loop crosses it early.
-        m.time = word_max - 200;
-        m.bus.now = m.time;
-        if jit {
-            let count = COMPILED.with(Rc::clone);
-            m.set_accelerator(Some(Box::new(Counting(Jit::with_threshold(1), count))));
-        }
-        (m.run(1_000_000), m.boot_hart().regs())
+        on_layout!(layout, |m| {
+            let mut m = m;
+            for (&addr, &tryte) in &image.trytes {
+                m.bus.poke(addr, tryte);
+            }
+            // 200 ticks before the last word, so the loop crosses it early.
+            m.time = word_max - 200;
+            m.bus.now = m.time;
+            if jit {
+                m.set_accelerator(Some(counting()));
+            }
+            (m.run(1_000_000), m.boot_hart().regs())
+        })
     };
-    let before = COMPILED.with(|c| c.get());
-    let compiled = run_wide(true);
-    let ran = COMPILED.with(|c| c.get()) - before;
-    assert!(ran > 3500, "the loop ran compiled ({ran} instructions)");
-    assert_eq!(compiled, run_wide(false));
-    // Precondition: the loop did read a high word of 1, as the exit code.
-    let Outcome::Exit { code, .. } = compiled.0 else { panic!("{:?}", compiled.0) };
-    assert!((100..=400).contains(&code), "timeh read as 1 on {code} iterations");
+    for layout in LAYOUTS {
+        let (compiled, ran) = compiled_in(|| run_wide(true, layout));
+        assert!(ran > 3500, "{layout:?}: the loop ran compiled ({ran} instructions)");
+        assert_eq!(compiled, run_wide(false, layout), "{layout:?}");
+        // Precondition: the loop did read a high word of 1, as the exit code.
+        let Outcome::Exit { code, .. } = compiled.0 else { panic!("{:?}", compiled.0) };
+        assert!((100..=400).contains(&code), "timeh read as 1 on {code} iterations");
+    }
 }
