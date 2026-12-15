@@ -43,7 +43,54 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// A memory whose RAM compiled code loads from and stores to directly,
 /// through pointers into its pages that it keeps across calls: what the
 /// JIT needs of a memory beyond [`Memory`].
-pub trait JitMemory: Memory {
+///
+/// An implementation is `unsafe impl`: safe code (`Accelerator::run`)
+/// dereferences the pointers it gives. Without `unsafe` it is refused:
+///
+/// ```compile_fail
+/// # use detrytus_core::accel::{JitMemory, RamView};
+/// # use detrytus_core::bus::{Access, Bus, BusError};
+/// # use detrytus_core::memory::{Context, Memory};
+/// # use detrytus_core::ram::{RamId, TryteRam};
+/// struct Unchecked(Bus);
+/// # impl Memory for Unchecked {
+/// #     fn read(&mut self, c: &mut Context, a: i64, w: u32, x: Access) -> Result<i64, BusError> { self.0.read(c, a, w, x) }
+/// #     fn write(&mut self, c: &mut Context, a: i64, w: u32, v: i64) -> Result<(), BusError> { self.0.write(c, a, w, v) }
+/// #     fn walk_read(&self, a: i64, w: u32) -> Result<i64, BusError> { self.0.walk_read(a, w) }
+/// #     fn update(&mut self, c: &mut Context, a: i64, f: impl Fn(i64) -> i64) -> Result<i64, BusError> { self.0.update(c, a, f) }
+/// #     fn check(&self, a: i64, x: Access) -> Result<(), BusError> { self.0.check(a, x) }
+/// #     fn is_ram(&self, a: i64) -> bool { self.0.is_ram(a) }
+/// #     fn is_memory(&self, a: i64, s: bool) -> bool { self.0.is_memory(a, s) }
+/// #     fn copy_trytes(&mut self, c: &mut Context, f: i64, t: i64, k: i64, d: bool) -> bool { self.0.copy_trytes(c, f, t, k, d) }
+/// #     fn fill_trytes(&mut self, c: &mut Context, t: i64, k: i64, v: i64) -> bool { self.0.fill_trytes(c, t, k, v) }
+/// #     fn read_trytes<const N: usize>(&mut self, f: i64, n: i64, e: impl FnMut(&[i16; N])) -> bool { self.0.read_trytes(f, n, e) }
+/// #     fn load_reserved(&mut self, c: &mut Context, a: i64) -> Result<i64, BusError> { self.0.load_reserved(c, a) }
+/// #     fn store_conditional(&mut self, c: &mut Context, a: i64, v: i64) -> Result<bool, BusError> { self.0.store_conditional(c, a, v) }
+/// #     fn holds_reservation(&self, c: &Context) -> bool { self.0.holds_reservation(c) }
+/// #     fn take_reservation(&mut self, c: &mut Context) -> bool { self.0.take_reservation(c) }
+/// #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
+/// #     fn code_writes(&self) -> u64 { self.0.code_writes() }
+/// #     fn fence(&mut self, p: i64, s: i64) { self.0.fence(p, s) }
+/// #     fn fence_i(&mut self) -> bool { self.0.fence_i() }
+/// #     fn time(&self, c: i64) -> i64 { self.0.time(c) }
+/// # }
+/// impl JitMemory for Unchecked {
+///     type Layout = TryteRam;
+///     fn ram_id(&self) -> RamId { self.0.ram_id() }
+///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
+///         Some(0x1000 as *mut u8) // compiled code would load through this
+///     }
+///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
+/// }
+/// ```
+///
+/// # Safety
+///
+/// `ram_page`'s pointer, in `Layout`'s form, is valid for every access
+/// compiled code makes to its page for as long as the RAM `ram_id` names
+/// lives, and no access that RAM makes invalidates it; no two RAMs ever
+/// share a `ram_id`.
+pub unsafe trait JitMemory: Memory {
     /// How the RAM's pages are laid out in host memory, which decides
     /// how compiled code reads and writes them: the JIT has a lowering
     /// of loads and stores per layout.

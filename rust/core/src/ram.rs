@@ -157,7 +157,7 @@ pub struct RamId(u64);
 
 impl RamId {
     /// An id no RAM has had.
-    pub fn fresh() -> Self {
+    pub(crate) fn fresh() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // A u64 counted up by 1 never wraps in practice.
         RamId(NEXT.fetch_add(1, Relaxed))

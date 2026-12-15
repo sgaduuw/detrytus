@@ -208,7 +208,9 @@ impl Bus {
 
 /// Rounds mode's bus on its own RAM: compiled code's pages are
 /// `TryteRam`'s, `i16` trytes (`TryteRam::page_ptr`).
-impl JitMemory for Bus {
+// SAFETY: TryteRam's pages are never freed while it lives (`page_ptr`),
+// and its id is fresh (`RamId::fresh`).
+unsafe impl JitMemory for Bus {
     type Layout = TryteRam;
 
     #[inline]
