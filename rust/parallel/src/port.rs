@@ -295,9 +295,13 @@ impl Memory for Port {
 // the form PackedRam's lowering reads. Pages are freed only with the
 // RAM, which every Port on it keeps alive (`Shared::ram`, an `Arc`),
 // and Rust reaches them only through `&self`, to atomics, so no access
-// invalidates the pointer. The id is the RAM's own: every Port on one
-// RAM gives the same, which is right, as it is one RAM, and no other
-// RAM has it (`PackedRam::new`).
+// invalidates the pointer. Several harts' threads may ask for a page
+// not yet allocated at once: `jit_page` allocates it through
+// `installed`, whose compare-and-swap publishes one page, so every
+// thread gets the one pointer, and a thread that lost the race frees
+// only its own box, which no other thread ever saw. The id is the
+// RAM's own: every Port on one RAM gives the same, which is right, as
+// it is one RAM, and no other RAM has it (`PackedRam::new`).
 //
 // The trait's clause for a RAM threads share applies here: compiled
 // code on one hart's thread loads and stores host words that other
