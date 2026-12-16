@@ -176,6 +176,7 @@ impl Memory for Recording {
 unsafe impl JitMemory for Recording {
     type Layout = PackedRam;
     const HOST_CLOCK: bool = true;
+    const STALE_CODE: bool = true;
 
     fn ram_id(&self) -> RamId {
         self.port.ram_id()

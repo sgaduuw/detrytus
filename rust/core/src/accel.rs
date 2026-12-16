@@ -77,6 +77,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// impl JitMemory for Unchecked {
 ///     type Layout = TryteRam;
 ///     const HOST_CLOCK: bool = false;
+///     const STALE_CODE: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
@@ -121,6 +122,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// unsafe impl JitMemory for Checked {
 ///     type Layout = TryteRam;
 ///     const HOST_CLOCK: bool = false;
+///     const STALE_CODE: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
@@ -164,6 +166,14 @@ pub unsafe trait JitMemory: Memory {
     /// instruction compiled code runs sees the clock as the machine
     /// would have it at its step ([`Hart::jit_system`]).
     const HOST_CLOCK: bool;
+
+    /// Whether code another hart wrote may be stale until the hart's
+    /// `fence.i`, which [`Memory::fence_i`] then answers true (parallel
+    /// mode's Port). Compiled code is then dropped whenever the hart's
+    /// `fence.i` drops its decoded code ([`Hart::code_drops`]), so it
+    /// must be true for any memory whose `fence_i` can be. False, the
+    /// JIT does not look, and rounds mode pays nothing for the look.
+    const STALE_CODE: bool;
 
     /// Which RAM this is. A pointer from [`ram_page`](Self::ram_page)
     /// is valid only while that RAM lives, and no other RAM ever has

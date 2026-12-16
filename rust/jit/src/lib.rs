@@ -1244,15 +1244,22 @@ where
             }
             self.ram = Some(ram);
         }
+        // Looked at only where code may be stale (`STALE_CODE`), and
+        // once a call, not before each block: only `fence.i` moves it,
+        // which is never compiled (`gather`), so only the interpreter,
+        // between calls. Before each block, on every memory, it cost
+        // the tryte benchmark 0.12% more instructions once parallel
+        // mode's Port was in the binary (CONTEXT.md, #114 stage 5, PR 4).
+        if M::STALE_CODE && hart.code_drops() != self.drops {
+            self.flush();
+            self.writes = bus.code_writes();
+            self.drops = hart.code_drops();
+        }
         let mut total = 0;
         loop {
-            if bus.code_writes() != self.writes
-                || hart.code_drops() != self.drops
-                || self.blocks.len() >= BLOCKS_MAX
-            {
+            if bus.code_writes() != self.writes || self.blocks.len() >= BLOCKS_MAX {
                 self.flush();
                 self.writes = bus.code_writes();
-                self.drops = hart.code_drops();
             }
             let pc = hart.pc;
             let Some(physical) = hart.code_address(bus, pc) else { break };

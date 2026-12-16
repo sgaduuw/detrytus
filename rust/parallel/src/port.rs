@@ -319,6 +319,7 @@ impl Memory for Port {
 unsafe impl JitMemory for Port {
     type Layout = PackedRam;
     const HOST_CLOCK: bool = true;
+    const STALE_CODE: bool = true;
 
     #[inline]
     fn ram_id(&self) -> RamId {

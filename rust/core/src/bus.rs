@@ -217,6 +217,7 @@ impl Bus {
 unsafe impl JitMemory for Bus {
     type Layout = TryteRam;
     const HOST_CLOCK: bool = false;
+    const STALE_CODE: bool = false;
 
     #[inline]
     fn ram_id(&self) -> RamId {
@@ -260,6 +261,7 @@ unsafe impl JitMemory for Bus {
 unsafe impl JitMemory for Bus<PackedRam> {
     type Layout = PackedRam;
     const HOST_CLOCK: bool = false;
+    const STALE_CODE: bool = false;
 
     #[inline]
     fn ram_id(&self) -> RamId {

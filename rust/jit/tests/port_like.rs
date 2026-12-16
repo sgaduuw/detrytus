@@ -133,6 +133,7 @@ impl Memory for PortLike {
 unsafe impl JitMemory for PortLike {
     type Layout = PackedRam;
     const HOST_CLOCK: bool = true;
+    const STALE_CODE: bool = true;
     fn ram_id(&self) -> RamId {
         self.bus.ram_id()
     }
