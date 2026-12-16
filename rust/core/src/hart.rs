@@ -769,7 +769,43 @@ impl Hart {
     /// The instruction at pc, from the code cache when it holds it.
     /// Faults are never cached: a fetch that faults takes the full path
     /// each time.
+    ///
+    /// The cache hit is inlined into every caller, the rest is not
+    /// (`fetch_miss`): with the JIT's callers (`code_address`,
+    /// `jit_fetch`) beside the interpreter's, LLVM put all of it out of
+    /// line, and on a hart thread every interpreted step paid for the
+    /// call, 5% more host instructions (CONTEXT.md, #114 stage 5, PR 4).
+    #[inline(always)]
     fn fetch(&mut self, bus: &mut impl Memory, pc: i64, slot: i64) -> Result<Fetched, Exception> {
+        let code = &self.code;
+        if code.writes == bus.code_writes()
+            && code.fetched.len() < CODE_CACHE_MAX
+            && let Some(w) = code.window
+            && w.vpn == page_of(pc)
+            && w.ring == self.ring
+            && w.ptbr == self.ptbr
+            && w.generation == self.mmu.generation()
+        {
+            let i = code.slots[w.slots][(pc - w.vpn * PAGE + PAGE / 2) as usize];
+            if i != 0 {
+                return Ok(code.fetched[i as usize - 1]);
+            }
+        }
+        self.fetch_miss(bus, pc, slot)
+    }
+
+    /// `fetch`, past a cache hit: the same steps from the start, so the
+    /// cache is checked and kept as before the split. Cold as well as out
+    /// of line: without `#[cold]`, rounds mode ran up to 3% more cycles
+    /// than e229643 in some measurements (CONTEXT.md, #114 stage 5, PR 4).
+    #[cold]
+    #[inline(never)]
+    fn fetch_miss(
+        &mut self,
+        bus: &mut impl Memory,
+        pc: i64,
+        slot: i64,
+    ) -> Result<Fetched, Exception> {
         let code = &mut self.code;
         if code.writes != bus.code_writes() || code.fetched.len() >= CODE_CACHE_MAX {
             code.clear();
