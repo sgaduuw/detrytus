@@ -23,10 +23,12 @@
 //! if the page qualifies. A refusal ends the block before that
 //! instruction, and the interpreter runs it. A store that breaks
 //! another hart's reservation ends the run after it, as that hart may
-//! be waiting in `wrs`. Such a store never takes the inline path: on
-//! `TryteRam` no page qualifies for stores while another hart holds a
-//! reservation, and on `PackedRam` a store to a word holding an epoch
-//! is left to the core.
+//! be waiting in `wrs`. On `TryteRam` such a store never takes the
+//! inline path: no page qualifies for stores while another hart holds
+//! a reservation. On `PackedRam` a word store to a word holding an
+//! epoch is left to the core, and a tryte store clears the epoch in
+//! the access that writes it, then calls `helper_cleared` and ends the
+//! run (`lower::packed`).
 //!
 //! The JIT is generic over the memory it runs on: everything but those
 //! inline accesses is the same for every memory, and they are lowered
