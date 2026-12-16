@@ -258,6 +258,7 @@ version = "0.1.0"
 dependencies = [
  "detrytus-asm",
  "detrytus-core",
+ "detrytus-jit",
 ]
 
 [[package]]

@@ -3,7 +3,8 @@ name: Miri (pointers)
 # The raw pointers that outlive a borrow: TryteRam's block copy (#172),
 # the pointers the JIT keeps into TryteRam's pages, the hart's registers
 # and each tlut's table (#173), and into PackedRam's pages (#114,
-# stage 5). Only Miri sees their aliasing.
+# stage 5), also as a Port gives them to each hart's thread. Only Miri
+# sees their aliasing.
 # These checks take seconds, so they run on every pull request that
 # touches the code they cover, hart.rs and the JIT included; the slow
 # parallel checks are in miri.yml.
@@ -26,6 +27,8 @@ on:
       - "rust/core/tests/tryte_ram_copy.rs"
       - "rust/core/tests/jit_pointers.rs"
       - "rust/core/tests/packed_jit_pointers.rs"
+      - "rust/parallel/src/port.rs"
+      - "rust/parallel/src/tests.rs"
       - ".github/workflows/miri-fast.yml"
 
 permissions:
@@ -63,3 +66,8 @@ jobs:
       # take minutes under Miri, so only this module runs.
       - name: JIT pointers, through the helpers
         run: cargo "+$NIGHTLY" miri test -p detrytus-jit --lib pointers_under_miri
+      # The pointers a Port gives each hart's compiled code, modelled
+      # while another hart stores (#114, stage 5, PR 4). The crate's
+      # other tests run in miri.yml, which takes minutes.
+      - name: Port's page pointers, modelled
+        run: cargo "+$NIGHTLY" miri test -p detrytus-parallel --lib page_pointers

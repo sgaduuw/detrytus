@@ -276,7 +276,7 @@ unsafe impl JitMemory for Bus<PackedRam> {
 
     #[inline]
     fn ram_view(&self, _: i64) -> RamView {
-        RamView { code_pages: 0, reserved: false }
+        RamView::NONE
     }
 
     /// Nothing more: one thread runs the harts, and the machine ends

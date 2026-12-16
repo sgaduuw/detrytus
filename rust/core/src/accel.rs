@@ -291,6 +291,13 @@ pub struct RamView {
     pub(crate) reserved: bool,
 }
 
+impl RamView {
+    /// The part of a RAM whose every page takes compiled code's loads
+    /// and stores directly, which checks epochs and code marks on each
+    /// store itself (`PackedRam`'s, on any memory): nothing.
+    pub const NONE: RamView = RamView { code_pages: 0, reserved: false };
+}
+
 /// An instruction compiled code may run: decoded, and how far pc moves
 /// past it.
 #[derive(Clone, Copy, Debug)]

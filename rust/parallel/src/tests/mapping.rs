@@ -5,11 +5,17 @@
 //! `fence w, r` decoded as `fence r, w` still runs, with a weaker
 //! barrier), so this pins it: one instruction is stepped on a
 //! recording `Memory` around a Port, and its calls are compared.
+//!
+//! The JIT's twin (#114, stage 5, PR 4): the same instructions compiled
+//! for a Port make the same calls, or are left to the interpreter.
 
 use detrytus_asm::assemble;
+use detrytus_core::accel::{Accelerator, JitMemory, RamView};
 use detrytus_core::alu;
 use detrytus_core::hart::Hart;
 use detrytus_core::isa::{FENCE_ALL, TMAX};
+use detrytus_core::ram::RamId;
+use detrytus_jit::Jit;
 
 use super::*;
 
@@ -166,14 +172,60 @@ impl Memory for Recording {
     }
 }
 
+// SAFETY: the Port's own (port.rs), forwarded.
+unsafe impl JitMemory for Recording {
+    type Layout = PackedRam;
+    const HOST_CLOCK: bool = true;
+
+    fn ram_id(&self) -> RamId {
+        self.port.ram_id()
+    }
+
+    fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut u8> {
+        self.port.ram_page(page, store_by)
+    }
+
+    fn ram_view(&self, hart: i64) -> RamView {
+        self.port.ram_view(hart)
+    }
+
+    fn cleared(&mut self) {
+        self.port.cleared();
+    }
+}
+
 /// Run `before` (each line an instruction), then `insn`, on a hart over
 /// a recording Port, with t0 holding `DATA`'s address, t1 `SRC`, t3
 /// `OLD` and the word at `DATA` `OLD`: the calls `insn` made, and the
 /// hart after it.
 fn calls(before: &str, insn: &str) -> (Vec<Call>, Hart) {
+    let (mut memory, mut hart, under) = set_up(before, insn);
+    hart.step(&mut memory).expect("the instruction runs");
+    assert_ne!(hart.pc, under, "{insn} retired");
+    (memory.calls, hart)
+}
+
+/// As `calls`, `insn` compiled (a JIT compiling at the first visit):
+/// None if the JIT left it to the interpreter, having made no call.
+fn compiled(before: &str, insn: &str) -> Option<(Vec<Call>, Hart)> {
+    let (mut memory, mut hart, under) = set_up(before, insn);
+    let mut jit = Jit::<Recording>::with_threshold(1);
+    let ran = jit.run(&mut hart, &mut memory, 2);
+    if ran == 0 {
+        assert_eq!(memory.calls, [], "{insn}: left to the interpreter after a call");
+        assert_eq!(hart.pc, under, "{insn}: left to the interpreter, but moved");
+        return None;
+    }
+    assert_eq!(ran, 1, "{insn}: one instruction, then the wfi it is left");
+    hart.retire(ran);
+    Some((memory.calls, hart))
+}
+
+/// A hart and a recording Port, the hart run to `insn` (`calls`).
+fn set_up(before: &str, insn: &str) -> (Recording, Hart, i64) {
     let source = format!(
         "        li    t0, {DATA}\n        li    t1, {SRC}\n        li    t3, {OLD}\n\
-         {before}\nunder:  {insn}\n"
+         {before}\nunder:  {insn}\n        wfi\n"
     );
     let image = assemble(&source, None).unwrap_or_else(|e| panic!("{insn}: {e:?}"));
     let mut m = Parallel::new(2, 1, 1);
@@ -189,9 +241,7 @@ fn calls(before: &str, insn: &str) -> (Vec<Call>, Hart) {
         hart.step(&mut memory).expect("the setup runs");
     }
     memory.calls.clear();
-    hart.step(&mut memory).expect("the instruction runs");
-    assert_ne!(hart.pc, under, "{insn} retired");
-    (memory.calls, hart)
+    (memory, hart, under)
 }
 
 /// `fence pred, succ` hands the Port its sets as they are written, pred
@@ -199,21 +249,23 @@ fn calls(before: &str, insn: &str) -> (Vec<Call>, Hart) {
 /// needs a full one.
 #[test]
 fn a_fence_hands_the_port_pred_and_succ_as_written() {
-    let fences = [
-        ("fence", FENCE_ALL, FENCE_ALL),
-        ("fence w, r", W, R),
-        ("fence r, w", R, W),
-        ("fence w, w", W, W),
-        ("fence r, r", R, R),
-        ("fence rw, rw", R + W, R + W),
-        ("fence w, o", W, O),
-        ("fence i, r", I, R),
-        ("fence o, i", O, I),
-    ];
-    for (insn, pred, succ) in fences {
+    for (insn, pred, succ) in FENCES {
         assert_eq!(calls("", insn).0, [Call::Fence(pred, succ)], "{insn}");
     }
 }
+
+/// Fences and their sets, as written.
+const FENCES: [(&str, i64, i64); 9] = [
+    ("fence", FENCE_ALL, FENCE_ALL),
+    ("fence w, r", W, R),
+    ("fence r, w", R, W),
+    ("fence w, w", W, W),
+    ("fence r, r", R, R),
+    ("fence rw, rw", R + W, R + W),
+    ("fence w, o", W, O),
+    ("fence i, r", I, R),
+    ("fence o, i", O, I),
+];
 
 /// `fence.i` asks the Port, which says the hart's decoded code may be
 /// stale; `fence.vm` orders every set, as a `fence` with all of them.
@@ -248,20 +300,27 @@ fn lr_and_sc_reach_the_port_as_one_call_each_whatever_their_ordering() {
 /// as any of them asks.
 #[test]
 fn every_amo_reaches_the_port_as_one_update_whatever_its_ordering() {
-    let amos = [
+    for suffix in SUFFIXES {
+        for (op, operands, new) in amos() {
+            let insn = format!("{op}{suffix} {operands}");
+            assert_eq!(calls("", &insn).0, [Call::Update(DATA, OLD, new)], "{insn}");
+        }
+    }
+}
+
+/// Each ordering an AMO, `lr` or `sc` takes.
+const SUFFIXES: [&str; 4] = ["", ".aq", ".rl", ".aqrl"];
+
+/// The AMOs, their operands, and the value each writes back.
+fn amos() -> [(&'static str, &'static str, i64); 6] {
+    [
         ("amoswap", "a0, t1, (t0)", SRC),
         ("amoadd", "a0, t1, (t0)", OLD + SRC),
         ("amomin", "a0, t1, (t0)", SRC.min(OLD)),
         ("amomax", "a0, t1, (t0)", SRC.max(OLD)),
         ("amotlut", "a0, t1, (t0), tmax", alu::tlut(OLD, SRC, TMAX)),
         ("cas", "t3, t1, (t0)", SRC),
-    ];
-    for suffix in ["", ".aq", ".rl", ".aqrl"] {
-        for (op, operands, new) in amos {
-            let insn = format!("{op}{suffix} {operands}");
-            assert_eq!(calls("", &insn).0, [Call::Update(DATA, OLD, new)], "{insn}");
-        }
-    }
+    ]
 }
 
 /// `wrs` is no memory operation (isa.md 7.9): it reaches nothing,
@@ -273,4 +332,37 @@ fn wrs_makes_no_access_and_no_barrier() {
     let (calls, hart) = calls("        lr    a0, (t0)", "wrs   zero");
     assert!(hart.waiting(), "it waits on its reservation");
     assert_eq!(calls, []);
+}
+
+/// The JIT's twin of the tests above: compiled for a Port, each fence
+/// makes the interpreter's one call (a helper in place, packed RAM's
+/// lowering), each AMO, `lr` and `sc` its one call too (the run ends
+/// there, through `jit_system`), and the hart ends alike; `fence.i`,
+/// `fence.vm` and `wrs` are left to the interpreter.
+#[test]
+fn compiled_for_a_port_each_instruction_makes_the_interpreters_calls() {
+    let mut cases: Vec<(String, &str)> =
+        FENCES.iter().map(|(insn, ..)| (insn.to_string(), "")).collect();
+    for suffix in SUFFIXES {
+        cases.extend(
+            amos().iter().map(|(op, operands, _)| (format!("{op}{suffix} {operands}"), "")),
+        );
+        cases.push((format!("lr{suffix} a0, (t0)"), ""));
+        cases.push((format!("sc{suffix} a1, t1, (t0)"), "        lr    a0, (t0)"));
+    }
+    for (insn, before) in &cases {
+        let (calls, hart) = calls(before, insn);
+        let Some((compiled, compiled_hart)) = compiled(before, insn) else {
+            panic!("{insn} was not compiled");
+        };
+        assert_eq!(compiled, calls, "{insn}");
+        for reg in ["a0", "a1", "t3"] {
+            assert_eq!(compiled_hart.reg(reg), hart.reg(reg), "{insn}: {reg}");
+        }
+        assert_eq!(compiled_hart.pc, hart.pc, "{insn}");
+    }
+    for insn in ["fence.i", "fence.vm zero, zero", "fence.vm t0, zero"] {
+        assert!(compiled("", insn).is_none(), "{insn} was compiled");
+    }
+    assert!(compiled("        lr    a0, (t0)", "wrs   zero").is_none(), "wrs was compiled");
 }

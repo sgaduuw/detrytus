@@ -173,6 +173,108 @@ fn a_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
     woke.wakes("the store woke the sleeper");
 }
 
+/// A tryte store in compiled code that clears the epoch a `wrs` sleeper
+/// holds wakes it at once too: the compiled store clears it in place
+/// and tells the Port (`JitMemory::cleared`), which wakes as
+/// `after_store` does (#114, stage 5, PR 4). The first store, to
+/// another word of the page, goes through the core and shows compiled
+/// code the page; the second is the compiled one. Not under Miri: Miri
+/// runs no compiled code.
+#[cfg(not(miri))]
+#[test]
+fn a_compiled_store_that_clears_an_epoch_wakes_a_wrs_sleeper() {
+    use detrytus_jit::Jit;
+    let image = detrytus_asm::assemble(
+        "        li    t0, 19683\n        li    t1, 5\n\
+         under:  st    t1, 30(t0)\n        st    t1, 1(t0)\n        wfi\n",
+        None,
+    )
+    .expect("assembles");
+    let mut m = Parallel::new(2, 1, 2);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let shared = Arc::clone(&m.shared);
+    let woke = sleeper(&shared, 0, 19683);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut hart = Hart::new(1);
+    while hart.pc != image.labels["under"] as i64 {
+        hart.step(&mut port).expect("the setup runs");
+    }
+    let mut jit = Jit::<Port>::with_threshold(1);
+    assert_eq!(jit.run(&mut hart, &mut port, 3), 2, "the stores ran compiled");
+    woke.wakes("the compiled store woke the sleeper");
+}
+
+/// The page pointers a Port gives compiled code (`JitMemory::ram_page`),
+/// modelled without the JIT so that Miri can judge them, as
+/// detrytus-core's tests/packed_jit_pointers.rs does for one thread
+/// (#114, stage 5, PR 4). Two Ports on one RAM give one id and one
+/// pointer a page. This hart uses the pointer as compiled code does,
+/// with its accesses as Relaxed atomics, the instructions it emits
+/// (port.rs, the impl's SAFETY): a load, and a tryte store by
+/// compare-and-swap that clears the epoch. Meanwhile another hart's
+/// Port, moved to a thread of its own, stores to the same words. Under
+/// Miri a pointer some access or move invalidated, or a race, is
+/// undefined behaviour; natively, the end checks that neither side
+/// lost the other's trytes.
+#[test]
+fn page_pointers_a_port_gives_compiled_code_stay_good_while_other_harts_store() {
+    use detrytus_core::accel::JitMemory;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+    const N: i64 = if cfg!(miri) { 20 } else { 2000 };
+    // Word 3,280 is the one centred on 19,683, page 1's centre.
+    const CENTRE: usize = 3280;
+    let m = Parallel::new(2, 1, 2);
+    let shared = Arc::clone(&m.shared);
+    let mut a = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut b = Port::new(Arc::clone(&shared), Fpu::default());
+    assert_eq!(a.ram_id(), b.ram_id(), "one RAM, one id");
+    let kept = a.ram_page(1, None).expect("a RAM page").cast::<AtomicU64>();
+    assert_eq!(b.ram_page(1, Some(1)).map(<*mut u8>::cast), Some(kept), "one page, one pointer");
+    assert!(a.ram_page(0, None).is_none() && a.ram_page(3, None).is_none(), "not RAM");
+    let other = thread::spawn(move || {
+        let mut ctx = Context::new(1);
+        for i in 0..N {
+            b.write(&mut ctx, 19_682, 1, i).unwrap();
+            b.write(&mut ctx, 19_686, 3, i).unwrap();
+            b.load_reserved(&mut ctx, 19_683).unwrap();
+        }
+        b
+    });
+    // SAFETY: the words are in the page kept points to, which lives as
+    // long as the RAM, which `shared` keeps.
+    let word = |k: usize| unsafe { &*kept.add(CENTRE + k) };
+    let lane = |w: u64, l: u32| ((w << (64 - LANE * (l + 1))) as i64) >> (64 - LANE);
+    const LANE: u32 = detrytus_core::packed::jit::LANE;
+    let mut seen = 0;
+    for i in 0..N {
+        let w = word(0);
+        let mut old = w.load(Relaxed);
+        loop {
+            let at = 2 * LANE;
+            let new = (old & detrytus_core::packed::jit::TRYTE_BITS & !(0x7fff << at))
+                | ((i as u64 & 0x7fff) << at);
+            match w.compare_exchange(old, new, SeqCst, SeqCst) {
+                Ok(_) => break,
+                Err(now) => old = now,
+            }
+        }
+        seen = seen.max(lane(word(1).load(Relaxed), 0));
+    }
+    let mut b = other.join().unwrap();
+    assert!(seen < N, "a word the other hart stored: {seen}");
+    let mut ctx = Context::new(0);
+    for port in [&mut a, &mut b] {
+        assert_eq!(port.read(&mut ctx, 19_682, 1, Access::Load), Ok(N - 1), "the Port's tryte");
+        assert_eq!(port.read(&mut ctx, 19_684, 1, Access::Load), Ok(N - 1), "the pointer's tryte");
+    }
+    assert_eq!(lane(word(0).load(Relaxed), 0), N - 1, "the Port's tryte, through the pointer");
+    assert_eq!(lane(word(1).load(Relaxed), 0), N - 1, "the Port's word, through the pointer");
+    drop(m);
+}
+
 /// A block read that lands on a word a `wrs` sleeper reserved clears its
 /// epoch as a store would, and wakes it as a store does: here as the
 /// device thread finishes the read.

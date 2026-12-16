@@ -159,8 +159,9 @@ use lower::Lower;
 /// The most instructions in one compiled function.
 const REGION_MAX: usize = 256;
 
-/// Visits before code at a pc is compiled.
-const HOT: u32 = 1000;
+/// Visits before code at a pc is compiled, unless the JIT was made
+/// with another threshold (`Jit::with_threshold`).
+pub const HOT: u32 = 1000;
 
 /// Drop everything compiled past this many blocks, to bound memory.
 const BLOCKS_MAX: usize = 1 << 16;
