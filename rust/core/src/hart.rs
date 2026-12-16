@@ -676,6 +676,15 @@ impl Hart {
         bus.ram_page(page_of(physical), store.then_some(self.context.hart))
     }
 
+    /// A store compiled code made in place cleared a reservation's
+    /// epoch: count the break, as the core's own store does
+    /// ([`reservations_broken`](Self::reservations_broken)), and tell the
+    /// memory ([`JitMemory::cleared`]). The run ends after the store.
+    pub fn jit_cleared<M: JitMemory>(&mut self, bus: &mut M) {
+        self.context.broken += 1;
+        bus.cleared();
+    }
+
     /// Count instructions compiled code ran.
     pub fn retire(&mut self, n: u64) {
         self.instret += n as i64;

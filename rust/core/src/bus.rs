@@ -237,6 +237,10 @@ unsafe impl JitMemory for Bus {
     fn ram_view(&self, h: i64) -> RamView {
         RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
     }
+
+    /// Never called: no page takes stores in place while another hart
+    /// holds a reservation (`page_ptr`).
+    fn cleared(&mut self) {}
 }
 
 /// Rounds mode's bus on parallel mode's layout (`run --ram packed`):
@@ -272,6 +276,10 @@ unsafe impl JitMemory for Bus<PackedRam> {
     fn ram_view(&self, _: i64) -> RamView {
         RamView { code_pages: 0, reserved: false }
     }
+
+    /// Nothing more: one thread runs the harts, and the machine ends
+    /// the batch of rounds on the hart's count of breaks.
+    fn cleared(&mut self) {}
 }
 
 impl<R: Ram> Bus<R> {

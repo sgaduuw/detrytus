@@ -136,7 +136,9 @@
 use std::marker::PhantomData;
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Type, Value, types};
+use cranelift_codegen::ir::{
+    AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Type, Value, types,
+};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -397,6 +399,8 @@ struct Helpers {
     tlut: FuncId,
     system: FuncId,
     memory: FuncId,
+    /// Called only by some lowerings' code (`Gen::cleared`).
+    cleared: FuncId,
 }
 
 /// A module whose compiled code calls the helpers for memory `M`.
@@ -427,6 +431,7 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     jb.symbol("detrytus_tlut", helper_tlut as *const u8);
     jb.symbol("detrytus_system", helper_system::<M> as *const u8);
     jb.symbol("detrytus_memory", helper_memory::<M> as *const u8);
+    jb.symbol("detrytus_cleared", helper_cleared::<M> as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
     let sig = |params: &[Type], ret: bool| {
@@ -442,6 +447,7 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     let compute_sig = sig(&[ptr, types::I64, types::I64], true);
     let tlut_sig = sig(&[ptr, types::I64, types::I64], true);
     let system_sig = sig(&[ptr, types::I64, types::I64, types::I64], true);
+    let cleared_sig = sig(&[ptr], false);
     let helpers = Helpers {
         load: module.declare_function("detrytus_load", Linkage::Import, &load_sig).unwrap(),
         store: module.declare_function("detrytus_store", Linkage::Import, &store_sig).unwrap(),
@@ -451,6 +457,9 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
         tlut: module.declare_function("detrytus_tlut", Linkage::Import, &tlut_sig).unwrap(),
         system: module.declare_function("detrytus_system", Linkage::Import, &system_sig).unwrap(),
         memory: module.declare_function("detrytus_memory", Linkage::Import, &compute_sig).unwrap(),
+        cleared: module
+            .declare_function("detrytus_cleared", Linkage::Import, &cleared_sig)
+            .unwrap(),
     };
     (module, helpers)
 }
@@ -574,6 +583,19 @@ extern "C" fn helper_memory<M: JitMemory>(ctx: *mut Ctx<M>, index: i64, pc: i64)
     } else {
         0
     }
+}
+
+/// A store compiled code made in place cleared a reservation's epoch
+/// (lower/packed.rs): count the break and tell the memory
+/// (`Hart::jit_cleared`). Compiled code then ends the block after the
+/// store, and the run ends here, as after a store the core made that
+/// broke a reservation (`helper_store`).
+extern "C" fn helper_cleared<M: JitMemory>(ctx: *mut Ctx<M>) {
+    // SAFETY: as for helper_load.
+    let ctx = unsafe { &mut *ctx };
+    let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
+    hart.jit_cleared(bus);
+    ctx.stop = 1;
 }
 
 extern "C" fn helper_compute<M>(ctx: *mut Ctx<M>, index: i64, pc: i64) -> i64 {
@@ -756,6 +778,9 @@ impl<M: JitMemory> Jit<M> {
             b.append_block_param(exit, types::I64);
             let mut g = Gen {
                 b,
+                module: &mut self.module,
+                helpers: self.helpers,
+                cleared: None,
                 trusted,
                 n,
                 ptr,
@@ -1015,6 +1040,13 @@ impl<M: JitMemory> Jit<M> {
 /// Building one function's code.
 struct Gen<'a> {
     b: FunctionBuilder<'a>,
+    /// For the helpers only some lowerings call, which are declared in
+    /// a function the first time it calls one (`cleared`), so that a
+    /// function calling none, every one on TryteRam, is built as before
+    /// (tests/clif/tryte.clif).
+    module: &'a mut JITModule,
+    helpers: Helpers,
+    cleared: Option<FuncRef>,
     /// Flags for the context and register accesses: aligned, never trap.
     trusted: MemFlagsData,
     /// Instructions run so far.
@@ -1029,6 +1061,24 @@ struct Gen<'a> {
 }
 
 impl Gen<'_> {
+    /// `helper_cleared`, declared in this function at its first use.
+    fn cleared(&mut self) -> FuncRef {
+        if let Some(f) = self.cleared {
+            return f;
+        }
+        let f = self.module.declare_func_in_func(self.helpers.cleared, self.b.func);
+        self.cleared = Some(f);
+        f
+    }
+
+    /// Return the count plus `extra`, going on at pc.
+    fn leave(&mut self, extra: i64, pc: i64) {
+        let n = self.b.use_var(self.n);
+        let n = if extra == 0 { n } else { self.b.ins().iadd_imm_s(n, extra) };
+        let to = self.b.ins().iconst(types::I64, pc);
+        self.b.ins().jump(self.exit, &[BlockArg::Value(n), BlockArg::Value(to)]);
+    }
+
     fn reg(&mut self, regs: Value, r: i64) -> Value {
         if r == 0 {
             return self.b.ins().iconst(types::I64, 0);

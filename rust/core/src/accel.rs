@@ -81,6 +81,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
+///     fn cleared(&mut self) {}
 /// }
 /// ```
 ///
@@ -123,6 +124,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
+///     fn cleared(&mut self) {}
 /// }
 /// ```
 ///
@@ -175,6 +177,14 @@ pub unsafe trait JitMemory: Memory {
     /// besides the hart's translations, decides which pages compiled
     /// code may reach directly.
     fn ram_view(&self, h: i64) -> RamView;
+
+    /// A store compiled code made in place cleared a reservation's
+    /// epoch ([`Hart::jit_cleared`], which counts the break): do what
+    /// the memory's own store does then beyond the store. On a RAM
+    /// threads share, wake the harts waiting in `wrs`, as the epoch may
+    /// have been one's; on rounds mode's bus nothing, as the machine
+    /// sees the hart's count of breaks after the run.
+    fn cleared(&mut self);
 }
 
 /// How compiled code may treat an instruction.

@@ -1,0 +1,180 @@
+//! Compiled code on a memory that acts as parallel mode's `Port` does
+//! where compiled code can tell, on one thread so the results are
+//! fixed (#114, stage 5, PR 4): a store that clears an epoch wakes the
+//! harts in `wrs`, whichever path made it. The Port itself, on hart
+//! threads, is tested in detrytus-parallel.
+
+use detrytus_core::accel::{Accelerator, JitMemory, RamView};
+use detrytus_core::bus::{Access, Bus, BusError};
+use detrytus_core::hart::Hart;
+use detrytus_core::memory::{Context, Memory};
+use detrytus_core::packed::PackedRam;
+use detrytus_core::ram::RamId;
+use detrytus_jit::Jit;
+
+/// The centre of RAM page 2, a data page.
+const D: i64 = 39366;
+
+/// A bus on packed RAM that, like a `Port`, wakes the harts in `wrs`
+/// after a store that cleared an epoch, counting the wakes.
+struct PortLike {
+    bus: Bus<PackedRam>,
+    /// Wakes, as `Port::after_store` and `Port`'s `cleared` give them.
+    wakes: u32,
+}
+
+impl PortLike {
+    fn new(source: &str) -> (Self, detrytus_asm::assembler::Image) {
+        let image = detrytus_asm::assembler::assemble(source, None).expect("assembles");
+        let mut bus = Bus::with_ram(9, &[0, 1], PackedRam::new(9));
+        for (&addr, &tryte) in &image.trytes {
+            bus.poke(addr, tryte);
+        }
+        (PortLike { bus, wakes: 0 }, image)
+    }
+
+    /// After a store the core made: a wake if it broke a reservation.
+    fn after_store(&mut self, ctx: &Context, broken: u64) {
+        if ctx.broken() != broken {
+            self.wakes += 1;
+        }
+    }
+}
+
+impl Memory for PortLike {
+    fn read(&mut self, c: &mut Context, a: i64, w: u32, x: Access) -> Result<i64, BusError> {
+        self.bus.read(c, a, w, x)
+    }
+    fn write(&mut self, c: &mut Context, a: i64, w: u32, v: i64) -> Result<(), BusError> {
+        let broken = c.broken();
+        let done = self.bus.write(c, a, w, v);
+        self.after_store(c, broken);
+        done
+    }
+    fn walk_read(&self, a: i64, w: u32) -> Result<i64, BusError> {
+        self.bus.walk_read(a, w)
+    }
+    fn update(&mut self, c: &mut Context, a: i64, f: impl Fn(i64) -> i64) -> Result<i64, BusError> {
+        let broken = c.broken();
+        let old = self.bus.update(c, a, f);
+        self.after_store(c, broken);
+        old
+    }
+    fn check(&self, a: i64, x: Access) -> Result<(), BusError> {
+        self.bus.check(a, x)
+    }
+    fn is_ram(&self, a: i64) -> bool {
+        self.bus.is_ram(a)
+    }
+    fn is_memory(&self, a: i64, s: bool) -> bool {
+        self.bus.is_memory(a, s)
+    }
+    fn copy_trytes(&mut self, c: &mut Context, f: i64, t: i64, k: i64, d: bool) -> bool {
+        let broken = c.broken();
+        let done = self.bus.copy_trytes(c, f, t, k, d);
+        self.after_store(c, broken);
+        done
+    }
+    fn fill_trytes(&mut self, c: &mut Context, t: i64, k: i64, v: i64) -> bool {
+        let broken = c.broken();
+        let done = self.bus.fill_trytes(c, t, k, v);
+        self.after_store(c, broken);
+        done
+    }
+    fn read_trytes<const N: usize>(&mut self, f: i64, n: i64, e: impl FnMut(&[i16; N])) -> bool {
+        self.bus.read_trytes(f, n, e)
+    }
+    fn load_reserved(&mut self, c: &mut Context, a: i64) -> Result<i64, BusError> {
+        self.bus.load_reserved(c, a)
+    }
+    fn store_conditional(&mut self, c: &mut Context, a: i64, v: i64) -> Result<bool, BusError> {
+        let broken = c.broken();
+        let stored = self.bus.store_conditional(c, a, v);
+        self.after_store(c, broken);
+        stored
+    }
+    fn holds_reservation(&self, c: &Context) -> bool {
+        self.bus.holds_reservation(c)
+    }
+    fn take_reservation(&mut self, c: &mut Context) -> bool {
+        self.bus.take_reservation(c)
+    }
+    fn mark_code(&mut self, a: i64) {
+        self.bus.mark_code(a)
+    }
+    fn code_writes(&self) -> u64 {
+        self.bus.code_writes()
+    }
+    fn fence(&mut self, p: i64, s: i64) {
+        self.bus.fence(p, s)
+    }
+    fn fence_i(&mut self) -> bool {
+        self.bus.fence_i()
+    }
+    fn time(&self, c: i64) -> i64 {
+        self.bus.time(c)
+    }
+}
+
+// SAFETY: every method forwards to the bus's own, whose impl says why
+// it holds; one thread runs it.
+unsafe impl JitMemory for PortLike {
+    type Layout = PackedRam;
+    fn ram_id(&self) -> RamId {
+        self.bus.ram_id()
+    }
+    fn ram_page(&mut self, page: i64, store_by: Option<i64>) -> Option<*mut u8> {
+        self.bus.ram_page(page, store_by)
+    }
+    fn ram_view(&self, h: i64) -> RamView {
+        self.bus.ram_view(h)
+    }
+    fn cleared(&mut self) {
+        self.wakes += 1;
+    }
+}
+
+/// Hart 1 has reserved word D (trytes D - 1 to D + 1); hart 0 stores
+/// beside it in a hot loop, then makes `last`.
+fn around_a_reservation(last: &str) -> String {
+    format!(
+        r#"
+        li    t0, {D}
+        li    t1, 50
+loop:   sw    t1, 9(t0)
+        st    t1, 6(t0)
+        bst   t1, 12(t0)
+        addi  t1, t1, -1
+        bne   t1, r0, loop
+        li    t1, 7
+        {last}
+        wfi
+"#
+    )
+}
+
+/// A store that clears another hart's epoch wakes the harts in `wrs`
+/// once, whether compiled code made it in place (`JitMemory::cleared`)
+/// or left it to the core (the memory's own store); one beside the
+/// word wakes none.
+#[test]
+fn a_compiled_store_that_clears_an_epoch_wakes_once() {
+    let cases = [
+        ("st t1, 3(t0)", 0),
+        ("sw t1, 0(t0)", 1),
+        ("st t1, -1(t0)", 1),
+        ("st t1, 1(t0)", 1),
+        ("bst t1, -2(t0)", 1),
+        ("bstnh t1, 1(t0)", 1),
+    ];
+    for (last, wakes) in cases {
+        let (mut memory, _) = PortLike::new(&around_a_reservation(last));
+        let mut reserver = Context::new(1);
+        memory.load_reserved(&mut reserver, D).expect("RAM");
+        let mut hart = Hart::new(0);
+        let ran = Jit::<PortLike>::with_threshold(1).run(&mut hart, &mut memory, 100_000);
+        assert!(ran > 200, "{last}: the loop ran compiled ({ran})");
+        assert_eq!(memory.wakes, wakes, "{last}: wakes");
+        assert_eq!(memory.holds_reservation(&reserver), wakes == 0, "{last}: the reservation");
+    }
+}
