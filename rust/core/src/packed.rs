@@ -135,9 +135,10 @@ fn aligned(addr: i64) -> bool {
 #[repr(C)]
 struct Page {
     words: [AtomicU64; PAGE_WORDS],
-    /// One bit a word, current only while `code_at` equals the RAM's
-    /// `code_writes`: a code write makes every page's marks stale at
-    /// once, as `TryteRam` forgets all its marks.
+    /// One bit a word, current only while `code_at` is no less than
+    /// the RAM's `code_writes` as read after it (`current`): a code
+    /// write makes every page's marks stale at once, as `TryteRam`
+    /// forgets all its marks.
     code: [AtomicU64; CODE_WORDS],
     code_at: AtomicU64,
 }
@@ -159,8 +160,8 @@ pub mod jit {
     /// address, which is that of its first word.
     pub const CODE: i32 = offset_of!(Page, code) as i32;
     /// Where the RAM's code-write count stood when the page's marks were
-    /// last made current: they are current while it equals the count
-    /// now (`Ram::code_writes`).
+    /// last made current: they are current while it is no less than the
+    /// count now (`Ram::code_writes`).
     pub const CODE_AT: i32 = offset_of!(Page, code_at) as i32;
     const _: () = assert!(offset_of!(Page, words) == 0);
     const _: () = assert!(CODE_WORDS * 64 >= super::PAGE_WORDS);
