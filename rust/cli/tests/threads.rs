@@ -89,9 +89,10 @@ impl Drop for Scratch {
 
 const FIXED: [&str; 4] = ["--seed", "1958", "--clock", "1767225600"];
 
-/// Every example, as the example cases run it, under `--threads
-/// --no-jit` and under rounds with `--no-jit`: the same status and
-/// output, but for what the schedule or the host's clock decides.
+/// Every example, as the example cases run it, under `--threads`, with
+/// the JIT and with `--no-jit`, and under rounds with `--no-jit`: the
+/// same status and output, but for what the schedule or the host's
+/// clock decides.
 #[test]
 fn every_example_runs_under_threads() {
     let scratch = Scratch::new("examples");
@@ -116,26 +117,42 @@ fn every_example_runs_under_threads() {
         args.extend(extra);
         let rounds = detrytus(&args);
         args.push("--threads");
-        let threads = detrytus(&args);
-        let what = format!("{example} {extra:?}");
-        assert_eq!(threads.0, rounds.0, "{what}: status; stderr {:?}", threads.2);
-        match (example, extra.len()) {
-            // Each worker's greeting, in whichever order they came.
-            ("harts.s", 2) => {
-                let mut lines: Vec<&str> = threads.1.lines().collect();
-                let mut want: Vec<&str> = rounds.1.lines().collect();
-                lines.sort();
-                want.sort();
-                assert_eq!(lines, want, "{what}");
-            }
-            // The time read, a microsecond a tick in either mode: the
-            // seconds `--clock` gave, and a fraction the host decides.
-            ("clock.s", _) => {
-                let (seconds, _) = threads.1.split_once('.').expect("seconds.fraction");
-                assert_eq!(seconds, "1767225600", "{what}: {:?}", threads.1);
-            }
-            _ => assert_eq!(threads.1, rounds.1, "{what}"),
+        let interpreted = detrytus(&args);
+        args.remove(2);
+        let compiled = detrytus(&args);
+        for (threads, how) in [(interpreted, "--no-jit"), (compiled, "the JIT")] {
+            let what = format!("{example} {extra:?}, {how}");
+            same_as_rounds(example, extra, &rounds, &threads, &what);
         }
+    }
+}
+
+/// What `every_example_runs_under_threads` asks of a run under threads
+/// against the same run in rounds mode.
+fn same_as_rounds(
+    example: &str,
+    extra: &[&str],
+    rounds: &(i32, String, String),
+    threads: &(i32, String, String),
+    what: &str,
+) {
+    assert_eq!(threads.0, rounds.0, "{what}: status; stderr {:?}", threads.2);
+    match (example, extra.len()) {
+        // Each worker's greeting, in whichever order they came.
+        ("harts.s", 2) => {
+            let mut lines: Vec<&str> = threads.1.lines().collect();
+            let mut want: Vec<&str> = rounds.1.lines().collect();
+            lines.sort();
+            want.sort();
+            assert_eq!(lines, want, "{what}");
+        }
+        // The time read, a microsecond a tick in either mode: the
+        // seconds `--clock` gave, and a fraction the host decides.
+        ("clock.s", _) => {
+            let (seconds, _) = threads.1.split_once('.').expect("seconds.fraction");
+            assert_eq!(seconds, "1767225600", "{what}: {:?}", threads.1);
+        }
+        _ => assert_eq!(threads.1, rounds.1, "{what}"),
     }
 }
 

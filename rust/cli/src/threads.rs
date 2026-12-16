@@ -26,6 +26,11 @@ pub(crate) fn run(args: &RunArgs) -> Result<u8, Fail> {
     if args.seed.is_none() {
         machine.use_host_entropy();
     }
+    // Each hart's thread compiles its hot code, as rounds mode does,
+    // unless --no-jit.
+    if !args.no_jit {
+        machine.use_jit(detrytus_jit::HOT);
+    }
     for &(time, change) in &args.hotplug {
         machine.schedule(time, change).expect("checked when parsed");
     }

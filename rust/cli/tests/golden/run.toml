@@ -1640,30 +1640,13 @@ detrytus: --threads runs on packed RAM, not --ram tryte
 '''
 
 [[case]]
-name = "threads needs --no-jit"
-args = ["run", "--threads", "{root}/examples/hello.s"]
-status = 2
-stdout = ""
-stderr = '''
-usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
-       detrytus link [-o FILE] [--map] FILE...
-       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
-                    [--profile FILE [--symbols ROOT=FILE]...]
-                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
-                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
-                    [--forward HOST:GUEST]...
-                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
-                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
-       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
-                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
-                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
-                    [--device-latency realistic|none] [FILE...]
-       detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [-o FILE]
-       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
-                   [--no-binary-float] [--prune] FILE... [-o FILE]
-detrytus: --threads needs --no-jit: parallel mode interprets every instruction
+name = "threads runs with the JIT"
+args = ["run", "--threads", "--seed", "1958", "{root}/examples/hello.s"]
+status = 0
+stdout = '''
+Hello from a balanced-ternary machine!
 '''
+stderr = ""
 
 [[case]]
 name = "ram takes tryte or packed"

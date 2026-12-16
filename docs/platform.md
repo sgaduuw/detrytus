@@ -320,7 +320,7 @@ parts below say what to rely on instead.
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
 | `--stats` | a count of rounds and the exit status | wall time, the exit status and each hart number's `instret` |
-| The JIT | on unless `--no-jit` | not available: `--no-jit` is required |
+| The JIT | on unless `--no-jit` | on unless `--no-jit`, a JIT on each hart's thread |
 | `debug`, the WebAssembly module | always | not available |
 
 ### Atomicity
@@ -362,11 +362,12 @@ model. Each of the three thus orders at least as much as any `aq` or
 is a load-acquire, store-release exclusive pair, and a later plain load
 may take its value before the pair's store is seen, so the `aq` of an
 AMO or `sc` is not kept there. Parallel mode does not target arm64
-without LSE for now. In rounds mode the
-interpreter runs `fence` as a no-op, and the JIT never compiles it: a
-compiled block ends before it and the interpreter runs it. That is
-right only because rounds mode is sequentially consistent, so there is
-no reordering to prevent. Code that works in rounds mode with a fence
+without LSE for now. Compiled code on packed RAM runs a `fence` in
+place, through the same call the interpreter makes: the host barrier
+above in parallel mode, nothing in rounds mode. On tryte RAM a
+compiled block ends before a `fence` and the interpreter runs it.
+That rounds mode orders nothing for a `fence` is right only because it
+is sequentially consistent, so there is no reordering to prevent. Code that works in rounds mode with a fence
 missing can fail in parallel mode.
 
 Beyond the AMOs and `sc`, some of what a `fence` orders in parallel
@@ -486,6 +487,16 @@ to 256 steps late, and later still if the host deschedules the thread.
 On an arm64 Mac a 2,000 microsecond timer on a spinning hart was taken
 late by a median of 3 microseconds, 17 at the 99th percentile and 22 at
 most, over 300 runs with the host busy (MEASURED, CONTEXT.md #114).
+With the JIT a hart's thread runs compiled code in runs of at most
+4,096 instructions, fewer where a timer compare is due sooner, and
+counts them toward the 256: a run ends at its cap, and the thread then
+looks at the clock, its interrupt lines and the halt. A timer on a
+spinning compiled hart was taken late by a median of 0 to 1
+microseconds, 5 to 6 at the 99th percentile and 16 at most, against 2,
+5 and 39 interpreted on the same host; a doorbell rung at a spinning
+hart, a median of 0 either way, up to 60 microseconds compiled and 35
+interpreted, both from the host's scheduling (MEASURED, CONTEXT.md
+#114 stage 5).
 A block operation (isa.md 7.14) still takes a pending, enabled
 interrupt within one page of progress, the bound rounds mode keeps: a
 step that leaves one unfinished retires nothing, and the thread reads
@@ -524,8 +535,9 @@ the count reaches its core: no barrier makes that prompt, but nothing
 holds it back either. A hart that was decoding the word as the store
 landed, or that sees the new count before the stored word itself
 (nothing orders the two), may decode the old instruction; it runs it
-until it runs `fence.i`, or until a later code write anywhere. Software
-must not rely on the invalidation. A kernel that
+until it runs `fence.i`, or until a later code write anywhere.
+`fence.i` drops the hart's compiled code with its decoded code, whatever
+the count said. Software must not rely on the invalidation. A kernel that
 writes code on one hart and runs it on another has the running hart run
 `fence.i` after the hand-over (isa.md 5.6, Remote flushes). trylobite
 does not do so yet (trylobite#278).
@@ -580,10 +592,9 @@ its condition comes to hold or the next one (Time, above).
 - **Refused with it:** `--max-steps`, which counts rounds, `--trace`,
   `--mix` and `--profile`, which read one recorded stream of every
   instruction in the order it ran. Parallel mode has neither rounds nor one order.
-  Also refused: `--ram tryte`, as parallel mode runs on packed RAM,
-  and a run without `--no-jit`: the JIT does not run on hart threads
-  yet, and turning it off quietly would pass an interpreted run off as
-  a compiled one.
+  Also refused: `--ram tryte`, as parallel mode runs on packed RAM.
+- **The JIT** is on unless `--no-jit`, as in rounds mode: each hart's
+  thread compiles its own hot code, with a code cache of its own.
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run
@@ -613,9 +624,11 @@ alike, except where isa.md 7.9 lets an `sc` fail and only `packed`
 takes the leave: after the reserving hart's own store to the word, and
 on a word a page table change moved. The JIT runs on it as on the
 default, unless `--no-jit`: compiled code loads and stores the packed
-words in place, and leaves to the interpreter's code a store to a word
-that holds a reservation or that some hart has decoded, so a compiled
-run gives what an interpreted one does. `debug` and the WebAssembly
+words in place. A tryte store, a binary one's included, swaps its tryte
+alone and clears a reservation in that same host access, as the
+core's does; compiled code leaves to the interpreter's code a word store
+to a word that holds a reservation, and a store to a word some hart
+has decoded, so a compiled run gives what an interpreted one does. `debug` and the WebAssembly
 module run on the default layout only.
 
 `run --device-latency realistic|none`, in either mode, sets how long a
