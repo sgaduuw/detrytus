@@ -1252,6 +1252,12 @@ where
         // between calls. Before each block, on every memory, it cost
         // the tryte benchmark 0.12% more instructions once parallel
         // mode's Port was in the binary (CONTEXT.md, #114 stage 5, PR 4).
+        // A memory whose `fence_i` can answer true must say so
+        // (`JitMemory::STALE_CODE`), or this never looks.
+        debug_assert!(
+            M::STALE_CODE || hart.code_drops() == self.drops,
+            "the hart dropped its decoded code on a memory without STALE_CODE"
+        );
         if M::STALE_CODE && hart.code_drops() != self.drops {
             self.flush();
             self.writes = bus.code_writes();
