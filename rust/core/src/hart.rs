@@ -191,6 +191,9 @@ pub struct Hart {
     /// Decoded code by physical address, for fetches that skip the
     /// translation, the bus and the decode caches.
     code: CodeCache,
+    /// How many times `fence.i` made the hart drop its decoded code
+    /// ([`code_drops`](Self::code_drops)).
+    code_drops: u64,
     /// When Some, every [`Event`] is appended here; a debugger drains it
     /// after each step. None (the default) costs nothing.
     pub events: Option<Vec<Event>>,
@@ -231,6 +234,7 @@ impl Hart {
             cache: HashMap::default(),
             slot_cache: HashMap::default(),
             code: CodeCache::default(),
+            code_drops: 0,
             events: None,
         }
     }
@@ -691,6 +695,16 @@ impl Hart {
     pub fn jit_cleared<M: JitMemory>(&mut self, bus: &mut M) {
         self.context.broken += 1;
         bus.cleared();
+    }
+
+    /// How many times `fence.i` made the hart drop its decoded code, on
+    /// a memory where code another hart wrote may be stale until then
+    /// (`Memory::fence_i`: parallel mode's). Compiled code from this
+    /// hart's code is stale with it, so an accelerator drops its own
+    /// when this moves (isa.md 7.12). It never moves on rounds mode's
+    /// bus, where every hart sees a code write at once.
+    pub fn code_drops(&self) -> u64 {
+        self.code_drops
     }
 
     /// Count instructions compiled code ran.
@@ -1356,6 +1370,7 @@ impl Hart {
             Kind::FenceI => {
                 if bus.fence_i() {
                     self.code.clear();
+                    self.code_drops += 1;
                 }
                 Ok(())
             }

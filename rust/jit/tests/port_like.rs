@@ -23,6 +23,11 @@ struct PortLike {
     wakes: u32,
     /// Each `fence`'s sets, pred and succ, as the memory was given them.
     fences: Vec<(i64, i64)>,
+    /// Like a Port that missed another hart's store over decoded code
+    /// (platform.md, Code written at run time: the count is a best
+    /// effort): its count of code writes never moves, and `fence.i`
+    /// drops decoded code, as a Port's does.
+    misses: bool,
 }
 
 impl PortLike {
@@ -32,7 +37,7 @@ impl PortLike {
         for (&addr, &tryte) in &image.trytes {
             bus.poke(addr, tryte);
         }
-        (PortLike { bus, wakes: 0, fences: Vec::new() }, image)
+        (PortLike { bus, wakes: 0, fences: Vec::new(), misses: false }, image)
     }
 
     /// After a store the core made: a wake if it broke a reservation.
@@ -105,14 +110,14 @@ impl Memory for PortLike {
         self.bus.mark_code(a)
     }
     fn code_writes(&self) -> u64 {
-        self.bus.code_writes()
+        if self.misses { 0 } else { self.bus.code_writes() }
     }
     fn fence(&mut self, p: i64, s: i64) {
         self.fences.push((p, s));
         self.bus.fence(p, s)
     }
     fn fence_i(&mut self) -> bool {
-        self.bus.fence_i()
+        self.misses || self.bus.fence_i()
     }
     fn time(&self, c: i64) -> i64 {
         self.bus.time(c)
@@ -212,4 +217,36 @@ loop:   sw    t1, 0(t0)
     assert_eq!(ran, 2 + 20 * 6, "the loop ran in one call, to the wfi");
     let want: Vec<(i64, i64)> = (0..20).flat_map(|_| [(W, R), (R + W, O)]).collect();
     assert_eq!(memory.fences, want);
+}
+
+/// Code another hart wrote is seen after this hart's `fence.i` (isa.md
+/// 7.12), compiled code included, even where the count of code writes
+/// missed the store: `fence.i` drops the hart's decoded code, and the
+/// JIT its blocks with it (`Hart::code_drops`).
+#[test]
+fn fence_i_drops_compiled_code_the_best_effort_missed() {
+    let source = r#"
+top:    addi  a0, a0, 1
+        fence.i
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    memory.misses = true;
+    let (top, fence) = (image.labels["top"] as i64, image.labels["top"] as i64 + 3);
+    let mut hart = Hart::new(0);
+    let mut jit = Jit::<PortLike>::with_threshold(1);
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1, "compiled, up to the fence.i");
+    // Another hart's store over the decoded word, missed by the count.
+    let new = detrytus_asm::assembler::assemble("addi a0, a0, 100", None).expect("assembles");
+    for (&addr, &tryte) in &new.trytes {
+        memory.bus.poke(top + addr, tryte);
+    }
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
+    assert_eq!(hart.reg("a0"), Some(2), "the old code ran: the best effort missed the store");
+    assert_eq!(hart.pc, fence);
+    hart.step(&mut memory).expect("fence.i");
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
+    assert_eq!(hart.reg("a0"), Some(102), "after fence.i the new code ran");
 }

@@ -383,6 +383,11 @@ pub struct Jit<M = Bus> {
     ram: Option<RamId>,
     /// Its `code_writes` when they were made.
     writes: u64,
+    /// The hart's `code_drops` when they were made: a `fence.i` that
+    /// dropped its decoded code drops them too (#114, stage 5, PR 4).
+    /// Per hart: under threads each hart has a JIT of its own; in
+    /// rounds mode, where one serves every hart, it never moves.
+    drops: u64,
     helpers: Helpers,
     /// Visits before code at a pc is compiled.
     hot: u32,
@@ -634,6 +639,7 @@ impl<M: JitMemory> Jit<M> {
             visits: FastMap::default(),
             ram: None,
             writes: 0,
+            drops: 0,
             helpers,
             hot: HOT,
             pages: Views::new(),
@@ -1239,9 +1245,13 @@ where
         }
         let mut total = 0;
         loop {
-            if bus.code_writes() != self.writes || self.blocks.len() >= BLOCKS_MAX {
+            if bus.code_writes() != self.writes
+                || hart.code_drops() != self.drops
+                || self.blocks.len() >= BLOCKS_MAX
+            {
                 self.flush();
                 self.writes = bus.code_writes();
+                self.drops = hart.code_drops();
             }
             let pc = hart.pc;
             let Some(physical) = hart.code_address(bus, pc) else { break };
