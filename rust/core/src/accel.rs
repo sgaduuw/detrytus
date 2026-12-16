@@ -76,11 +76,14 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// # }
 /// impl JitMemory for Unchecked {
 ///     type Layout = TryteRam;
+///     const HOST_CLOCK: bool = false;
+///     const STALE_CODE: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
+///     fn cleared(&mut self) {}
 /// }
 /// ```
 ///
@@ -118,11 +121,14 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// // is here only to show that it compiles.
 /// unsafe impl JitMemory for Checked {
 ///     type Layout = TryteRam;
+///     const HOST_CLOCK: bool = false;
+///     const STALE_CODE: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
+///     fn cleared(&mut self) {}
 /// }
 /// ```
 ///
@@ -153,6 +159,22 @@ pub unsafe trait JitMemory: Memory {
     /// of loads and stores per layout.
     type Layout;
 
+    /// Whether the hart's clock is the host's (parallel mode): set by
+    /// the hart's thread from the host between runs, and taken fresh by
+    /// a read of `time` (`Memory::time`). Otherwise it is rounds mode's,
+    /// a tick a step, which the machine sets after each run. A system
+    /// instruction compiled code runs sees the clock as the machine
+    /// would have it at its step ([`Hart::jit_system`]).
+    const HOST_CLOCK: bool;
+
+    /// Whether code another hart wrote may be stale until the hart's
+    /// `fence.i`, which [`Memory::fence_i`] then answers true (parallel
+    /// mode's Port). Compiled code is then dropped whenever the hart's
+    /// `fence.i` drops its decoded code ([`Hart::code_drops`]), so it
+    /// must be true for any memory whose `fence_i` can be. False, the
+    /// JIT does not look, and rounds mode pays nothing for the look.
+    const STALE_CODE: bool;
+
     /// Which RAM this is. A pointer from [`ram_page`](Self::ram_page)
     /// is valid only while that RAM lives, and no other RAM ever has
     /// its id, so compiled code keeps its pointers by it
@@ -175,6 +197,14 @@ pub unsafe trait JitMemory: Memory {
     /// besides the hart's translations, decides which pages compiled
     /// code may reach directly.
     fn ram_view(&self, h: i64) -> RamView;
+
+    /// A store compiled code made in place cleared a reservation's
+    /// epoch ([`Hart::jit_cleared`], which counts the break): do what
+    /// the memory's own store does then beyond the store. On a RAM
+    /// threads share, wake the harts waiting in `wrs`, as the epoch may
+    /// have been one's; on rounds mode's bus nothing, as the machine
+    /// sees the hart's count of breaks after the run.
+    fn cleared(&mut self);
 }
 
 /// How compiled code may treat an instruction.
@@ -269,6 +299,13 @@ pub struct RamView {
     /// Whether a hart other than the viewing one holds a reservation:
     /// on `TryteRam` no page takes stores directly then.
     pub(crate) reserved: bool,
+}
+
+impl RamView {
+    /// The part of a RAM whose every page takes compiled code's loads
+    /// and stores directly, which checks epochs and code marks on each
+    /// store itself (`PackedRam`'s, on any memory): nothing.
+    pub const NONE: RamView = RamView { code_pages: 0, reserved: false };
 }
 
 /// An instruction compiled code may run: decoded, and how far pc moves

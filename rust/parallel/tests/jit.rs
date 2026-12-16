@@ -1,0 +1,429 @@
+//! The JIT on hart threads (#114, stage 5, PR 4): what compiled code
+//! must keep where harts run at once. Each program counts what it must
+//! never see and powers off with the count, and each run is bounded in
+//! wall time. Every hart compiles its code from the first visit.
+
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use detrytus_asm::assemble;
+use detrytus_core::bus::Bus;
+use detrytus_core::packed::PackedRam;
+use detrytus_core::{Machine, Outcome};
+use detrytus_jit::Jit;
+use detrytus_parallel::{Ended, Parallel, Report};
+
+/// How long a run may take before the test fails.
+const GIVE_UP: Duration = Duration::from_secs(60);
+
+const PAGES: i64 = 10;
+
+/// The hart controller, power, console, and RAM pages for data.
+const PRELUDE: &str = r#"
+        .equ  SLOTS, -59049       # hart h's slot is centred on SLOTS + 27*h
+        .equ  LOCAL, -78732       # the accessing hart's own slot
+        .equ  START_PC, -9
+        .equ  CONTROL, -3
+        .equ  POWER, -39366
+        .equ  DATA, 19683         # RAM page 1's centre
+"#;
+
+/// Hart 0 starts harts +1 and -1 at `work`, then works itself.
+const START_TWO: &str = r#"
+        la    t1, work
+        li    t2, 1
+        li    s0, SLOTS + 27
+        sw    t1, START_PC(s0)
+        sw    t2, CONTROL(s0)
+        li    s0, SLOTS - 27
+        sw    t1, START_PC(s0)
+        sw    t2, CONTROL(s0)
+"#;
+
+/// Assemble `program` after the prelude and run it on `harts` harts,
+/// compiled from the first visit (`jit`) or interpreted.
+fn run(program: &str, harts: i64, jit: bool) -> (Report, String) {
+    let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, harts);
+    if jit {
+        m.use_jit(1);
+    }
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let report = m.run();
+        let console = m.bus().console.text();
+        let _ = tx.send((report, console));
+    });
+    rx.recv_timeout(GIVE_UP).expect("the run ended in time")
+}
+
+/// Three harts store to their own lane of the same words at once, a
+/// tryte each with `st` and four with `bst` over spans that share their
+/// end words, and read each store back: no store may be lost, which a
+/// compare-and-swap that failed taken for one that stored would do
+/// (isa.md 5.5: a tryte store never loses a neighbour's). Hart h's lane
+/// is h from each word's centre; its span starts 4 (h + 1) past SPANS.
+#[test]
+fn harts_storing_to_lanes_of_the_same_words_lose_no_store() {
+    const N: i64 = 60_000;
+    let program = format!(
+        r#"
+        .equ  WORDS, DATA          # 9 words, harts on lanes -1, 0 and +1
+        .equ  SPANS, DATA + 81     # 12 trytes, a 4-tryte span a hart
+        .equ  LOST, DATA + 243     # stores read back changed
+        .equ  DONE, DATA + 324     # harts done
+{START_TWO}
+work:   csrr  s1, hartid
+        li    s2, {N}
+        li    s5, 9001
+        li    t5, 1
+        add   s6, s1, s1           # this hart's span: SPANS + 4 h + 4
+        add   s6, s6, s6
+        li    t6, SPANS + 4
+        add   s6, s6, t6
+1:      rem   t0, s2, s5           # this round's tryte
+        li    s3, WORDS
+        add   s3, s3, s1
+        li    s4, 9
+2:      st    t0, 0(s3)
+        lt    t3, 0(s3)
+        beq   t3, t0, 3f
+        li    t4, LOST
+        amoadd t4, t5, (t4)
+3:      addi  s3, s3, 3
+        addi  s4, s4, -1
+        bnez  s4, 2b
+        li    t1, 7                # this round's 32 bits: 7 N + h
+        mul   t1, t1, s2
+        add   t1, t1, s1
+        addi  t1, t1, 1
+        bst   t1, 0(s6)
+        bld   t3, 0(s6)
+        beq   t3, t1, 4f
+        li    t4, LOST
+        amoadd t4, t5, (t4)
+4:      addi  s2, s2, -1
+        bnez  s2, 1b
+        li    t4, DONE
+        amoadd t4, t5, (t4)
+        bnez  s1, stop
+5:      li    t4, DONE
+        lw    t4, 0(t4)
+        li    t3, 3
+        bne   t4, t3, 5b
+        li    t4, LOST
+        lw    a0, 0(t4)
+        li    t6, POWER
+        sw    a0, 0(t6)
+stop:   li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+"#
+    );
+    let (report, _) = run(&program, 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "stores read back changed");
+    for h in [-1, 0, 1] {
+        assert!(report.instret[&h] > N * 40, "hart {h} ran its rounds: {:?}", report.instret);
+    }
+}
+
+/// Coherence across a binary store that meets another hart's `lr`
+/// part-way (Granny's I2 on PR 3). Hart 0 makes one `bst` a round over
+/// words W1 and W2, X its first tryte, in W1, writing round r's value
+/// to X exactly once; first it stores to W2's other end, clearing the
+/// epoch there. Hart -1 reserves W2 again and again. Hart +1 waits to
+/// see round r's value at X, then `lt r1, X` (it), `st X, b`,
+/// `lt r2, X`: r2 may not be r's value, and once both are done X must
+/// hold b, as hart 0's one write came before b. A store redone after a
+/// mid-store epoch writes X twice and can break either.
+#[test]
+fn a_binary_store_writes_each_tryte_once_while_another_hart_reserves() {
+    const ROUNDS: i64 = 30_000;
+    let program = format!(
+        r#"
+        .equ  X, DATA - 1          # W1's first tryte; W1 is DATA
+        .equ  W2, DATA + 3
+        .equ  ACK, DATA + 81       # rounds hart +1 has done
+        .equ  BAD, DATA + 162      # what no round may see
+        .equ  STOP, DATA + 243
+        .equ  DONE, DATA + 324
+{START_TWO}
+        li    s2, 1                # the round
+        li    s3, {ROUNDS}
+        li    t5, 1
+        li    s5, 256
+1:      li    t0, W2
+        st    s2, 1(t0)            # W2's last tryte: clears its epoch
+        rem   t1, s2, s5           # X's byte this round, never last round's
+        li    t0, X
+        bst   t1, 0(t0)
+        li    t4, ACK
+2:      lw    t2, 0(t4)
+        bne   t2, s2, 2b
+        fence r, r                 # hart +1's store to X, before its ACK
+        lt    t2, 0(t0)            # hart +1's b, not this round's value
+        bne   t2, t1, 3f
+        li    t4, BAD
+        amoadd t4, t5, (t4)
+3:      addi  s2, s2, 1
+        addi  s3, s3, -1
+        bnez  s3, 1b
+        li    t4, STOP
+        sw    t5, 0(t4)
+4:      li    t4, DONE
+        lw    t4, 0(t4)
+        li    t3, 2
+        bne   t4, t3, 4b
+        li    t4, BAD
+        lw    a0, 0(t4)
+        li    t6, POWER
+        sw    a0, 0(t6)
+
+work:   csrr  s1, hartid
+        li    t5, 1
+        li    t4, STOP
+        li    t0, W2
+        bgtz  s1, observe
+5:      lr    t1, (t0)             # hart -1: reserve W2, again and again
+        lw    t2, 0(t4)
+        beqz  t2, 5b
+        j     done
+
+observe:
+        li    s2, 1
+        li    s3, {ROUNDS}
+        li    s5, 256
+        li    t0, X
+6:      rem   t1, s2, s5
+        li    s6, -1
+        sub   s6, s6, t1           # b: negative, never a byte
+7:      lt    t2, 0(t0)            # wait for this round's value
+        bne   t2, t1, 7b
+        lt    t2, 0(t0)            # r1
+        st    s6, 0(t0)
+        lt    t3, 0(t0)            # r2
+        bne   t2, t1, 8f
+        bne   t3, t2, 8f
+        li    t4, BAD
+        amoadd t4, t5, (t4)
+8:      li    t4, ACK
+        fence w, w                 # the store to X first
+        sw    s2, 0(t4)
+        addi  s2, s2, 1
+        addi  s3, s3, -1
+        bnez  s3, 6b
+
+done:   li    t4, DONE
+        amoadd t4, t5, (t4)
+        li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+"#
+    );
+    let (report, _) = run(&program, 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "a tryte of a binary store written twice");
+    assert!(report.instret[&1] > ROUNDS * 8, "hart +1 ran its rounds: {:?}", report.instret);
+}
+
+/// One hart's work, the same in any schedule: word, tryte, binary and
+/// network loads and stores, arithmetic, AMOs, `lr`/`sc`, fences, reads
+/// of `instret`, and code it rewrites, `fence.i`, and runs. It powers
+/// off with its checksum.
+const ONE_HART: &str = r#"
+        .equ  SLOT, 39366           # RAM page 2: code written at run time
+        li    s0, DATA
+        li    s1, 300
+        li    s2, 0
+        li    s5, 9001
+1:      mul   t0, s1, s1            # words
+        rem   t0, t0, s5
+        li    t3, 27
+        mv    t4, s0
+2:      sw    t0, 0(t4)
+        lw    t1, 0(t4)
+        add   s2, s2, t1
+        addi  t4, t4, 3
+        addi  t3, t3, -1
+        bnez  t3, 2b
+        st    s1, 100(s0)           # trytes, every lane
+        st    t0, 101(s0)
+        lt    t1, 100(s0)
+        add   s2, s2, t1
+        lt    t1, 99(s0)
+        add   s2, s2, t1
+        bst   t0, 121(s0)           # binary and network order
+        bld   t1, 120(s0)
+        add   s2, s2, t1
+        bstn  s1, 131(s0)
+        bldnh t1, 132(s0)
+        add   s2, s2, t1
+        li    t4, DATA + 300        # atomics, fences
+        amoadd t1, s1, (t4)
+        add   s2, s2, t1
+        addi  t4, t4, 3
+        lr    t1, (t4)
+        addi  t1, t1, 2
+        sc    t2, t1, (t4)
+        add   s2, s2, t2
+        fence w, r
+        csrr  t1, instret
+        add   s2, s2, t1
+        fence
+        addi  s1, s1, -1
+        bnez  s1, 1b
+        li    s3, 40                # code: run, rewrite, fence.i, run
+3:      la    t0, SLOT
+        jalr  ra, 0(t0)
+        addi  s3, s3, -1
+        bnez  s3, 3b
+        la    t0, tmpl
+        lw    t1, 0(t0)
+        la    t0, SLOT
+        sw    t1, 0(t0)
+        fence.i
+        li    s3, 40
+4:      la    t0, SLOT
+        jalr  ra, 0(t0)
+        addi  s3, s3, -1
+        bnez  s3, 4b
+        li    t6, POWER
+        sw    s2, 0(t6)
+tmpl:   addi  s2, s2, 5
+        .org  SLOT
+        addi  s2, s2, 1
+        jalr  r0, 0(ra)
+"#;
+
+/// What a run of ONE_HART leaves: its exit code, hart 0's instructions,
+/// and the data it wrote.
+type Left = (i64, i64, Vec<i64>);
+
+fn data(peek: impl FnMut(i64) -> i64) -> Vec<i64> {
+    (19_683 - 3..19_683 + 310).chain(39_366 - 3..39_366 + 6).map(peek).collect()
+}
+
+/// ONE_HART on one hart's thread, compiled or interpreted.
+fn on_a_thread(jit: bool) -> Left {
+    let image = assemble(&format!("{PRELUDE}{ONE_HART}"), None).expect("assembles");
+    let mut m = Parallel::new(PAGES, 1958, 1);
+    if jit {
+        m.use_jit(1);
+    }
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let report = m.run();
+        let data = data(|a| m.bus().peek(a, 1).unwrap());
+        let _ = tx.send((report, data));
+    });
+    let (report, data) = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+    let Ended::Exit(code) = report.ended else { panic!("ended {:?}", report.ended) };
+    (code, report.instret[&0], data)
+}
+
+/// The same deterministic program gives the same result on one hart's
+/// thread, compiled, as in rounds mode on packed RAM, compiled, and as
+/// on the thread interpreted: exit code, instructions retired, memory.
+#[test]
+fn one_hart_compiled_on_its_thread_agrees_with_rounds_mode() {
+    let image = assemble(&format!("{PRELUDE}{ONE_HART}"), None).expect("assembles");
+    let mut m = Machine::with_ram(PAGES, 1958, 1, PackedRam::new(PAGES));
+    m.set_accelerator(Some(Box::new(Jit::<Bus<PackedRam>>::with_threshold(1))));
+    for (&addr, &tryte) in &image.trytes {
+        m.bus.poke(addr, tryte);
+    }
+    let Outcome::Exit { code, .. } = m.run(10_000_000) else { panic!("rounds mode did not exit") };
+    let rounds = (code, m.boot_hart().instret, data(|a| m.bus.peek(a, 1).unwrap()));
+    assert!(rounds.1 > 40_000, "it ran ({})", rounds.1);
+    let compiled = on_a_thread(true);
+    assert_eq!(compiled, rounds, "compiled on a thread against rounds mode");
+    assert_eq!(on_a_thread(false), rounds, "interpreted on a thread against rounds mode");
+}
+
+/// Hart +1 runs a routine until it is compiled; hart 0 then rewrites
+/// its first instruction and raises a flag; hart +1 sees the flag, runs
+/// `fence.i`, and calls the routine again: it must run the new code,
+/// not the compiled old (isa.md 7.12). The RAM's count of code writes
+/// sees hart 0's store here; `fence.i` drops compiled code even where
+/// that count missed one (`Hart::code_drops`; the miss itself is made
+/// in jit/tests/port_like.rs).
+#[test]
+fn fence_i_after_another_harts_code_write_runs_the_new_code() {
+    let program = format!(
+        r#"
+        .equ  SLOT, 39366          # RAM page 2: the routine
+        .equ  FLAG, DATA
+        .equ  READY, DATA + 3
+        .equ  RESULT, DATA + 6
+        .equ  DONE, DATA + 9
+{START_TWO}
+        li    t4, READY
+1:      lw    t1, 0(t4)
+        beqz  t1, 1b
+        la    t0, new
+        lw    t1, 0(t0)
+        la    t0, SLOT
+        sw    t1, 0(t0)
+        fence w, w
+        li    t4, FLAG
+        li    t1, 1
+        sw    t1, 0(t4)
+        li    t4, DONE
+2:      lw    t1, 0(t4)
+        beqz  t1, 2b
+        li    t4, RESULT
+        lw    a0, 0(t4)
+        li    t6, POWER
+        sw    a0, 0(t6)
+
+work:   csrr  t1, hartid
+        bltz  t1, stop
+        li    s3, 2000
+3:      la    t0, SLOT
+        jalr  ra, 0(t0)
+        addi  s3, s3, -1
+        bnez  s3, 3b
+        li    t4, READY
+        li    t1, 1
+        sw    t1, 0(t4)
+        li    t4, FLAG
+4:      lw    t1, 0(t4)
+        beqz  t1, 4b
+        fence.i
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        addi  t2, t2, 1
+        la    t0, SLOT          # past the steps interpreted after fence.i
+        jalr  ra, 0(t0)
+        li    t4, RESULT
+        sw    a0, 0(t4)
+        li    t4, DONE
+        li    t1, 1
+        sw    t1, 0(t4)
+stop:   li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+new:    addi  a0, zero, 2
+        .org  SLOT
+        addi  a0, zero, 1
+        jalr  r0, 0(ra)
+"#
+    );
+    let (report, _) = run(&program, 3, true);
+    assert_eq!(report.ended, Ended::Exit(2), "the old code ran after fence.i");
+}

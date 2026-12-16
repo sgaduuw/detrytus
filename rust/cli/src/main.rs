@@ -316,8 +316,6 @@ fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
         "--threads takes no --profile: parallel mode has no one order of instructions"
     } else if run.packed == Some(false) {
         "--threads runs on packed RAM, not --ram tryte"
-    } else if !run.no_jit {
-        "--threads needs --no-jit: parallel mode interprets every instruction"
     } else {
         return Ok(());
     };

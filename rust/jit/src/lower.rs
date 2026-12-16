@@ -20,6 +20,14 @@ pub(crate) mod tryte;
 /// make inline it makes through the load and store helpers, which run
 /// the core's code on any memory.
 pub(crate) trait Lower {
+    /// Whether compiled code keeps `fence` in place, as a call of the
+    /// memory's own `fence` that does not end the block, rather than
+    /// leaving it to the interpreter (survey decision 8): on the layout
+    /// harts on threads share, where a barrier must sit where the guest
+    /// put it for guest-level ordering to hold, and to be tested. The
+    /// interpreter's `fence` runs nothing else, so the two agree.
+    const FENCE: bool = false;
+
     /// Compile load or store instruction `d` (`Class::Load` or
     /// `Class::Store`) at pc, which goes on at `next`: `cx` is the
     /// call's `Ctx`, `load` and `store` the helpers. Leaves the builder

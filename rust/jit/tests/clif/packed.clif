@@ -1185,12 +1185,14 @@ function u0:0(i64) -> i64 host {
     sig3 = (i64, i64, i64) -> i64 host
     sig4 = (i64, i64, i64, i64) -> i64 host
     sig5 = (i64, i64, i64) -> i64 host
+    sig6 = (i64) host
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
     fn3 = u0:3 sig3
     fn4 = u0:4 sig4
     fn5 = u0:5 sig5
+    fn6 = u0:6 sig6
 
 block0(v0: i64):
     v3 = load.i64 notrap aligned v0
@@ -1199,7 +1201,10 @@ block0(v0: i64):
     v6 = load.i64 notrap aligned v0+56
     v7 = iconst.i64 0
     v8 -> v7
-    v1526 -> v7
+    v120 -> v7
+    v1535 -> v7
+    v1536 -> v7
+    v1538 -> v7
     jump block1
 
 block1:
@@ -1293,7 +1298,7 @@ block13:
     v87 = iconst.i64 0
     v88 = icmp ne v86, v87  ; v87 = 0
     v89 = band v75, v88
-    brif v89, block14(v1526), block17  ; v1526 = 0
+    brif v89, block14(v1535), block17  ; v1535 = 0
 
 block17:
     v90 = iconst.i64 9841
@@ -1319,1750 +1324,1755 @@ block17:
     v110 = band.i64 v58, v109  ; v109 = 0x7fff
     v111 = ishl v110, v103
     v112 = load.i64 notrap aligned v101
-    jump block18(v112, v1526)  ; v1526 = 0
+    jump block18(v112)
 
-block18(v113: i64, v1527: i64):
-    v1528 -> v1527
-    v1530 -> v1527
-    v114 = iconst.i64 0x1fff_ffff_ffff
-    v115 = icmp ugt v113, v114  ; v114 = 0x1fff_ffff_ffff
-    brif v115, block14(v1527), block19
+block18(v113: i64):
+    v114 = band v113, v108
+    v115 = bor v114, v111
+    v116 = atomic_cas notrap aligned v101, v113, v115
+    v117 = icmp eq v116, v113
+    brif v117, block19, block18(v116)
 
 block19:
-    v116 = band.i64 v113, v108
-    v117 = bor v116, v111
-    v118 = atomic_cas notrap aligned v101, v113, v117
-    v119 = icmp eq v118, v113
-    brif v119, block20, block18(v118, v1530)
+    v118 = iconst.i64 0x1fff_ffff_ffff
+    v119 = icmp.i64 ugt v113, v118  ; v118 = 0x1fff_ffff_ffff
+    brif v119, block20, block21
 
-block20:
-    jump block16(v1528)
-
-block14(v124: i64):
-    v128 -> v124
-    v1529 -> v124
-    v120 = iconst.i64 1
-    v121 = call fn1(v0, v26, v120, v13)  ; v120 = 1
-    v122 = iconst.i64 1
-    v123 = icmp eq v121, v122  ; v122 = 1
-    v125 = iconst.i64 0
-    brif v123, block11(v124, v125), block21  ; v125 = 0
+block20 cold:
+    call fn6(v0)
+    v121 = iconst.i64 1
+    v122 = iadd.i64 v120, v121  ; v120 = 0, v121 = 1
+    v123 = iconst.i64 3
+    jump block11(v122, v123)  ; v123 = 3
 
 block21:
-    v126 = iconst.i64 2
-    v127 = icmp.i64 eq v121, v126  ; v126 = 2
-    v129 = iconst.i64 1
-    v130 = iadd.i64 v128, v129  ; v129 = 1
-    v131 = iconst.i64 3
-    brif v127, block11(v130, v131), block22  ; v131 = 3
+    jump block16(v1536)  ; v1536 = 0
+
+block14(v128: i64):
+    v132 -> v128
+    v1537 -> v128
+    v124 = iconst.i64 1
+    v125 = call fn1(v0, v26, v124, v13)  ; v124 = 1
+    v126 = iconst.i64 1
+    v127 = icmp eq v125, v126  ; v126 = 1
+    v129 = iconst.i64 0
+    brif v127, block11(v128, v129), block22  ; v129 = 0
 
 block22:
-    jump block16(v1529)
-
-block16(v132: i64):
+    v130 = iconst.i64 2
+    v131 = icmp.i64 eq v125, v130  ; v130 = 2
     v133 = iconst.i64 1
-    v134 = iadd v132, v133  ; v133 = 1
-    v1531 -> v134
+    v134 = iadd.i64 v132, v133  ; v133 = 1
+    v135 = iconst.i64 3
+    brif v131, block11(v134, v135), block23  ; v135 = 3
+
+block23:
+    jump block16(v1537)
+
+block16(v136: i64):
+    v137 = iconst.i64 1
+    v138 = iadd v136, v137  ; v137 = 1
+    v246 -> v138
+    v1539 -> v138
+    v1540 -> v138
+    v1542 -> v138
     jump block2
 
 block2:
-    v135 = load.i64 notrap aligned v3+120
-    v136 = load.i64 notrap aligned v3+168
-    v137 = iconst.i64 -5
-    v138 = iadd v136, v137  ; v137 = -5
-    v139 = iconst.i64 0x0377_bc83_bfdd
-    v140 = icmp sgt v138, v139  ; v139 = 0x0377_bc83_bfdd
-    v141 = iconst.i64 -7625597484987
-    v142 = iadd v138, v141  ; v141 = -7625597484987
-    v143 = select v140, v142, v138
-    v144 = iconst.i64 -3812798742493
-    v145 = icmp slt v143, v144  ; v144 = -3812798742493
-    v146 = iconst.i64 0x06ef_7907_7fbb
-    v147 = iadd v143, v146  ; v146 = 0x06ef_7907_7fbb
-    v148 = select v145, v147, v143
-    v149 = iconst.i64 0x1338_c000_2671
-    v150 = iadd v148, v149  ; v149 = 0x1338_c000_2671
-    v151 = iconst.i64 -3091795391920327733
-    v152 = umulhi v150, v151  ; v151 = -3091795391920327733
-    v153 = iconst.i64 14
-    v154 = ushr v152, v153  ; v153 = 14
-    v155 = iconst.i64 0x4ce3
-    v156 = imul v154, v155  ; v155 = 0x4ce3
-    v157 = isub v150, v156
-    v158 = iconst.i64 -9841
-    v159 = iadd v157, v158  ; v158 = -9841
-    v160 = iconst.i64 -1073741824
-    v161 = iadd v154, v160  ; v160 = -1073741824
-    v162 = iconst.i64 255
-    v163 = band v161, v162  ; v162 = 255
-    v164 = iconst.i64 16
-    v165 = imul v163, v164  ; v164 = 16
-    v166 = iadd.i64 v6, v165
-    v167 = load.i64 notrap aligned v166
-    v168 = icmp eq v167, v161
-    brif v168, block25, block24(v134)
+    v139 = load.i64 notrap aligned v3+120
+    v140 = load.i64 notrap aligned v3+168
+    v141 = iconst.i64 -5
+    v142 = iadd v140, v141  ; v141 = -5
+    v143 = iconst.i64 0x0377_bc83_bfdd
+    v144 = icmp sgt v142, v143  ; v143 = 0x0377_bc83_bfdd
+    v145 = iconst.i64 -7625597484987
+    v146 = iadd v142, v145  ; v145 = -7625597484987
+    v147 = select v144, v146, v142
+    v148 = iconst.i64 -3812798742493
+    v149 = icmp slt v147, v148  ; v148 = -3812798742493
+    v150 = iconst.i64 0x06ef_7907_7fbb
+    v151 = iadd v147, v150  ; v150 = 0x06ef_7907_7fbb
+    v152 = select v149, v151, v147
+    v153 = iconst.i64 0x1338_c000_2671
+    v154 = iadd v152, v153  ; v153 = 0x1338_c000_2671
+    v155 = iconst.i64 -3091795391920327733
+    v156 = umulhi v154, v155  ; v155 = -3091795391920327733
+    v157 = iconst.i64 14
+    v158 = ushr v156, v157  ; v157 = 14
+    v159 = iconst.i64 0x4ce3
+    v160 = imul v158, v159  ; v159 = 0x4ce3
+    v161 = isub v154, v160
+    v162 = iconst.i64 -9841
+    v163 = iadd v161, v162  ; v162 = -9841
+    v164 = iconst.i64 -1073741824
+    v165 = iadd v158, v164  ; v164 = -1073741824
+    v166 = iconst.i64 255
+    v167 = band v165, v166  ; v166 = 255
+    v168 = iconst.i64 16
+    v169 = imul v167, v168  ; v168 = 16
+    v170 = iadd.i64 v6, v169
+    v171 = load.i64 notrap aligned v170
+    v172 = icmp eq v171, v165
+    brif v172, block26, block25(v138)
 
-block25:
-    v169 = load.i64 notrap aligned v166+8
-    jump block23
+block26:
+    v173 = load.i64 notrap aligned v170+8
+    jump block24
 
-block23:
-    v170 = iconst.i64 0x1338_c000_2671
-    v171 = iadd.i64 v135, v170  ; v170 = 0x1338_c000_2671
-    v172 = iconst.i64 -3091795391920327733
-    v173 = umulhi v171, v172  ; v172 = -3091795391920327733
-    v174 = iconst.i64 14
-    v175 = ushr v173, v174  ; v174 = 14
-    v176 = iconst.i64 0x4ce3
-    v177 = imul v175, v176  ; v176 = 0x4ce3
-    v178 = isub v171, v177
-    v179 = iconst.i64 -9841
-    v180 = iadd v178, v179  ; v179 = -9841
-    v181 = iconst.i64 -1073741824
-    v182 = iadd v175, v181  ; v181 = -1073741824
-    v183 = iconst.i64 9841
-    v184 = iadd.i64 v159, v183  ; v183 = 9841
-    v185 = iconst.i64 0xaaab
-    v186 = imul v184, v185  ; v185 = 0xaaab
-    v187 = iconst.i64 17
-    v188 = ushr v186, v187  ; v187 = 17
-    v189 = iconst.i64 3
-    v190 = imul v188, v189  ; v189 = 3
-    v191 = isub v184, v190
-    v192 = iconst.i64 8
-    v193 = imul v188, v192  ; v192 = 8
-    v194 = iadd.i64 v169, v193
-    v195 = load.i64 notrap aligned v169+0xd040
-    v196 = load.i64 notrap aligned v0+80
-    v197 = icmp uge v195, v196
-    v198 = iconst.i64 6
-    v199 = ushr v188, v198  ; v198 = 6
-    v200 = iconst.i64 8
-    v201 = imul v199, v200  ; v200 = 8
-    v202 = iadd.i64 v169, v201
-    v203 = load.i64 notrap aligned v202+0xcd08
-    v204 = iconst.i64 63
-    v205 = band v188, v204  ; v204 = 63
-    v206 = ushr v203, v205
-    v207 = iconst.i64 1
-    v208 = band v206, v207  ; v207 = 1
-    v209 = iconst.i64 0
-    v210 = icmp ne v208, v209  ; v209 = 0
-    v211 = band v197, v210
-    brif v211, block24(v1531), block27
+block24:
+    v174 = iconst.i64 0x1338_c000_2671
+    v175 = iadd.i64 v139, v174  ; v174 = 0x1338_c000_2671
+    v176 = iconst.i64 -3091795391920327733
+    v177 = umulhi v175, v176  ; v176 = -3091795391920327733
+    v178 = iconst.i64 14
+    v179 = ushr v177, v178  ; v178 = 14
+    v180 = iconst.i64 0x4ce3
+    v181 = imul v179, v180  ; v180 = 0x4ce3
+    v182 = isub v175, v181
+    v183 = iconst.i64 -9841
+    v184 = iadd v182, v183  ; v183 = -9841
+    v185 = iconst.i64 -1073741824
+    v186 = iadd v179, v185  ; v185 = -1073741824
+    v187 = iconst.i64 9841
+    v188 = iadd.i64 v163, v187  ; v187 = 9841
+    v189 = iconst.i64 0xaaab
+    v190 = imul v188, v189  ; v189 = 0xaaab
+    v191 = iconst.i64 17
+    v192 = ushr v190, v191  ; v191 = 17
+    v193 = iconst.i64 3
+    v194 = imul v192, v193  ; v193 = 3
+    v195 = isub v188, v194
+    v196 = iconst.i64 8
+    v197 = imul v192, v196  ; v196 = 8
+    v198 = iadd.i64 v173, v197
+    v199 = load.i64 notrap aligned v173+0xd040
+    v200 = load.i64 notrap aligned v0+80
+    v201 = icmp uge v199, v200
+    v202 = iconst.i64 6
+    v203 = ushr v192, v202  ; v202 = 6
+    v204 = iconst.i64 8
+    v205 = imul v203, v204  ; v204 = 8
+    v206 = iadd.i64 v173, v205
+    v207 = load.i64 notrap aligned v206+0xcd08
+    v208 = iconst.i64 63
+    v209 = band v192, v208  ; v208 = 63
+    v210 = ushr v207, v209
+    v211 = iconst.i64 1
+    v212 = band v210, v211  ; v211 = 1
+    v213 = iconst.i64 0
+    v214 = icmp ne v212, v213  ; v213 = 0
+    v215 = band v201, v214
+    brif v215, block25(v1539), block28
 
-block27:
-    v212 = iconst.i64 9841
-    v213 = iadd.i64 v159, v212  ; v212 = 9841
-    v214 = iconst.i64 0xaaab
-    v215 = imul v213, v214  ; v214 = 0xaaab
-    v216 = iconst.i64 17
-    v217 = ushr v215, v216  ; v216 = 17
-    v218 = iconst.i64 3
-    v219 = imul v217, v218  ; v218 = 3
-    v220 = isub v213, v219
-    v221 = iconst.i64 8
-    v222 = imul v217, v221  ; v221 = 8
-    v223 = iadd.i64 v169, v222
-    v224 = iconst.i64 15
-    v225 = imul v220, v224  ; v224 = 15
-    v226 = iconst.i64 0x7fff
-    v227 = ishl v226, v225  ; v226 = 0x7fff
-    v228 = bnot v227
-    v229 = iconst.i64 0x1fff_ffff_ffff
-    v230 = band v228, v229  ; v229 = 0x1fff_ffff_ffff
-    v231 = iconst.i64 0x7fff
-    v232 = band.i64 v180, v231  ; v231 = 0x7fff
-    v233 = ishl v232, v225
-    v234 = load.i64 notrap aligned v223
-    jump block28(v234, v1531)
+block28:
+    v216 = iconst.i64 9841
+    v217 = iadd.i64 v163, v216  ; v216 = 9841
+    v218 = iconst.i64 0xaaab
+    v219 = imul v217, v218  ; v218 = 0xaaab
+    v220 = iconst.i64 17
+    v221 = ushr v219, v220  ; v220 = 17
+    v222 = iconst.i64 3
+    v223 = imul v221, v222  ; v222 = 3
+    v224 = isub v217, v223
+    v225 = iconst.i64 8
+    v226 = imul v221, v225  ; v225 = 8
+    v227 = iadd.i64 v173, v226
+    v228 = iconst.i64 15
+    v229 = imul v224, v228  ; v228 = 15
+    v230 = iconst.i64 0x7fff
+    v231 = ishl v230, v229  ; v230 = 0x7fff
+    v232 = bnot v231
+    v233 = iconst.i64 0x1fff_ffff_ffff
+    v234 = band v232, v233  ; v233 = 0x1fff_ffff_ffff
+    v235 = iconst.i64 0x7fff
+    v236 = band.i64 v184, v235  ; v235 = 0x7fff
+    v237 = ishl v236, v229
+    v238 = load.i64 notrap aligned v227
+    jump block29(v238)
 
-block28(v235: i64, v1532: i64):
-    v1533 -> v1532
-    v1535 -> v1532
-    v236 = iconst.i64 0x1fff_ffff_ffff
-    v237 = icmp ugt v235, v236  ; v236 = 0x1fff_ffff_ffff
-    brif v237, block24(v1532), block29
-
-block29:
-    v238 = band.i64 v235, v230
-    v239 = bor v238, v233
-    v240 = atomic_cas notrap aligned v223, v235, v239
-    v241 = icmp eq v240, v235
-    brif v241, block30, block28(v240, v1535)
+block29(v239: i64):
+    v240 = band v239, v234
+    v241 = bor v240, v237
+    v242 = atomic_cas notrap aligned v227, v239, v241
+    v243 = icmp eq v242, v239
+    brif v243, block30, block29(v242)
 
 block30:
-    jump block26(v1533)
+    v244 = iconst.i64 0x1fff_ffff_ffff
+    v245 = icmp.i64 ugt v239, v244  ; v244 = 0x1fff_ffff_ffff
+    brif v245, block31, block32
 
-block24(v246: i64):
-    v250 -> v246
-    v1534 -> v246
-    v242 = iconst.i64 1
-    v243 = call fn1(v0, v148, v242, v135)  ; v242 = 1
-    v244 = iconst.i64 1
-    v245 = icmp eq v243, v244  ; v244 = 1
-    v247 = iconst.i64 3
-    brif v245, block11(v246, v247), block31  ; v247 = 3
-
-block31:
-    v248 = iconst.i64 2
-    v249 = icmp.i64 eq v243, v248  ; v248 = 2
-    v251 = iconst.i64 1
-    v252 = iadd.i64 v250, v251  ; v251 = 1
-    v253 = iconst.i64 6
-    brif v249, block11(v252, v253), block32  ; v253 = 6
+block31 cold:
+    call fn6(v0)
+    v247 = iconst.i64 1
+    v248 = iadd.i64 v246, v247  ; v247 = 1
+    v249 = iconst.i64 6
+    jump block11(v248, v249)  ; v249 = 6
 
 block32:
-    jump block26(v1534)
+    jump block27(v1540)
 
-block26(v254: i64):
-    v255 = iconst.i64 1
-    v256 = iadd v254, v255  ; v255 = 1
-    v1536 -> v256
-    v1537 -> v256
+block25(v254: i64):
+    v258 -> v254
+    v1541 -> v254
+    v250 = iconst.i64 1
+    v251 = call fn1(v0, v152, v250, v139)  ; v250 = 1
+    v252 = iconst.i64 1
+    v253 = icmp eq v251, v252  ; v252 = 1
+    v255 = iconst.i64 3
+    brif v253, block11(v254, v255), block33  ; v255 = 3
+
+block33:
+    v256 = iconst.i64 2
+    v257 = icmp.i64 eq v251, v256  ; v256 = 2
+    v259 = iconst.i64 1
+    v260 = iadd.i64 v258, v259  ; v259 = 1
+    v261 = iconst.i64 6
+    brif v257, block11(v260, v261), block34  ; v261 = 6
+
+block34:
+    jump block27(v1541)
+
+block27(v262: i64):
+    v263 = iconst.i64 1
+    v264 = iadd v262, v263  ; v263 = 1
+    v1543 -> v264
+    v1544 -> v264
     jump block3
 
 block3:
-    v257 = load.i64 notrap aligned v3+128
-    v258 = load.i64 notrap aligned v3+160
-    v259 = iconst.i64 3
-    v260 = iadd v258, v259  ; v259 = 3
-    v261 = iconst.i64 0x0377_bc83_bfdd
-    v262 = icmp sgt v260, v261  ; v261 = 0x0377_bc83_bfdd
-    v263 = iconst.i64 -7625597484987
-    v264 = iadd v260, v263  ; v263 = -7625597484987
-    v265 = select v262, v264, v260
-    v266 = iconst.i64 -3812798742493
-    v267 = icmp slt v265, v266  ; v266 = -3812798742493
-    v268 = iconst.i64 0x06ef_7907_7fbb
-    v269 = iadd v265, v268  ; v268 = 0x06ef_7907_7fbb
-    v270 = select v267, v269, v265
-    v271 = iconst.i64 0x1338_c000_2671
-    v272 = iadd v270, v271  ; v271 = 0x1338_c000_2671
-    v273 = iconst.i64 -3091795391920327733
-    v274 = umulhi v272, v273  ; v273 = -3091795391920327733
-    v275 = iconst.i64 14
-    v276 = ushr v274, v275  ; v275 = 14
-    v277 = iconst.i64 0x4ce3
-    v278 = imul v276, v277  ; v277 = 0x4ce3
-    v279 = isub v272, v278
-    v280 = iconst.i64 -9841
-    v281 = iadd v279, v280  ; v280 = -9841
-    v282 = iconst.i64 -1073741824
-    v283 = iadd v276, v282  ; v282 = -1073741824
-    v284 = iconst.i64 255
-    v285 = band v283, v284  ; v284 = 255
-    v286 = iconst.i64 16
-    v287 = imul v285, v286  ; v286 = 16
-    v288 = iadd.i64 v6, v287
-    v289 = load.i64 notrap aligned v288
-    v290 = icmp eq v289, v283
-    v291 = iconst.i64 9843
-    v292 = iadd v281, v291  ; v291 = 9843
-    v293 = iconst.i64 -6148914691236517205
-    v294 = imul v292, v293  ; v293 = -6148914691236517205
-    v295 = iconst.i64 0x5555_5555_5555_5555
-    v296 = icmp ule v294, v295  ; v295 = 0x5555_5555_5555_5555
-    v297 = band v290, v296
-    brif v297, block35, block34(v256)
-
-block35:
-    v298 = load.i64 notrap aligned v288+8
-    jump block33
-
-block33:
-    v299 = iconst.i64 0x1338_c000_2671
-    v300 = iadd.i64 v257, v299  ; v299 = 0x1338_c000_2671
-    v301 = iconst.i64 -3091795391920327733
-    v302 = umulhi v300, v301  ; v301 = -3091795391920327733
-    v303 = iconst.i64 14
-    v304 = ushr v302, v303  ; v303 = 14
-    v305 = iconst.i64 0x4ce3
-    v306 = imul v304, v305  ; v305 = 0x4ce3
-    v307 = isub v300, v306
-    v308 = iconst.i64 -9841
-    v309 = iadd v307, v308  ; v308 = -9841
-    v310 = iconst.i64 -1073741824
-    v311 = iadd v304, v310  ; v310 = -1073741824
-    v312 = iconst.i64 0x1338_c000_2671
-    v313 = iadd v311, v312  ; v312 = 0x1338_c000_2671
-    v314 = iconst.i64 -3091795391920327733
-    v315 = umulhi v313, v314  ; v314 = -3091795391920327733
-    v316 = iconst.i64 14
-    v317 = ushr v315, v316  ; v316 = 14
-    v318 = iconst.i64 0x4ce3
-    v319 = imul v317, v318  ; v318 = 0x4ce3
-    v320 = isub v313, v319
-    v321 = iconst.i64 -9841
-    v322 = iadd v320, v321  ; v321 = -9841
-    v323 = iconst.i64 -1073741824
-    v324 = iadd v317, v323  ; v323 = -1073741824
-    v325 = iconst.i64 0x1338_c000_2671
-    v326 = iadd v324, v325  ; v325 = 0x1338_c000_2671
-    v327 = iconst.i64 -3091795391920327733
-    v328 = umulhi v326, v327  ; v327 = -3091795391920327733
-    v329 = iconst.i64 14
-    v330 = ushr v328, v329  ; v329 = 14
-    v331 = iconst.i64 0x4ce3
-    v332 = imul v330, v331  ; v331 = 0x4ce3
-    v333 = isub v326, v332
-    v334 = iconst.i64 -9841
-    v335 = iadd v333, v334  ; v334 = -9841
-    v336 = iconst.i64 -1073741824
-    v337 = iadd v330, v336  ; v336 = -1073741824
-    v338 = iconst.i64 -1
-    v339 = iadd.i64 v294, v338  ; v338 = -1
-    v340 = iconst.i64 8
-    v341 = imul v339, v340  ; v340 = 8
-    v342 = iadd.i64 v298, v341
-    v343 = load.i64 notrap aligned v342
-    v344 = iconst.i64 0x1fff_ffff_ffff
-    v345 = icmp ugt v343, v344  ; v344 = 0x1fff_ffff_ffff
-    v346 = load.i64 notrap aligned v298+0xd040
-    v347 = load.i64 notrap aligned v0+80
-    v348 = icmp uge v346, v347
-    v349 = iconst.i64 6
-    v350 = ushr v339, v349  ; v349 = 6
-    v351 = iconst.i64 8
-    v352 = imul v350, v351  ; v351 = 8
-    v353 = iadd.i64 v298, v352
-    v354 = load.i64 notrap aligned v353+0xcd08
-    v355 = iconst.i64 63
-    v356 = band v339, v355  ; v355 = 63
-    v357 = ushr v354, v356
-    v358 = iconst.i64 1
-    v359 = band v357, v358  ; v358 = 1
-    v360 = iconst.i64 0
-    v361 = icmp ne v359, v360  ; v360 = 0
-    v362 = band v348, v361
-    v363 = bor v345, v362
-    brif v363, block34(v1536), block37
+    v265 = load.i64 notrap aligned v3+128
+    v266 = load.i64 notrap aligned v3+160
+    v267 = iconst.i64 3
+    v268 = iadd v266, v267  ; v267 = 3
+    v269 = iconst.i64 0x0377_bc83_bfdd
+    v270 = icmp sgt v268, v269  ; v269 = 0x0377_bc83_bfdd
+    v271 = iconst.i64 -7625597484987
+    v272 = iadd v268, v271  ; v271 = -7625597484987
+    v273 = select v270, v272, v268
+    v274 = iconst.i64 -3812798742493
+    v275 = icmp slt v273, v274  ; v274 = -3812798742493
+    v276 = iconst.i64 0x06ef_7907_7fbb
+    v277 = iadd v273, v276  ; v276 = 0x06ef_7907_7fbb
+    v278 = select v275, v277, v273
+    v279 = iconst.i64 0x1338_c000_2671
+    v280 = iadd v278, v279  ; v279 = 0x1338_c000_2671
+    v281 = iconst.i64 -3091795391920327733
+    v282 = umulhi v280, v281  ; v281 = -3091795391920327733
+    v283 = iconst.i64 14
+    v284 = ushr v282, v283  ; v283 = 14
+    v285 = iconst.i64 0x4ce3
+    v286 = imul v284, v285  ; v285 = 0x4ce3
+    v287 = isub v280, v286
+    v288 = iconst.i64 -9841
+    v289 = iadd v287, v288  ; v288 = -9841
+    v290 = iconst.i64 -1073741824
+    v291 = iadd v284, v290  ; v290 = -1073741824
+    v292 = iconst.i64 255
+    v293 = band v291, v292  ; v292 = 255
+    v294 = iconst.i64 16
+    v295 = imul v293, v294  ; v294 = 16
+    v296 = iadd.i64 v6, v295
+    v297 = load.i64 notrap aligned v296
+    v298 = icmp eq v297, v291
+    v299 = iconst.i64 9843
+    v300 = iadd v289, v299  ; v299 = 9843
+    v301 = iconst.i64 -6148914691236517205
+    v302 = imul v300, v301  ; v301 = -6148914691236517205
+    v303 = iconst.i64 0x5555_5555_5555_5555
+    v304 = icmp ule v302, v303  ; v303 = 0x5555_5555_5555_5555
+    v305 = band v298, v304
+    brif v305, block37, block36(v264)
 
 block37:
-    v364 = iconst.i64 0x7fff
-    v365 = band.i64 v309, v364  ; v364 = 0x7fff
-    v366 = iconst.i64 0x7fff
-    v367 = band.i64 v322, v366  ; v366 = 0x7fff
-    v368 = iconst.i64 15
-    v369 = ishl v367, v368  ; v368 = 15
-    v370 = iconst.i64 0x7fff
-    v371 = band.i64 v335, v370  ; v370 = 0x7fff
-    v372 = iconst.i64 30
-    v373 = ishl v371, v372  ; v372 = 30
-    v374 = bor v365, v369
-    v375 = bor v374, v373
-    store notrap aligned v375, v342
-    jump block36(v1537)
+    v306 = load.i64 notrap aligned v296+8
+    jump block35
 
-block34(v380: i64):
-    v384 -> v380
-    v1538 -> v380
-    v376 = iconst.i64 3
-    v377 = call fn1(v0, v270, v376, v257)  ; v376 = 3
-    v378 = iconst.i64 1
-    v379 = icmp eq v377, v378  ; v378 = 1
-    v381 = iconst.i64 6
-    brif v379, block11(v380, v381), block38  ; v381 = 6
-
-block38:
-    v382 = iconst.i64 2
-    v383 = icmp.i64 eq v377, v382  ; v382 = 2
-    v385 = iconst.i64 1
-    v386 = iadd.i64 v384, v385  ; v385 = 1
-    v387 = iconst.i64 9
-    brif v383, block11(v386, v387), block39  ; v387 = 9
+block35:
+    v307 = iconst.i64 0x1338_c000_2671
+    v308 = iadd.i64 v265, v307  ; v307 = 0x1338_c000_2671
+    v309 = iconst.i64 -3091795391920327733
+    v310 = umulhi v308, v309  ; v309 = -3091795391920327733
+    v311 = iconst.i64 14
+    v312 = ushr v310, v311  ; v311 = 14
+    v313 = iconst.i64 0x4ce3
+    v314 = imul v312, v313  ; v313 = 0x4ce3
+    v315 = isub v308, v314
+    v316 = iconst.i64 -9841
+    v317 = iadd v315, v316  ; v316 = -9841
+    v318 = iconst.i64 -1073741824
+    v319 = iadd v312, v318  ; v318 = -1073741824
+    v320 = iconst.i64 0x1338_c000_2671
+    v321 = iadd v319, v320  ; v320 = 0x1338_c000_2671
+    v322 = iconst.i64 -3091795391920327733
+    v323 = umulhi v321, v322  ; v322 = -3091795391920327733
+    v324 = iconst.i64 14
+    v325 = ushr v323, v324  ; v324 = 14
+    v326 = iconst.i64 0x4ce3
+    v327 = imul v325, v326  ; v326 = 0x4ce3
+    v328 = isub v321, v327
+    v329 = iconst.i64 -9841
+    v330 = iadd v328, v329  ; v329 = -9841
+    v331 = iconst.i64 -1073741824
+    v332 = iadd v325, v331  ; v331 = -1073741824
+    v333 = iconst.i64 0x1338_c000_2671
+    v334 = iadd v332, v333  ; v333 = 0x1338_c000_2671
+    v335 = iconst.i64 -3091795391920327733
+    v336 = umulhi v334, v335  ; v335 = -3091795391920327733
+    v337 = iconst.i64 14
+    v338 = ushr v336, v337  ; v337 = 14
+    v339 = iconst.i64 0x4ce3
+    v340 = imul v338, v339  ; v339 = 0x4ce3
+    v341 = isub v334, v340
+    v342 = iconst.i64 -9841
+    v343 = iadd v341, v342  ; v342 = -9841
+    v344 = iconst.i64 -1073741824
+    v345 = iadd v338, v344  ; v344 = -1073741824
+    v346 = iconst.i64 -1
+    v347 = iadd.i64 v302, v346  ; v346 = -1
+    v348 = iconst.i64 8
+    v349 = imul v347, v348  ; v348 = 8
+    v350 = iadd.i64 v306, v349
+    v351 = load.i64 notrap aligned v350
+    v352 = iconst.i64 0x1fff_ffff_ffff
+    v353 = icmp ugt v351, v352  ; v352 = 0x1fff_ffff_ffff
+    v354 = load.i64 notrap aligned v306+0xd040
+    v355 = load.i64 notrap aligned v0+80
+    v356 = icmp uge v354, v355
+    v357 = iconst.i64 6
+    v358 = ushr v347, v357  ; v357 = 6
+    v359 = iconst.i64 8
+    v360 = imul v358, v359  ; v359 = 8
+    v361 = iadd.i64 v306, v360
+    v362 = load.i64 notrap aligned v361+0xcd08
+    v363 = iconst.i64 63
+    v364 = band v347, v363  ; v363 = 63
+    v365 = ushr v362, v364
+    v366 = iconst.i64 1
+    v367 = band v365, v366  ; v366 = 1
+    v368 = iconst.i64 0
+    v369 = icmp ne v367, v368  ; v368 = 0
+    v370 = band v356, v369
+    v371 = bor v353, v370
+    brif v371, block36(v1543), block39
 
 block39:
-    jump block36(v1538)
+    v372 = iconst.i64 0x7fff
+    v373 = band.i64 v317, v372  ; v372 = 0x7fff
+    v374 = iconst.i64 0x7fff
+    v375 = band.i64 v330, v374  ; v374 = 0x7fff
+    v376 = iconst.i64 15
+    v377 = ishl v375, v376  ; v376 = 15
+    v378 = iconst.i64 0x7fff
+    v379 = band.i64 v343, v378  ; v378 = 0x7fff
+    v380 = iconst.i64 30
+    v381 = ishl v379, v380  ; v380 = 30
+    v382 = bor v373, v377
+    v383 = bor v382, v381
+    store notrap aligned v383, v350
+    jump block38(v1544)
 
 block36(v388: i64):
-    v389 = iconst.i64 1
-    v390 = iadd v388, v389  ; v389 = 1
-    v1539 -> v390
-    v1540 -> v390
+    v392 -> v388
+    v1545 -> v388
+    v384 = iconst.i64 3
+    v385 = call fn1(v0, v278, v384, v265)  ; v384 = 3
+    v386 = iconst.i64 1
+    v387 = icmp eq v385, v386  ; v386 = 1
+    v389 = iconst.i64 6
+    brif v387, block11(v388, v389), block40  ; v389 = 6
+
+block40:
+    v390 = iconst.i64 2
+    v391 = icmp.i64 eq v385, v390  ; v390 = 2
+    v393 = iconst.i64 1
+    v394 = iadd.i64 v392, v393  ; v393 = 1
+    v395 = iconst.i64 9
+    brif v391, block11(v394, v395), block41  ; v395 = 9
+
+block41:
+    jump block38(v1545)
+
+block38(v396: i64):
+    v397 = iconst.i64 1
+    v398 = iadd v396, v397  ; v397 = 1
+    v1546 -> v398
+    v1547 -> v398
     jump block4
 
 block4:
-    v391 = load.i64 notrap aligned v3+136
-    v392 = load.i64 notrap aligned v3+176
-    v393 = iconst.i64 -9
-    v394 = iadd v392, v393  ; v393 = -9
-    v395 = iconst.i64 0x0377_bc83_bfdd
-    v396 = icmp sgt v394, v395  ; v395 = 0x0377_bc83_bfdd
-    v397 = iconst.i64 -7625597484987
-    v398 = iadd v394, v397  ; v397 = -7625597484987
-    v399 = select v396, v398, v394
-    v400 = iconst.i64 -3812798742493
-    v401 = icmp slt v399, v400  ; v400 = -3812798742493
-    v402 = iconst.i64 0x06ef_7907_7fbb
-    v403 = iadd v399, v402  ; v402 = 0x06ef_7907_7fbb
-    v404 = select v401, v403, v399
-    v405 = iconst.i64 0x1338_c000_2671
-    v406 = iadd v404, v405  ; v405 = 0x1338_c000_2671
-    v407 = iconst.i64 -3091795391920327733
-    v408 = umulhi v406, v407  ; v407 = -3091795391920327733
-    v409 = iconst.i64 14
-    v410 = ushr v408, v409  ; v409 = 14
-    v411 = iconst.i64 0x4ce3
-    v412 = imul v410, v411  ; v411 = 0x4ce3
-    v413 = isub v406, v412
-    v414 = iconst.i64 -9841
-    v415 = iadd v413, v414  ; v414 = -9841
-    v416 = iconst.i64 -1073741824
-    v417 = iadd v410, v416  ; v416 = -1073741824
-    v418 = iconst.i64 255
-    v419 = band v417, v418  ; v418 = 255
-    v420 = iconst.i64 16
-    v421 = imul v419, v420  ; v420 = 16
-    v422 = iadd.i64 v6, v421
-    v423 = load.i64 notrap aligned v422
-    v424 = icmp eq v423, v417
-    v425 = iconst.i64 9843
-    v426 = iadd v415, v425  ; v425 = 9843
-    v427 = iconst.i64 -6148914691236517205
-    v428 = imul v426, v427  ; v427 = -6148914691236517205
-    v429 = iconst.i64 0x5555_5555_5555_5555
-    v430 = icmp ule v428, v429  ; v429 = 0x5555_5555_5555_5555
-    v431 = band v424, v430
-    brif v431, block42, block41(v390)
-
-block42:
-    v432 = load.i64 notrap aligned v422+8
-    jump block40
-
-block40:
-    v433 = iconst.i64 0x1338_c000_2671
-    v434 = iadd.i64 v391, v433  ; v433 = 0x1338_c000_2671
-    v435 = iconst.i64 -3091795391920327733
-    v436 = umulhi v434, v435  ; v435 = -3091795391920327733
-    v437 = iconst.i64 14
-    v438 = ushr v436, v437  ; v437 = 14
-    v439 = iconst.i64 0x4ce3
-    v440 = imul v438, v439  ; v439 = 0x4ce3
-    v441 = isub v434, v440
-    v442 = iconst.i64 -9841
-    v443 = iadd v441, v442  ; v442 = -9841
-    v444 = iconst.i64 -1073741824
-    v445 = iadd v438, v444  ; v444 = -1073741824
-    v446 = iconst.i64 0x1338_c000_2671
-    v447 = iadd v445, v446  ; v446 = 0x1338_c000_2671
-    v448 = iconst.i64 -3091795391920327733
-    v449 = umulhi v447, v448  ; v448 = -3091795391920327733
-    v450 = iconst.i64 14
-    v451 = ushr v449, v450  ; v450 = 14
-    v452 = iconst.i64 0x4ce3
-    v453 = imul v451, v452  ; v452 = 0x4ce3
-    v454 = isub v447, v453
-    v455 = iconst.i64 -9841
-    v456 = iadd v454, v455  ; v455 = -9841
-    v457 = iconst.i64 -1073741824
-    v458 = iadd v451, v457  ; v457 = -1073741824
-    v459 = iconst.i64 0x1338_c000_2671
-    v460 = iadd v458, v459  ; v459 = 0x1338_c000_2671
-    v461 = iconst.i64 -3091795391920327733
-    v462 = umulhi v460, v461  ; v461 = -3091795391920327733
-    v463 = iconst.i64 14
-    v464 = ushr v462, v463  ; v463 = 14
-    v465 = iconst.i64 0x4ce3
-    v466 = imul v464, v465  ; v465 = 0x4ce3
-    v467 = isub v460, v466
-    v468 = iconst.i64 -9841
-    v469 = iadd v467, v468  ; v468 = -9841
-    v470 = iconst.i64 -1073741824
-    v471 = iadd v464, v470  ; v470 = -1073741824
-    v472 = iconst.i64 -1
-    v473 = iadd.i64 v428, v472  ; v472 = -1
-    v474 = iconst.i64 8
-    v475 = imul v473, v474  ; v474 = 8
-    v476 = iadd.i64 v432, v475
-    v477 = load.i64 notrap aligned v476
-    v478 = iconst.i64 0x1fff_ffff_ffff
-    v479 = icmp ugt v477, v478  ; v478 = 0x1fff_ffff_ffff
-    v480 = load.i64 notrap aligned v432+0xd040
-    v481 = load.i64 notrap aligned v0+80
-    v482 = icmp uge v480, v481
-    v483 = iconst.i64 6
-    v484 = ushr v473, v483  ; v483 = 6
-    v485 = iconst.i64 8
-    v486 = imul v484, v485  ; v485 = 8
-    v487 = iadd.i64 v432, v486
-    v488 = load.i64 notrap aligned v487+0xcd08
-    v489 = iconst.i64 63
-    v490 = band v473, v489  ; v489 = 63
-    v491 = ushr v488, v490
-    v492 = iconst.i64 1
-    v493 = band v491, v492  ; v492 = 1
-    v494 = iconst.i64 0
-    v495 = icmp ne v493, v494  ; v494 = 0
-    v496 = band v482, v495
-    v497 = bor v479, v496
-    brif v497, block41(v1539), block44
+    v399 = load.i64 notrap aligned v3+136
+    v400 = load.i64 notrap aligned v3+176
+    v401 = iconst.i64 -9
+    v402 = iadd v400, v401  ; v401 = -9
+    v403 = iconst.i64 0x0377_bc83_bfdd
+    v404 = icmp sgt v402, v403  ; v403 = 0x0377_bc83_bfdd
+    v405 = iconst.i64 -7625597484987
+    v406 = iadd v402, v405  ; v405 = -7625597484987
+    v407 = select v404, v406, v402
+    v408 = iconst.i64 -3812798742493
+    v409 = icmp slt v407, v408  ; v408 = -3812798742493
+    v410 = iconst.i64 0x06ef_7907_7fbb
+    v411 = iadd v407, v410  ; v410 = 0x06ef_7907_7fbb
+    v412 = select v409, v411, v407
+    v413 = iconst.i64 0x1338_c000_2671
+    v414 = iadd v412, v413  ; v413 = 0x1338_c000_2671
+    v415 = iconst.i64 -3091795391920327733
+    v416 = umulhi v414, v415  ; v415 = -3091795391920327733
+    v417 = iconst.i64 14
+    v418 = ushr v416, v417  ; v417 = 14
+    v419 = iconst.i64 0x4ce3
+    v420 = imul v418, v419  ; v419 = 0x4ce3
+    v421 = isub v414, v420
+    v422 = iconst.i64 -9841
+    v423 = iadd v421, v422  ; v422 = -9841
+    v424 = iconst.i64 -1073741824
+    v425 = iadd v418, v424  ; v424 = -1073741824
+    v426 = iconst.i64 255
+    v427 = band v425, v426  ; v426 = 255
+    v428 = iconst.i64 16
+    v429 = imul v427, v428  ; v428 = 16
+    v430 = iadd.i64 v6, v429
+    v431 = load.i64 notrap aligned v430
+    v432 = icmp eq v431, v425
+    v433 = iconst.i64 9843
+    v434 = iadd v423, v433  ; v433 = 9843
+    v435 = iconst.i64 -6148914691236517205
+    v436 = imul v434, v435  ; v435 = -6148914691236517205
+    v437 = iconst.i64 0x5555_5555_5555_5555
+    v438 = icmp ule v436, v437  ; v437 = 0x5555_5555_5555_5555
+    v439 = band v432, v438
+    brif v439, block44, block43(v398)
 
 block44:
-    v498 = iconst.i64 0x7fff
-    v499 = band.i64 v443, v498  ; v498 = 0x7fff
-    v500 = iconst.i64 0x7fff
-    v501 = band.i64 v456, v500  ; v500 = 0x7fff
-    v502 = iconst.i64 15
-    v503 = ishl v501, v502  ; v502 = 15
-    v504 = iconst.i64 0x7fff
-    v505 = band.i64 v469, v504  ; v504 = 0x7fff
-    v506 = iconst.i64 30
-    v507 = ishl v505, v506  ; v506 = 30
-    v508 = bor v499, v503
-    v509 = bor v508, v507
-    store notrap aligned v509, v476
-    jump block43(v1540)
+    v440 = load.i64 notrap aligned v430+8
+    jump block42
 
-block41(v514: i64):
-    v518 -> v514
-    v1541 -> v514
-    v510 = iconst.i64 3
-    v511 = call fn1(v0, v404, v510, v391)  ; v510 = 3
-    v512 = iconst.i64 1
-    v513 = icmp eq v511, v512  ; v512 = 1
-    v515 = iconst.i64 9
-    brif v513, block11(v514, v515), block45  ; v515 = 9
-
-block45:
-    v516 = iconst.i64 2
-    v517 = icmp.i64 eq v511, v516  ; v516 = 2
-    v519 = iconst.i64 1
-    v520 = iadd.i64 v518, v519  ; v519 = 1
-    v521 = iconst.i64 12
-    brif v517, block11(v520, v521), block46  ; v521 = 12
+block42:
+    v441 = iconst.i64 0x1338_c000_2671
+    v442 = iadd.i64 v399, v441  ; v441 = 0x1338_c000_2671
+    v443 = iconst.i64 -3091795391920327733
+    v444 = umulhi v442, v443  ; v443 = -3091795391920327733
+    v445 = iconst.i64 14
+    v446 = ushr v444, v445  ; v445 = 14
+    v447 = iconst.i64 0x4ce3
+    v448 = imul v446, v447  ; v447 = 0x4ce3
+    v449 = isub v442, v448
+    v450 = iconst.i64 -9841
+    v451 = iadd v449, v450  ; v450 = -9841
+    v452 = iconst.i64 -1073741824
+    v453 = iadd v446, v452  ; v452 = -1073741824
+    v454 = iconst.i64 0x1338_c000_2671
+    v455 = iadd v453, v454  ; v454 = 0x1338_c000_2671
+    v456 = iconst.i64 -3091795391920327733
+    v457 = umulhi v455, v456  ; v456 = -3091795391920327733
+    v458 = iconst.i64 14
+    v459 = ushr v457, v458  ; v458 = 14
+    v460 = iconst.i64 0x4ce3
+    v461 = imul v459, v460  ; v460 = 0x4ce3
+    v462 = isub v455, v461
+    v463 = iconst.i64 -9841
+    v464 = iadd v462, v463  ; v463 = -9841
+    v465 = iconst.i64 -1073741824
+    v466 = iadd v459, v465  ; v465 = -1073741824
+    v467 = iconst.i64 0x1338_c000_2671
+    v468 = iadd v466, v467  ; v467 = 0x1338_c000_2671
+    v469 = iconst.i64 -3091795391920327733
+    v470 = umulhi v468, v469  ; v469 = -3091795391920327733
+    v471 = iconst.i64 14
+    v472 = ushr v470, v471  ; v471 = 14
+    v473 = iconst.i64 0x4ce3
+    v474 = imul v472, v473  ; v473 = 0x4ce3
+    v475 = isub v468, v474
+    v476 = iconst.i64 -9841
+    v477 = iadd v475, v476  ; v476 = -9841
+    v478 = iconst.i64 -1073741824
+    v479 = iadd v472, v478  ; v478 = -1073741824
+    v480 = iconst.i64 -1
+    v481 = iadd.i64 v436, v480  ; v480 = -1
+    v482 = iconst.i64 8
+    v483 = imul v481, v482  ; v482 = 8
+    v484 = iadd.i64 v440, v483
+    v485 = load.i64 notrap aligned v484
+    v486 = iconst.i64 0x1fff_ffff_ffff
+    v487 = icmp ugt v485, v486  ; v486 = 0x1fff_ffff_ffff
+    v488 = load.i64 notrap aligned v440+0xd040
+    v489 = load.i64 notrap aligned v0+80
+    v490 = icmp uge v488, v489
+    v491 = iconst.i64 6
+    v492 = ushr v481, v491  ; v491 = 6
+    v493 = iconst.i64 8
+    v494 = imul v492, v493  ; v493 = 8
+    v495 = iadd.i64 v440, v494
+    v496 = load.i64 notrap aligned v495+0xcd08
+    v497 = iconst.i64 63
+    v498 = band v481, v497  ; v497 = 63
+    v499 = ushr v496, v498
+    v500 = iconst.i64 1
+    v501 = band v499, v500  ; v500 = 1
+    v502 = iconst.i64 0
+    v503 = icmp ne v501, v502  ; v502 = 0
+    v504 = band v490, v503
+    v505 = bor v487, v504
+    brif v505, block43(v1546), block46
 
 block46:
-    jump block43(v1541)
+    v506 = iconst.i64 0x7fff
+    v507 = band.i64 v451, v506  ; v506 = 0x7fff
+    v508 = iconst.i64 0x7fff
+    v509 = band.i64 v464, v508  ; v508 = 0x7fff
+    v510 = iconst.i64 15
+    v511 = ishl v509, v510  ; v510 = 15
+    v512 = iconst.i64 0x7fff
+    v513 = band.i64 v477, v512  ; v512 = 0x7fff
+    v514 = iconst.i64 30
+    v515 = ishl v513, v514  ; v514 = 30
+    v516 = bor v507, v511
+    v517 = bor v516, v515
+    store notrap aligned v517, v484
+    jump block45(v1547)
 
 block43(v522: i64):
-    v523 = iconst.i64 1
-    v524 = iadd v522, v523  ; v523 = 1
-    v1542 -> v524
-    v1543 -> v524
+    v526 -> v522
+    v1548 -> v522
+    v518 = iconst.i64 3
+    v519 = call fn1(v0, v412, v518, v399)  ; v518 = 3
+    v520 = iconst.i64 1
+    v521 = icmp eq v519, v520  ; v520 = 1
+    v523 = iconst.i64 9
+    brif v521, block11(v522, v523), block47  ; v523 = 9
+
+block47:
+    v524 = iconst.i64 2
+    v525 = icmp.i64 eq v519, v524  ; v524 = 2
+    v527 = iconst.i64 1
+    v528 = iadd.i64 v526, v527  ; v527 = 1
+    v529 = iconst.i64 12
+    brif v525, block11(v528, v529), block48  ; v529 = 12
+
+block48:
+    jump block45(v1548)
+
+block45(v530: i64):
+    v531 = iconst.i64 1
+    v532 = iadd v530, v531  ; v531 = 1
+    v1549 -> v532
+    v1550 -> v532
     jump block5
 
 block5:
-    v525 = iconst.i64 0
-    v526 = load.i64 notrap aligned v3+160
-    v527 = iconst.i64 0
-    v528 = iadd v526, v527  ; v527 = 0
-    v529 = iconst.i64 0x0377_bc83_bfdd
-    v530 = icmp sgt v528, v529  ; v529 = 0x0377_bc83_bfdd
-    v531 = iconst.i64 -7625597484987
-    v532 = iadd v528, v531  ; v531 = -7625597484987
-    v533 = select v530, v532, v528
-    v534 = iconst.i64 -3812798742493
-    v535 = icmp slt v533, v534  ; v534 = -3812798742493
-    v536 = iconst.i64 0x06ef_7907_7fbb
-    v537 = iadd v533, v536  ; v536 = 0x06ef_7907_7fbb
-    v538 = select v535, v537, v533
-    v539 = iconst.i64 0x1338_c000_2671
-    v540 = iadd v538, v539  ; v539 = 0x1338_c000_2671
-    v541 = iconst.i64 -3091795391920327733
-    v542 = umulhi v540, v541  ; v541 = -3091795391920327733
-    v543 = iconst.i64 14
-    v544 = ushr v542, v543  ; v543 = 14
-    v545 = iconst.i64 0x4ce3
-    v546 = imul v544, v545  ; v545 = 0x4ce3
-    v547 = isub v540, v546
-    v548 = iconst.i64 -9841
-    v549 = iadd v547, v548  ; v548 = -9841
-    v550 = iconst.i64 -1073741824
-    v551 = iadd v544, v550  ; v550 = -1073741824
-    v552 = iconst.i64 255
-    v553 = band v551, v552  ; v552 = 255
-    v554 = iconst.i64 16
-    v555 = imul v553, v554  ; v554 = 16
-    v556 = iadd.i64 v6, v555
-    v557 = load.i64 notrap aligned v556
-    v558 = icmp eq v557, v551
-    v559 = iconst.i64 9843
-    v560 = iadd v549, v559  ; v559 = 9843
-    v561 = iconst.i64 -6148914691236517205
-    v562 = imul v560, v561  ; v561 = -6148914691236517205
-    v563 = iconst.i64 0x5555_5555_5555_5555
-    v564 = icmp ule v562, v563  ; v563 = 0x5555_5555_5555_5555
-    v565 = band v558, v564
-    brif v565, block49, block48(v524)
-
-block49:
-    v566 = load.i64 notrap aligned v556+8
-    jump block47
-
-block47:
-    v567 = iconst.i64 0x1338_c000_2671
-    v568 = iadd.i64 v525, v567  ; v525 = 0, v567 = 0x1338_c000_2671
-    v569 = iconst.i64 -3091795391920327733
-    v570 = umulhi v568, v569  ; v569 = -3091795391920327733
-    v571 = iconst.i64 14
-    v572 = ushr v570, v571  ; v571 = 14
-    v573 = iconst.i64 0x4ce3
-    v574 = imul v572, v573  ; v573 = 0x4ce3
-    v575 = isub v568, v574
-    v576 = iconst.i64 -9841
-    v577 = iadd v575, v576  ; v576 = -9841
-    v578 = iconst.i64 -1073741824
-    v579 = iadd v572, v578  ; v578 = -1073741824
-    v580 = iconst.i64 0x1338_c000_2671
-    v581 = iadd v579, v580  ; v580 = 0x1338_c000_2671
-    v582 = iconst.i64 -3091795391920327733
-    v583 = umulhi v581, v582  ; v582 = -3091795391920327733
-    v584 = iconst.i64 14
-    v585 = ushr v583, v584  ; v584 = 14
-    v586 = iconst.i64 0x4ce3
-    v587 = imul v585, v586  ; v586 = 0x4ce3
-    v588 = isub v581, v587
-    v589 = iconst.i64 -9841
-    v590 = iadd v588, v589  ; v589 = -9841
-    v591 = iconst.i64 -1073741824
-    v592 = iadd v585, v591  ; v591 = -1073741824
-    v593 = iconst.i64 0x1338_c000_2671
-    v594 = iadd v592, v593  ; v593 = 0x1338_c000_2671
-    v595 = iconst.i64 -3091795391920327733
-    v596 = umulhi v594, v595  ; v595 = -3091795391920327733
-    v597 = iconst.i64 14
-    v598 = ushr v596, v597  ; v597 = 14
-    v599 = iconst.i64 0x4ce3
-    v600 = imul v598, v599  ; v599 = 0x4ce3
-    v601 = isub v594, v600
-    v602 = iconst.i64 -9841
-    v603 = iadd v601, v602  ; v602 = -9841
-    v604 = iconst.i64 -1073741824
-    v605 = iadd v598, v604  ; v604 = -1073741824
-    v606 = iconst.i64 -1
-    v607 = iadd.i64 v562, v606  ; v606 = -1
-    v608 = iconst.i64 8
-    v609 = imul v607, v608  ; v608 = 8
-    v610 = iadd.i64 v566, v609
-    v611 = load.i64 notrap aligned v610
-    v612 = iconst.i64 0x1fff_ffff_ffff
-    v613 = icmp ugt v611, v612  ; v612 = 0x1fff_ffff_ffff
-    v614 = load.i64 notrap aligned v566+0xd040
-    v615 = load.i64 notrap aligned v0+80
-    v616 = icmp uge v614, v615
-    v617 = iconst.i64 6
-    v618 = ushr v607, v617  ; v617 = 6
-    v619 = iconst.i64 8
-    v620 = imul v618, v619  ; v619 = 8
-    v621 = iadd.i64 v566, v620
-    v622 = load.i64 notrap aligned v621+0xcd08
-    v623 = iconst.i64 63
-    v624 = band v607, v623  ; v623 = 63
-    v625 = ushr v622, v624
-    v626 = iconst.i64 1
-    v627 = band v625, v626  ; v626 = 1
-    v628 = iconst.i64 0
-    v629 = icmp ne v627, v628  ; v628 = 0
-    v630 = band v616, v629
-    v631 = bor v613, v630
-    brif v631, block48(v1542), block51
+    v533 = iconst.i64 0
+    v534 = load.i64 notrap aligned v3+160
+    v535 = iconst.i64 0
+    v536 = iadd v534, v535  ; v535 = 0
+    v537 = iconst.i64 0x0377_bc83_bfdd
+    v538 = icmp sgt v536, v537  ; v537 = 0x0377_bc83_bfdd
+    v539 = iconst.i64 -7625597484987
+    v540 = iadd v536, v539  ; v539 = -7625597484987
+    v541 = select v538, v540, v536
+    v542 = iconst.i64 -3812798742493
+    v543 = icmp slt v541, v542  ; v542 = -3812798742493
+    v544 = iconst.i64 0x06ef_7907_7fbb
+    v545 = iadd v541, v544  ; v544 = 0x06ef_7907_7fbb
+    v546 = select v543, v545, v541
+    v547 = iconst.i64 0x1338_c000_2671
+    v548 = iadd v546, v547  ; v547 = 0x1338_c000_2671
+    v549 = iconst.i64 -3091795391920327733
+    v550 = umulhi v548, v549  ; v549 = -3091795391920327733
+    v551 = iconst.i64 14
+    v552 = ushr v550, v551  ; v551 = 14
+    v553 = iconst.i64 0x4ce3
+    v554 = imul v552, v553  ; v553 = 0x4ce3
+    v555 = isub v548, v554
+    v556 = iconst.i64 -9841
+    v557 = iadd v555, v556  ; v556 = -9841
+    v558 = iconst.i64 -1073741824
+    v559 = iadd v552, v558  ; v558 = -1073741824
+    v560 = iconst.i64 255
+    v561 = band v559, v560  ; v560 = 255
+    v562 = iconst.i64 16
+    v563 = imul v561, v562  ; v562 = 16
+    v564 = iadd.i64 v6, v563
+    v565 = load.i64 notrap aligned v564
+    v566 = icmp eq v565, v559
+    v567 = iconst.i64 9843
+    v568 = iadd v557, v567  ; v567 = 9843
+    v569 = iconst.i64 -6148914691236517205
+    v570 = imul v568, v569  ; v569 = -6148914691236517205
+    v571 = iconst.i64 0x5555_5555_5555_5555
+    v572 = icmp ule v570, v571  ; v571 = 0x5555_5555_5555_5555
+    v573 = band v566, v572
+    brif v573, block51, block50(v532)
 
 block51:
-    v632 = iconst.i64 0x7fff
-    v633 = band.i64 v577, v632  ; v632 = 0x7fff
-    v634 = iconst.i64 0x7fff
-    v635 = band.i64 v590, v634  ; v634 = 0x7fff
-    v636 = iconst.i64 15
-    v637 = ishl v635, v636  ; v636 = 15
-    v638 = iconst.i64 0x7fff
-    v639 = band.i64 v603, v638  ; v638 = 0x7fff
-    v640 = iconst.i64 30
-    v641 = ishl v639, v640  ; v640 = 30
-    v642 = bor v633, v637
-    v643 = bor v642, v641
-    store notrap aligned v643, v610
-    jump block50(v1543)
+    v574 = load.i64 notrap aligned v564+8
+    jump block49
 
-block48(v648: i64):
-    v652 -> v648
-    v1544 -> v648
-    v644 = iconst.i64 3
-    v645 = call fn1(v0, v538, v644, v525)  ; v644 = 3, v525 = 0
-    v646 = iconst.i64 1
-    v647 = icmp eq v645, v646  ; v646 = 1
-    v649 = iconst.i64 12
-    brif v647, block11(v648, v649), block52  ; v649 = 12
-
-block52:
-    v650 = iconst.i64 2
-    v651 = icmp.i64 eq v645, v650  ; v650 = 2
-    v653 = iconst.i64 1
-    v654 = iadd.i64 v652, v653  ; v653 = 1
-    v655 = iconst.i64 15
-    brif v651, block11(v654, v655), block53  ; v655 = 15
+block49:
+    v575 = iconst.i64 0x1338_c000_2671
+    v576 = iadd.i64 v533, v575  ; v533 = 0, v575 = 0x1338_c000_2671
+    v577 = iconst.i64 -3091795391920327733
+    v578 = umulhi v576, v577  ; v577 = -3091795391920327733
+    v579 = iconst.i64 14
+    v580 = ushr v578, v579  ; v579 = 14
+    v581 = iconst.i64 0x4ce3
+    v582 = imul v580, v581  ; v581 = 0x4ce3
+    v583 = isub v576, v582
+    v584 = iconst.i64 -9841
+    v585 = iadd v583, v584  ; v584 = -9841
+    v586 = iconst.i64 -1073741824
+    v587 = iadd v580, v586  ; v586 = -1073741824
+    v588 = iconst.i64 0x1338_c000_2671
+    v589 = iadd v587, v588  ; v588 = 0x1338_c000_2671
+    v590 = iconst.i64 -3091795391920327733
+    v591 = umulhi v589, v590  ; v590 = -3091795391920327733
+    v592 = iconst.i64 14
+    v593 = ushr v591, v592  ; v592 = 14
+    v594 = iconst.i64 0x4ce3
+    v595 = imul v593, v594  ; v594 = 0x4ce3
+    v596 = isub v589, v595
+    v597 = iconst.i64 -9841
+    v598 = iadd v596, v597  ; v597 = -9841
+    v599 = iconst.i64 -1073741824
+    v600 = iadd v593, v599  ; v599 = -1073741824
+    v601 = iconst.i64 0x1338_c000_2671
+    v602 = iadd v600, v601  ; v601 = 0x1338_c000_2671
+    v603 = iconst.i64 -3091795391920327733
+    v604 = umulhi v602, v603  ; v603 = -3091795391920327733
+    v605 = iconst.i64 14
+    v606 = ushr v604, v605  ; v605 = 14
+    v607 = iconst.i64 0x4ce3
+    v608 = imul v606, v607  ; v607 = 0x4ce3
+    v609 = isub v602, v608
+    v610 = iconst.i64 -9841
+    v611 = iadd v609, v610  ; v610 = -9841
+    v612 = iconst.i64 -1073741824
+    v613 = iadd v606, v612  ; v612 = -1073741824
+    v614 = iconst.i64 -1
+    v615 = iadd.i64 v570, v614  ; v614 = -1
+    v616 = iconst.i64 8
+    v617 = imul v615, v616  ; v616 = 8
+    v618 = iadd.i64 v574, v617
+    v619 = load.i64 notrap aligned v618
+    v620 = iconst.i64 0x1fff_ffff_ffff
+    v621 = icmp ugt v619, v620  ; v620 = 0x1fff_ffff_ffff
+    v622 = load.i64 notrap aligned v574+0xd040
+    v623 = load.i64 notrap aligned v0+80
+    v624 = icmp uge v622, v623
+    v625 = iconst.i64 6
+    v626 = ushr v615, v625  ; v625 = 6
+    v627 = iconst.i64 8
+    v628 = imul v626, v627  ; v627 = 8
+    v629 = iadd.i64 v574, v628
+    v630 = load.i64 notrap aligned v629+0xcd08
+    v631 = iconst.i64 63
+    v632 = band v615, v631  ; v631 = 63
+    v633 = ushr v630, v632
+    v634 = iconst.i64 1
+    v635 = band v633, v634  ; v634 = 1
+    v636 = iconst.i64 0
+    v637 = icmp ne v635, v636  ; v636 = 0
+    v638 = band v624, v637
+    v639 = bor v621, v638
+    brif v639, block50(v1549), block53
 
 block53:
-    jump block50(v1544)
+    v640 = iconst.i64 0x7fff
+    v641 = band.i64 v585, v640  ; v640 = 0x7fff
+    v642 = iconst.i64 0x7fff
+    v643 = band.i64 v598, v642  ; v642 = 0x7fff
+    v644 = iconst.i64 15
+    v645 = ishl v643, v644  ; v644 = 15
+    v646 = iconst.i64 0x7fff
+    v647 = band.i64 v611, v646  ; v646 = 0x7fff
+    v648 = iconst.i64 30
+    v649 = ishl v647, v648  ; v648 = 30
+    v650 = bor v641, v645
+    v651 = bor v650, v649
+    store notrap aligned v651, v618
+    jump block52(v1550)
 
 block50(v656: i64):
-    v657 = iconst.i64 1
-    v658 = iadd v656, v657  ; v657 = 1
-    v1545 -> v658
+    v660 -> v656
+    v1551 -> v656
+    v652 = iconst.i64 3
+    v653 = call fn1(v0, v546, v652, v533)  ; v652 = 3, v533 = 0
+    v654 = iconst.i64 1
+    v655 = icmp eq v653, v654  ; v654 = 1
+    v657 = iconst.i64 12
+    brif v655, block11(v656, v657), block54  ; v657 = 12
+
+block54:
+    v658 = iconst.i64 2
+    v659 = icmp.i64 eq v653, v658  ; v658 = 2
+    v661 = iconst.i64 1
+    v662 = iadd.i64 v660, v661  ; v661 = 1
+    v663 = iconst.i64 15
+    brif v659, block11(v662, v663), block55  ; v663 = 15
+
+block55:
+    jump block52(v1551)
+
+block52(v664: i64):
+    v665 = iconst.i64 1
+    v666 = iadd v664, v665  ; v665 = 1
+    v907 -> v666
+    v1552 -> v666
+    v1553 -> v666
+    v1555 -> v666
+    v1556 -> v666
+    v1557 -> v666
+    v1558 -> v666
     jump block6
 
 block6:
-    v659 = load.i64 notrap aligned v3+144
-    v660 = load.i64 notrap aligned v3+160
-    v661 = iconst.i64 0
-    v662 = iadd v660, v661  ; v661 = 0
-    v663 = iconst.i64 0x0377_bc83_bfdd
-    v664 = icmp sgt v662, v663  ; v663 = 0x0377_bc83_bfdd
-    v665 = iconst.i64 -7625597484987
-    v666 = iadd v662, v665  ; v665 = -7625597484987
-    v667 = select v664, v666, v662
-    v668 = iconst.i64 -3812798742493
-    v669 = icmp slt v667, v668  ; v668 = -3812798742493
-    v670 = iconst.i64 0x06ef_7907_7fbb
-    v671 = iadd v667, v670  ; v670 = 0x06ef_7907_7fbb
-    v672 = select v669, v671, v667
-    v673 = iconst.i64 0x1338_c000_2671
-    v674 = iadd v672, v673  ; v673 = 0x1338_c000_2671
-    v675 = iconst.i64 -3091795391920327733
-    v676 = umulhi v674, v675  ; v675 = -3091795391920327733
-    v677 = iconst.i64 14
-    v678 = ushr v676, v677  ; v677 = 14
-    v679 = iconst.i64 0x4ce3
-    v680 = imul v678, v679  ; v679 = 0x4ce3
-    v681 = isub v674, v680
-    v682 = iconst.i64 -9841
-    v683 = iadd v681, v682  ; v682 = -9841
-    v684 = iconst.i64 -1073741824
-    v685 = iadd v678, v684  ; v684 = -1073741824
-    v686 = iconst.i64 255
-    v687 = band v685, v686  ; v686 = 255
-    v688 = iconst.i64 16
-    v689 = imul v687, v688  ; v688 = 16
-    v690 = iadd.i64 v6, v689
-    v691 = load.i64 notrap aligned v690
-    v692 = icmp eq v691, v685
-    v693 = iconst.i64 9838
-    v694 = icmp sle v683, v693  ; v693 = 9838
-    v695 = band v692, v694
-    brif v695, block56, block55(v658)
-
-block56:
-    v696 = load.i64 notrap aligned v690+8
-    jump block54
-
-block54:
-    v697 = iconst.i64 9841
-    v698 = iadd.i64 v683, v697  ; v697 = 9841
-    v699 = iconst.i64 0xaaab
-    v700 = imul v698, v699  ; v699 = 0xaaab
-    v701 = iconst.i64 17
-    v702 = ushr v700, v701  ; v701 = 17
-    v703 = iconst.i64 3
-    v704 = imul v702, v703  ; v703 = 3
-    v705 = isub v698, v704
-    v706 = iconst.i64 8
-    v707 = imul v702, v706  ; v706 = 8
-    v708 = iadd.i64 v696, v707
-    v709 = iconst.i64 9844
-    v710 = iadd.i64 v683, v709  ; v709 = 9844
-    v711 = iconst.i64 0xaaab
-    v712 = imul v710, v711  ; v711 = 0xaaab
-    v713 = iconst.i64 17
-    v714 = ushr v712, v713  ; v713 = 17
-    v715 = iconst.i64 3
-    v716 = imul v714, v715  ; v715 = 3
-    v717 = isub v710, v716
-    v718 = iconst.i64 8
-    v719 = imul v714, v718  ; v718 = 8
-    v720 = iadd.i64 v696, v719
-    v721 = iconst.i8 0
-    v722 = load.i64 notrap aligned v708
-    v723 = iconst.i64 0x1fff_ffff_ffff
-    v724 = icmp ugt v722, v723  ; v723 = 0x1fff_ffff_ffff
-    v725 = load.i64 notrap aligned v696+0xd040
-    v726 = load.i64 notrap aligned v0+80
-    v727 = icmp uge v725, v726
-    v728 = iconst.i64 6
-    v729 = ushr v702, v728  ; v728 = 6
-    v730 = iconst.i64 8
-    v731 = imul v729, v730  ; v730 = 8
-    v732 = iadd.i64 v696, v731
-    v733 = load.i64 notrap aligned v732+0xcd08
-    v734 = iconst.i64 63
-    v735 = band v702, v734  ; v734 = 63
-    v736 = ushr v733, v735
-    v737 = iconst.i64 1
-    v738 = band v736, v737  ; v737 = 1
-    v739 = iconst.i64 0
-    v740 = icmp ne v738, v739  ; v739 = 0
-    v741 = band v727, v740
-    v742 = bor v724, v741
-    v743 = bor v721, v742  ; v721 = 0
-    v744 = load.i64 notrap aligned v720
-    v745 = iconst.i64 0x1fff_ffff_ffff
-    v746 = icmp ugt v744, v745  ; v745 = 0x1fff_ffff_ffff
-    v747 = load.i64 notrap aligned v696+0xd040
-    v748 = load.i64 notrap aligned v0+80
-    v749 = icmp uge v747, v748
-    v750 = iconst.i64 6
-    v751 = ushr v714, v750  ; v750 = 6
-    v752 = iconst.i64 8
-    v753 = imul v751, v752  ; v752 = 8
-    v754 = iadd.i64 v696, v753
-    v755 = load.i64 notrap aligned v754+0xcd08
-    v756 = iconst.i64 63
-    v757 = band v714, v756  ; v756 = 63
-    v758 = ushr v755, v757
-    v759 = iconst.i64 1
-    v760 = band v758, v759  ; v759 = 1
-    v761 = iconst.i64 0
-    v762 = icmp ne v760, v761  ; v761 = 0
-    v763 = band v749, v762
-    v764 = bor v746, v763
-    v765 = bor v743, v764
-    brif v765, block55(v1545), block58
+    v667 = load.i64 notrap aligned v3+144
+    v668 = load.i64 notrap aligned v3+160
+    v669 = iconst.i64 0
+    v670 = iadd v668, v669  ; v669 = 0
+    v671 = iconst.i64 0x0377_bc83_bfdd
+    v672 = icmp sgt v670, v671  ; v671 = 0x0377_bc83_bfdd
+    v673 = iconst.i64 -7625597484987
+    v674 = iadd v670, v673  ; v673 = -7625597484987
+    v675 = select v672, v674, v670
+    v676 = iconst.i64 -3812798742493
+    v677 = icmp slt v675, v676  ; v676 = -3812798742493
+    v678 = iconst.i64 0x06ef_7907_7fbb
+    v679 = iadd v675, v678  ; v678 = 0x06ef_7907_7fbb
+    v680 = select v677, v679, v675
+    v681 = iconst.i64 0x1338_c000_2671
+    v682 = iadd v680, v681  ; v681 = 0x1338_c000_2671
+    v683 = iconst.i64 -3091795391920327733
+    v684 = umulhi v682, v683  ; v683 = -3091795391920327733
+    v685 = iconst.i64 14
+    v686 = ushr v684, v685  ; v685 = 14
+    v687 = iconst.i64 0x4ce3
+    v688 = imul v686, v687  ; v687 = 0x4ce3
+    v689 = isub v682, v688
+    v690 = iconst.i64 -9841
+    v691 = iadd v689, v690  ; v690 = -9841
+    v692 = iconst.i64 -1073741824
+    v693 = iadd v686, v692  ; v692 = -1073741824
+    v694 = iconst.i64 255
+    v695 = band v693, v694  ; v694 = 255
+    v696 = iconst.i64 16
+    v697 = imul v695, v696  ; v696 = 16
+    v698 = iadd.i64 v6, v697
+    v699 = load.i64 notrap aligned v698
+    v700 = icmp eq v699, v693
+    v701 = iconst.i64 9838
+    v702 = icmp sle v691, v701  ; v701 = 9838
+    v703 = band v700, v702
+    brif v703, block58, block57(v666)
 
 block58:
-    v766 = iconst.i64 0
-    v767 = ushr.i64 v659, v766  ; v766 = 0
-    v768 = iconst.i64 255
-    v769 = band v767, v768  ; v768 = 255
-    v770 = iconst.i64 9841
-    v771 = iadd.i64 v683, v770  ; v770 = 9841
-    v772 = iconst.i64 0xaaab
-    v773 = imul v771, v772  ; v772 = 0xaaab
-    v774 = iconst.i64 17
-    v775 = ushr v773, v774  ; v774 = 17
-    v776 = iconst.i64 3
-    v777 = imul v775, v776  ; v776 = 3
-    v778 = isub v771, v777
-    v779 = iconst.i64 8
-    v780 = imul v775, v779  ; v779 = 8
-    v781 = iadd.i64 v696, v780
-    v782 = iconst.i64 15
-    v783 = imul v778, v782  ; v782 = 15
-    v784 = iconst.i64 0x7fff
-    v785 = ishl v784, v783  ; v784 = 0x7fff
-    v786 = bnot v785
-    v787 = iconst.i64 0x1fff_ffff_ffff
-    v788 = band v786, v787  ; v787 = 0x1fff_ffff_ffff
-    v789 = iconst.i64 0x7fff
-    v790 = band v769, v789  ; v789 = 0x7fff
-    v791 = ishl v790, v783
-    v792 = load.i64 notrap aligned v781
-    jump block59(v792, v1545)
+    v704 = load.i64 notrap aligned v698+8
+    jump block56
 
-block59(v793: i64, v1546: i64):
-    v1552 -> v1546
-    v794 = iconst.i64 0x1fff_ffff_ffff
-    v795 = icmp ugt v793, v794  ; v794 = 0x1fff_ffff_ffff
-    brif v795, block55(v1546), block60
+block56:
+    v705 = iconst.i64 9841
+    v706 = iadd.i64 v691, v705  ; v705 = 9841
+    v707 = iconst.i64 0xaaab
+    v708 = imul v706, v707  ; v707 = 0xaaab
+    v709 = iconst.i64 17
+    v710 = ushr v708, v709  ; v709 = 17
+    v711 = iconst.i64 3
+    v712 = imul v710, v711  ; v711 = 3
+    v713 = isub v706, v712
+    v714 = iconst.i64 8
+    v715 = imul v710, v714  ; v714 = 8
+    v716 = iadd.i64 v704, v715
+    v717 = iconst.i64 9844
+    v718 = iadd.i64 v691, v717  ; v717 = 9844
+    v719 = iconst.i64 0xaaab
+    v720 = imul v718, v719  ; v719 = 0xaaab
+    v721 = iconst.i64 17
+    v722 = ushr v720, v721  ; v721 = 17
+    v723 = iconst.i64 3
+    v724 = imul v722, v723  ; v723 = 3
+    v725 = isub v718, v724
+    v726 = iconst.i64 8
+    v727 = imul v722, v726  ; v726 = 8
+    v728 = iadd.i64 v704, v727
+    v729 = iconst.i8 0
+    v730 = load.i64 notrap aligned v704+0xd040
+    v731 = load.i64 notrap aligned v0+80
+    v732 = icmp uge v730, v731
+    v733 = iconst.i64 6
+    v734 = ushr v710, v733  ; v733 = 6
+    v735 = iconst.i64 8
+    v736 = imul v734, v735  ; v735 = 8
+    v737 = iadd.i64 v704, v736
+    v738 = load.i64 notrap aligned v737+0xcd08
+    v739 = iconst.i64 63
+    v740 = band v710, v739  ; v739 = 63
+    v741 = ushr v738, v740
+    v742 = iconst.i64 1
+    v743 = band v741, v742  ; v742 = 1
+    v744 = iconst.i64 0
+    v745 = icmp ne v743, v744  ; v744 = 0
+    v746 = band v732, v745
+    v747 = bor v729, v746  ; v729 = 0
+    v748 = load.i64 notrap aligned v704+0xd040
+    v749 = load.i64 notrap aligned v0+80
+    v750 = icmp uge v748, v749
+    v751 = iconst.i64 6
+    v752 = ushr v722, v751  ; v751 = 6
+    v753 = iconst.i64 8
+    v754 = imul v752, v753  ; v753 = 8
+    v755 = iadd.i64 v704, v754
+    v756 = load.i64 notrap aligned v755+0xcd08
+    v757 = iconst.i64 63
+    v758 = band v722, v757  ; v757 = 63
+    v759 = ushr v756, v758
+    v760 = iconst.i64 1
+    v761 = band v759, v760  ; v760 = 1
+    v762 = iconst.i64 0
+    v763 = icmp ne v761, v762  ; v762 = 0
+    v764 = band v750, v763
+    v765 = bor v747, v764
+    brif v765, block57(v1552), block60
 
 block60:
-    v796 = band.i64 v793, v788
-    v797 = bor v796, v791
-    v798 = atomic_cas notrap aligned v781, v793, v797
-    v799 = icmp eq v798, v793
-    brif v799, block61, block59(v798, v1552)
+    v766 = iconst.i8 0
+    v767 = iconst.i64 0
+    v768 = ushr.i64 v667, v767  ; v767 = 0
+    v769 = iconst.i64 255
+    v770 = band v768, v769  ; v769 = 255
+    v771 = iconst.i64 9841
+    v772 = iadd.i64 v691, v771  ; v771 = 9841
+    v773 = iconst.i64 0xaaab
+    v774 = imul v772, v773  ; v773 = 0xaaab
+    v775 = iconst.i64 17
+    v776 = ushr v774, v775  ; v775 = 17
+    v777 = iconst.i64 3
+    v778 = imul v776, v777  ; v777 = 3
+    v779 = isub v772, v778
+    v780 = iconst.i64 8
+    v781 = imul v776, v780  ; v780 = 8
+    v782 = iadd.i64 v704, v781
+    v783 = iconst.i64 15
+    v784 = imul v779, v783  ; v783 = 15
+    v785 = iconst.i64 0x7fff
+    v786 = ishl v785, v784  ; v785 = 0x7fff
+    v787 = bnot v786
+    v788 = iconst.i64 0x1fff_ffff_ffff
+    v789 = band v787, v788  ; v788 = 0x1fff_ffff_ffff
+    v790 = iconst.i64 0x7fff
+    v791 = band v770, v790  ; v790 = 0x7fff
+    v792 = ishl v791, v784
+    v793 = load.i64 notrap aligned v782
+    jump block61(v793)
 
-block61:
-    v800 = iconst.i64 8
-    v801 = ushr.i64 v659, v800  ; v800 = 8
-    v802 = iconst.i64 255
-    v803 = band v801, v802  ; v802 = 255
-    v804 = iconst.i64 9842
-    v805 = iadd.i64 v683, v804  ; v804 = 9842
-    v806 = iconst.i64 0xaaab
-    v807 = imul v805, v806  ; v806 = 0xaaab
-    v808 = iconst.i64 17
-    v809 = ushr v807, v808  ; v808 = 17
-    v810 = iconst.i64 3
-    v811 = imul v809, v810  ; v810 = 3
-    v812 = isub v805, v811
-    v813 = iconst.i64 8
-    v814 = imul v809, v813  ; v813 = 8
-    v815 = iadd.i64 v696, v814
-    v816 = iconst.i64 15
-    v817 = imul v812, v816  ; v816 = 15
-    v818 = iconst.i64 0x7fff
-    v819 = ishl v818, v817  ; v818 = 0x7fff
-    v820 = bnot v819
-    v821 = iconst.i64 0x1fff_ffff_ffff
-    v822 = band v820, v821  ; v821 = 0x1fff_ffff_ffff
-    v823 = iconst.i64 0x7fff
-    v824 = band v803, v823  ; v823 = 0x7fff
-    v825 = ishl v824, v817
-    v826 = load.i64 notrap aligned v815
-    jump block62(v826, v1552)
+block61(v794: i64):
+    v795 = band v794, v789
+    v796 = bor v795, v792
+    v797 = atomic_cas notrap aligned v782, v794, v796
+    v798 = icmp eq v797, v794
+    brif v798, block62, block61(v797)
 
-block62(v827: i64, v1547: i64):
-    v1553 -> v1547
-    v828 = iconst.i64 0x1fff_ffff_ffff
-    v829 = icmp ugt v827, v828  ; v828 = 0x1fff_ffff_ffff
-    brif v829, block55(v1547), block63
+block62:
+    v799 = iconst.i64 0x1fff_ffff_ffff
+    v800 = icmp.i64 ugt v794, v799  ; v799 = 0x1fff_ffff_ffff
+    v801 = bor.i8 v766, v800  ; v766 = 0
+    v802 = iconst.i64 8
+    v803 = ushr.i64 v667, v802  ; v802 = 8
+    v804 = iconst.i64 255
+    v805 = band v803, v804  ; v804 = 255
+    v806 = iconst.i64 9842
+    v807 = iadd.i64 v691, v806  ; v806 = 9842
+    v808 = iconst.i64 0xaaab
+    v809 = imul v807, v808  ; v808 = 0xaaab
+    v810 = iconst.i64 17
+    v811 = ushr v809, v810  ; v810 = 17
+    v812 = iconst.i64 3
+    v813 = imul v811, v812  ; v812 = 3
+    v814 = isub v807, v813
+    v815 = iconst.i64 8
+    v816 = imul v811, v815  ; v815 = 8
+    v817 = iadd.i64 v704, v816
+    v818 = iconst.i64 15
+    v819 = imul v814, v818  ; v818 = 15
+    v820 = iconst.i64 0x7fff
+    v821 = ishl v820, v819  ; v820 = 0x7fff
+    v822 = bnot v821
+    v823 = iconst.i64 0x1fff_ffff_ffff
+    v824 = band v822, v823  ; v823 = 0x1fff_ffff_ffff
+    v825 = iconst.i64 0x7fff
+    v826 = band v805, v825  ; v825 = 0x7fff
+    v827 = ishl v826, v819
+    v828 = load.i64 notrap aligned v817
+    jump block63(v828)
 
-block63:
-    v830 = band.i64 v827, v822
-    v831 = bor v830, v825
-    v832 = atomic_cas notrap aligned v815, v827, v831
-    v833 = icmp eq v832, v827
-    brif v833, block64, block62(v832, v1553)
+block63(v829: i64):
+    v830 = band v829, v824
+    v831 = bor v830, v827
+    v832 = atomic_cas notrap aligned v817, v829, v831
+    v833 = icmp eq v832, v829
+    brif v833, block64, block63(v832)
 
 block64:
-    v834 = iconst.i64 16
-    v835 = ushr.i64 v659, v834  ; v834 = 16
-    v836 = iconst.i64 255
-    v837 = band v835, v836  ; v836 = 255
-    v838 = iconst.i64 9843
-    v839 = iadd.i64 v683, v838  ; v838 = 9843
-    v840 = iconst.i64 0xaaab
-    v841 = imul v839, v840  ; v840 = 0xaaab
-    v842 = iconst.i64 17
-    v843 = ushr v841, v842  ; v842 = 17
-    v844 = iconst.i64 3
-    v845 = imul v843, v844  ; v844 = 3
-    v846 = isub v839, v845
-    v847 = iconst.i64 8
-    v848 = imul v843, v847  ; v847 = 8
-    v849 = iadd.i64 v696, v848
-    v850 = iconst.i64 15
-    v851 = imul v846, v850  ; v850 = 15
-    v852 = iconst.i64 0x7fff
-    v853 = ishl v852, v851  ; v852 = 0x7fff
-    v854 = bnot v853
-    v855 = iconst.i64 0x1fff_ffff_ffff
-    v856 = band v854, v855  ; v855 = 0x1fff_ffff_ffff
-    v857 = iconst.i64 0x7fff
-    v858 = band v837, v857  ; v857 = 0x7fff
-    v859 = ishl v858, v851
-    v860 = load.i64 notrap aligned v849
-    jump block65(v860, v1553)
+    v834 = iconst.i64 0x1fff_ffff_ffff
+    v835 = icmp.i64 ugt v829, v834  ; v834 = 0x1fff_ffff_ffff
+    v836 = bor.i8 v801, v835
+    v837 = iconst.i64 16
+    v838 = ushr.i64 v667, v837  ; v837 = 16
+    v839 = iconst.i64 255
+    v840 = band v838, v839  ; v839 = 255
+    v841 = iconst.i64 9843
+    v842 = iadd.i64 v691, v841  ; v841 = 9843
+    v843 = iconst.i64 0xaaab
+    v844 = imul v842, v843  ; v843 = 0xaaab
+    v845 = iconst.i64 17
+    v846 = ushr v844, v845  ; v845 = 17
+    v847 = iconst.i64 3
+    v848 = imul v846, v847  ; v847 = 3
+    v849 = isub v842, v848
+    v850 = iconst.i64 8
+    v851 = imul v846, v850  ; v850 = 8
+    v852 = iadd.i64 v704, v851
+    v853 = iconst.i64 15
+    v854 = imul v849, v853  ; v853 = 15
+    v855 = iconst.i64 0x7fff
+    v856 = ishl v855, v854  ; v855 = 0x7fff
+    v857 = bnot v856
+    v858 = iconst.i64 0x1fff_ffff_ffff
+    v859 = band v857, v858  ; v858 = 0x1fff_ffff_ffff
+    v860 = iconst.i64 0x7fff
+    v861 = band v840, v860  ; v860 = 0x7fff
+    v862 = ishl v861, v854
+    v863 = load.i64 notrap aligned v852
+    jump block65(v863)
 
-block65(v861: i64, v1548: i64):
-    v1554 -> v1548
-    v862 = iconst.i64 0x1fff_ffff_ffff
-    v863 = icmp ugt v861, v862  ; v862 = 0x1fff_ffff_ffff
-    brif v863, block55(v1548), block66
+block65(v864: i64):
+    v865 = band v864, v859
+    v866 = bor v865, v862
+    v867 = atomic_cas notrap aligned v852, v864, v866
+    v868 = icmp eq v867, v864
+    brif v868, block66, block65(v867)
 
 block66:
-    v864 = band.i64 v861, v856
-    v865 = bor v864, v859
-    v866 = atomic_cas notrap aligned v849, v861, v865
-    v867 = icmp eq v866, v861
-    brif v867, block67, block65(v866, v1554)
+    v869 = iconst.i64 0x1fff_ffff_ffff
+    v870 = icmp.i64 ugt v864, v869  ; v869 = 0x1fff_ffff_ffff
+    v871 = bor.i8 v836, v870
+    v872 = iconst.i64 24
+    v873 = ushr.i64 v667, v872  ; v872 = 24
+    v874 = iconst.i64 255
+    v875 = band v873, v874  ; v874 = 255
+    v876 = iconst.i64 9844
+    v877 = iadd.i64 v691, v876  ; v876 = 9844
+    v878 = iconst.i64 0xaaab
+    v879 = imul v877, v878  ; v878 = 0xaaab
+    v880 = iconst.i64 17
+    v881 = ushr v879, v880  ; v880 = 17
+    v882 = iconst.i64 3
+    v883 = imul v881, v882  ; v882 = 3
+    v884 = isub v877, v883
+    v885 = iconst.i64 8
+    v886 = imul v881, v885  ; v885 = 8
+    v887 = iadd.i64 v704, v886
+    v888 = iconst.i64 15
+    v889 = imul v884, v888  ; v888 = 15
+    v890 = iconst.i64 0x7fff
+    v891 = ishl v890, v889  ; v890 = 0x7fff
+    v892 = bnot v891
+    v893 = iconst.i64 0x1fff_ffff_ffff
+    v894 = band v892, v893  ; v893 = 0x1fff_ffff_ffff
+    v895 = iconst.i64 0x7fff
+    v896 = band v875, v895  ; v895 = 0x7fff
+    v897 = ishl v896, v889
+    v898 = load.i64 notrap aligned v887
+    jump block67(v898)
 
-block67:
-    v868 = iconst.i64 24
-    v869 = ushr.i64 v659, v868  ; v868 = 24
-    v870 = iconst.i64 255
-    v871 = band v869, v870  ; v870 = 255
-    v872 = iconst.i64 9844
-    v873 = iadd.i64 v683, v872  ; v872 = 9844
-    v874 = iconst.i64 0xaaab
-    v875 = imul v873, v874  ; v874 = 0xaaab
-    v876 = iconst.i64 17
-    v877 = ushr v875, v876  ; v876 = 17
-    v878 = iconst.i64 3
-    v879 = imul v877, v878  ; v878 = 3
-    v880 = isub v873, v879
-    v881 = iconst.i64 8
-    v882 = imul v877, v881  ; v881 = 8
-    v883 = iadd.i64 v696, v882
-    v884 = iconst.i64 15
-    v885 = imul v880, v884  ; v884 = 15
-    v886 = iconst.i64 0x7fff
-    v887 = ishl v886, v885  ; v886 = 0x7fff
-    v888 = bnot v887
-    v889 = iconst.i64 0x1fff_ffff_ffff
-    v890 = band v888, v889  ; v889 = 0x1fff_ffff_ffff
-    v891 = iconst.i64 0x7fff
-    v892 = band v871, v891  ; v891 = 0x7fff
-    v893 = ishl v892, v885
-    v894 = load.i64 notrap aligned v883
-    jump block68(v894, v1554)
+block67(v899: i64):
+    v900 = band v899, v894
+    v901 = bor v900, v897
+    v902 = atomic_cas notrap aligned v887, v899, v901
+    v903 = icmp eq v902, v899
+    brif v903, block68, block67(v902)
 
-block68(v895: i64, v1549: i64):
-    v1550 -> v1549
-    v1555 -> v1549
-    v896 = iconst.i64 0x1fff_ffff_ffff
-    v897 = icmp ugt v895, v896  ; v896 = 0x1fff_ffff_ffff
-    brif v897, block55(v1549), block69
+block68:
+    v904 = iconst.i64 0x1fff_ffff_ffff
+    v905 = icmp.i64 ugt v899, v904  ; v904 = 0x1fff_ffff_ffff
+    v906 = bor.i8 v871, v905
+    brif v906, block69, block70
 
-block69:
-    v898 = band.i64 v895, v890
-    v899 = bor v898, v893
-    v900 = atomic_cas notrap aligned v883, v895, v899
-    v901 = icmp eq v900, v895
-    brif v901, block70, block68(v900, v1555)
+block69 cold:
+    call fn6(v0)
+    v908 = iconst.i64 1
+    v909 = iadd.i64 v907, v908  ; v908 = 1
+    v910 = iconst.i64 18
+    jump block11(v909, v910)  ; v910 = 18
 
 block70:
-    jump block57(v1550)
+    jump block59(v1553)
 
-block55(v906: i64):
-    v910 -> v906
-    v1551 -> v906
-    v902 = iconst.i64 4
-    v903 = call fn1(v0, v672, v902, v659)  ; v902 = 4
-    v904 = iconst.i64 1
-    v905 = icmp eq v903, v904  ; v904 = 1
-    v907 = iconst.i64 15
-    brif v905, block11(v906, v907), block71  ; v907 = 15
+block57(v915: i64):
+    v919 -> v915
+    v1554 -> v915
+    v911 = iconst.i64 4
+    v912 = call fn1(v0, v680, v911, v667)  ; v911 = 4
+    v913 = iconst.i64 1
+    v914 = icmp eq v912, v913  ; v913 = 1
+    v916 = iconst.i64 15
+    brif v914, block11(v915, v916), block71  ; v916 = 15
 
 block71:
-    v908 = iconst.i64 2
-    v909 = icmp.i64 eq v903, v908  ; v908 = 2
-    v911 = iconst.i64 1
-    v912 = iadd.i64 v910, v911  ; v911 = 1
-    v913 = iconst.i64 18
-    brif v909, block11(v912, v913), block72  ; v913 = 18
+    v917 = iconst.i64 2
+    v918 = icmp.i64 eq v912, v917  ; v917 = 2
+    v920 = iconst.i64 1
+    v921 = iadd.i64 v919, v920  ; v920 = 1
+    v922 = iconst.i64 18
+    brif v918, block11(v921, v922), block72  ; v922 = 18
 
 block72:
-    jump block57(v1551)
+    jump block59(v1554)
 
-block57(v914: i64):
-    v915 = iconst.i64 1
-    v916 = iadd v914, v915  ; v915 = 1
-    v1556 -> v916
+block59(v923: i64):
+    v924 = iconst.i64 1
+    v925 = iadd v923, v924  ; v924 = 1
+    v1166 -> v925
+    v1559 -> v925
+    v1560 -> v925
+    v1562 -> v925
+    v1563 -> v925
+    v1564 -> v925
+    v1565 -> v925
     jump block7
 
 block7:
-    v917 = load.i64 notrap aligned v3+152
-    v918 = load.i64 notrap aligned v3+168
-    v919 = iconst.i64 7
-    v920 = iadd v918, v919  ; v919 = 7
-    v921 = iconst.i64 0x0377_bc83_bfdd
-    v922 = icmp sgt v920, v921  ; v921 = 0x0377_bc83_bfdd
-    v923 = iconst.i64 -7625597484987
-    v924 = iadd v920, v923  ; v923 = -7625597484987
-    v925 = select v922, v924, v920
-    v926 = iconst.i64 -3812798742493
-    v927 = icmp slt v925, v926  ; v926 = -3812798742493
-    v928 = iconst.i64 0x06ef_7907_7fbb
-    v929 = iadd v925, v928  ; v928 = 0x06ef_7907_7fbb
-    v930 = select v927, v929, v925
-    v931 = iconst.i64 0x1338_c000_2671
-    v932 = iadd v930, v931  ; v931 = 0x1338_c000_2671
-    v933 = iconst.i64 -3091795391920327733
-    v934 = umulhi v932, v933  ; v933 = -3091795391920327733
-    v935 = iconst.i64 14
-    v936 = ushr v934, v935  ; v935 = 14
-    v937 = iconst.i64 0x4ce3
-    v938 = imul v936, v937  ; v937 = 0x4ce3
-    v939 = isub v932, v938
-    v940 = iconst.i64 -9841
-    v941 = iadd v939, v940  ; v940 = -9841
-    v942 = iconst.i64 -1073741824
-    v943 = iadd v936, v942  ; v942 = -1073741824
-    v944 = iconst.i64 255
-    v945 = band v943, v944  ; v944 = 255
-    v946 = iconst.i64 16
-    v947 = imul v945, v946  ; v946 = 16
-    v948 = iadd.i64 v6, v947
-    v949 = load.i64 notrap aligned v948
-    v950 = icmp eq v949, v943
-    v951 = iconst.i64 9838
-    v952 = icmp sle v941, v951  ; v951 = 9838
-    v953 = band v950, v952
-    brif v953, block75, block74(v916)
+    v926 = load.i64 notrap aligned v3+152
+    v927 = load.i64 notrap aligned v3+168
+    v928 = iconst.i64 7
+    v929 = iadd v927, v928  ; v928 = 7
+    v930 = iconst.i64 0x0377_bc83_bfdd
+    v931 = icmp sgt v929, v930  ; v930 = 0x0377_bc83_bfdd
+    v932 = iconst.i64 -7625597484987
+    v933 = iadd v929, v932  ; v932 = -7625597484987
+    v934 = select v931, v933, v929
+    v935 = iconst.i64 -3812798742493
+    v936 = icmp slt v934, v935  ; v935 = -3812798742493
+    v937 = iconst.i64 0x06ef_7907_7fbb
+    v938 = iadd v934, v937  ; v937 = 0x06ef_7907_7fbb
+    v939 = select v936, v938, v934
+    v940 = iconst.i64 0x1338_c000_2671
+    v941 = iadd v939, v940  ; v940 = 0x1338_c000_2671
+    v942 = iconst.i64 -3091795391920327733
+    v943 = umulhi v941, v942  ; v942 = -3091795391920327733
+    v944 = iconst.i64 14
+    v945 = ushr v943, v944  ; v944 = 14
+    v946 = iconst.i64 0x4ce3
+    v947 = imul v945, v946  ; v946 = 0x4ce3
+    v948 = isub v941, v947
+    v949 = iconst.i64 -9841
+    v950 = iadd v948, v949  ; v949 = -9841
+    v951 = iconst.i64 -1073741824
+    v952 = iadd v945, v951  ; v951 = -1073741824
+    v953 = iconst.i64 255
+    v954 = band v952, v953  ; v953 = 255
+    v955 = iconst.i64 16
+    v956 = imul v954, v955  ; v955 = 16
+    v957 = iadd.i64 v6, v956
+    v958 = load.i64 notrap aligned v957
+    v959 = icmp eq v958, v952
+    v960 = iconst.i64 9838
+    v961 = icmp sle v950, v960  ; v960 = 9838
+    v962 = band v959, v961
+    brif v962, block75, block74(v925)
 
 block75:
-    v954 = load.i64 notrap aligned v948+8
+    v963 = load.i64 notrap aligned v957+8
     jump block73
 
 block73:
-    v955 = iconst.i64 9841
-    v956 = iadd.i64 v941, v955  ; v955 = 9841
-    v957 = iconst.i64 0xaaab
-    v958 = imul v956, v957  ; v957 = 0xaaab
-    v959 = iconst.i64 17
-    v960 = ushr v958, v959  ; v959 = 17
-    v961 = iconst.i64 3
-    v962 = imul v960, v961  ; v961 = 3
-    v963 = isub v956, v962
-    v964 = iconst.i64 8
-    v965 = imul v960, v964  ; v964 = 8
-    v966 = iadd.i64 v954, v965
-    v967 = iconst.i64 9844
-    v968 = iadd.i64 v941, v967  ; v967 = 9844
-    v969 = iconst.i64 0xaaab
-    v970 = imul v968, v969  ; v969 = 0xaaab
-    v971 = iconst.i64 17
-    v972 = ushr v970, v971  ; v971 = 17
-    v973 = iconst.i64 3
-    v974 = imul v972, v973  ; v973 = 3
-    v975 = isub v968, v974
-    v976 = iconst.i64 8
-    v977 = imul v972, v976  ; v976 = 8
-    v978 = iadd.i64 v954, v977
-    v979 = iconst.i8 0
-    v980 = load.i64 notrap aligned v966
-    v981 = iconst.i64 0x1fff_ffff_ffff
-    v982 = icmp ugt v980, v981  ; v981 = 0x1fff_ffff_ffff
-    v983 = load.i64 notrap aligned v954+0xd040
-    v984 = load.i64 notrap aligned v0+80
-    v985 = icmp uge v983, v984
-    v986 = iconst.i64 6
-    v987 = ushr v960, v986  ; v986 = 6
-    v988 = iconst.i64 8
-    v989 = imul v987, v988  ; v988 = 8
-    v990 = iadd.i64 v954, v989
-    v991 = load.i64 notrap aligned v990+0xcd08
-    v992 = iconst.i64 63
-    v993 = band v960, v992  ; v992 = 63
-    v994 = ushr v991, v993
-    v995 = iconst.i64 1
-    v996 = band v994, v995  ; v995 = 1
-    v997 = iconst.i64 0
-    v998 = icmp ne v996, v997  ; v997 = 0
-    v999 = band v985, v998
-    v1000 = bor v982, v999
-    v1001 = bor v979, v1000  ; v979 = 0
-    v1002 = load.i64 notrap aligned v978
-    v1003 = iconst.i64 0x1fff_ffff_ffff
-    v1004 = icmp ugt v1002, v1003  ; v1003 = 0x1fff_ffff_ffff
-    v1005 = load.i64 notrap aligned v954+0xd040
-    v1006 = load.i64 notrap aligned v0+80
-    v1007 = icmp uge v1005, v1006
-    v1008 = iconst.i64 6
-    v1009 = ushr v972, v1008  ; v1008 = 6
-    v1010 = iconst.i64 8
-    v1011 = imul v1009, v1010  ; v1010 = 8
-    v1012 = iadd.i64 v954, v1011
-    v1013 = load.i64 notrap aligned v1012+0xcd08
-    v1014 = iconst.i64 63
-    v1015 = band v972, v1014  ; v1014 = 63
-    v1016 = ushr v1013, v1015
-    v1017 = iconst.i64 1
-    v1018 = band v1016, v1017  ; v1017 = 1
-    v1019 = iconst.i64 0
-    v1020 = icmp ne v1018, v1019  ; v1019 = 0
-    v1021 = band v1007, v1020
-    v1022 = bor v1004, v1021
-    v1023 = bor v1001, v1022
-    brif v1023, block74(v1556), block77
+    v964 = iconst.i64 9841
+    v965 = iadd.i64 v950, v964  ; v964 = 9841
+    v966 = iconst.i64 0xaaab
+    v967 = imul v965, v966  ; v966 = 0xaaab
+    v968 = iconst.i64 17
+    v969 = ushr v967, v968  ; v968 = 17
+    v970 = iconst.i64 3
+    v971 = imul v969, v970  ; v970 = 3
+    v972 = isub v965, v971
+    v973 = iconst.i64 8
+    v974 = imul v969, v973  ; v973 = 8
+    v975 = iadd.i64 v963, v974
+    v976 = iconst.i64 9844
+    v977 = iadd.i64 v950, v976  ; v976 = 9844
+    v978 = iconst.i64 0xaaab
+    v979 = imul v977, v978  ; v978 = 0xaaab
+    v980 = iconst.i64 17
+    v981 = ushr v979, v980  ; v980 = 17
+    v982 = iconst.i64 3
+    v983 = imul v981, v982  ; v982 = 3
+    v984 = isub v977, v983
+    v985 = iconst.i64 8
+    v986 = imul v981, v985  ; v985 = 8
+    v987 = iadd.i64 v963, v986
+    v988 = iconst.i8 0
+    v989 = load.i64 notrap aligned v963+0xd040
+    v990 = load.i64 notrap aligned v0+80
+    v991 = icmp uge v989, v990
+    v992 = iconst.i64 6
+    v993 = ushr v969, v992  ; v992 = 6
+    v994 = iconst.i64 8
+    v995 = imul v993, v994  ; v994 = 8
+    v996 = iadd.i64 v963, v995
+    v997 = load.i64 notrap aligned v996+0xcd08
+    v998 = iconst.i64 63
+    v999 = band v969, v998  ; v998 = 63
+    v1000 = ushr v997, v999
+    v1001 = iconst.i64 1
+    v1002 = band v1000, v1001  ; v1001 = 1
+    v1003 = iconst.i64 0
+    v1004 = icmp ne v1002, v1003  ; v1003 = 0
+    v1005 = band v991, v1004
+    v1006 = bor v988, v1005  ; v988 = 0
+    v1007 = load.i64 notrap aligned v963+0xd040
+    v1008 = load.i64 notrap aligned v0+80
+    v1009 = icmp uge v1007, v1008
+    v1010 = iconst.i64 6
+    v1011 = ushr v981, v1010  ; v1010 = 6
+    v1012 = iconst.i64 8
+    v1013 = imul v1011, v1012  ; v1012 = 8
+    v1014 = iadd.i64 v963, v1013
+    v1015 = load.i64 notrap aligned v1014+0xcd08
+    v1016 = iconst.i64 63
+    v1017 = band v981, v1016  ; v1016 = 63
+    v1018 = ushr v1015, v1017
+    v1019 = iconst.i64 1
+    v1020 = band v1018, v1019  ; v1019 = 1
+    v1021 = iconst.i64 0
+    v1022 = icmp ne v1020, v1021  ; v1021 = 0
+    v1023 = band v1009, v1022
+    v1024 = bor v1006, v1023
+    brif v1024, block74(v1559), block77
 
 block77:
-    v1024 = iconst.i64 24
-    v1025 = ushr.i64 v917, v1024  ; v1024 = 24
-    v1026 = iconst.i64 255
-    v1027 = band v1025, v1026  ; v1026 = 255
-    v1028 = iconst.i64 9841
-    v1029 = iadd.i64 v941, v1028  ; v1028 = 9841
-    v1030 = iconst.i64 0xaaab
-    v1031 = imul v1029, v1030  ; v1030 = 0xaaab
-    v1032 = iconst.i64 17
-    v1033 = ushr v1031, v1032  ; v1032 = 17
-    v1034 = iconst.i64 3
-    v1035 = imul v1033, v1034  ; v1034 = 3
-    v1036 = isub v1029, v1035
-    v1037 = iconst.i64 8
-    v1038 = imul v1033, v1037  ; v1037 = 8
-    v1039 = iadd.i64 v954, v1038
-    v1040 = iconst.i64 15
-    v1041 = imul v1036, v1040  ; v1040 = 15
-    v1042 = iconst.i64 0x7fff
-    v1043 = ishl v1042, v1041  ; v1042 = 0x7fff
-    v1044 = bnot v1043
-    v1045 = iconst.i64 0x1fff_ffff_ffff
-    v1046 = band v1044, v1045  ; v1045 = 0x1fff_ffff_ffff
-    v1047 = iconst.i64 0x7fff
-    v1048 = band v1027, v1047  ; v1047 = 0x7fff
-    v1049 = ishl v1048, v1041
-    v1050 = load.i64 notrap aligned v1039
-    jump block78(v1050, v1556)
+    v1025 = iconst.i8 0
+    v1026 = iconst.i64 24
+    v1027 = ushr.i64 v926, v1026  ; v1026 = 24
+    v1028 = iconst.i64 255
+    v1029 = band v1027, v1028  ; v1028 = 255
+    v1030 = iconst.i64 9841
+    v1031 = iadd.i64 v950, v1030  ; v1030 = 9841
+    v1032 = iconst.i64 0xaaab
+    v1033 = imul v1031, v1032  ; v1032 = 0xaaab
+    v1034 = iconst.i64 17
+    v1035 = ushr v1033, v1034  ; v1034 = 17
+    v1036 = iconst.i64 3
+    v1037 = imul v1035, v1036  ; v1036 = 3
+    v1038 = isub v1031, v1037
+    v1039 = iconst.i64 8
+    v1040 = imul v1035, v1039  ; v1039 = 8
+    v1041 = iadd.i64 v963, v1040
+    v1042 = iconst.i64 15
+    v1043 = imul v1038, v1042  ; v1042 = 15
+    v1044 = iconst.i64 0x7fff
+    v1045 = ishl v1044, v1043  ; v1044 = 0x7fff
+    v1046 = bnot v1045
+    v1047 = iconst.i64 0x1fff_ffff_ffff
+    v1048 = band v1046, v1047  ; v1047 = 0x1fff_ffff_ffff
+    v1049 = iconst.i64 0x7fff
+    v1050 = band v1029, v1049  ; v1049 = 0x7fff
+    v1051 = ishl v1050, v1043
+    v1052 = load.i64 notrap aligned v1041
+    jump block78(v1052)
 
-block78(v1051: i64, v1557: i64):
-    v1563 -> v1557
-    v1052 = iconst.i64 0x1fff_ffff_ffff
-    v1053 = icmp ugt v1051, v1052  ; v1052 = 0x1fff_ffff_ffff
-    brif v1053, block74(v1557), block79
+block78(v1053: i64):
+    v1054 = band v1053, v1048
+    v1055 = bor v1054, v1051
+    v1056 = atomic_cas notrap aligned v1041, v1053, v1055
+    v1057 = icmp eq v1056, v1053
+    brif v1057, block79, block78(v1056)
 
 block79:
-    v1054 = band.i64 v1051, v1046
-    v1055 = bor v1054, v1049
-    v1056 = atomic_cas notrap aligned v1039, v1051, v1055
-    v1057 = icmp eq v1056, v1051
-    brif v1057, block80, block78(v1056, v1563)
+    v1058 = iconst.i64 0x1fff_ffff_ffff
+    v1059 = icmp.i64 ugt v1053, v1058  ; v1058 = 0x1fff_ffff_ffff
+    v1060 = bor.i8 v1025, v1059  ; v1025 = 0
+    v1061 = iconst.i64 16
+    v1062 = ushr.i64 v926, v1061  ; v1061 = 16
+    v1063 = iconst.i64 255
+    v1064 = band v1062, v1063  ; v1063 = 255
+    v1065 = iconst.i64 9842
+    v1066 = iadd.i64 v950, v1065  ; v1065 = 9842
+    v1067 = iconst.i64 0xaaab
+    v1068 = imul v1066, v1067  ; v1067 = 0xaaab
+    v1069 = iconst.i64 17
+    v1070 = ushr v1068, v1069  ; v1069 = 17
+    v1071 = iconst.i64 3
+    v1072 = imul v1070, v1071  ; v1071 = 3
+    v1073 = isub v1066, v1072
+    v1074 = iconst.i64 8
+    v1075 = imul v1070, v1074  ; v1074 = 8
+    v1076 = iadd.i64 v963, v1075
+    v1077 = iconst.i64 15
+    v1078 = imul v1073, v1077  ; v1077 = 15
+    v1079 = iconst.i64 0x7fff
+    v1080 = ishl v1079, v1078  ; v1079 = 0x7fff
+    v1081 = bnot v1080
+    v1082 = iconst.i64 0x1fff_ffff_ffff
+    v1083 = band v1081, v1082  ; v1082 = 0x1fff_ffff_ffff
+    v1084 = iconst.i64 0x7fff
+    v1085 = band v1064, v1084  ; v1084 = 0x7fff
+    v1086 = ishl v1085, v1078
+    v1087 = load.i64 notrap aligned v1076
+    jump block80(v1087)
 
-block80:
-    v1058 = iconst.i64 16
-    v1059 = ushr.i64 v917, v1058  ; v1058 = 16
-    v1060 = iconst.i64 255
-    v1061 = band v1059, v1060  ; v1060 = 255
-    v1062 = iconst.i64 9842
-    v1063 = iadd.i64 v941, v1062  ; v1062 = 9842
-    v1064 = iconst.i64 0xaaab
-    v1065 = imul v1063, v1064  ; v1064 = 0xaaab
-    v1066 = iconst.i64 17
-    v1067 = ushr v1065, v1066  ; v1066 = 17
-    v1068 = iconst.i64 3
-    v1069 = imul v1067, v1068  ; v1068 = 3
-    v1070 = isub v1063, v1069
-    v1071 = iconst.i64 8
-    v1072 = imul v1067, v1071  ; v1071 = 8
-    v1073 = iadd.i64 v954, v1072
-    v1074 = iconst.i64 15
-    v1075 = imul v1070, v1074  ; v1074 = 15
-    v1076 = iconst.i64 0x7fff
-    v1077 = ishl v1076, v1075  ; v1076 = 0x7fff
-    v1078 = bnot v1077
-    v1079 = iconst.i64 0x1fff_ffff_ffff
-    v1080 = band v1078, v1079  ; v1079 = 0x1fff_ffff_ffff
-    v1081 = iconst.i64 0x7fff
-    v1082 = band v1061, v1081  ; v1081 = 0x7fff
-    v1083 = ishl v1082, v1075
-    v1084 = load.i64 notrap aligned v1073
-    jump block81(v1084, v1563)
+block80(v1088: i64):
+    v1089 = band v1088, v1083
+    v1090 = bor v1089, v1086
+    v1091 = atomic_cas notrap aligned v1076, v1088, v1090
+    v1092 = icmp eq v1091, v1088
+    brif v1092, block81, block80(v1091)
 
-block81(v1085: i64, v1558: i64):
-    v1564 -> v1558
-    v1086 = iconst.i64 0x1fff_ffff_ffff
-    v1087 = icmp ugt v1085, v1086  ; v1086 = 0x1fff_ffff_ffff
-    brif v1087, block74(v1558), block82
+block81:
+    v1093 = iconst.i64 0x1fff_ffff_ffff
+    v1094 = icmp.i64 ugt v1088, v1093  ; v1093 = 0x1fff_ffff_ffff
+    v1095 = bor.i8 v1060, v1094
+    v1096 = iconst.i64 8
+    v1097 = ushr.i64 v926, v1096  ; v1096 = 8
+    v1098 = iconst.i64 255
+    v1099 = band v1097, v1098  ; v1098 = 255
+    v1100 = iconst.i64 9843
+    v1101 = iadd.i64 v950, v1100  ; v1100 = 9843
+    v1102 = iconst.i64 0xaaab
+    v1103 = imul v1101, v1102  ; v1102 = 0xaaab
+    v1104 = iconst.i64 17
+    v1105 = ushr v1103, v1104  ; v1104 = 17
+    v1106 = iconst.i64 3
+    v1107 = imul v1105, v1106  ; v1106 = 3
+    v1108 = isub v1101, v1107
+    v1109 = iconst.i64 8
+    v1110 = imul v1105, v1109  ; v1109 = 8
+    v1111 = iadd.i64 v963, v1110
+    v1112 = iconst.i64 15
+    v1113 = imul v1108, v1112  ; v1112 = 15
+    v1114 = iconst.i64 0x7fff
+    v1115 = ishl v1114, v1113  ; v1114 = 0x7fff
+    v1116 = bnot v1115
+    v1117 = iconst.i64 0x1fff_ffff_ffff
+    v1118 = band v1116, v1117  ; v1117 = 0x1fff_ffff_ffff
+    v1119 = iconst.i64 0x7fff
+    v1120 = band v1099, v1119  ; v1119 = 0x7fff
+    v1121 = ishl v1120, v1113
+    v1122 = load.i64 notrap aligned v1111
+    jump block82(v1122)
 
-block82:
-    v1088 = band.i64 v1085, v1080
-    v1089 = bor v1088, v1083
-    v1090 = atomic_cas notrap aligned v1073, v1085, v1089
-    v1091 = icmp eq v1090, v1085
-    brif v1091, block83, block81(v1090, v1564)
+block82(v1123: i64):
+    v1124 = band v1123, v1118
+    v1125 = bor v1124, v1121
+    v1126 = atomic_cas notrap aligned v1111, v1123, v1125
+    v1127 = icmp eq v1126, v1123
+    brif v1127, block83, block82(v1126)
 
 block83:
-    v1092 = iconst.i64 8
-    v1093 = ushr.i64 v917, v1092  ; v1092 = 8
-    v1094 = iconst.i64 255
-    v1095 = band v1093, v1094  ; v1094 = 255
-    v1096 = iconst.i64 9843
-    v1097 = iadd.i64 v941, v1096  ; v1096 = 9843
-    v1098 = iconst.i64 0xaaab
-    v1099 = imul v1097, v1098  ; v1098 = 0xaaab
-    v1100 = iconst.i64 17
-    v1101 = ushr v1099, v1100  ; v1100 = 17
-    v1102 = iconst.i64 3
-    v1103 = imul v1101, v1102  ; v1102 = 3
-    v1104 = isub v1097, v1103
-    v1105 = iconst.i64 8
-    v1106 = imul v1101, v1105  ; v1105 = 8
-    v1107 = iadd.i64 v954, v1106
-    v1108 = iconst.i64 15
-    v1109 = imul v1104, v1108  ; v1108 = 15
-    v1110 = iconst.i64 0x7fff
-    v1111 = ishl v1110, v1109  ; v1110 = 0x7fff
-    v1112 = bnot v1111
-    v1113 = iconst.i64 0x1fff_ffff_ffff
-    v1114 = band v1112, v1113  ; v1113 = 0x1fff_ffff_ffff
-    v1115 = iconst.i64 0x7fff
-    v1116 = band v1095, v1115  ; v1115 = 0x7fff
-    v1117 = ishl v1116, v1109
-    v1118 = load.i64 notrap aligned v1107
-    jump block84(v1118, v1564)
+    v1128 = iconst.i64 0x1fff_ffff_ffff
+    v1129 = icmp.i64 ugt v1123, v1128  ; v1128 = 0x1fff_ffff_ffff
+    v1130 = bor.i8 v1095, v1129
+    v1131 = iconst.i64 0
+    v1132 = ushr.i64 v926, v1131  ; v1131 = 0
+    v1133 = iconst.i64 255
+    v1134 = band v1132, v1133  ; v1133 = 255
+    v1135 = iconst.i64 9844
+    v1136 = iadd.i64 v950, v1135  ; v1135 = 9844
+    v1137 = iconst.i64 0xaaab
+    v1138 = imul v1136, v1137  ; v1137 = 0xaaab
+    v1139 = iconst.i64 17
+    v1140 = ushr v1138, v1139  ; v1139 = 17
+    v1141 = iconst.i64 3
+    v1142 = imul v1140, v1141  ; v1141 = 3
+    v1143 = isub v1136, v1142
+    v1144 = iconst.i64 8
+    v1145 = imul v1140, v1144  ; v1144 = 8
+    v1146 = iadd.i64 v963, v1145
+    v1147 = iconst.i64 15
+    v1148 = imul v1143, v1147  ; v1147 = 15
+    v1149 = iconst.i64 0x7fff
+    v1150 = ishl v1149, v1148  ; v1149 = 0x7fff
+    v1151 = bnot v1150
+    v1152 = iconst.i64 0x1fff_ffff_ffff
+    v1153 = band v1151, v1152  ; v1152 = 0x1fff_ffff_ffff
+    v1154 = iconst.i64 0x7fff
+    v1155 = band v1134, v1154  ; v1154 = 0x7fff
+    v1156 = ishl v1155, v1148
+    v1157 = load.i64 notrap aligned v1146
+    jump block84(v1157)
 
-block84(v1119: i64, v1559: i64):
-    v1565 -> v1559
-    v1120 = iconst.i64 0x1fff_ffff_ffff
-    v1121 = icmp ugt v1119, v1120  ; v1120 = 0x1fff_ffff_ffff
-    brif v1121, block74(v1559), block85
+block84(v1158: i64):
+    v1159 = band v1158, v1153
+    v1160 = bor v1159, v1156
+    v1161 = atomic_cas notrap aligned v1146, v1158, v1160
+    v1162 = icmp eq v1161, v1158
+    brif v1162, block85, block84(v1161)
 
 block85:
-    v1122 = band.i64 v1119, v1114
-    v1123 = bor v1122, v1117
-    v1124 = atomic_cas notrap aligned v1107, v1119, v1123
-    v1125 = icmp eq v1124, v1119
-    brif v1125, block86, block84(v1124, v1565)
+    v1163 = iconst.i64 0x1fff_ffff_ffff
+    v1164 = icmp.i64 ugt v1158, v1163  ; v1163 = 0x1fff_ffff_ffff
+    v1165 = bor.i8 v1130, v1164
+    brif v1165, block86, block87
 
-block86:
-    v1126 = iconst.i64 0
-    v1127 = ushr.i64 v917, v1126  ; v1126 = 0
-    v1128 = iconst.i64 255
-    v1129 = band v1127, v1128  ; v1128 = 255
-    v1130 = iconst.i64 9844
-    v1131 = iadd.i64 v941, v1130  ; v1130 = 9844
-    v1132 = iconst.i64 0xaaab
-    v1133 = imul v1131, v1132  ; v1132 = 0xaaab
-    v1134 = iconst.i64 17
-    v1135 = ushr v1133, v1134  ; v1134 = 17
-    v1136 = iconst.i64 3
-    v1137 = imul v1135, v1136  ; v1136 = 3
-    v1138 = isub v1131, v1137
-    v1139 = iconst.i64 8
-    v1140 = imul v1135, v1139  ; v1139 = 8
-    v1141 = iadd.i64 v954, v1140
-    v1142 = iconst.i64 15
-    v1143 = imul v1138, v1142  ; v1142 = 15
-    v1144 = iconst.i64 0x7fff
-    v1145 = ishl v1144, v1143  ; v1144 = 0x7fff
-    v1146 = bnot v1145
-    v1147 = iconst.i64 0x1fff_ffff_ffff
-    v1148 = band v1146, v1147  ; v1147 = 0x1fff_ffff_ffff
-    v1149 = iconst.i64 0x7fff
-    v1150 = band v1129, v1149  ; v1149 = 0x7fff
-    v1151 = ishl v1150, v1143
-    v1152 = load.i64 notrap aligned v1141
-    jump block87(v1152, v1565)
+block86 cold:
+    call fn6(v0)
+    v1167 = iconst.i64 1
+    v1168 = iadd.i64 v1166, v1167  ; v1167 = 1
+    v1169 = iconst.i64 21
+    jump block11(v1168, v1169)  ; v1169 = 21
 
-block87(v1153: i64, v1560: i64):
-    v1561 -> v1560
-    v1566 -> v1560
-    v1154 = iconst.i64 0x1fff_ffff_ffff
-    v1155 = icmp ugt v1153, v1154  ; v1154 = 0x1fff_ffff_ffff
-    brif v1155, block74(v1560), block88
+block87:
+    jump block76(v1560)
+
+block74(v1174: i64):
+    v1178 -> v1174
+    v1561 -> v1174
+    v1170 = iconst.i64 20
+    v1171 = call fn1(v0, v939, v1170, v926)  ; v1170 = 20
+    v1172 = iconst.i64 1
+    v1173 = icmp eq v1171, v1172  ; v1172 = 1
+    v1175 = iconst.i64 18
+    brif v1173, block11(v1174, v1175), block88  ; v1175 = 18
 
 block88:
-    v1156 = band.i64 v1153, v1148
-    v1157 = bor v1156, v1151
-    v1158 = atomic_cas notrap aligned v1141, v1153, v1157
-    v1159 = icmp eq v1158, v1153
-    brif v1159, block89, block87(v1158, v1566)
+    v1176 = iconst.i64 2
+    v1177 = icmp.i64 eq v1171, v1176  ; v1176 = 2
+    v1179 = iconst.i64 1
+    v1180 = iadd.i64 v1178, v1179  ; v1179 = 1
+    v1181 = iconst.i64 21
+    brif v1177, block11(v1180, v1181), block89  ; v1181 = 21
 
 block89:
     jump block76(v1561)
 
-block74(v1164: i64):
-    v1168 -> v1164
-    v1562 -> v1164
-    v1160 = iconst.i64 20
-    v1161 = call fn1(v0, v930, v1160, v917)  ; v1160 = 20
-    v1162 = iconst.i64 1
-    v1163 = icmp eq v1161, v1162  ; v1162 = 1
-    v1165 = iconst.i64 18
-    brif v1163, block11(v1164, v1165), block90  ; v1165 = 18
-
-block90:
-    v1166 = iconst.i64 2
-    v1167 = icmp.i64 eq v1161, v1166  ; v1166 = 2
-    v1169 = iconst.i64 1
-    v1170 = iadd.i64 v1168, v1169  ; v1169 = 1
-    v1171 = iconst.i64 21
-    brif v1167, block11(v1170, v1171), block91  ; v1171 = 21
-
-block91:
-    jump block76(v1562)
-
-block76(v1172: i64):
-    v1173 = iconst.i64 1
-    v1174 = iadd v1172, v1173  ; v1173 = 1
-    v1567 -> v1174
+block76(v1182: i64):
+    v1183 = iconst.i64 1
+    v1184 = iadd v1182, v1183  ; v1183 = 1
+    v1355 -> v1184
+    v1566 -> v1184
+    v1567 -> v1184
+    v1569 -> v1184
+    v1570 -> v1184
     jump block8
 
 block8:
-    v1175 = load.i64 notrap aligned v3+88
-    v1176 = load.i64 notrap aligned v3+176
-    v1177 = iconst.i64 -4
-    v1178 = iadd v1176, v1177  ; v1177 = -4
-    v1179 = iconst.i64 0x0377_bc83_bfdd
-    v1180 = icmp sgt v1178, v1179  ; v1179 = 0x0377_bc83_bfdd
-    v1181 = iconst.i64 -7625597484987
-    v1182 = iadd v1178, v1181  ; v1181 = -7625597484987
-    v1183 = select v1180, v1182, v1178
-    v1184 = iconst.i64 -3812798742493
-    v1185 = icmp slt v1183, v1184  ; v1184 = -3812798742493
-    v1186 = iconst.i64 0x06ef_7907_7fbb
-    v1187 = iadd v1183, v1186  ; v1186 = 0x06ef_7907_7fbb
-    v1188 = select v1185, v1187, v1183
-    v1189 = iconst.i64 0x1338_c000_2671
-    v1190 = iadd v1188, v1189  ; v1189 = 0x1338_c000_2671
-    v1191 = iconst.i64 -3091795391920327733
-    v1192 = umulhi v1190, v1191  ; v1191 = -3091795391920327733
-    v1193 = iconst.i64 14
-    v1194 = ushr v1192, v1193  ; v1193 = 14
-    v1195 = iconst.i64 0x4ce3
-    v1196 = imul v1194, v1195  ; v1195 = 0x4ce3
-    v1197 = isub v1190, v1196
-    v1198 = iconst.i64 -9841
-    v1199 = iadd v1197, v1198  ; v1198 = -9841
-    v1200 = iconst.i64 -1073741824
-    v1201 = iadd v1194, v1200  ; v1200 = -1073741824
-    v1202 = iconst.i64 255
-    v1203 = band v1201, v1202  ; v1202 = 255
-    v1204 = iconst.i64 16
-    v1205 = imul v1203, v1204  ; v1204 = 16
-    v1206 = iadd.i64 v6, v1205
-    v1207 = load.i64 notrap aligned v1206
-    v1208 = icmp eq v1207, v1201
-    v1209 = iconst.i64 9840
-    v1210 = icmp sle v1199, v1209  ; v1209 = 9840
-    v1211 = band v1208, v1210
-    brif v1211, block94, block93(v1174)
-
-block94:
-    v1212 = load.i64 notrap aligned v1206+8
-    jump block92
+    v1185 = load.i64 notrap aligned v3+88
+    v1186 = load.i64 notrap aligned v3+176
+    v1187 = iconst.i64 -4
+    v1188 = iadd v1186, v1187  ; v1187 = -4
+    v1189 = iconst.i64 0x0377_bc83_bfdd
+    v1190 = icmp sgt v1188, v1189  ; v1189 = 0x0377_bc83_bfdd
+    v1191 = iconst.i64 -7625597484987
+    v1192 = iadd v1188, v1191  ; v1191 = -7625597484987
+    v1193 = select v1190, v1192, v1188
+    v1194 = iconst.i64 -3812798742493
+    v1195 = icmp slt v1193, v1194  ; v1194 = -3812798742493
+    v1196 = iconst.i64 0x06ef_7907_7fbb
+    v1197 = iadd v1193, v1196  ; v1196 = 0x06ef_7907_7fbb
+    v1198 = select v1195, v1197, v1193
+    v1199 = iconst.i64 0x1338_c000_2671
+    v1200 = iadd v1198, v1199  ; v1199 = 0x1338_c000_2671
+    v1201 = iconst.i64 -3091795391920327733
+    v1202 = umulhi v1200, v1201  ; v1201 = -3091795391920327733
+    v1203 = iconst.i64 14
+    v1204 = ushr v1202, v1203  ; v1203 = 14
+    v1205 = iconst.i64 0x4ce3
+    v1206 = imul v1204, v1205  ; v1205 = 0x4ce3
+    v1207 = isub v1200, v1206
+    v1208 = iconst.i64 -9841
+    v1209 = iadd v1207, v1208  ; v1208 = -9841
+    v1210 = iconst.i64 -1073741824
+    v1211 = iadd v1204, v1210  ; v1210 = -1073741824
+    v1212 = iconst.i64 255
+    v1213 = band v1211, v1212  ; v1212 = 255
+    v1214 = iconst.i64 16
+    v1215 = imul v1213, v1214  ; v1214 = 16
+    v1216 = iadd.i64 v6, v1215
+    v1217 = load.i64 notrap aligned v1216
+    v1218 = icmp eq v1217, v1211
+    v1219 = iconst.i64 9840
+    v1220 = icmp sle v1209, v1219  ; v1219 = 9840
+    v1221 = band v1218, v1220
+    brif v1221, block92, block91(v1184)
 
 block92:
-    v1213 = iconst.i64 9841
-    v1214 = iadd.i64 v1199, v1213  ; v1213 = 9841
-    v1215 = iconst.i64 0xaaab
-    v1216 = imul v1214, v1215  ; v1215 = 0xaaab
-    v1217 = iconst.i64 17
-    v1218 = ushr v1216, v1217  ; v1217 = 17
-    v1219 = iconst.i64 3
-    v1220 = imul v1218, v1219  ; v1219 = 3
-    v1221 = isub v1214, v1220
-    v1222 = iconst.i64 8
-    v1223 = imul v1218, v1222  ; v1222 = 8
-    v1224 = iadd.i64 v1212, v1223
-    v1225 = iconst.i64 9842
-    v1226 = iadd.i64 v1199, v1225  ; v1225 = 9842
-    v1227 = iconst.i64 0xaaab
-    v1228 = imul v1226, v1227  ; v1227 = 0xaaab
-    v1229 = iconst.i64 17
-    v1230 = ushr v1228, v1229  ; v1229 = 17
-    v1231 = iconst.i64 3
-    v1232 = imul v1230, v1231  ; v1231 = 3
-    v1233 = isub v1226, v1232
-    v1234 = iconst.i64 8
-    v1235 = imul v1230, v1234  ; v1234 = 8
-    v1236 = iadd.i64 v1212, v1235
-    v1237 = iconst.i8 0
-    v1238 = load.i64 notrap aligned v1224
-    v1239 = iconst.i64 0x1fff_ffff_ffff
-    v1240 = icmp ugt v1238, v1239  ; v1239 = 0x1fff_ffff_ffff
-    v1241 = load.i64 notrap aligned v1212+0xd040
-    v1242 = load.i64 notrap aligned v0+80
-    v1243 = icmp uge v1241, v1242
-    v1244 = iconst.i64 6
-    v1245 = ushr v1218, v1244  ; v1244 = 6
-    v1246 = iconst.i64 8
-    v1247 = imul v1245, v1246  ; v1246 = 8
-    v1248 = iadd.i64 v1212, v1247
-    v1249 = load.i64 notrap aligned v1248+0xcd08
-    v1250 = iconst.i64 63
-    v1251 = band v1218, v1250  ; v1250 = 63
-    v1252 = ushr v1249, v1251
-    v1253 = iconst.i64 1
-    v1254 = band v1252, v1253  ; v1253 = 1
-    v1255 = iconst.i64 0
-    v1256 = icmp ne v1254, v1255  ; v1255 = 0
-    v1257 = band v1243, v1256
-    v1258 = bor v1240, v1257
-    v1259 = bor v1237, v1258  ; v1237 = 0
-    v1260 = load.i64 notrap aligned v1236
-    v1261 = iconst.i64 0x1fff_ffff_ffff
-    v1262 = icmp ugt v1260, v1261  ; v1261 = 0x1fff_ffff_ffff
-    v1263 = load.i64 notrap aligned v1212+0xd040
-    v1264 = load.i64 notrap aligned v0+80
-    v1265 = icmp uge v1263, v1264
-    v1266 = iconst.i64 6
-    v1267 = ushr v1230, v1266  ; v1266 = 6
-    v1268 = iconst.i64 8
-    v1269 = imul v1267, v1268  ; v1268 = 8
-    v1270 = iadd.i64 v1212, v1269
-    v1271 = load.i64 notrap aligned v1270+0xcd08
-    v1272 = iconst.i64 63
-    v1273 = band v1230, v1272  ; v1272 = 63
-    v1274 = ushr v1271, v1273
-    v1275 = iconst.i64 1
-    v1276 = band v1274, v1275  ; v1275 = 1
-    v1277 = iconst.i64 0
-    v1278 = icmp ne v1276, v1277  ; v1277 = 0
-    v1279 = band v1265, v1278
-    v1280 = bor v1262, v1279
-    v1281 = bor v1259, v1280
-    brif v1281, block93(v1567), block96
+    v1222 = load.i64 notrap aligned v1216+8
+    jump block90
+
+block90:
+    v1223 = iconst.i64 9841
+    v1224 = iadd.i64 v1209, v1223  ; v1223 = 9841
+    v1225 = iconst.i64 0xaaab
+    v1226 = imul v1224, v1225  ; v1225 = 0xaaab
+    v1227 = iconst.i64 17
+    v1228 = ushr v1226, v1227  ; v1227 = 17
+    v1229 = iconst.i64 3
+    v1230 = imul v1228, v1229  ; v1229 = 3
+    v1231 = isub v1224, v1230
+    v1232 = iconst.i64 8
+    v1233 = imul v1228, v1232  ; v1232 = 8
+    v1234 = iadd.i64 v1222, v1233
+    v1235 = iconst.i64 9842
+    v1236 = iadd.i64 v1209, v1235  ; v1235 = 9842
+    v1237 = iconst.i64 0xaaab
+    v1238 = imul v1236, v1237  ; v1237 = 0xaaab
+    v1239 = iconst.i64 17
+    v1240 = ushr v1238, v1239  ; v1239 = 17
+    v1241 = iconst.i64 3
+    v1242 = imul v1240, v1241  ; v1241 = 3
+    v1243 = isub v1236, v1242
+    v1244 = iconst.i64 8
+    v1245 = imul v1240, v1244  ; v1244 = 8
+    v1246 = iadd.i64 v1222, v1245
+    v1247 = iconst.i8 0
+    v1248 = load.i64 notrap aligned v1222+0xd040
+    v1249 = load.i64 notrap aligned v0+80
+    v1250 = icmp uge v1248, v1249
+    v1251 = iconst.i64 6
+    v1252 = ushr v1228, v1251  ; v1251 = 6
+    v1253 = iconst.i64 8
+    v1254 = imul v1252, v1253  ; v1253 = 8
+    v1255 = iadd.i64 v1222, v1254
+    v1256 = load.i64 notrap aligned v1255+0xcd08
+    v1257 = iconst.i64 63
+    v1258 = band v1228, v1257  ; v1257 = 63
+    v1259 = ushr v1256, v1258
+    v1260 = iconst.i64 1
+    v1261 = band v1259, v1260  ; v1260 = 1
+    v1262 = iconst.i64 0
+    v1263 = icmp ne v1261, v1262  ; v1262 = 0
+    v1264 = band v1250, v1263
+    v1265 = bor v1247, v1264  ; v1247 = 0
+    v1266 = load.i64 notrap aligned v1222+0xd040
+    v1267 = load.i64 notrap aligned v0+80
+    v1268 = icmp uge v1266, v1267
+    v1269 = iconst.i64 6
+    v1270 = ushr v1240, v1269  ; v1269 = 6
+    v1271 = iconst.i64 8
+    v1272 = imul v1270, v1271  ; v1271 = 8
+    v1273 = iadd.i64 v1222, v1272
+    v1274 = load.i64 notrap aligned v1273+0xcd08
+    v1275 = iconst.i64 63
+    v1276 = band v1240, v1275  ; v1275 = 63
+    v1277 = ushr v1274, v1276
+    v1278 = iconst.i64 1
+    v1279 = band v1277, v1278  ; v1278 = 1
+    v1280 = iconst.i64 0
+    v1281 = icmp ne v1279, v1280  ; v1280 = 0
+    v1282 = band v1268, v1281
+    v1283 = bor v1265, v1282
+    brif v1283, block91(v1566), block94
+
+block94:
+    v1284 = iconst.i8 0
+    v1285 = iconst.i64 8
+    v1286 = ushr.i64 v1185, v1285  ; v1285 = 8
+    v1287 = iconst.i64 255
+    v1288 = band v1286, v1287  ; v1287 = 255
+    v1289 = iconst.i64 9841
+    v1290 = iadd.i64 v1209, v1289  ; v1289 = 9841
+    v1291 = iconst.i64 0xaaab
+    v1292 = imul v1290, v1291  ; v1291 = 0xaaab
+    v1293 = iconst.i64 17
+    v1294 = ushr v1292, v1293  ; v1293 = 17
+    v1295 = iconst.i64 3
+    v1296 = imul v1294, v1295  ; v1295 = 3
+    v1297 = isub v1290, v1296
+    v1298 = iconst.i64 8
+    v1299 = imul v1294, v1298  ; v1298 = 8
+    v1300 = iadd.i64 v1222, v1299
+    v1301 = iconst.i64 15
+    v1302 = imul v1297, v1301  ; v1301 = 15
+    v1303 = iconst.i64 0x7fff
+    v1304 = ishl v1303, v1302  ; v1303 = 0x7fff
+    v1305 = bnot v1304
+    v1306 = iconst.i64 0x1fff_ffff_ffff
+    v1307 = band v1305, v1306  ; v1306 = 0x1fff_ffff_ffff
+    v1308 = iconst.i64 0x7fff
+    v1309 = band v1288, v1308  ; v1308 = 0x7fff
+    v1310 = ishl v1309, v1302
+    v1311 = load.i64 notrap aligned v1300
+    jump block95(v1311)
+
+block95(v1312: i64):
+    v1313 = band v1312, v1307
+    v1314 = bor v1313, v1310
+    v1315 = atomic_cas notrap aligned v1300, v1312, v1314
+    v1316 = icmp eq v1315, v1312
+    brif v1316, block96, block95(v1315)
 
 block96:
-    v1282 = iconst.i64 8
-    v1283 = ushr.i64 v1175, v1282  ; v1282 = 8
-    v1284 = iconst.i64 255
-    v1285 = band v1283, v1284  ; v1284 = 255
-    v1286 = iconst.i64 9841
-    v1287 = iadd.i64 v1199, v1286  ; v1286 = 9841
-    v1288 = iconst.i64 0xaaab
-    v1289 = imul v1287, v1288  ; v1288 = 0xaaab
-    v1290 = iconst.i64 17
-    v1291 = ushr v1289, v1290  ; v1290 = 17
-    v1292 = iconst.i64 3
-    v1293 = imul v1291, v1292  ; v1292 = 3
-    v1294 = isub v1287, v1293
-    v1295 = iconst.i64 8
-    v1296 = imul v1291, v1295  ; v1295 = 8
-    v1297 = iadd.i64 v1212, v1296
-    v1298 = iconst.i64 15
-    v1299 = imul v1294, v1298  ; v1298 = 15
-    v1300 = iconst.i64 0x7fff
-    v1301 = ishl v1300, v1299  ; v1300 = 0x7fff
-    v1302 = bnot v1301
-    v1303 = iconst.i64 0x1fff_ffff_ffff
-    v1304 = band v1302, v1303  ; v1303 = 0x1fff_ffff_ffff
-    v1305 = iconst.i64 0x7fff
-    v1306 = band v1285, v1305  ; v1305 = 0x7fff
-    v1307 = ishl v1306, v1299
-    v1308 = load.i64 notrap aligned v1297
-    jump block97(v1308, v1567)
+    v1317 = iconst.i64 0x1fff_ffff_ffff
+    v1318 = icmp.i64 ugt v1312, v1317  ; v1317 = 0x1fff_ffff_ffff
+    v1319 = bor.i8 v1284, v1318  ; v1284 = 0
+    v1320 = iconst.i64 0
+    v1321 = ushr.i64 v1185, v1320  ; v1320 = 0
+    v1322 = iconst.i64 255
+    v1323 = band v1321, v1322  ; v1322 = 255
+    v1324 = iconst.i64 9842
+    v1325 = iadd.i64 v1209, v1324  ; v1324 = 9842
+    v1326 = iconst.i64 0xaaab
+    v1327 = imul v1325, v1326  ; v1326 = 0xaaab
+    v1328 = iconst.i64 17
+    v1329 = ushr v1327, v1328  ; v1328 = 17
+    v1330 = iconst.i64 3
+    v1331 = imul v1329, v1330  ; v1330 = 3
+    v1332 = isub v1325, v1331
+    v1333 = iconst.i64 8
+    v1334 = imul v1329, v1333  ; v1333 = 8
+    v1335 = iadd.i64 v1222, v1334
+    v1336 = iconst.i64 15
+    v1337 = imul v1332, v1336  ; v1336 = 15
+    v1338 = iconst.i64 0x7fff
+    v1339 = ishl v1338, v1337  ; v1338 = 0x7fff
+    v1340 = bnot v1339
+    v1341 = iconst.i64 0x1fff_ffff_ffff
+    v1342 = band v1340, v1341  ; v1341 = 0x1fff_ffff_ffff
+    v1343 = iconst.i64 0x7fff
+    v1344 = band v1323, v1343  ; v1343 = 0x7fff
+    v1345 = ishl v1344, v1337
+    v1346 = load.i64 notrap aligned v1335
+    jump block97(v1346)
 
-block97(v1309: i64, v1568: i64):
-    v1572 -> v1568
-    v1310 = iconst.i64 0x1fff_ffff_ffff
-    v1311 = icmp ugt v1309, v1310  ; v1310 = 0x1fff_ffff_ffff
-    brif v1311, block93(v1568), block98
+block97(v1347: i64):
+    v1348 = band v1347, v1342
+    v1349 = bor v1348, v1345
+    v1350 = atomic_cas notrap aligned v1335, v1347, v1349
+    v1351 = icmp eq v1350, v1347
+    brif v1351, block98, block97(v1350)
 
 block98:
-    v1312 = band.i64 v1309, v1304
-    v1313 = bor v1312, v1307
-    v1314 = atomic_cas notrap aligned v1297, v1309, v1313
-    v1315 = icmp eq v1314, v1309
-    brif v1315, block99, block97(v1314, v1572)
+    v1352 = iconst.i64 0x1fff_ffff_ffff
+    v1353 = icmp.i64 ugt v1347, v1352  ; v1352 = 0x1fff_ffff_ffff
+    v1354 = bor.i8 v1319, v1353
+    brif v1354, block99, block100
 
-block99:
-    v1316 = iconst.i64 0
-    v1317 = ushr.i64 v1175, v1316  ; v1316 = 0
-    v1318 = iconst.i64 255
-    v1319 = band v1317, v1318  ; v1318 = 255
-    v1320 = iconst.i64 9842
-    v1321 = iadd.i64 v1199, v1320  ; v1320 = 9842
-    v1322 = iconst.i64 0xaaab
-    v1323 = imul v1321, v1322  ; v1322 = 0xaaab
-    v1324 = iconst.i64 17
-    v1325 = ushr v1323, v1324  ; v1324 = 17
-    v1326 = iconst.i64 3
-    v1327 = imul v1325, v1326  ; v1326 = 3
-    v1328 = isub v1321, v1327
-    v1329 = iconst.i64 8
-    v1330 = imul v1325, v1329  ; v1329 = 8
-    v1331 = iadd.i64 v1212, v1330
-    v1332 = iconst.i64 15
-    v1333 = imul v1328, v1332  ; v1332 = 15
-    v1334 = iconst.i64 0x7fff
-    v1335 = ishl v1334, v1333  ; v1334 = 0x7fff
-    v1336 = bnot v1335
-    v1337 = iconst.i64 0x1fff_ffff_ffff
-    v1338 = band v1336, v1337  ; v1337 = 0x1fff_ffff_ffff
-    v1339 = iconst.i64 0x7fff
-    v1340 = band v1319, v1339  ; v1339 = 0x7fff
-    v1341 = ishl v1340, v1333
-    v1342 = load.i64 notrap aligned v1331
-    jump block100(v1342, v1572)
+block99 cold:
+    call fn6(v0)
+    v1356 = iconst.i64 1
+    v1357 = iadd.i64 v1355, v1356  ; v1356 = 1
+    v1358 = iconst.i64 24
+    jump block11(v1357, v1358)  ; v1358 = 24
 
-block100(v1343: i64, v1569: i64):
-    v1570 -> v1569
-    v1573 -> v1569
-    v1344 = iconst.i64 0x1fff_ffff_ffff
-    v1345 = icmp ugt v1343, v1344  ; v1344 = 0x1fff_ffff_ffff
-    brif v1345, block93(v1569), block101
+block100:
+    jump block93(v1567)
+
+block91(v1363: i64):
+    v1367 -> v1363
+    v1568 -> v1363
+    v1359 = iconst.i64 18
+    v1360 = call fn1(v0, v1198, v1359, v1185)  ; v1359 = 18
+    v1361 = iconst.i64 1
+    v1362 = icmp eq v1360, v1361  ; v1361 = 1
+    v1364 = iconst.i64 21
+    brif v1362, block11(v1363, v1364), block101  ; v1364 = 21
 
 block101:
-    v1346 = band.i64 v1343, v1338
-    v1347 = bor v1346, v1341
-    v1348 = atomic_cas notrap aligned v1331, v1343, v1347
-    v1349 = icmp eq v1348, v1343
-    brif v1349, block102, block100(v1348, v1573)
+    v1365 = iconst.i64 2
+    v1366 = icmp.i64 eq v1360, v1365  ; v1365 = 2
+    v1368 = iconst.i64 1
+    v1369 = iadd.i64 v1367, v1368  ; v1368 = 1
+    v1370 = iconst.i64 24
+    brif v1366, block11(v1369, v1370), block102  ; v1370 = 24
 
 block102:
-    jump block95(v1570)
+    jump block93(v1568)
 
-block93(v1354: i64):
-    v1358 -> v1354
-    v1571 -> v1354
-    v1350 = iconst.i64 18
-    v1351 = call fn1(v0, v1188, v1350, v1175)  ; v1350 = 18
-    v1352 = iconst.i64 1
-    v1353 = icmp eq v1351, v1352  ; v1352 = 1
-    v1355 = iconst.i64 21
-    brif v1353, block11(v1354, v1355), block103  ; v1355 = 21
-
-block103:
-    v1356 = iconst.i64 2
-    v1357 = icmp.i64 eq v1351, v1356  ; v1356 = 2
-    v1359 = iconst.i64 1
-    v1360 = iadd.i64 v1358, v1359  ; v1359 = 1
-    v1361 = iconst.i64 24
-    brif v1357, block11(v1360, v1361), block104  ; v1361 = 24
-
-block104:
-    jump block95(v1571)
-
-block95(v1362: i64):
-    v1363 = iconst.i64 1
-    v1364 = iadd v1362, v1363  ; v1363 = 1
-    v1574 -> v1364
-    v1575 -> v1364
+block93(v1371: i64):
+    v1372 = iconst.i64 1
+    v1373 = iadd v1371, v1372  ; v1372 = 1
+    v1571 -> v1373
+    v1572 -> v1373
     jump block9
 
 block9:
-    v1365 = load.i64 notrap aligned v3+72
-    v1366 = load.i64 notrap aligned v3+160
-    v1367 = iconst.i64 -21523359
-    v1368 = iadd v1366, v1367  ; v1367 = -21523359
-    v1369 = iconst.i64 0x0377_bc83_bfdd
-    v1370 = icmp sgt v1368, v1369  ; v1369 = 0x0377_bc83_bfdd
-    v1371 = iconst.i64 -7625597484987
-    v1372 = iadd v1368, v1371  ; v1371 = -7625597484987
-    v1373 = select v1370, v1372, v1368
-    v1374 = iconst.i64 -3812798742493
-    v1375 = icmp slt v1373, v1374  ; v1374 = -3812798742493
-    v1376 = iconst.i64 0x06ef_7907_7fbb
-    v1377 = iadd v1373, v1376  ; v1376 = 0x06ef_7907_7fbb
-    v1378 = select v1375, v1377, v1373
-    v1379 = iconst.i64 0x1338_c000_2671
-    v1380 = iadd v1378, v1379  ; v1379 = 0x1338_c000_2671
-    v1381 = iconst.i64 -3091795391920327733
-    v1382 = umulhi v1380, v1381  ; v1381 = -3091795391920327733
-    v1383 = iconst.i64 14
-    v1384 = ushr v1382, v1383  ; v1383 = 14
-    v1385 = iconst.i64 0x4ce3
-    v1386 = imul v1384, v1385  ; v1385 = 0x4ce3
-    v1387 = isub v1380, v1386
-    v1388 = iconst.i64 -9841
-    v1389 = iadd v1387, v1388  ; v1388 = -9841
-    v1390 = iconst.i64 -1073741824
-    v1391 = iadd v1384, v1390  ; v1390 = -1073741824
-    v1392 = iconst.i64 255
-    v1393 = band v1391, v1392  ; v1392 = 255
-    v1394 = iconst.i64 16
-    v1395 = imul v1393, v1394  ; v1394 = 16
-    v1396 = iadd.i64 v6, v1395
-    v1397 = load.i64 notrap aligned v1396
-    v1398 = icmp eq v1397, v1391
-    v1399 = iconst.i64 9843
-    v1400 = iadd v1389, v1399  ; v1399 = 9843
-    v1401 = iconst.i64 -6148914691236517205
-    v1402 = imul v1400, v1401  ; v1401 = -6148914691236517205
-    v1403 = iconst.i64 0x5555_5555_5555_5555
-    v1404 = icmp ule v1402, v1403  ; v1403 = 0x5555_5555_5555_5555
-    v1405 = band v1398, v1404
-    brif v1405, block107, block106(v1364)
-
-block107:
-    v1406 = load.i64 notrap aligned v1396+8
-    jump block105
+    v1374 = load.i64 notrap aligned v3+72
+    v1375 = load.i64 notrap aligned v3+160
+    v1376 = iconst.i64 -21523359
+    v1377 = iadd v1375, v1376  ; v1376 = -21523359
+    v1378 = iconst.i64 0x0377_bc83_bfdd
+    v1379 = icmp sgt v1377, v1378  ; v1378 = 0x0377_bc83_bfdd
+    v1380 = iconst.i64 -7625597484987
+    v1381 = iadd v1377, v1380  ; v1380 = -7625597484987
+    v1382 = select v1379, v1381, v1377
+    v1383 = iconst.i64 -3812798742493
+    v1384 = icmp slt v1382, v1383  ; v1383 = -3812798742493
+    v1385 = iconst.i64 0x06ef_7907_7fbb
+    v1386 = iadd v1382, v1385  ; v1385 = 0x06ef_7907_7fbb
+    v1387 = select v1384, v1386, v1382
+    v1388 = iconst.i64 0x1338_c000_2671
+    v1389 = iadd v1387, v1388  ; v1388 = 0x1338_c000_2671
+    v1390 = iconst.i64 -3091795391920327733
+    v1391 = umulhi v1389, v1390  ; v1390 = -3091795391920327733
+    v1392 = iconst.i64 14
+    v1393 = ushr v1391, v1392  ; v1392 = 14
+    v1394 = iconst.i64 0x4ce3
+    v1395 = imul v1393, v1394  ; v1394 = 0x4ce3
+    v1396 = isub v1389, v1395
+    v1397 = iconst.i64 -9841
+    v1398 = iadd v1396, v1397  ; v1397 = -9841
+    v1399 = iconst.i64 -1073741824
+    v1400 = iadd v1393, v1399  ; v1399 = -1073741824
+    v1401 = iconst.i64 255
+    v1402 = band v1400, v1401  ; v1401 = 255
+    v1403 = iconst.i64 16
+    v1404 = imul v1402, v1403  ; v1403 = 16
+    v1405 = iadd.i64 v6, v1404
+    v1406 = load.i64 notrap aligned v1405
+    v1407 = icmp eq v1406, v1400
+    v1408 = iconst.i64 9843
+    v1409 = iadd v1398, v1408  ; v1408 = 9843
+    v1410 = iconst.i64 -6148914691236517205
+    v1411 = imul v1409, v1410  ; v1410 = -6148914691236517205
+    v1412 = iconst.i64 0x5555_5555_5555_5555
+    v1413 = icmp ule v1411, v1412  ; v1412 = 0x5555_5555_5555_5555
+    v1414 = band v1407, v1413
+    brif v1414, block105, block104(v1373)
 
 block105:
-    v1407 = iconst.i64 0x1338_c000_2671
-    v1408 = iadd.i64 v1365, v1407  ; v1407 = 0x1338_c000_2671
-    v1409 = iconst.i64 -3091795391920327733
-    v1410 = umulhi v1408, v1409  ; v1409 = -3091795391920327733
-    v1411 = iconst.i64 14
-    v1412 = ushr v1410, v1411  ; v1411 = 14
-    v1413 = iconst.i64 0x4ce3
-    v1414 = imul v1412, v1413  ; v1413 = 0x4ce3
-    v1415 = isub v1408, v1414
-    v1416 = iconst.i64 -9841
-    v1417 = iadd v1415, v1416  ; v1416 = -9841
-    v1418 = iconst.i64 -1073741824
-    v1419 = iadd v1412, v1418  ; v1418 = -1073741824
-    v1420 = iconst.i64 0x1338_c000_2671
-    v1421 = iadd v1419, v1420  ; v1420 = 0x1338_c000_2671
-    v1422 = iconst.i64 -3091795391920327733
-    v1423 = umulhi v1421, v1422  ; v1422 = -3091795391920327733
-    v1424 = iconst.i64 14
-    v1425 = ushr v1423, v1424  ; v1424 = 14
-    v1426 = iconst.i64 0x4ce3
-    v1427 = imul v1425, v1426  ; v1426 = 0x4ce3
-    v1428 = isub v1421, v1427
-    v1429 = iconst.i64 -9841
-    v1430 = iadd v1428, v1429  ; v1429 = -9841
-    v1431 = iconst.i64 -1073741824
-    v1432 = iadd v1425, v1431  ; v1431 = -1073741824
-    v1433 = iconst.i64 0x1338_c000_2671
-    v1434 = iadd v1432, v1433  ; v1433 = 0x1338_c000_2671
-    v1435 = iconst.i64 -3091795391920327733
-    v1436 = umulhi v1434, v1435  ; v1435 = -3091795391920327733
-    v1437 = iconst.i64 14
-    v1438 = ushr v1436, v1437  ; v1437 = 14
-    v1439 = iconst.i64 0x4ce3
-    v1440 = imul v1438, v1439  ; v1439 = 0x4ce3
-    v1441 = isub v1434, v1440
-    v1442 = iconst.i64 -9841
-    v1443 = iadd v1441, v1442  ; v1442 = -9841
-    v1444 = iconst.i64 -1073741824
-    v1445 = iadd v1438, v1444  ; v1444 = -1073741824
-    v1446 = iconst.i64 -1
-    v1447 = iadd.i64 v1402, v1446  ; v1446 = -1
-    v1448 = iconst.i64 8
-    v1449 = imul v1447, v1448  ; v1448 = 8
-    v1450 = iadd.i64 v1406, v1449
-    v1451 = load.i64 notrap aligned v1450
-    v1452 = iconst.i64 0x1fff_ffff_ffff
-    v1453 = icmp ugt v1451, v1452  ; v1452 = 0x1fff_ffff_ffff
-    v1454 = load.i64 notrap aligned v1406+0xd040
-    v1455 = load.i64 notrap aligned v0+80
-    v1456 = icmp uge v1454, v1455
-    v1457 = iconst.i64 6
-    v1458 = ushr v1447, v1457  ; v1457 = 6
-    v1459 = iconst.i64 8
-    v1460 = imul v1458, v1459  ; v1459 = 8
-    v1461 = iadd.i64 v1406, v1460
-    v1462 = load.i64 notrap aligned v1461+0xcd08
-    v1463 = iconst.i64 63
-    v1464 = band v1447, v1463  ; v1463 = 63
-    v1465 = ushr v1462, v1464
-    v1466 = iconst.i64 1
-    v1467 = band v1465, v1466  ; v1466 = 1
-    v1468 = iconst.i64 0
-    v1469 = icmp ne v1467, v1468  ; v1468 = 0
-    v1470 = band v1456, v1469
-    v1471 = bor v1453, v1470
-    brif v1471, block106(v1574), block109
+    v1415 = load.i64 notrap aligned v1405+8
+    jump block103
+
+block103:
+    v1416 = iconst.i64 0x1338_c000_2671
+    v1417 = iadd.i64 v1374, v1416  ; v1416 = 0x1338_c000_2671
+    v1418 = iconst.i64 -3091795391920327733
+    v1419 = umulhi v1417, v1418  ; v1418 = -3091795391920327733
+    v1420 = iconst.i64 14
+    v1421 = ushr v1419, v1420  ; v1420 = 14
+    v1422 = iconst.i64 0x4ce3
+    v1423 = imul v1421, v1422  ; v1422 = 0x4ce3
+    v1424 = isub v1417, v1423
+    v1425 = iconst.i64 -9841
+    v1426 = iadd v1424, v1425  ; v1425 = -9841
+    v1427 = iconst.i64 -1073741824
+    v1428 = iadd v1421, v1427  ; v1427 = -1073741824
+    v1429 = iconst.i64 0x1338_c000_2671
+    v1430 = iadd v1428, v1429  ; v1429 = 0x1338_c000_2671
+    v1431 = iconst.i64 -3091795391920327733
+    v1432 = umulhi v1430, v1431  ; v1431 = -3091795391920327733
+    v1433 = iconst.i64 14
+    v1434 = ushr v1432, v1433  ; v1433 = 14
+    v1435 = iconst.i64 0x4ce3
+    v1436 = imul v1434, v1435  ; v1435 = 0x4ce3
+    v1437 = isub v1430, v1436
+    v1438 = iconst.i64 -9841
+    v1439 = iadd v1437, v1438  ; v1438 = -9841
+    v1440 = iconst.i64 -1073741824
+    v1441 = iadd v1434, v1440  ; v1440 = -1073741824
+    v1442 = iconst.i64 0x1338_c000_2671
+    v1443 = iadd v1441, v1442  ; v1442 = 0x1338_c000_2671
+    v1444 = iconst.i64 -3091795391920327733
+    v1445 = umulhi v1443, v1444  ; v1444 = -3091795391920327733
+    v1446 = iconst.i64 14
+    v1447 = ushr v1445, v1446  ; v1446 = 14
+    v1448 = iconst.i64 0x4ce3
+    v1449 = imul v1447, v1448  ; v1448 = 0x4ce3
+    v1450 = isub v1443, v1449
+    v1451 = iconst.i64 -9841
+    v1452 = iadd v1450, v1451  ; v1451 = -9841
+    v1453 = iconst.i64 -1073741824
+    v1454 = iadd v1447, v1453  ; v1453 = -1073741824
+    v1455 = iconst.i64 -1
+    v1456 = iadd.i64 v1411, v1455  ; v1455 = -1
+    v1457 = iconst.i64 8
+    v1458 = imul v1456, v1457  ; v1457 = 8
+    v1459 = iadd.i64 v1415, v1458
+    v1460 = load.i64 notrap aligned v1459
+    v1461 = iconst.i64 0x1fff_ffff_ffff
+    v1462 = icmp ugt v1460, v1461  ; v1461 = 0x1fff_ffff_ffff
+    v1463 = load.i64 notrap aligned v1415+0xd040
+    v1464 = load.i64 notrap aligned v0+80
+    v1465 = icmp uge v1463, v1464
+    v1466 = iconst.i64 6
+    v1467 = ushr v1456, v1466  ; v1466 = 6
+    v1468 = iconst.i64 8
+    v1469 = imul v1467, v1468  ; v1468 = 8
+    v1470 = iadd.i64 v1415, v1469
+    v1471 = load.i64 notrap aligned v1470+0xcd08
+    v1472 = iconst.i64 63
+    v1473 = band v1456, v1472  ; v1472 = 63
+    v1474 = ushr v1471, v1473
+    v1475 = iconst.i64 1
+    v1476 = band v1474, v1475  ; v1475 = 1
+    v1477 = iconst.i64 0
+    v1478 = icmp ne v1476, v1477  ; v1477 = 0
+    v1479 = band v1465, v1478
+    v1480 = bor v1462, v1479
+    brif v1480, block104(v1571), block107
+
+block107:
+    v1481 = iconst.i64 0x7fff
+    v1482 = band.i64 v1426, v1481  ; v1481 = 0x7fff
+    v1483 = iconst.i64 0x7fff
+    v1484 = band.i64 v1439, v1483  ; v1483 = 0x7fff
+    v1485 = iconst.i64 15
+    v1486 = ishl v1484, v1485  ; v1485 = 15
+    v1487 = iconst.i64 0x7fff
+    v1488 = band.i64 v1452, v1487  ; v1487 = 0x7fff
+    v1489 = iconst.i64 30
+    v1490 = ishl v1488, v1489  ; v1489 = 30
+    v1491 = bor v1482, v1486
+    v1492 = bor v1491, v1490
+    store notrap aligned v1492, v1459
+    jump block106(v1572)
+
+block104(v1497: i64):
+    v1501 -> v1497
+    v1573 -> v1497
+    v1493 = iconst.i64 3
+    v1494 = call fn1(v0, v1387, v1493, v1374)  ; v1493 = 3
+    v1495 = iconst.i64 1
+    v1496 = icmp eq v1494, v1495  ; v1495 = 1
+    v1498 = iconst.i64 24
+    brif v1496, block11(v1497, v1498), block108  ; v1498 = 24
+
+block108:
+    v1499 = iconst.i64 2
+    v1500 = icmp.i64 eq v1494, v1499  ; v1499 = 2
+    v1502 = iconst.i64 1
+    v1503 = iadd.i64 v1501, v1502  ; v1502 = 1
+    v1504 = iconst.i64 27
+    brif v1500, block11(v1503, v1504), block109  ; v1504 = 27
 
 block109:
-    v1472 = iconst.i64 0x7fff
-    v1473 = band.i64 v1417, v1472  ; v1472 = 0x7fff
-    v1474 = iconst.i64 0x7fff
-    v1475 = band.i64 v1430, v1474  ; v1474 = 0x7fff
-    v1476 = iconst.i64 15
-    v1477 = ishl v1475, v1476  ; v1476 = 15
-    v1478 = iconst.i64 0x7fff
-    v1479 = band.i64 v1443, v1478  ; v1478 = 0x7fff
-    v1480 = iconst.i64 30
-    v1481 = ishl v1479, v1480  ; v1480 = 30
-    v1482 = bor v1473, v1477
-    v1483 = bor v1482, v1481
-    store notrap aligned v1483, v1450
-    jump block108(v1575)
+    jump block106(v1573)
 
-block106(v1488: i64):
-    v1492 -> v1488
-    v1576 -> v1488
-    v1484 = iconst.i64 3
-    v1485 = call fn1(v0, v1378, v1484, v1365)  ; v1484 = 3
-    v1486 = iconst.i64 1
-    v1487 = icmp eq v1485, v1486  ; v1486 = 1
-    v1489 = iconst.i64 24
-    brif v1487, block11(v1488, v1489), block110  ; v1489 = 24
-
-block110:
-    v1490 = iconst.i64 2
-    v1491 = icmp.i64 eq v1485, v1490  ; v1490 = 2
-    v1493 = iconst.i64 1
-    v1494 = iadd.i64 v1492, v1493  ; v1493 = 1
-    v1495 = iconst.i64 27
-    brif v1491, block11(v1494, v1495), block111  ; v1495 = 27
-
-block111:
-    jump block108(v1576)
-
-block108(v1496: i64):
-    v1497 = iconst.i64 1
-    v1498 = iadd v1496, v1497  ; v1497 = 1
-    v1520 -> v1498
-    v1523 -> v1498
+block106(v1505: i64):
+    v1506 = iconst.i64 1
+    v1507 = iadd v1505, v1506  ; v1506 = 1
+    v1529 -> v1507
+    v1532 -> v1507
     jump block10
 
 block10:
-    v1499 = load.i64 notrap aligned v3+8
-    v1500 = iconst.i64 0
-    v1501 = iadd v1499, v1500  ; v1500 = 0
-    v1502 = iconst.i64 0x0377_bc83_bfdd
-    v1503 = icmp sgt v1501, v1502  ; v1502 = 0x0377_bc83_bfdd
-    v1504 = iconst.i64 -7625597484987
-    v1505 = iadd v1501, v1504  ; v1504 = -7625597484987
-    v1506 = select v1503, v1505, v1501
-    v1507 = iconst.i64 -3812798742493
-    v1508 = icmp slt v1506, v1507  ; v1507 = -3812798742493
-    v1509 = iconst.i64 0x06ef_7907_7fbb
-    v1510 = iadd v1506, v1509  ; v1509 = 0x06ef_7907_7fbb
-    v1511 = select v1508, v1510, v1506
-    v1512 = iconst.i64 3
-    v1513 = srem v1511, v1512  ; v1512 = 3
-    v1514 = iconst.i64 3
-    v1515 = iadd v1513, v1514  ; v1514 = 3
-    v1516 = iconst.i64 3
-    v1517 = srem v1515, v1516  ; v1516 = 3
-    v1518 = iconst.i64 2
-    v1519 = icmp eq v1517, v1518  ; v1518 = 2
-    v1521 = iconst.i64 27
-    brif v1519, block11(v1520, v1521), block112  ; v1521 = 27
+    v1508 = load.i64 notrap aligned v3+8
+    v1509 = iconst.i64 0
+    v1510 = iadd v1508, v1509  ; v1509 = 0
+    v1511 = iconst.i64 0x0377_bc83_bfdd
+    v1512 = icmp sgt v1510, v1511  ; v1511 = 0x0377_bc83_bfdd
+    v1513 = iconst.i64 -7625597484987
+    v1514 = iadd v1510, v1513  ; v1513 = -7625597484987
+    v1515 = select v1512, v1514, v1510
+    v1516 = iconst.i64 -3812798742493
+    v1517 = icmp slt v1515, v1516  ; v1516 = -3812798742493
+    v1518 = iconst.i64 0x06ef_7907_7fbb
+    v1519 = iadd v1515, v1518  ; v1518 = 0x06ef_7907_7fbb
+    v1520 = select v1517, v1519, v1515
+    v1521 = iconst.i64 3
+    v1522 = srem v1520, v1521  ; v1521 = 3
+    v1523 = iconst.i64 3
+    v1524 = iadd v1522, v1523  ; v1523 = 3
+    v1525 = iconst.i64 3
+    v1526 = srem v1524, v1525  ; v1525 = 3
+    v1527 = iconst.i64 2
+    v1528 = icmp eq v1526, v1527  ; v1527 = 2
+    v1530 = iconst.i64 27
+    brif v1528, block11(v1529, v1530), block110  ; v1530 = 27
 
-block112:
-    v1522 = iconst.i64 30
-    v1524 = iconst.i64 1
-    v1525 = iadd.i64 v1523, v1524  ; v1524 = 1
-    jump block11(v1525, v1511)
+block110:
+    v1531 = iconst.i64 30
+    v1533 = iconst.i64 1
+    v1534 = iadd.i64 v1532, v1533  ; v1533 = 1
+    jump block11(v1534, v1520)
 
 block11(v1: i64, v2: i64):
     store notrap aligned v2, v0+32
@@ -3867,6 +3877,121 @@ block3:
     jump block4(v178, v179)  ; v179 = 9843
 
 block4(v1: i64, v2: i64):
+    store notrap aligned v2, v0+32
+    return v1
+}
+
+; === fences
+function u0:0(i64) -> i64 host {
+    sig0 = (i64, i64, i64) -> i64 host
+    sig1 = (i64, i64, i64, i64) -> i64 host
+    sig2 = (i64, i64, i64) -> i64 host
+    sig3 = (i64, i64, i64) -> i64 host
+    sig4 = (i64, i64, i64, i64) -> i64 host
+    sig5 = (i64, i64, i64) -> i64 host
+    sig6 = (i64, i64) host
+    fn0 = u0:0 sig0
+    fn1 = u0:1 sig1
+    fn2 = u0:2 sig2
+    fn3 = u0:3 sig3
+    fn4 = u0:4 sig4
+    fn5 = u0:5 sig5
+    fn6 = u0:7 sig6
+
+block0(v0: i64):
+    v3 = load.i64 notrap aligned v0
+    v4 = load.i64 notrap aligned v0+40
+    v5 = load.i64 notrap aligned v0+48
+    v6 = load.i64 notrap aligned v0+56
+    v7 = iconst.i64 0
+    v8 -> v7
+    v14 -> v7
+    jump block1
+
+block1:
+    v9 = iconst.i64 5
+    v10 = iadd.i64 v8, v9  ; v8 = 0, v9 = 5
+    v11 = icmp sgt v10, v4
+    v12 = iconst.i64 0
+    brif v11, block6(v8, v12), block7  ; v8 = 0, v12 = 0
+
+block7:
+    v13 = iconst.i64 0
+    call fn6(v0, v13)  ; v13 = 0
+    v15 = iconst.i64 1
+    v16 = iadd.i64 v14, v15  ; v14 = 0, v15 = 1
+    v30 -> v16
+    jump block2
+
+block2:
+    v17 = load.i64 notrap aligned v3+160
+    v18 = iconst.i64 1
+    v19 = iadd v17, v18  ; v18 = 1
+    v20 = iconst.i64 0x0377_bc83_bfdd
+    v21 = icmp sgt v19, v20  ; v20 = 0x0377_bc83_bfdd
+    v22 = iconst.i64 -7625597484987
+    v23 = iadd v19, v22  ; v22 = -7625597484987
+    v24 = select v21, v23, v19
+    v25 = iconst.i64 -3812798742493
+    v26 = icmp slt v24, v25  ; v25 = -3812798742493
+    v27 = iconst.i64 0x06ef_7907_7fbb
+    v28 = iadd v24, v27  ; v27 = 0x06ef_7907_7fbb
+    v29 = select v26, v28, v24
+    store notrap aligned v29, v3+160
+    v31 = iconst.i64 1
+    v32 = iadd.i64 v30, v31  ; v31 = 1
+    v34 -> v32
+    jump block3
+
+block3:
+    v33 = iconst.i64 2
+    call fn6(v0, v33)  ; v33 = 2
+    v35 = iconst.i64 1
+    v36 = iadd.i64 v34, v35  ; v35 = 1
+    v38 -> v36
+    jump block4
+
+block4:
+    v37 = iconst.i64 3
+    call fn6(v0, v37)  ; v37 = 3
+    v39 = iconst.i64 1
+    v40 = iadd.i64 v38, v39  ; v39 = 1
+    v62 -> v40
+    v65 -> v40
+    jump block5
+
+block5:
+    v41 = load.i64 notrap aligned v3+8
+    v42 = iconst.i64 0
+    v43 = iadd v41, v42  ; v42 = 0
+    v44 = iconst.i64 0x0377_bc83_bfdd
+    v45 = icmp sgt v43, v44  ; v44 = 0x0377_bc83_bfdd
+    v46 = iconst.i64 -7625597484987
+    v47 = iadd v43, v46  ; v46 = -7625597484987
+    v48 = select v45, v47, v43
+    v49 = iconst.i64 -3812798742493
+    v50 = icmp slt v48, v49  ; v49 = -3812798742493
+    v51 = iconst.i64 0x06ef_7907_7fbb
+    v52 = iadd v48, v51  ; v51 = 0x06ef_7907_7fbb
+    v53 = select v50, v52, v48
+    v54 = iconst.i64 3
+    v55 = srem v53, v54  ; v54 = 3
+    v56 = iconst.i64 3
+    v57 = iadd v55, v56  ; v56 = 3
+    v58 = iconst.i64 3
+    v59 = srem v57, v58  ; v58 = 3
+    v60 = iconst.i64 2
+    v61 = icmp eq v59, v60  ; v60 = 2
+    v63 = iconst.i64 12
+    brif v61, block6(v62, v63), block8  ; v63 = 12
+
+block8:
+    v64 = iconst.i64 15
+    v66 = iconst.i64 1
+    v67 = iadd.i64 v65, v66  ; v66 = 1
+    jump block6(v67, v53)
+
+block6(v1: i64, v2: i64):
     store notrap aligned v2, v0+32
     return v1
 }

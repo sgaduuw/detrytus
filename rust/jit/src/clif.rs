@@ -107,6 +107,17 @@ const PAGE_END: &str = r#"
         addi  t1, t1, 3
 "#;
 
+/// Fences, which the packed lowering keeps in place (`Lower::FENCE`):
+/// in TryteRam's code the block would end at the first, so this case
+/// is in packed.clif only, and tryte.clif stays as it was.
+const FENCES: &str = r#"
+        fence w, r
+        addi  t0, t0, 1
+        fence
+        fence rw, o
+        jalr  r0, 0(ra)
+"#;
+
 /// The IR the JIT builds for the code at `entry` in `source`, on a bus
 /// of 9 pages on `ram`, with what differs between hosts and runs made
 /// the same: the calling convention and the addresses of `tlut` tables.
@@ -155,9 +166,13 @@ const CASES: [(&str, &str, i64); 5] = [
 ];
 
 /// Compare what `build` gives for each case with tests/clif/`file`.
-fn matches_the_snapshot(file: &str, build: impl Fn(&str, i64) -> String) {
+fn matches_the_snapshot(
+    file: &str,
+    cases: &[(&str, &str, i64)],
+    build: impl Fn(&str, i64) -> String,
+) {
     let mut all = String::new();
-    for (name, source, entry) in CASES {
+    for &(name, source, entry) in cases {
         all.push_str(&format!("; === {name}\n{}\n", build(source, entry)));
     }
     let path = format!("{}/tests/clif/{file}", env!("CARGO_MANIFEST_DIR"));
@@ -174,12 +189,16 @@ fn matches_the_snapshot(file: &str, build: impl Fn(&str, i64) -> String) {
 
 #[test]
 fn the_code_built_matches_the_snapshot() {
-    matches_the_snapshot("tryte.clif", |source, entry| {
+    matches_the_snapshot("tryte.clif", &CASES, |source, entry| {
         built(detrytus_core::ram::TryteRam::default(), source, entry)
     });
 }
 
 #[test]
 fn the_code_built_on_packed_ram_matches_its_snapshot() {
-    matches_the_snapshot("packed.clif", |source, entry| built(PackedRam::new(9), source, entry));
+    let mut cases = CASES.to_vec();
+    cases.push(("fences", FENCES, 0));
+    matches_the_snapshot("packed.clif", &cases, |source, entry| {
+        built(PackedRam::new(9), source, entry)
+    });
 }

@@ -17,18 +17,21 @@ use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
 use std::sync::atomic::fence;
 
 use super::{Devices, Ended, Shared};
+use detrytus_core::accel::{JitMemory, RamView};
 use detrytus_core::bus::{Access, Bus, BusError};
 use detrytus_core::fpu::Fpu;
 use detrytus_core::harts::RUNNING;
 use detrytus_core::memory::{Context, Memory};
 use detrytus_core::packed::PackedRam;
-use detrytus_core::ram::Ram;
+use detrytus_core::ram::{Ram, RamId};
 use detrytus_core::trits::field;
 
 /// One hart thread's way to memory and the devices.
 pub(crate) struct Port {
     local: Bus<Arc<PackedRam>>,
     shared: Arc<Shared>,
+    /// The RAM's pages, 1 to this, for compiled code (`ram_page`).
+    pages: i64,
     /// Set by the access that stopped the hart, under the devices' lock.
     stopped: bool,
 }
@@ -52,7 +55,7 @@ impl Port {
         let pages = ram.ram_pages().expect("a PackedRam knows its pages");
         let mut local = Bus::with_ram(pages, &[], ram);
         local.fpu = fpu;
-        Port { local, shared, stopped: false }
+        Port { local, shared, pages, stopped: false }
     }
 
     /// Whether the hart stopped itself (a write to its own CONTROL): its
@@ -282,5 +285,63 @@ impl Memory for Port {
     /// order of real time (isa.md 5.6).
     fn time(&self, _cached: i64) -> i64 {
         self.shared.now()
+    }
+}
+
+/// Compiled code on a hart's thread (#114, stage 5, PR 4): the JIT's
+/// lowering for `PackedRam`, on the shared RAM, each hart's thread with
+/// a JIT of its own.
+// SAFETY: `ram_page` gives a page's first word (`PackedRam::jit_page`),
+// the form PackedRam's lowering reads. Pages are freed only with the
+// RAM, which every Port on it keeps alive (`Shared::ram`, an `Arc`),
+// and Rust reaches them only through `&self`, to atomics, so no access
+// invalidates the pointer. Several harts' threads may ask for a page
+// not yet allocated at once: `jit_page` allocates it through
+// `installed`, whose compare-and-swap publishes one page, so every
+// thread gets the one pointer, and a thread that lost the race frees
+// only its own box, which no other thread ever saw. The id is the
+// RAM's own: every Port on one RAM gives the same, which is right, as
+// it is one RAM, and no other RAM has it (`PackedRam::new`).
+//
+// The trait's clause for a RAM threads share applies here: compiled
+// code on one hart's thread loads and stores host words that other
+// harts' threads reach at once, through Rust atomics or their own
+// compiled code. In Rust's memory model a plain access meeting an
+// atomic on another thread is a data race; the accesses compiled code
+// makes are foreign code, and sound by the host's guarantee instead,
+// as atomics shared with C are. Each is one aligned 64-bit access to
+// the one host word holding the tryte, single-copy atomic on x86-64
+// and arm64, the instruction a `Relaxed` atomic compiles to: a load, a
+// word store, or a compare-and-swap (Cranelift's `atomic_cas`, one
+// `lock cmpxchg` or LSE `casal`), and Cranelift at `opt_level` "none"
+// neither splits, merges nor moves them (jit/src/lib.rs, `new_module`).
+// And compiled code keeps the RAM's rules: a word store goes to the
+// core when the word holds an epoch (the load-then-store race with an
+// `lr` is the core's own, platform.md, Waiting); a tryte store swaps its
+// lane alone and clears an epoch in that same access, then tells this
+// Port (`cleared`); a store over a current code mark goes to the core.
+unsafe impl JitMemory for Port {
+    type Layout = PackedRam;
+    const HOST_CLOCK: bool = true;
+    const STALE_CODE: bool = true;
+
+    #[inline]
+    fn ram_id(&self) -> RamId {
+        self.shared.ram.jit_id()
+    }
+
+    fn ram_page(&mut self, page: i64, _store_by: Option<i64>) -> Option<*mut u8> {
+        (1..=self.pages).contains(&page).then(|| self.shared.ram.jit_page(page))
+    }
+
+    #[inline]
+    fn ram_view(&self, _: i64) -> RamView {
+        RamView::NONE
+    }
+
+    /// A compiled store cleared an epoch: wake the harts in `wrs`, as
+    /// `after_store` does after the core's.
+    fn cleared(&mut self) {
+        self.shared.signals.cleared();
     }
 }

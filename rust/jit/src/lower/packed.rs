@@ -11,13 +11,20 @@
 //!   stores, a tryte at a time) are a compare-and-swap loop on the
 //!   word, as `PackedRam::store_tryte`'s, so that under threads another
 //!   hart's store to the word's other lanes is never lost (decision 6).
-//! - A store to a word that holds an epoch, or to a decoded word whose
-//!   marks are current (`PackedRam::is_code`), is left to the core, as
-//!   a page miss is: the core's store clears the epoch and counts the
-//!   break, or counts the code write, as it does for any store, and the
-//!   helper ends the block, or the run, after it (decision 5, (a)). So
-//!   compiled code never clears an epoch or passes over a mark itself,
-//!   and needs no helper of its own. The marks are checked against
+//!   Each writes through an epoch and clears it in the same access, as
+//!   `store_tryte` does; if any did, a cold helper counts the break and
+//!   tells the memory (`helper_cleared`: on a `Port`, harts in `wrs` are
+//!   woken), and the block and the run end after the store. A binary
+//!   store's trytes are thus each written once, whatever another hart's
+//!   `lr` does between them (#114, stage 5, PR 4: Granny's I2 on PR 3,
+//!   where a store that met an epoch part-way was redone whole by the
+//!   core, writing its first trytes twice).
+//! - A word store is a plain load and store: a word holding an epoch
+//!   is left to the core, as a page miss is, whose store clears it and
+//!   counts the break. Any store to a decoded word whose marks are
+//!   current (`PackedRam::is_code`) is left to the core likewise, which
+//!   counts the code write; the helper ends the block, or the run,
+//!   after it (decision 5, (a)). The marks are checked against
 //!   the count the call began with (`Ctx::code_writes`): in rounds
 //!   mode it cannot move during a call; under threads it can, and marks
 //!   made at a newer count go to the core, which checks them exactly.
@@ -51,6 +58,12 @@ const WORD_MAGIC: i64 = 43_691;
 const WORD_SHIFT: i64 = 17;
 
 impl Lower for PackedRam {
+    /// Parallel mode's layout. On rounds mode's bus (`run --ram packed`)
+    /// the memory's `fence` does nothing, as rounds mode is sequentially
+    /// consistent, and the call keeps that mode a deterministic test bed
+    /// for the code the threads run.
+    const FENCE: bool = true;
+
     fn access(
         g: &mut Gen<'_>,
         cx: Value,
@@ -115,21 +128,20 @@ impl Lower for PackedRam {
                 let found = find_page(g, addr, n, true);
                 let join = g.b.create_block();
                 g.b.switch_to_block(found.fast);
-                // At most two words: check both before storing any tryte,
-                // so a store the core must make is made whole by it.
-                let first = word_of(g, &found, 0);
-                let last = word_of(g, &found, n - 1);
+                // At most two words: check both for marks before storing
+                // any tryte, so a store the core must make is made whole
+                // by it.
+                let (first, _) = word_of(g, &found, 0);
+                let (last, _) = word_of(g, &found, n - 1);
                 let mut leave = g.b.ins().iconst(types::I8, 0);
-                for (w, at) in [first, last] {
-                    let old = g.b.ins().load(types::I64, g.trusted, at, 0);
-                    let held = has_epoch(g, old);
+                for w in [first, last] {
                     let code = marked(g, cx, found.base, w);
-                    let either = g.b.ins().bor(held, code);
-                    leave = g.b.ins().bor(leave, either);
+                    leave = g.b.ins().bor(leave, code);
                 }
                 let go = g.b.create_block();
                 g.b.ins().brif(leave, found.slow, &[], go, &[]);
                 g.b.switch_to_block(go);
+                let mut broke = g.b.ins().iconst(types::I8, 0);
                 for k in 0..n {
                     // The bytes of value mod 2^32, low first
                     // (alu::binary_split), or of its low 8n bits, most
@@ -138,8 +150,10 @@ impl Lower for PackedRam {
                     let shift = if code == BINARY { 8 * k } else { 8 * (n - 1 - k) };
                     let shifted = g.b.ins().ushr_imm_s(value, shift);
                     let byte = g.b.ins().band_imm_s(shifted, 255);
-                    store_tryte(g, &found, k, byte, found.slow);
+                    let cleared = store_tryte(g, &found, k, byte);
+                    broke = g.b.ins().bor(broke, cleared);
                 }
+                after_clearing(g, cx, broke, next);
                 g.b.ins().jump(join, &[]);
                 slow_store(g, found.slow, cx, store, addr, code, value, join, pc, next);
                 g.b.switch_to_block(join);
@@ -185,7 +199,8 @@ impl Lower for PackedRam {
                     let go = g.b.create_block();
                     g.b.ins().brif(code, found.slow, &[], go, &[]);
                     g.b.switch_to_block(go);
-                    store_tryte(g, &found, 0, lo, found.slow);
+                    let cleared = store_tryte(g, &found, 0, lo);
+                    after_clearing(g, cx, cleared, next);
                 } else {
                     let (rest, mid) = g.split(rest);
                     let (_, hi) = g.split(rest);
@@ -331,9 +346,10 @@ fn load_tryte(g: &mut Gen<'_>, found: &Found, k: i64) -> Value {
 /// Store tryte t as the access's tryte k: a compare-and-swap of its
 /// word from the word read to that word with the lane replaced and no
 /// epoch (packed.rs's `set_lane`), read again and tried again if
-/// another thread wrote it first; to `slow`, having stored nothing, if
-/// the word holds an epoch. Leaves the builder after the store.
-fn store_tryte(g: &mut Gen<'_>, found: &Found, k: i64, t: Value, slow: Block) {
+/// another thread wrote it first. Like `PackedRam::store_tryte` it
+/// clears an epoch the word holds in that same access: whether it did.
+/// Leaves the builder after the store.
+fn store_tryte(g: &mut Gen<'_>, found: &Found, k: i64, t: Value) -> Value {
     let (_, at, l) = tryte_at(g, found, k);
     let by = g.b.ins().imul_imm_s(l, layout::LANE as i64);
     let lane_bits = g.b.ins().iconst(types::I64, MASK);
@@ -343,20 +359,34 @@ fn store_tryte(g: &mut Gen<'_>, found: &Found, k: i64, t: Value, slow: Block) {
     let t = g.b.ins().band_imm_s(t, MASK);
     let t = g.b.ins().ishl(t, by);
     let first = g.b.ins().load(types::I64, g.trusted, at, 0);
-    let (again, write, done) = (g.b.create_block(), g.b.create_block(), g.b.create_block());
+    let (again, done) = (g.b.create_block(), g.b.create_block());
     g.b.append_block_param(again, types::I64);
     g.b.ins().jump(again, &[BlockArg::Value(first)]);
     g.b.switch_to_block(again);
     let old = g.b.block_params(again)[0];
-    let held = has_epoch(g, old);
-    g.b.ins().brif(held, slow, &[], write, &[]);
-    g.b.switch_to_block(write);
     let new = g.b.ins().band(old, keep);
     let new = g.b.ins().bor(new, t);
     let now = g.b.ins().atomic_cas(g.trusted, at, old, new);
     let stored = g.b.ins().icmp(IntCC::Equal, now, old);
     g.b.ins().brif(stored, done, &[], again, &[BlockArg::Value(now)]);
     g.b.switch_to_block(done);
+    has_epoch(g, old)
+}
+
+/// After tryte stores of the instruction at pc, which goes on at
+/// `next`: if `broke`, one cleared an epoch, so call `helper_cleared`,
+/// which counts the break, tells the memory and ends the run, and leave
+/// after the instruction. Cold: a store meets an epoch only on a word
+/// some hart has reserved.
+fn after_clearing(g: &mut Gen<'_>, cx: Value, broke: Value, next: i64) {
+    let (cold, on) = (g.b.create_block(), g.b.create_block());
+    g.b.ins().brif(broke, cold, &[], on, &[]);
+    g.b.switch_to_block(cold);
+    g.b.set_cold_block(cold);
+    let cleared = g.cleared();
+    g.b.ins().call(cleared, &[cx]);
+    g.leave(1, next);
+    g.b.switch_to_block(on);
 }
 
 /// Whether host word w holds an epoch: a reservation a store must break.

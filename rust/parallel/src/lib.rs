@@ -13,6 +13,14 @@
 //! nothing (an unfinished block operation, a trap) and around each
 //! sleep. `wfi` and `wrs` park the thread.
 //!
+//! With the JIT ([`Parallel::use_jit`]) each hart's thread compiles its
+//! hot code with a JIT of its own (`detrytus_jit::Jit<Port>`), and runs
+//! it in runs of at most `RUN_STEPS` instructions, as many as no
+//! interrupt from the timer can come in ([`Hart::quiet_steps`]); the
+//! lines and the halt are loaded before each run, so the cap bounds how
+//! late they are, and compiled steps count toward `CLOCK_STEPS`
+//! (CONTEXT.md, #114 stage 5, PR 4).
+//!
 //! A thread of its own serves the devices that take time (CONTEXT.md,
 //! #114 stage 3): it sleeps until the first thing due (a block command
 //! or a send finishing, the link's next look, a hot-plug change, a hart
@@ -45,6 +53,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
+use detrytus_core::accel::Accelerator;
 use detrytus_core::advance;
 use detrytus_core::block::BLOCK_READ;
 use detrytus_core::bus::Bus;
@@ -56,12 +65,26 @@ use detrytus_core::machine::{Hotplug, can_wake, hart_numbers, wake};
 use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
 use detrytus_core::packed::PackedRam;
+use detrytus_jit::Jit;
 use port::Port;
 use signals::{DOORBELL, EXTERNAL, HALT, Signals};
 
 /// Steps a hart takes between reads of the host clock: about 9 µs
-/// interpreted, so a timer interrupt is late by at most that.
-const CLOCK_STEPS: u32 = 256;
+/// interpreted, so a timer interrupt is late by at most that. Compiled
+/// steps count too.
+const CLOCK_STEPS: u64 = 256;
+
+/// The most instructions one run of compiled code may take (survey
+/// decision 10): the hart's lines and the halt are loaded only between
+/// runs, so a doorbell, a device interrupt or a halt is late by at most
+/// this many compiled steps, a few microseconds, about what
+/// `CLOCK_STEPS` gives the interpreter (CONTEXT.md, #114 stage 5, PR 4,
+/// measured).
+const RUN_STEPS: u64 = 4096;
+
+/// Instructions interpreted after the JIT declined, before it is asked
+/// again, as in rounds mode (machine.rs's `DECLINED_STEPS`).
+const DECLINED_STEPS: u32 = 8;
 
 /// How long a hart in `wrs` sleeps before it looks at its word again,
 /// in case a store cleared the epoch without waking it (platform.md,
@@ -191,6 +214,9 @@ struct Shared {
     start: OnceLock<Instant>,
     /// The device thread, to wake. Set under the lock, read under it.
     device_thread: OnceLock<Thread>,
+    /// With the JIT, the visits before code is compiled
+    /// (`Parallel::use_jit`).
+    jit: Option<u32>,
 }
 
 /// Where hart number h's count of epochs is kept.
@@ -368,21 +394,41 @@ fn serve(shared: &Arc<Shared>) {
 }
 
 /// Step `hart` until it stops itself, the program stops it, or the
-/// machine halts.
+/// machine halts: with the JIT, compiled where its code is hot.
 fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     let h = hart.context().hart();
     let mut port = Port::new(Arc::clone(shared), fpu);
-    let mut steps: u32 = 0;
+    // Made on this thread: a JIT and its code are this hart's alone.
+    let mut jit = shared.jit.map(Jit::<Port>::with_threshold);
+    // Steps since the clock was read, and steps to interpret before the
+    // JIT is asked again.
+    let (mut steps, mut declined): (u64, u32) = (0, 0);
     loop {
         let bits = shared.signals.bits(h);
         if bits & HALT != 0 {
             break;
         }
         hart.set_lines(bits & DOORBELL != 0, bits & EXTERNAL != 0);
-        steps = steps.wrapping_add(1);
-        if steps.is_multiple_of(CLOCK_STEPS) {
+        if steps >= CLOCK_STEPS {
             hart.time = shared.now();
+            steps = 0;
         }
+        if let Some(jit) = &mut jit
+            && declined == 0
+        {
+            let budget = hart.quiet_steps().min(RUN_STEPS);
+            if budget > 1 {
+                let ran = jit.run(&mut hart, &mut port, budget);
+                if ran > 0 {
+                    hart.retire(ran);
+                    steps += ran;
+                    continue;
+                }
+                declined = DECLINED_STEPS;
+            }
+        }
+        declined = declined.saturating_sub(1);
+        steps += 1;
         let retired = hart.instret;
         if let Err(stop) = hart.step(&mut port) {
             shared.end(Ended::of(h, stop));
@@ -469,6 +515,7 @@ impl Parallel {
             ram,
             start: OnceLock::new(),
             device_thread: OnceLock::new(),
+            jit: None,
         };
         Parallel { shared: Arc::new(shared), seed, host_entropy: false }
     }
@@ -491,6 +538,15 @@ impl Parallel {
     pub fn use_host_entropy(&mut self) {
         self.devices().seeds = Entropy::host();
         self.host_entropy = true;
+    }
+
+    /// Run hot code compiled: each hart's thread with a JIT of its own
+    /// (`detrytus_jit::Jit`), compiling code once it has been asked for
+    /// it `hot` times (`detrytus_jit::HOT` as the JIT has it, 1 for at
+    /// once in tests). Without this every instruction is interpreted.
+    /// Before the run.
+    pub fn use_jit(&mut self, hot: u32) {
+        Arc::get_mut(&mut self.shared).expect("no hart thread is running").jit = Some(hot);
     }
 
     /// Plug a hart in, or ask for one to go, when the clock reaches

@@ -5,7 +5,12 @@
 //! a lost wake-up or a missed halt shows as one. Each test was seen to
 //! fail against a broken variant of this crate (CONTEXT.md,
 //! #114 stage 3, PRs 2 and 3).
+//!
+//! Every test runs twice: interpreted, and with each hart's thread
+//! compiling its code from the first visit (`interpreted::` and
+//! `compiled::`; #114, stage 5, PR 4).
 
+use std::cell::Cell;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -33,6 +38,20 @@ const PRELUDE: &str = r#"
         .equ  CONSOLE, -19683
         .equ  DATA, 19683         # RAM page 1's centre
 "#;
+
+thread_local! {
+    /// With the JIT, its threshold: set by `compiled::`'s tests.
+    static JIT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// A machine of `harts` harts, compiling as this test runs (`JIT`).
+fn machine(harts: i64) -> Parallel {
+    let mut m = Parallel::new(PAGES, 1958, harts);
+    if let Some(hot) = JIT.get() {
+        m.use_jit(hot);
+    }
+    m
+}
 
 /// Assemble `program` (after the prelude) and run it on `harts` harts:
 /// the report, the console, and the machine for its RAM.
@@ -62,7 +81,7 @@ fn load_and_run_on(
     setup: impl FnOnce(&mut Parallel),
 ) -> (Report, String, Parallel) {
     let image = assemble(source, file).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, harts);
+    let mut m = machine(harts);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -83,7 +102,6 @@ fn word(m: &mut Parallel, addr: i64) -> i64 {
 
 /// Three harts count to 3N together, each N times by `lr`/`sc` on one
 /// word and by `amoadd` on the next: no update is lost.
-#[test]
 fn harts_on_threads_count_exactly_with_lr_sc_and_amoadd() {
     const N: i64 = 20_000;
     let program = format!(
@@ -131,7 +149,6 @@ stop:   li    t1, LOCAL
 /// examples/harts.s: the boot hart sleeps in `wfi` until a worker's
 /// message rings its doorbell, twice; the greetings come in whichever
 /// order the messages did.
-#[test]
 fn a_mailbox_message_wakes_a_hart_in_wfi() {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/harts.s");
     let source = std::fs::read_to_string(file).unwrap();
@@ -143,7 +160,6 @@ fn a_mailbox_message_wakes_a_hart_in_wfi() {
 
 /// A hart in `wfi` with only its timer enabled wakes when the host's
 /// clock reaches the compare, 3 ms on.
-#[test]
 fn the_timer_wakes_a_hart_in_wfi() {
     let program = r#"
         csrr  s0, time
@@ -167,7 +183,6 @@ fn the_timer_wakes_a_hart_in_wfi() {
 /// A hart that never reads `time` or waits, only spins, still takes its
 /// timer interrupt: its thread reads the clock every 256 steps
 /// (platform.md, Time).
-#[test]
 fn the_timer_interrupts_a_spinning_hart() {
     let program = r#"
         la    t0, handler
@@ -195,7 +210,6 @@ handler:
 /// Hart 0 must wake and go on. Its 50 µs re-check alone would pass this
 /// too; that the store's own wake comes at once is checked in
 /// src/tests.rs, `a_store_that_clears_an_epoch_wakes_a_wrs_sleeper`.
-#[test]
 fn a_store_wakes_a_hart_in_wrs() {
     let program = r#"
         li    s0, DATA            # the word
@@ -233,7 +247,6 @@ writer: li    s0, DATA
 
 /// Two harts print at once, hart 0 the alphabet in small letters 20
 /// times, hart 1 in capitals: each hart's letters come out in its order.
-#[test]
 fn each_harts_console_output_keeps_its_order() {
     let program = r#"
         li    t1, SLOTS + 27
@@ -276,7 +289,6 @@ print:  csrr  s4, hartid
 
 /// A trap with no handler on hart −1 ends the run and names hart −1,
 /// while hart 0 runs on.
-#[test]
 fn an_unhandled_trap_names_its_hart() {
     let program = r#"
         li    t1, SLOTS - 27
@@ -302,7 +314,6 @@ bad:    brk
 /// gives the word a fresh epoch again.
 /// That must not be the one hart 0 saw, or hart 0's `sc` would succeed
 /// across the store. 300 times; the exit code counts the `sc`s that did.
-#[test]
 fn a_hart_restarted_at_once_makes_no_epoch_it_made_before() {
     let program = r#"
         li    s0, DATA            # the word
@@ -347,7 +358,6 @@ life:   li    s0, DATA
 /// Hart +1 powers off while hart −1 spins on RAM alone and hart 0 sleeps
 /// in `wfi` with nothing to wake it: both must end, and the run with +1's
 /// code.
-#[test]
 fn power_off_from_one_hart_ends_the_others() {
     let program = r#"
         li    t2, 1
@@ -377,7 +387,6 @@ off:    li    t1, DATA
 
 /// Hart 0 starts hart 1 and both stop themselves: no hart can run again,
 /// so the run ends rather than wait for ever (CONTEXT.md, #114 stage 3).
-#[test]
 fn every_hart_stopped_ends_the_run() {
     let program = r#"
         li    t1, SLOTS + 27
@@ -467,14 +476,12 @@ in:     .word 2
     report
 }
 
-#[test]
 fn a_block_command_wakes_a_hart_in_wfi_with_no_device_latency() {
     a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Dropped);
 }
 
 /// At the stated figures read as microseconds (platform.md, Time):
 /// 1.1 ms a block, so the run takes at least 2.2 ms.
-#[test]
 fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
     let report = a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Realistic);
     assert!(report.wall >= Duration::from_micros(2200), "{:?}", report.wall);
@@ -487,7 +494,6 @@ fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
 /// sleeps in `wfi` until the receive's interrupt. The 10 ms leave a
 /// wake the device thread planned for that look long past, which would
 /// deliver the frame too if it came after the arming.
-#[test]
 fn a_frame_that_waits_is_delivered_when_a_buffer_is_armed() {
     let program = format!(
         r#"{BLOCK}
@@ -565,7 +571,6 @@ fail:   li    t6, POWER
 /// finds it stopped, not absent, and starts it again: it powers off.
 /// That hart 0 started hart 1 before 0.5 s is the one thing a host could
 /// upset, by holding hart 0's thread that long; the run says so.
-#[test]
 fn hot_plug_keeps_a_hart_plugged_in_again_while_its_removal_waits() {
     let program = r#"
         .equ  EVENT, -33
@@ -635,7 +640,6 @@ again:  li    t6, POWER
 /// A hart plugged in at 3 ms raises hart 0's external interrupt with its
 /// event (EVENT_HART is 0): hart 0, asleep in `wfi` with nothing else to
 /// wake it, must be woken by the device thread making the change.
-#[test]
 fn a_hot_plug_event_wakes_a_hart_in_wfi() {
     let program = r#"
         .equ  EVENT, -33
@@ -657,7 +661,6 @@ fn a_hot_plug_event_wakes_a_hart_in_wfi() {
 /// sleeps in `wfi` for console input, which the test's thread feeds some
 /// 5 ms on; the feed must wake it. Once the run has ended, the console
 /// is no longer the command's to touch.
-#[test]
 fn console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi() {
     let program = format!(
         r#"{BLOCK}
@@ -676,7 +679,7 @@ fn console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi() {
 "#
     );
     let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, 1);
+    let mut m = machine(1);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -700,7 +703,6 @@ fn console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi() {
 /// devices alone: the frame must go into the buffer within that call, as
 /// when a hart's access arms the buffer, since nothing else will look
 /// (no link, no device thread wake planned, hart 0 in `wfi`).
-#[test]
 fn a_frame_the_running_thread_hands_in_fills_an_armed_buffer() {
     let program = format!(
         r#"{BLOCK}
@@ -736,7 +738,7 @@ fail:   li    t6, POWER
 "#
     );
     let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, 1);
+    let mut m = machine(1);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -761,7 +763,6 @@ fail:   li    t6, POWER
 /// device but to take each interrupt: the device thread alone must wake
 /// for the send's end (its interrupt) and then for the link's next look
 /// (the frame, into the armed buffer, and its interrupt).
-#[test]
 fn the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi() {
     let program = format!(
         r#"{BLOCK}
@@ -868,7 +869,6 @@ impl detrytus_core::net::Link for Later {
 /// test's thread then leaves the devices alone. Only the device thread's
 /// look at the link every `POLL_ROUNDS` microseconds can bring it in and
 /// wake the hart.
-#[test]
 fn the_device_thread_looks_at_the_link_for_a_hart_in_wfi() {
     let program = format!(
         r#"{BLOCK}
@@ -904,7 +904,7 @@ fail:   li    t6, POWER
 "#
     );
     let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, 1);
+    let mut m = machine(1);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -928,11 +928,10 @@ fail:   li    t6, POWER
 /// The command's closure panics (`run_with`): the run must still end and
 /// join every thread of the machine, as when any other thread panics, so
 /// none is left behind; the machine's bus is then the caller's again.
-#[test]
 fn a_panic_in_run_with_leaves_no_thread_of_the_machine_running() {
     let source = format!("{PRELUDE}1:      wfi\n        j     1b\n");
     let image = assemble(&source, None).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, 1);
+    let mut m = machine(1);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -956,7 +955,7 @@ fn run_tended(
     main: impl FnOnce(&detrytus_parallel::Tend) + Send + 'static,
 ) -> Report {
     let image = assemble(&format!("{PRELUDE}{program}"), None).expect("assembles");
-    let mut m = Parallel::new(PAGES, 1958, 1);
+    let mut m = machine(1);
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
@@ -969,7 +968,6 @@ fn run_tended(
 
 /// `Tend::wait` waits out its time while the run goes on, and `stop`
 /// ends a run that would never end itself, as Ctrl-] does.
-#[test]
 fn tend_stop_ends_a_run_that_waits_said_was_going_on() {
     let (tx, rx) = mpsc::channel();
     let report = run_tended("1:      j     1b\n", move |tend| {
@@ -984,7 +982,6 @@ fn tend_stop_ends_a_run_that_waits_said_was_going_on() {
 
 /// `Tend::wait` returns as the run ends, not when its time is up: a run
 /// that powers off at once ends long before a wait of `GIVE_UP` would.
-#[test]
 fn tend_wait_returns_when_the_run_ends() {
     let (tx, rx) = mpsc::channel();
     let report = run_tended("li t0, POWER\n li t1, 7\n sw t1, 0(t0)\n", move |tend| {
@@ -1001,7 +998,6 @@ fn tend_wait_returns_when_the_run_ends() {
 /// `use_host_entropy`: hart 0's `entropy` reads come from the host, so
 /// two runs with one seed read different words; without it they read
 /// the same. (Two host reads of 27 random trits agreeing: 1 in 3^27.)
-#[test]
 fn host_entropy_differs_between_runs_where_a_seed_repeats() {
     let program = "csrr t1, entropy\n li t0, DATA\n sw t1, 0(t0)\n li t0, POWER\n sw zero, 0(t0)\n";
     let read = |host: bool| {
@@ -1022,7 +1018,6 @@ fn host_entropy_differs_between_runs_where_a_seed_repeats() {
 /// between runs where a seed repeats. Hart 0 waits for hart 1 to stop
 /// (STATE 0) before it powers off; the stop is made under the devices'
 /// lock after hart 1's store, so the store is seen.
-#[test]
 fn host_entropy_reaches_a_started_hart() {
     let program = "
         li    s0, SLOTS + 27
@@ -1054,3 +1049,49 @@ reader: csrr  t1, entropy
     assert_eq!(read(false), read(false), "a seed must repeat its stream");
     assert_ne!(read(true), read(true), "host entropy repeated a word");
 }
+
+/// Each test above, as one of `interpreted` and one of `compiled`.
+macro_rules! both {
+    ($($test:ident),* $(,)?) => {
+        mod interpreted {
+            $(#[test]
+            fn $test() {
+                super::$test();
+            })*
+        }
+        mod compiled {
+            $(#[test]
+            fn $test() {
+                super::JIT.set(Some(1));
+                super::$test();
+            })*
+        }
+    };
+}
+
+both!(
+    harts_on_threads_count_exactly_with_lr_sc_and_amoadd,
+    a_mailbox_message_wakes_a_hart_in_wfi,
+    the_timer_wakes_a_hart_in_wfi,
+    the_timer_interrupts_a_spinning_hart,
+    a_store_wakes_a_hart_in_wrs,
+    each_harts_console_output_keeps_its_order,
+    an_unhandled_trap_names_its_hart,
+    a_hart_restarted_at_once_makes_no_epoch_it_made_before,
+    power_off_from_one_hart_ends_the_others,
+    every_hart_stopped_ends_the_run,
+    a_block_command_wakes_a_hart_in_wfi_with_no_device_latency,
+    a_block_command_wakes_a_hart_in_wfi_at_realistic_latency,
+    a_frame_that_waits_is_delivered_when_a_buffer_is_armed,
+    hot_plug_keeps_a_hart_plugged_in_again_while_its_removal_waits,
+    a_hot_plug_event_wakes_a_hart_in_wfi,
+    console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi,
+    a_frame_the_running_thread_hands_in_fills_an_armed_buffer,
+    the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi,
+    the_device_thread_looks_at_the_link_for_a_hart_in_wfi,
+    a_panic_in_run_with_leaves_no_thread_of_the_machine_running,
+    tend_stop_ends_a_run_that_waits_said_was_going_on,
+    tend_wait_returns_when_the_run_ends,
+    host_entropy_differs_between_runs_where_a_seed_repeats,
+    host_entropy_reaches_a_started_hart,
+);

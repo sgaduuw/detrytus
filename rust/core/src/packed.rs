@@ -135,9 +135,10 @@ fn aligned(addr: i64) -> bool {
 #[repr(C)]
 struct Page {
     words: [AtomicU64; PAGE_WORDS],
-    /// One bit a word, current only while `code_at` equals the RAM's
-    /// `code_writes`: a code write makes every page's marks stale at
-    /// once, as `TryteRam` forgets all its marks.
+    /// One bit a word, current only while `code_at` is no less than
+    /// the RAM's `code_writes` as read after it (`current`): a code
+    /// write makes every page's marks stale at once, as `TryteRam`
+    /// forgets all its marks.
     code: [AtomicU64; CODE_WORDS],
     code_at: AtomicU64,
 }
@@ -159,8 +160,8 @@ pub mod jit {
     /// address, which is that of its first word.
     pub const CODE: i32 = offset_of!(Page, code) as i32;
     /// Where the RAM's code-write count stood when the page's marks were
-    /// last made current: they are current while it equals the count
-    /// now (`Ram::code_writes`).
+    /// last made current: they are current while it is no less than the
+    /// count now (`Ram::code_writes`).
     pub const CODE_AT: i32 = offset_of!(Page, code_at) as i32;
     const _: () = assert!(offset_of!(Page, words) == 0);
     const _: () = assert!(CODE_WORDS * 64 >= super::PAGE_WORDS);
@@ -279,10 +280,21 @@ impl PackedRam {
         installed(&c.0[i], || unsafe { zeroed::<Page>() })
     }
 
-    /// Whether word `w` of `pg` is decoded code, as of now.
+    /// Whether word `w` of `pg` is decoded code, as of now: its bit is
+    /// set and the page's marks are current. Marks tagged with a count
+    /// newer than the one read here are current too: under threads the
+    /// count can be read older than a `code_at` another hart has just
+    /// tagged (both `Relaxed`), and with `==` a store over that fresh
+    /// mark counted nothing. In rounds mode no `code_at` is ever above
+    /// the count, so `>=` is `==` there (#114, stage 5, PR 4).
     fn is_code(&self, pg: &Page, w: usize) -> bool {
-        pg.code_at.load(Relaxed) == self.code_writes.load(Relaxed)
-            && pg.code[w / 64].load(Relaxed) & 1 << (w % 64) != 0
+        self.current(pg) && pg.code[w / 64].load(Relaxed) & 1 << (w % 64) != 0
+    }
+
+    /// Whether `pg`'s marks are current (`is_code`): its tag, then the
+    /// count, as they were always read.
+    fn current(&self, pg: &Page) -> bool {
+        pg.code_at.load(Relaxed) >= self.code_writes.load(Relaxed)
     }
 
     /// A store hit decoded code: every hart drops what it decoded.
@@ -597,8 +609,7 @@ impl PackedRam {
 
     fn shared_dma_page_in<H>(&self, page: i64, trytes: &[i16]) {
         let pg = self.page_or_new(page);
-        let code = pg.code_at.load(Relaxed) == self.code_writes.load(Relaxed)
-            && pg.code.iter().any(|bits| bits.load(Relaxed) != 0);
+        let code = self.current(pg) && pg.code.iter().any(|bits| bits.load(Relaxed) != 0);
         for (cell, &[lo, mid, hi]) in pg.words.iter().zip(trytes.as_chunks::<3>().0) {
             cell.store(lanes(lo as i64, mid as i64, hi as i64), Relaxed);
         }
@@ -1166,5 +1177,27 @@ mod tests {
         assert_eq!(p.code_writes(), 5, "an lr writes no tryte");
         assert!(p.store_conditional(&mut a, W, 9));
         assert_eq!(p.code_writes(), 6, "an sc");
+    }
+
+    /// Under threads a store can load a page's `code_at` after another
+    /// hart tagged it with a newer count, and the count itself before
+    /// that hart's code write: marks newer than the count it read are
+    /// current, not stale (#114, stage 5, PR 4; the JIT's lowering
+    /// tests `>=` too). Set up here as such a store would see it.
+    #[test]
+    fn marks_newer_than_the_count_read_are_current() {
+        let mut p = ram();
+        let ctx = &mut Context::new(0);
+        p.mark_code(W);
+        p.mark_code(3 * PAGE);
+        let now = p.code_writes();
+        let tag = |p: &PackedRam, page: i64| p.page(page).unwrap().code_at.store(now + 1, Relaxed);
+        tag(&p, 2);
+        p.store(ctx, W, 3, 1);
+        assert_eq!(p.code_writes(), now + 1, "a store over the newer mark");
+        tag(&p, 3);
+        p.code_writes.store(now, Relaxed);
+        p.dma_page_in(3, &[0; PAGE as usize]);
+        assert_eq!(p.code_writes(), now + 1, "a block read over the newer mark");
     }
 }

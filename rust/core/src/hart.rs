@@ -191,6 +191,9 @@ pub struct Hart {
     /// Decoded code by physical address, for fetches that skip the
     /// translation, the bus and the decode caches.
     code: CodeCache,
+    /// How many times `fence.i` made the hart drop its decoded code
+    /// ([`code_drops`](Self::code_drops)).
+    code_drops: u64,
     /// When Some, every [`Event`] is appended here; a debugger drains it
     /// after each step. None (the default) costs nothing.
     pub events: Option<Vec<Event>>,
@@ -231,6 +234,7 @@ impl Hart {
             cache: HashMap::default(),
             slot_cache: HashMap::default(),
             code: CodeCache::default(),
+            code_drops: 0,
             events: None,
         }
     }
@@ -415,16 +419,28 @@ impl Hart {
         matches!(self.compute(d), Some(Ok(())))
     }
 
+    /// Run `fence` (`d`) as the interpreter does: hand the memory its
+    /// sets. For compiled code that keeps a fence in place rather than
+    /// leaving it to the interpreter (the JIT on `PackedRam`).
+    pub fn jit_fence(bus: &mut impl Memory, d: &Decoded) {
+        let (pred, succ) = fence_sets(d);
+        bus.fence(pred, succ);
+    }
+
     /// Run a [`Class::System`](crate::accel::Class) instruction at pc,
     /// as the step after `ran` others compiled code has run since the
     /// machine last set the clock: the pc to go on from, or None,
     /// changing nothing, if it would trap or reach anything but RAM.
+    /// The clock it sees is the machine's at that step: in rounds mode
+    /// `ran + 1` ticks on, put back after, as the machine sets it after
+    /// the run; on the host's clock ([`JitMemory::HOST_CLOCK`]) as the
+    /// hart has it, keeping a fresher time a read of `time` took.
     /// It may change what the machine must know before the next step
     /// (interrupt enables, the timer, the ring, `ptbr`, reservations),
     /// so compiled code returns to it next.
-    pub fn jit_system(
+    pub fn jit_system<M: JitMemory>(
         &mut self,
-        bus: &mut impl Memory,
+        bus: &mut M,
         d: &Decoded,
         pc: i64,
         next: i64,
@@ -464,11 +480,16 @@ impl Hart {
                 // What `time`, `cycle` and `instret` read at this step,
                 // as the machine would have set them.
                 let (time, instret) = (self.time, self.instret);
-                self.time = crate::privileged::advance(self.time, ran as i64 + 1);
+                if !M::HOST_CLOCK {
+                    self.time = crate::privileged::advance(self.time, ran as i64 + 1);
+                }
                 self.instret += ran as i64;
                 self.pc = pc;
                 let done = self.system(bus, d);
-                (self.time, self.instret) = (time, instret);
+                self.instret = instret;
+                if !M::HOST_CLOCK {
+                    self.time = time;
+                }
                 done.ok()?;
                 Some(next)
             }
@@ -676,6 +697,25 @@ impl Hart {
         bus.ram_page(page_of(physical), store.then_some(self.context.hart))
     }
 
+    /// A store compiled code made in place cleared a reservation's
+    /// epoch: count the break, as the core's own store does
+    /// ([`reservations_broken`](Self::reservations_broken)), and tell the
+    /// memory ([`JitMemory::cleared`]). The run ends after the store.
+    pub fn jit_cleared<M: JitMemory>(&mut self, bus: &mut M) {
+        self.context.broken += 1;
+        bus.cleared();
+    }
+
+    /// How many times `fence.i` made the hart drop its decoded code, on
+    /// a memory where code another hart wrote may be stale until then
+    /// (`Memory::fence_i`: parallel mode's). Compiled code from this
+    /// hart's code is stale with it, so an accelerator drops its own
+    /// when this moves (isa.md 7.12). It never moves on rounds mode's
+    /// bus, where every hart sees a code write at once.
+    pub fn code_drops(&self) -> u64 {
+        self.code_drops
+    }
+
     /// Count instructions compiled code ran.
     pub fn retire(&mut self, n: u64) {
         self.instret += n as i64;
@@ -729,7 +769,43 @@ impl Hart {
     /// The instruction at pc, from the code cache when it holds it.
     /// Faults are never cached: a fetch that faults takes the full path
     /// each time.
+    ///
+    /// The cache hit is inlined into every caller, the rest is not
+    /// (`fetch_miss`): with the JIT's callers (`code_address`,
+    /// `jit_fetch`) beside the interpreter's, LLVM put all of it out of
+    /// line, and on a hart thread every interpreted step paid for the
+    /// call, 5% more host instructions (CONTEXT.md, #114 stage 5, PR 4).
+    #[inline(always)]
     fn fetch(&mut self, bus: &mut impl Memory, pc: i64, slot: i64) -> Result<Fetched, Exception> {
+        let code = &self.code;
+        if code.writes == bus.code_writes()
+            && code.fetched.len() < CODE_CACHE_MAX
+            && let Some(w) = code.window
+            && w.vpn == page_of(pc)
+            && w.ring == self.ring
+            && w.ptbr == self.ptbr
+            && w.generation == self.mmu.generation()
+        {
+            let i = code.slots[w.slots][(pc - w.vpn * PAGE + PAGE / 2) as usize];
+            if i != 0 {
+                return Ok(code.fetched[i as usize - 1]);
+            }
+        }
+        self.fetch_miss(bus, pc, slot)
+    }
+
+    /// `fetch`, past a cache hit: the same steps from the start, so the
+    /// cache is checked and kept as before the split. Cold as well as out
+    /// of line: without `#[cold]`, rounds mode ran up to 3% more cycles
+    /// than e229643 in some measurements (CONTEXT.md, #114 stage 5, PR 4).
+    #[cold]
+    #[inline(never)]
+    fn fetch_miss(
+        &mut self,
+        bus: &mut impl Memory,
+        pc: i64,
+        slot: i64,
+    ) -> Result<Fetched, Exception> {
         let code = &mut self.code;
         if code.writes != bus.code_writes() || code.fetched.len() >= CODE_CACHE_MAX {
             code.clear();
@@ -1332,12 +1408,14 @@ impl Hart {
             // every hart once a store hits a decoded word (`code_writes`),
             // so `fence.i` finds nothing stale.
             Kind::Fence => {
-                bus.fence(low(d.imm, 4), field(d.imm, 4, 4));
+                let (pred, succ) = fence_sets(d);
+                bus.fence(pred, succ);
                 Ok(())
             }
             Kind::FenceI => {
                 if bus.fence_i() {
                     self.code.clear();
+                    self.code_drops += 1;
                 }
                 Ok(())
             }
@@ -1376,4 +1454,10 @@ impl Hart {
         self.set_x(d.rd, old);
         Ok(())
     }
+}
+
+/// `fence`'s sets (isa.md 7.12), pred and succ, as written.
+#[inline]
+fn fence_sets(d: &Decoded) -> (i64, i64) {
+    (low(d.imm, 4), field(d.imm, 4, 4))
 }

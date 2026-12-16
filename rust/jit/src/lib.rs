@@ -23,10 +23,12 @@
 //! if the page qualifies. A refusal ends the block before that
 //! instruction, and the interpreter runs it. A store that breaks
 //! another hart's reservation ends the run after it, as that hart may
-//! be waiting in `wrs`. Such a store never takes the inline path: on
-//! `TryteRam` no page qualifies for stores while another hart holds a
-//! reservation, and on `PackedRam` a store to a word holding an epoch
-//! is left to the core.
+//! be waiting in `wrs`. On `TryteRam` such a store never takes the
+//! inline path: no page qualifies for stores while another hart holds
+//! a reservation. On `PackedRam` a word store to a word holding an
+//! epoch is left to the core, and a tryte store clears the epoch in
+//! the access that writes it, then calls `helper_cleared` and ends the
+//! run (`lower::packed`).
 //!
 //! The JIT is generic over the memory it runs on: everything but those
 //! inline accesses is the same for every memory, and they are lowered
@@ -136,7 +138,9 @@
 use std::marker::PhantomData;
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{AbiParam, BlockArg, InstBuilder, MemFlagsData, Type, Value, types};
+use cranelift_codegen::ir::{
+    AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Type, Value, types,
+};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -157,8 +161,9 @@ use lower::Lower;
 /// The most instructions in one compiled function.
 const REGION_MAX: usize = 256;
 
-/// Visits before code at a pc is compiled.
-const HOT: u32 = 1000;
+/// Visits before code at a pc is compiled, unless the JIT was made
+/// with another threshold (`Jit::with_threshold`).
+pub const HOT: u32 = 1000;
 
 /// Drop everything compiled past this many blocks, to bound memory.
 const BLOCKS_MAX: usize = 1 << 16;
@@ -381,6 +386,11 @@ pub struct Jit<M = Bus> {
     ram: Option<RamId>,
     /// Its `code_writes` when they were made.
     writes: u64,
+    /// The hart's `code_drops` when they were made: a `fence.i` that
+    /// dropped its decoded code drops them too (#114, stage 5, PR 4).
+    /// Per hart: under threads each hart has a JIT of its own; in
+    /// rounds mode, where one serves every hart, it never moves.
+    drops: u64,
     helpers: Helpers,
     /// Visits before code at a pc is compiled.
     hot: u32,
@@ -397,6 +407,9 @@ struct Helpers {
     tlut: FuncId,
     system: FuncId,
     memory: FuncId,
+    /// Called only by some lowerings' code (`Gen::cleared`, `Gen::fence`).
+    cleared: FuncId,
+    fence: FuncId,
 }
 
 /// A module whose compiled code calls the helpers for memory `M`.
@@ -427,6 +440,8 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     jb.symbol("detrytus_tlut", helper_tlut as *const u8);
     jb.symbol("detrytus_system", helper_system::<M> as *const u8);
     jb.symbol("detrytus_memory", helper_memory::<M> as *const u8);
+    jb.symbol("detrytus_cleared", helper_cleared::<M> as *const u8);
+    jb.symbol("detrytus_fence", helper_fence::<M> as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
     let sig = |params: &[Type], ret: bool| {
@@ -442,6 +457,8 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     let compute_sig = sig(&[ptr, types::I64, types::I64], true);
     let tlut_sig = sig(&[ptr, types::I64, types::I64], true);
     let system_sig = sig(&[ptr, types::I64, types::I64, types::I64], true);
+    let cleared_sig = sig(&[ptr], false);
+    let fence_sig = sig(&[ptr, types::I64], false);
     let helpers = Helpers {
         load: module.declare_function("detrytus_load", Linkage::Import, &load_sig).unwrap(),
         store: module.declare_function("detrytus_store", Linkage::Import, &store_sig).unwrap(),
@@ -451,6 +468,10 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
         tlut: module.declare_function("detrytus_tlut", Linkage::Import, &tlut_sig).unwrap(),
         system: module.declare_function("detrytus_system", Linkage::Import, &system_sig).unwrap(),
         memory: module.declare_function("detrytus_memory", Linkage::Import, &compute_sig).unwrap(),
+        cleared: module
+            .declare_function("detrytus_cleared", Linkage::Import, &cleared_sig)
+            .unwrap(),
+        fence: module.declare_function("detrytus_fence", Linkage::Import, &fence_sig).unwrap(),
     };
     (module, helpers)
 }
@@ -576,6 +597,28 @@ extern "C" fn helper_memory<M: JitMemory>(ctx: *mut Ctx<M>, index: i64, pc: i64)
     }
 }
 
+/// A store compiled code made in place cleared a reservation's epoch
+/// (lower/packed.rs): count the break and tell the memory
+/// (`Hart::jit_cleared`). Compiled code then ends the block after the
+/// store, and the run ends here, as after a store the core made that
+/// broke a reservation (`helper_store`).
+extern "C" fn helper_cleared<M: JitMemory>(ctx: *mut Ctx<M>) {
+    // SAFETY: as for helper_load.
+    let ctx = unsafe { &mut *ctx };
+    let (hart, bus) = unsafe { (&mut *ctx.hart, &mut *ctx.bus) };
+    hart.jit_cleared(bus);
+    ctx.stop = 1;
+}
+
+/// Run `fence`, instruction `index` of the block, as the interpreter
+/// does (`Hart::jit_fence`): compiled code goes on after it.
+extern "C" fn helper_fence<M: JitMemory>(ctx: *mut Ctx<M>, index: i64) {
+    // SAFETY: as for helper_load; insns has the block's instructions.
+    let ctx = unsafe { &mut *ctx };
+    let (bus, insn) = unsafe { (&mut *ctx.bus, &*ctx.insns.add(index as usize)) };
+    Hart::jit_fence(bus, &insn.d);
+}
+
 extern "C" fn helper_compute<M>(ctx: *mut Ctx<M>, index: i64, pc: i64) -> i64 {
     // SAFETY: as for helper_load; insns has the block's instructions.
     let ctx = unsafe { &mut *ctx };
@@ -599,6 +642,7 @@ impl<M: JitMemory> Jit<M> {
             visits: FastMap::default(),
             ram: None,
             writes: 0,
+            drops: 0,
             helpers,
             hot: HOT,
             pages: Views::new(),
@@ -626,7 +670,10 @@ impl<M: JitMemory> Jit<M> {
     /// fall-throughs and branch and jump targets, stopping at what
     /// compiled code leaves to the interpreter. Instructions in address
     /// order, with their pcs.
-    fn gather(hart: &mut Hart, bus: &mut M, pc: i64) -> Vec<(i64, Insn)> {
+    fn gather(hart: &mut Hart, bus: &mut M, pc: i64) -> Vec<(i64, Insn)>
+    where
+        M::Layout: Lower,
+    {
         let page = page_of(pc);
         let mut found: FastMap<i64, Insn> = FastMap::default();
         let mut work = vec![pc];
@@ -642,7 +689,9 @@ impl<M: JitMemory> Jit<M> {
                 refused.insert(at, ());
                 continue;
             };
-            if accel::class(&insn.d) == Class::Other {
+            if accel::class(&insn.d) == Class::Other
+                && !(M::Layout::FENCE && insn.d.op.kind == Kind::Fence)
+            {
                 refused.insert(at, ());
                 continue;
             }
@@ -756,6 +805,10 @@ impl<M: JitMemory> Jit<M> {
             b.append_block_param(exit, types::I64);
             let mut g = Gen {
                 b,
+                module: &mut self.module,
+                helpers: self.helpers,
+                cleared: None,
+                fence: None,
                 trusted,
                 n,
                 ptr,
@@ -908,6 +961,13 @@ impl<M: JitMemory> Jit<M> {
                     _ if matches!(accel::class(d), Class::Load(_) | Class::Store(_)) => {
                         M::Layout::access(&mut g, cx, load, store, d, pc, next);
                     }
+                    Kind::Fence => {
+                        // Gathered only where the layout keeps it
+                        // (`Lower::FENCE`): the memory's barrier, in place.
+                        let fence = g.fence();
+                        let index = g.b.ins().iconst(types::I64, i as i64);
+                        g.b.ins().call(fence, &[cx, index]);
+                    }
                     _ if accel::class(d) == Class::Memory => {
                         // Run whole by the core, or left to the
                         // interpreter where it would trap, reach a
@@ -1015,6 +1075,14 @@ impl<M: JitMemory> Jit<M> {
 /// Building one function's code.
 struct Gen<'a> {
     b: FunctionBuilder<'a>,
+    /// For the helpers only some lowerings call, which are declared in
+    /// a function the first time it calls one (`cleared`), so that a
+    /// function calling none, every one on TryteRam, is built as before
+    /// (tests/clif/tryte.clif).
+    module: &'a mut JITModule,
+    helpers: Helpers,
+    cleared: Option<FuncRef>,
+    fence: Option<FuncRef>,
     /// Flags for the context and register accesses: aligned, never trap.
     trusted: MemFlagsData,
     /// Instructions run so far.
@@ -1029,6 +1097,34 @@ struct Gen<'a> {
 }
 
 impl Gen<'_> {
+    /// `helper_cleared`, declared in this function at its first use.
+    fn cleared(&mut self) -> FuncRef {
+        if let Some(f) = self.cleared {
+            return f;
+        }
+        let f = self.module.declare_func_in_func(self.helpers.cleared, self.b.func);
+        self.cleared = Some(f);
+        f
+    }
+
+    /// `helper_fence`, declared in this function at its first use.
+    fn fence(&mut self) -> FuncRef {
+        if let Some(f) = self.fence {
+            return f;
+        }
+        let f = self.module.declare_func_in_func(self.helpers.fence, self.b.func);
+        self.fence = Some(f);
+        f
+    }
+
+    /// Return the count plus `extra`, going on at pc.
+    fn leave(&mut self, extra: i64, pc: i64) {
+        let n = self.b.use_var(self.n);
+        let n = if extra == 0 { n } else { self.b.ins().iadd_imm_s(n, extra) };
+        let to = self.b.ins().iconst(types::I64, pc);
+        self.b.ins().jump(self.exit, &[BlockArg::Value(n), BlockArg::Value(to)]);
+    }
+
     fn reg(&mut self, regs: Value, r: i64) -> Value {
         if r == 0 {
             return self.b.ins().iconst(types::I64, 0);
@@ -1149,6 +1245,23 @@ where
                 self.writes = bus.code_writes();
             }
             self.ram = Some(ram);
+        }
+        // Looked at only where code may be stale (`STALE_CODE`), and
+        // once a call, not before each block: only `fence.i` moves it,
+        // which is never compiled (`gather`), so only the interpreter,
+        // between calls. Before each block, on every memory, it cost
+        // the tryte benchmark 0.12% more instructions once parallel
+        // mode's Port was in the binary (CONTEXT.md, #114 stage 5, PR 4).
+        // A memory whose `fence_i` can answer true must say so
+        // (`JitMemory::STALE_CODE`), or this never looks.
+        debug_assert!(
+            M::STALE_CODE || hart.code_drops() == self.drops,
+            "the hart dropped its decoded code on a memory without STALE_CODE"
+        );
+        if M::STALE_CODE && hart.code_drops() != self.drops {
+            self.flush();
+            self.writes = bus.code_writes();
+            self.drops = hart.code_drops();
         }
         let mut total = 0;
         loop {

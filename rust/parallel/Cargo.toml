@@ -5,13 +5,17 @@ description = "Parallel mode for the detrytus machine: each running hart on a ho
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# The JIT's, Cranelift's minimum.
+rust-version = "1.97"
 
 # A crate of its own, not a module of the core: kept out of the core,
 # it cannot change how the core is split into codegen units, which
 # moved rounds mode by 0.1% (CONTEXT.md, 2026-12-14).
 [dependencies]
 detrytus-core = { version = "0.1.0", path = "../core" }
+# Each hart's thread compiles its hot code with a JIT of its own: here,
+# so the Port, the memory it runs on, stays this crate's (#114, stage 5).
+detrytus-jit = { version = "0.1.0", path = "../jit" }
 
 [dev-dependencies]
 detrytus-asm = { version = "0.1.0", path = "../asm" }

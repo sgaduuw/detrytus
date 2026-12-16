@@ -7774,3 +7774,245 @@ line per hart, text only, written to the file at the end. User code (ring
   base) and costs the profiled run about 20x (330 ns a step). If that
   proves too slow for suite-sized workloads, the mode-change event is the
   way, at that cost.
+
+### 2026-12-16 · The JIT under `--threads` (#114, stage 5, PR 4)
+
+`run --threads` compiles hot code: each hart's thread runs a
+`Jit<Port>` of its own, on by default, `--no-jit` as before. The scope is the stage 5
+survey's PR 4 (section 7) as approved, with PR 3's "For PR 4" list. One PR, Part A (the lowering's fixes, each
+testable in rounds mode or on a Port-like memory) before Part B (the
+Port, the threads loop, the CLI), at the coordinator's direction: the
+I2 fix is proved only by Part B's threaded tests.
+
+**As built.**
+- `unsafe impl JitMemory for Port` (port.rs): `Layout = PackedRam`;
+  `ram_id` and `ram_page` forwarded to the shared RAM (`jit_id`,
+  `jit_page`), so every Port on one RAM gives one id and one pointer a
+  page; `ram_view` adds nothing (`RamView::NONE`, new, which `Bus`'s
+  PackedRam impl now uses too); `cleared` wakes the harts in `wrs`, as
+  `after_store` does. The SAFETY comment carries the threads argument
+  (REASONED): compiled code's accesses are foreign code, each one
+  aligned 64-bit load, store or compare-and-swap of the one host word
+  holding the tryte, single-copy atomic on x86-64 and arm64 and the
+  instruction a `Relaxed` atomic compiles to; Cranelift at `opt_level`
+  "none" neither splits, merges nor moves them.
+- One `Jit<Port>` per hart thread, made on the thread
+  (`Parallel::use_jit(hot)`; detrytus-parallel now depends on
+  detrytus-jit, so its MSRV is the JIT's, 1.97). Before each
+  interpreted step the thread asks it to run, with a budget of
+  `min(quiet_steps, 4096)` (`RUN_STEPS`); compiled steps count toward
+  `CLOCK_STEPS`; a decline interprets 8 steps (`DECLINED_STEPS`, as
+  rounds mode). The interrupt lines and the halt are loaded before
+  each run, so the cap bounds how late they are.
+- Invalidation: the global `code_writes` stays a best effort. The hart
+  counts the times `fence.i` dropped its decoded code
+  (`Hart::code_drops`), and the JIT drops its blocks when that moved.
+  It looks once a `run` call, not before each block, and only on a
+  memory where code may be stale (`JitMemory::STALE_CODE`, required,
+  true for the Port): `fence.i` is never compiled, so only the
+  interpreter moves the count, between calls (below, Speed).
+- `fence`: compiled in place on packed RAM only (`Lower::FENCE`), as a
+  helper calling the memory's own `fence` with the decoded sets (the
+  interpreter's `fence_sets`). Tryte RAM keeps Class Other: tryte.clif
+  is byte-identical to e229643. Packed rounds compiles it too: rounds'
+  `Bus::fence` is an inlined no-op, trylobite's benchmark runs no
+  `fence`, and it keeps rounds packed the deterministic test bed of the
+  threads lowering (packed.clif changes with it and with I2). The
+  packed JIT benchmark runs the same steps.
+- AMOs, `lr`, `sc`, CSRs and `tret` stay on `jit_system` and end the
+  run. Its clock: on a memory with the host's clock
+  (`JitMemory::HOST_CLOCK`, the Port) a compiled CSR access no longer
+  advances `time` by the block's steps and puts it back; `instret` is
+  still restored.
+- I2, the long-lived fix: each tryte a compiled store writes (a tryte
+  store, or a binary store's span) swaps its lane by compare-and-swap and writes through an
+  epoch, clearing it in that same access, as `PackedRam::store_tryte`
+  does; if it cleared one, a cold block calls `cleared` (the hart counts
+  the break, the memory wakes `wrs` sleepers) and ends the run. Binary
+  stores no longer check epochs up front (marks still), so no store is
+  redone after some trytes landed. `sw` still sends a word with an
+  epoch to the core. `cleared` is back on `JitMemory`.
+- Core `is_code` and the DMA check use `>=` (`PackedRam::current`),
+  loading `code_at` before the count as before.
+- The CLI's refusal is gone; platform.md, README and AGENTS.md say the
+  JIT runs under `--threads`.
+
+**Differences from the survey.** The drop count is checked once a call
+and gated by `STALE_CODE` (measured, below). `Hart::fetch` is split
+into an inlined cache hit and a cold, out-of-line miss (below). The run cap
+was measured and left at 4,096.
+
+**Tests**, each watched failing (MEASURED):
+
+| test | fails against | how often |
+|---|---|---|
+| tests/jit.rs lost updates: 3 harts on lanes of the same words, `st` and overlapping `bst` | Granny's m2 (a failed CAS taken as a store) | 10 of 10, 2,990 to 18,290 lost |
+| tests/jit.rs CoWR: one `bst` a round, another hart reserving, a third `lt`, `st`, `lt` | the lowering before the I2 fix | 5 of 5, 425 to 722 bad rounds |
+| tests/jit.rs `fence.i` after another hart's code write | the Port's count made to miss and the drop count ignored | 3 of 3; with only the count missing it passes |
+| tests/jit.rs one hart on its thread, compiled and interpreted, against rounds packed compiled (exit, instret, memory) | the loop retiring `ran / 2 * 2` | yes |
+| src/tests/mapping.rs, the JIT's twin: each fence, AMO, `lr`, `sc` makes the interpreter's calls | a compiled fence losing its sets | yes |
+| src/tests.rs a compiled tryte store wakes a `wrs` sleeper | `Port::cleared` waking nobody | yes (first version passed: its store went through the core, the page not yet known; fixed by a store to the page first) |
+| tests/guests.rs, every test also compiled (`compiled::`) | the Port giving compiled code the wrong page | 3 of 24 |
+| jit/tests/port_like.rs (Part A): wake once, fence in place, `fence.i` after a missed count, the host clock | each fix's mutant | yes |
+| CLI golden "threads runs with the JIT"; every example under threads with the JIT too | the old refusal | yes |
+
+The `fence.i` guest test first passed with every mutant: after
+`fence.i` the JIT declines and 8 steps are interpreted, which covered
+the call. Padding past them made it fail.
+
+Miri: src/tests.rs models the page pointers a Port gives, used as
+compiled code does (Relaxed loads, a SeqCst CAS that clears the epoch)
+while another hart's Port, moved to its own thread, stores to the same
+words. It passes under Stacked and Tree Borrows; a plain write in place
+of the CAS is reported as a data race. miri-fast runs it and watches
+port.rs and src/tests.rs; miri.yml already watched `rust/parallel/**`.
+
+**Lateness** (MEASURED, a scratch harness on detrytus-parallel, a hart
+spinning in a compiled loop, 300 samples a run, 3 runs, load average
+about 6.7):
+
+| | interpreted | compiled |
+|---|---|---|
+| timer, median / p99 / max (us) | 2 / 5 / 5 to 39 | 0 to 1 / 5 to 6 / 9 to 16 |
+| doorbell, median / p99 / max (us) | 0 / 0 to 15 / 5 to 35 | 0 / 0 to 19 / 4 to 60 |
+
+Compiled is no later; the tails are the host's scheduling either way.
+The cap stays 4,096.
+
+**Rounds unchanged** (MEASURED, HEAD 5ea6cb2 against e229643, both
+release builds; trylobite 9a1d1df built with `TRYFS_TIME=1767225600
+make disk kernel`, `TRYFS_TIME` exported for the run): tryte.clif
+byte-identical; boot 850,387 steps and the benchmark 162,320,961, with
+identical output, tryte and packed, JIT and `--no-jit`; the 11 examples
+in 4 configurations (44 runs) give the same output as on e229643.
+
+**Speed, rounds.** MEASURED on an Apple A18 Pro (2 performance and 4
+efficiency cores; load average 1.4 to 2.4, other work running): fresh
+release builds of e229643, of this PR, and of a copy of e229643 as the
+control, each in its own worktree and target directory; every round
+runs each build once, in a random order; the detrytus process alone
+under `/usr/bin/time -l`; medians of per-round ratios against e229643,
+in brackets the rounds this PR was higher.
+
+| run | rounds | instructions | cycles | wall | control cycles |
+|---|---|---|---|---|---|
+| benchmark, JIT | 11 | 1.0059 | 0.9855 (0/11) | 0.9915 | 0.9984 |
+| benchmark, `--no-jit` | 11 | 1.0261 | 0.8254 (0/11) | 0.8331 | 1.0015 |
+| benchmark, packed JIT | 11 | 1.0063 | 0.9894 (0/11) | 0.9915 | 0.9993 |
+| benchmark, packed `--no-jit` | 11 | 1.0296 | 0.9448 (0/11) | 0.9502 | 1.0010 |
+| boot, JIT | 17 | 1.0167 | 0.9710 (3/17) | n/a | 1.0002 |
+| boot, `--no-jit` | 17 | 1.0218 | 0.9737 (4/17) | n/a | 1.0006 |
+| boot, packed JIT | 17 | 1.0192 | 0.9848 (4/17) | n/a | 1.0011 |
+| boot, packed `--no-jit` | 17 | 1.0238 | 0.9680 (2/17) | n/a | 1.0041 |
+| `--threads --no-jit`, 1 hart | 7 | 1.0141 | 0.9326 (0/7) | 0.9641 | 1.0002 |
+| `--threads --no-jit`, 3 harts | 7 | 1.0193 | 0.9468 (0/7) | 0.9742 | 0.9963 |
+
+Boot takes 30 to 40 ms, below `time`'s resolution, so its wall time
+says nothing. More instructions, fewer cycles: the instructions are the
+fetch split's (below). Before it (ee9c4ec) tryte ran 1.0000 to 1.0002
+times e229643's instructions, packed JIT 1.0004.
+
+The `--no-jit` row is not a 17% gain. e229643's own `--no-jit`
+benchmark moves between two levels on this host, about 18.2 and 21.1
+billion cycles (4.9 and 6.0 s), each steady for minutes and both copies
+of it together. This PR's moves too, less: 17.4 to 18.3 billion
+(MEASURED, my runs and Granny's). Against e229643's faster level (18.19
+to 18.58 billion) it measured 0.96 to 0.99; Granny's fresh rounds gave
+a median of 0.9926, 1 of 7 rounds higher. Why the levels move is not
+known; the out-of-line `fetch` e229643 calls on every step is a guess,
+not traced.
+
+That level is also why the figures for the fetch split without
+`#[cold]` disagreed. Mine put it below e229643 everywhere (tryte
+`--no-jit` cycles 0.9711 one day, 0.8406 the next). Granny measured it
+above e229643: tryte JIT 1.0129, tryte `--no-jit` 1.0305, packed JIT
+1.0308, and against e229643's faster level 1.028 for tryte
+`--no-jit` (6 of 7 rounds higher), a real slowdown. The builds were not
+the cause: their code (`otool -t`) is byte
+for byte that of fresh matched builds, which measure as mine did. With
+`#[cold]`, Granny and I agree that no configuration is slower than
+e229643. Her figures: tryte JIT 0.9819, tryte `--no-jit` 0.9938,
+packed JIT 1.0019, packed `--no-jit` 0.9997, and `--threads --no-jit`
+0.928 at 1 hart and 0.953 at 3. Measured here with `#[cold]` against
+without, the cold build is lower in every benchmark row: tryte
+`--no-jit` 17.4 against 17.7 billion cycles, `--threads` JIT 0.9992
+and 0.9884 at 1 and 3 harts.
+
+Two regressions found and fixed on the way (TRACED with `nm` and
+disassembly diffs):
+- **The drop count, per block** (first cut of 3e078d1): tryte JIT
+  +0.09 to 0.12% instructions. Under fat LTO, while every `Memory` in
+  the binary answered `fence_i` false, LLVM proved the count constant
+  and removed the check; the Port broke that proof. Fixed by ee9c4ec
+  (once a call, `STALE_CODE`), and a `debug_assert!` in `Jit::run`
+  catches a memory that drops code without saying `STALE_CODE`.
+- **`Hart::fetch` out of line on hart threads.** With the JIT's callers
+  (`code_address`, `jit_fetch`) instantiated for the Port,
+  `fetch::<Port>` left `execute`, as it long had for rounds' buses:
+  `--threads --no-jit` ran 4.8 to 5.2% more instructions and 3.5 to
+  5.8% more wall time than e229643 at 1, 3 and 6 harts (5 of 5 pairs
+  each). Fixed by splitting it: the cache hit `#[inline(always)]`, the
+  rest `fetch_miss`, `#[cold]` and `#[inline(never)]`, starting over
+  from the top (the table above). Variants Granny measured and
+  rejected: the split for the Port alone (+5 to 16% cycles in rounds),
+  and an `#[inline(never)]` wrapper for the JIT's callers (leaves the
+  Port's `fetch` out of line).
+
+**Threads** (MEASURED, trylobite's boot and benchmark, 1, 3 and 6
+harts, JIT and `--no-jit`; the speed table before `#[cold]`, which
+moves the JIT's cycles by 0.9992 and 0.9884 at 1 and 3 harts): all 12
+runs exit 0; the benchmark's `wc` prints `9971 9971 75582` in each;
+boot output is the same JIT and `--no-jit` at each hart count (it
+differs from rounds mode only in the timer interrupt count and the DHCP
+and NTP lines, which follow the host's clock).
+
+Under threads a run's steps, timing and output vary by design: the
+clock is the host's (`HOST_CLOCK`), so when the timer interrupts and
+when services start move from run to run. Correctness is checked by the
+`wc` line, not by an output digest. 28 benchmark runs (e229643, this PR
+with and without `#[cold]`, 1 and 3 harts, JIT and `--no-jit`, twice
+each) gave 22 distinct outputs, all exit 0, each printing `9971 9971
+75582` once, each with dhcp and sshd started once, six processes exiting
+with code 0 and four killed at shutdown, as in rounds mode. Only the
+process numbers, how the services' lines interleave with the shell's,
+the `harts:` line and the timer interrupt count differ (MEASURED).
+
+JIT against `--no-jit`, benchmark, 5 interleaved pairs:
+
+| harts | `--no-jit` wall | JIT wall | JIT / `--no-jit` | CPU, `--no-jit` / JIT |
+|---|---|---|---|---|
+| 1 | 4.62 s | 3.87 s | 0.838 | 3.69 / 2.70 s |
+| 3 | 4.47 s | 4.32 s | 0.966 | 4.30 / 3.95 s |
+| 6 | 4.55 s | 4.37 s | 0.960 | 4.39 / 4.07 s |
+
+Compile time per thread (MEASURED, an instrumented build of e215530
+with the drop count per block, benchmark): one hart compiles 614 to 617
+blocks in about 397 ms; at 3 harts the threads compile 225 to 559 each,
+113 to 329 ms, about 700 to 734 ms in all; at 6 harts (4 threads
+compile) 11 to 304 ms each, about 700 to 735 ms in all. Rounds mode's
+one JIT: 1,037 blocks in 554 ms. Each thread compiles the code it runs
+again: the gain at 3 and 6 harts is small because most of the guest's
+work is shell and kernel code every hart runs.
+
+**For PR 5 and stage 6** (REASONED unless marked):
+- One code cache for all harts (stage 6): per-hart JITs compile the
+  same blocks again, about twice rounds mode's compile time at 3 and 6
+  harts (MEASURED above).
+- The litmus tests at the Port (litmus.rs) run interpreted; compiled
+  litmus runs, with stores and fences from compiled code, are not
+  written.
+- The CLI tests check output under threads with the JIT, not that the
+  JIT ran; a `--stats` line counting compiled steps would let them.
+- The global `code_writes` stays a best effort under threads; `fence.i`
+  is the guest's guarantee (isa.md), and the drop count keeps it.
+- Packed JIT runs 0.6% more instructions than e229643 (I2's CAS
+  stores, the fence helper, the fetch split), in 0.9894 times the
+  cycles.
+- Rounds runs 0.6 to 3% more host instructions after the fetch split,
+  in fewer cycles. Measure against e229643 with a control and minutes
+  apart: its `--no-jit` cost moves by 16% on this host. Granny saw the
+  hit's `Fetched` (128 bytes) copied through a stack slot even when
+  inlined; that is the next place to look if cycles follow
+  instructions again.
+- The threads speed gain: harts are parked 58 to 79% of the time, and
+  compiling takes about 23% of the busy time (Granny's profile).
