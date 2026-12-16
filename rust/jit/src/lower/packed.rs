@@ -58,6 +58,12 @@ const WORD_MAGIC: i64 = 43_691;
 const WORD_SHIFT: i64 = 17;
 
 impl Lower for PackedRam {
+    /// Parallel mode's layout. On rounds mode's bus (`run --ram packed`)
+    /// the memory's `fence` does nothing, as rounds mode is sequentially
+    /// consistent, and the call keeps that mode a deterministic test bed
+    /// for the code the threads run.
+    const FENCE: bool = true;
+
     fn access(
         g: &mut Gen<'_>,
         cx: Value,

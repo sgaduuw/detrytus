@@ -399,8 +399,9 @@ struct Helpers {
     tlut: FuncId,
     system: FuncId,
     memory: FuncId,
-    /// Called only by some lowerings' code (`Gen::cleared`).
+    /// Called only by some lowerings' code (`Gen::cleared`, `Gen::fence`).
     cleared: FuncId,
+    fence: FuncId,
 }
 
 /// A module whose compiled code calls the helpers for memory `M`.
@@ -432,6 +433,7 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     jb.symbol("detrytus_system", helper_system::<M> as *const u8);
     jb.symbol("detrytus_memory", helper_memory::<M> as *const u8);
     jb.symbol("detrytus_cleared", helper_cleared::<M> as *const u8);
+    jb.symbol("detrytus_fence", helper_fence::<M> as *const u8);
     let mut module = JITModule::new(jb);
     let ptr = module.target_config().pointer_type();
     let sig = |params: &[Type], ret: bool| {
@@ -448,6 +450,7 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     let tlut_sig = sig(&[ptr, types::I64, types::I64], true);
     let system_sig = sig(&[ptr, types::I64, types::I64, types::I64], true);
     let cleared_sig = sig(&[ptr], false);
+    let fence_sig = sig(&[ptr, types::I64], false);
     let helpers = Helpers {
         load: module.declare_function("detrytus_load", Linkage::Import, &load_sig).unwrap(),
         store: module.declare_function("detrytus_store", Linkage::Import, &store_sig).unwrap(),
@@ -460,6 +463,7 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
         cleared: module
             .declare_function("detrytus_cleared", Linkage::Import, &cleared_sig)
             .unwrap(),
+        fence: module.declare_function("detrytus_fence", Linkage::Import, &fence_sig).unwrap(),
     };
     (module, helpers)
 }
@@ -598,6 +602,15 @@ extern "C" fn helper_cleared<M: JitMemory>(ctx: *mut Ctx<M>) {
     ctx.stop = 1;
 }
 
+/// Run `fence`, instruction `index` of the block, as the interpreter
+/// does (`Hart::jit_fence`): compiled code goes on after it.
+extern "C" fn helper_fence<M: JitMemory>(ctx: *mut Ctx<M>, index: i64) {
+    // SAFETY: as for helper_load; insns has the block's instructions.
+    let ctx = unsafe { &mut *ctx };
+    let (bus, insn) = unsafe { (&mut *ctx.bus, &*ctx.insns.add(index as usize)) };
+    Hart::jit_fence(bus, &insn.d);
+}
+
 extern "C" fn helper_compute<M>(ctx: *mut Ctx<M>, index: i64, pc: i64) -> i64 {
     // SAFETY: as for helper_load; insns has the block's instructions.
     let ctx = unsafe { &mut *ctx };
@@ -648,7 +661,10 @@ impl<M: JitMemory> Jit<M> {
     /// fall-throughs and branch and jump targets, stopping at what
     /// compiled code leaves to the interpreter. Instructions in address
     /// order, with their pcs.
-    fn gather(hart: &mut Hart, bus: &mut M, pc: i64) -> Vec<(i64, Insn)> {
+    fn gather(hart: &mut Hart, bus: &mut M, pc: i64) -> Vec<(i64, Insn)>
+    where
+        M::Layout: Lower,
+    {
         let page = page_of(pc);
         let mut found: FastMap<i64, Insn> = FastMap::default();
         let mut work = vec![pc];
@@ -664,7 +680,9 @@ impl<M: JitMemory> Jit<M> {
                 refused.insert(at, ());
                 continue;
             };
-            if accel::class(&insn.d) == Class::Other {
+            if accel::class(&insn.d) == Class::Other
+                && !(M::Layout::FENCE && insn.d.op.kind == Kind::Fence)
+            {
                 refused.insert(at, ());
                 continue;
             }
@@ -781,6 +799,7 @@ impl<M: JitMemory> Jit<M> {
                 module: &mut self.module,
                 helpers: self.helpers,
                 cleared: None,
+                fence: None,
                 trusted,
                 n,
                 ptr,
@@ -933,6 +952,13 @@ impl<M: JitMemory> Jit<M> {
                     _ if matches!(accel::class(d), Class::Load(_) | Class::Store(_)) => {
                         M::Layout::access(&mut g, cx, load, store, d, pc, next);
                     }
+                    Kind::Fence => {
+                        // Gathered only where the layout keeps it
+                        // (`Lower::FENCE`): the memory's barrier, in place.
+                        let fence = g.fence();
+                        let index = g.b.ins().iconst(types::I64, i as i64);
+                        g.b.ins().call(fence, &[cx, index]);
+                    }
                     _ if accel::class(d) == Class::Memory => {
                         // Run whole by the core, or left to the
                         // interpreter where it would trap, reach a
@@ -1047,6 +1073,7 @@ struct Gen<'a> {
     module: &'a mut JITModule,
     helpers: Helpers,
     cleared: Option<FuncRef>,
+    fence: Option<FuncRef>,
     /// Flags for the context and register accesses: aligned, never trap.
     trusted: MemFlagsData,
     /// Instructions run so far.
@@ -1068,6 +1095,16 @@ impl Gen<'_> {
         }
         let f = self.module.declare_func_in_func(self.helpers.cleared, self.b.func);
         self.cleared = Some(f);
+        f
+    }
+
+    /// `helper_fence`, declared in this function at its first use.
+    fn fence(&mut self) -> FuncRef {
+        if let Some(f) = self.fence {
+            return f;
+        }
+        let f = self.module.declare_func_in_func(self.helpers.fence, self.b.func);
+        self.fence = Some(f);
         f
     }
 

@@ -415,6 +415,14 @@ impl Hart {
         matches!(self.compute(d), Some(Ok(())))
     }
 
+    /// Run `fence` (`d`) as the interpreter does: hand the memory its
+    /// sets. For compiled code that keeps a fence in place rather than
+    /// leaving it to the interpreter (the JIT on `PackedRam`).
+    pub fn jit_fence(bus: &mut impl Memory, d: &Decoded) {
+        let (pred, succ) = fence_sets(d);
+        bus.fence(pred, succ);
+    }
+
     /// Run a [`Class::System`](crate::accel::Class) instruction at pc,
     /// as the step after `ran` others compiled code has run since the
     /// machine last set the clock: the pc to go on from, or None,
@@ -1341,7 +1349,8 @@ impl Hart {
             // every hart once a store hits a decoded word (`code_writes`),
             // so `fence.i` finds nothing stale.
             Kind::Fence => {
-                bus.fence(low(d.imm, 4), field(d.imm, 4, 4));
+                let (pred, succ) = fence_sets(d);
+                bus.fence(pred, succ);
                 Ok(())
             }
             Kind::FenceI => {
@@ -1385,4 +1394,10 @@ impl Hart {
         self.set_x(d.rd, old);
         Ok(())
     }
+}
+
+/// `fence`'s sets (isa.md 7.12), pred and succ, as written.
+#[inline]
+fn fence_sets(d: &Decoded) -> (i64, i64) {
+    (low(d.imm, 4), field(d.imm, 4, 4))
 }

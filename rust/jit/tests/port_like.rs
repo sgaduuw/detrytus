@@ -21,6 +21,8 @@ struct PortLike {
     bus: Bus<PackedRam>,
     /// Wakes, as `Port::after_store` and `Port`'s `cleared` give them.
     wakes: u32,
+    /// Each `fence`'s sets, pred and succ, as the memory was given them.
+    fences: Vec<(i64, i64)>,
 }
 
 impl PortLike {
@@ -30,7 +32,7 @@ impl PortLike {
         for (&addr, &tryte) in &image.trytes {
             bus.poke(addr, tryte);
         }
-        (PortLike { bus, wakes: 0 }, image)
+        (PortLike { bus, wakes: 0, fences: Vec::new() }, image)
     }
 
     /// After a store the core made: a wake if it broke a reservation.
@@ -106,6 +108,7 @@ impl Memory for PortLike {
         self.bus.code_writes()
     }
     fn fence(&mut self, p: i64, s: i64) {
+        self.fences.push((p, s));
         self.bus.fence(p, s)
     }
     fn fence_i(&mut self) -> bool {
@@ -177,4 +180,36 @@ fn a_compiled_store_that_clears_an_epoch_wakes_once() {
         assert_eq!(memory.wakes, wakes, "{last}: wakes");
         assert_eq!(memory.holds_reservation(&reserver), wakes == 0, "{last}: the reservation");
     }
+}
+
+/// `fence`'s sets, one trit each (isa.md 7.12).
+const R: i64 = 1;
+const W: i64 = 3;
+const O: i64 = 27;
+
+/// Compiled code keeps each `fence` where the guest put it: a call of
+/// the memory's own, with its sets as written, inside the block, which
+/// goes on after it (survey decision 8). A loop of 20 runs whole in
+/// one call, every fence reaching the memory in order.
+#[test]
+fn a_compiled_fence_calls_the_memorys_own_in_place() {
+    let source = format!(
+        r#"
+        li    t0, {D}
+        li    t1, 20
+loop:   sw    t1, 0(t0)
+        fence w, r
+        lw    t2, 3(t0)
+        fence rw, o
+        addi  t1, t1, -1
+        bne   t1, r0, loop
+        wfi
+"#
+    );
+    let (mut memory, _) = PortLike::new(&source);
+    let mut hart = Hart::new(0);
+    let ran = Jit::<PortLike>::with_threshold(1).run(&mut hart, &mut memory, 100_000);
+    assert_eq!(ran, 2 + 20 * 6, "the loop ran in one call, to the wfi");
+    let want: Vec<(i64, i64)> = (0..20).flat_map(|_| [(W, R), (R + W, O)]).collect();
+    assert_eq!(memory.fences, want);
 }

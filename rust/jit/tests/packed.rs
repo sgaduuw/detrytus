@@ -255,6 +255,29 @@ fn stores_at_a_pages_edges_land_as_interpreted() {
     agrees("edge", EDGE);
 }
 
+/// Fences, kept in place by the packed lowering and left to the
+/// interpreter on TryteRam: the same state either way.
+#[test]
+fn fences_kept_in_place_change_nothing_else() {
+    let source = format!(
+        r#"
+        li    t0, {D}
+        li    t1, 600
+loop:   sw    t1, 0(t0)
+        fence w, r
+        lw    t2, 0(t0)
+        add   t3, t3, t2
+        fence
+        addi  t1, t1, -1
+        bne   t1, r0, loop
+        sw    t3, 3(t0)
+        li    t6, -39366
+        sw    r0, 0(t6)
+"#
+    );
+    agrees("fences", &source);
+}
+
 /// Hart 1 has reserved word D (trytes D - 1 to D + 1) before hart 0
 /// runs: stores beside it in a hot loop, compiled in place on its page,
 /// then `last`, after which the run ends if it broke the reservation.
