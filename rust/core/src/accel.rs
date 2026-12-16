@@ -76,6 +76,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// # }
 /// impl JitMemory for Unchecked {
 ///     type Layout = TryteRam;
+///     const HOST_CLOCK: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
@@ -119,6 +120,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 /// // is here only to show that it compiles.
 /// unsafe impl JitMemory for Checked {
 ///     type Layout = TryteRam;
+///     const HOST_CLOCK: bool = false;
 ///     fn ram_id(&self) -> RamId { self.0.ram_id() }
 ///     fn ram_page(&mut self, _: i64, _: Option<i64>) -> Option<*mut u8> {
 ///         Some(0x1000 as *mut u8) // compiled code would load through this
@@ -154,6 +156,14 @@ pub unsafe trait JitMemory: Memory {
     /// how compiled code reads and writes them: the JIT has a lowering
     /// of loads and stores per layout.
     type Layout;
+
+    /// Whether the hart's clock is the host's (parallel mode): set by
+    /// the hart's thread from the host between runs, and taken fresh by
+    /// a read of `time` (`Memory::time`). Otherwise it is rounds mode's,
+    /// a tick a step, which the machine sets after each run. A system
+    /// instruction compiled code runs sees the clock as the machine
+    /// would have it at its step ([`Hart::jit_system`]).
+    const HOST_CLOCK: bool;
 
     /// Which RAM this is. A pointer from [`ram_page`](Self::ram_page)
     /// is valid only while that RAM lives, and no other RAM ever has

@@ -28,6 +28,9 @@ struct PortLike {
     /// effort): its count of code writes never moves, and `fence.i`
     /// drops decoded code, as a Port's does.
     misses: bool,
+    /// The host's clock, as a read of `time` takes it (`Memory::time`);
+    /// None for one that has not moved since the hart's copy was set.
+    clock: Option<i64>,
 }
 
 impl PortLike {
@@ -37,7 +40,8 @@ impl PortLike {
         for (&addr, &tryte) in &image.trytes {
             bus.poke(addr, tryte);
         }
-        (PortLike { bus, wakes: 0, fences: Vec::new(), misses: false }, image)
+        let memory = PortLike { bus, wakes: 0, fences: Vec::new(), misses: false, clock: None };
+        (memory, image)
     }
 
     /// After a store the core made: a wake if it broke a reservation.
@@ -120,7 +124,7 @@ impl Memory for PortLike {
         self.misses || self.bus.fence_i()
     }
     fn time(&self, c: i64) -> i64 {
-        self.bus.time(c)
+        self.clock.unwrap_or(c)
     }
 }
 
@@ -128,6 +132,7 @@ impl Memory for PortLike {
 // it holds; one thread runs it.
 unsafe impl JitMemory for PortLike {
     type Layout = PackedRam;
+    const HOST_CLOCK: bool = true;
     fn ram_id(&self) -> RamId {
         self.bus.ram_id()
     }
@@ -249,4 +254,28 @@ top:    addi  a0, a0, 1
     hart.pc = top;
     assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
     assert_eq!(hart.reg("a0"), Some(102), "after fence.i the new code ran");
+}
+
+/// On the host's clock a CSR access compiled code makes sees the clock
+/// as the hart's thread keeps it: not moved a tick a step, as rounds
+/// mode's is, and, after a read of `time` took it from the host, that
+/// fresher time kept, not the older copy put back.
+#[test]
+fn a_compiled_time_read_takes_the_hosts_clock_and_keeps_it() {
+    let source = r#"
+        addi  t0, t0, 1
+        addi  t0, t0, 1
+        csrr  a0, time
+        wfi
+"#;
+    for (clock, read, after) in [(None, 1000, 1000), (Some(5000), 5000, 5000)] {
+        let (mut memory, _) = PortLike::new(source);
+        memory.clock = clock;
+        let mut hart = Hart::new(0);
+        hart.time = 1000;
+        let ran = Jit::<PortLike>::with_threshold(1).run(&mut hart, &mut memory, 100);
+        assert_eq!(ran, 3, "{clock:?}: compiled, to the csrr");
+        assert_eq!(hart.reg("a0"), Some(read), "{clock:?}: the time read");
+        assert_eq!(hart.time, after, "{clock:?}: the hart's clock after");
+    }
 }

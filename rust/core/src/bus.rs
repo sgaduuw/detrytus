@@ -216,6 +216,7 @@ impl Bus {
 // TryteRam is not `Clone`, so no other RAM has it.
 unsafe impl JitMemory for Bus {
     type Layout = TryteRam;
+    const HOST_CLOCK: bool = false;
 
     #[inline]
     fn ram_id(&self) -> RamId {
@@ -258,6 +259,7 @@ unsafe impl JitMemory for Bus {
 // `PackedRam::new`, and PackedRam is not `Clone`.
 unsafe impl JitMemory for Bus<PackedRam> {
     type Layout = PackedRam;
+    const HOST_CLOCK: bool = false;
 
     #[inline]
     fn ram_id(&self) -> RamId {

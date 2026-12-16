@@ -431,12 +431,16 @@ impl Hart {
     /// as the step after `ran` others compiled code has run since the
     /// machine last set the clock: the pc to go on from, or None,
     /// changing nothing, if it would trap or reach anything but RAM.
+    /// The clock it sees is the machine's at that step: in rounds mode
+    /// `ran + 1` ticks on, put back after, as the machine sets it after
+    /// the run; on the host's clock ([`JitMemory::HOST_CLOCK`]) as the
+    /// hart has it, keeping a fresher time a read of `time` took.
     /// It may change what the machine must know before the next step
     /// (interrupt enables, the timer, the ring, `ptbr`, reservations),
     /// so compiled code returns to it next.
-    pub fn jit_system(
+    pub fn jit_system<M: JitMemory>(
         &mut self,
-        bus: &mut impl Memory,
+        bus: &mut M,
         d: &Decoded,
         pc: i64,
         next: i64,
@@ -476,11 +480,16 @@ impl Hart {
                 // What `time`, `cycle` and `instret` read at this step,
                 // as the machine would have set them.
                 let (time, instret) = (self.time, self.instret);
-                self.time = crate::privileged::advance(self.time, ran as i64 + 1);
+                if !M::HOST_CLOCK {
+                    self.time = crate::privileged::advance(self.time, ran as i64 + 1);
+                }
                 self.instret += ran as i64;
                 self.pc = pc;
                 let done = self.system(bus, d);
-                (self.time, self.instret) = (time, instret);
+                self.instret = instret;
+                if !M::HOST_CLOCK {
+                    self.time = time;
+                }
                 done.ok()?;
                 Some(next)
             }
