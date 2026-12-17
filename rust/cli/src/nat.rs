@@ -1806,6 +1806,38 @@ mod tests {
             assert_eq!(&buf, b"there");
         }
 
+        /// More than the host's socket takes waits in the link, and goes as
+        /// the host reads, with no look: the thread waits for room to write
+        /// (POLLOUT). Granny's review.
+        #[test]
+        fn what_waits_for_the_host_reaches_it_as_it_reads_with_no_look() {
+            let (mut link, _told, mut host, iss, port) = connected();
+            settled(&link);
+            // The machine sends until the host's socket is full and the rest
+            // waits in the link; the host reads nothing yet.
+            let chunk = [5u8; 16384];
+            let waits = |link: &Pumped<UserLink>| {
+                link.with(|nat| nat.tcp.values().any(|f| !f.to_host.is_empty()))
+            };
+            let (mut seq, mut sent) = (101u32, 0usize);
+            for _ in 0..2000 {
+                link.send(&segment(GATEWAY, 40000, port, seq, iss + 1, ACK | PSH, &chunk));
+                seq = seq.wrapping_add(chunk.len() as u32);
+                sent += chunk.len();
+                settled(&link);
+                if waits(&link) {
+                    break;
+                }
+            }
+            assert!(waits(&link), "data waits in the link for the host");
+            // No send and no receive from here on: only the host's reading
+            // can make room, and the thread must wait for that room.
+            let mut got = vec![0u8; sent];
+            host.set_read_timeout(Some(GIVE_UP)).unwrap();
+            host.read_exact(&mut got).expect("everything reaches the host");
+            assert!(got.iter().all(|&b| b == 5));
+        }
+
         #[test]
         fn an_unacknowledged_syn_ack_is_sent_again_unasked() {
             let mut nat = without_ping();
