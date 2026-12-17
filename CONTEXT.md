@@ -8431,6 +8431,26 @@ it, then detrytus' own (`--stats`):
   0.87 of `--no-jit`'s at 1 hart, 0.93 to 0.98 at 3 and 6, against
   0.61 to 0.72 in rounds (from the wall column, rounded to 0.1 s).
 
+### 2026-12-17 · The console's output is taken, not kept (#194)
+
+- `run` in rounds mode rebuilt the whole console output as a String each
+  pass to print its tail, so an idle `--live --net` run (about 1,000
+  passes a second) slowed with everything the guest had written.
+- It now takes the new output each pass (`Console::take_text`, as
+  threads mode and the wasm module already did), so a pass costs what
+  was printed in it and the buffer holds nothing between passes.
+  Each `u32` is one character, so no pass splits one and the bytes
+  written are the same.
+- Readers checked: the debugger keeps its own `printed` index into
+  `console.output` and does not run through this loop; `Console::text`
+  stays for the tests that read a run's whole console after it ends,
+  each on its own machine (conformance, lockstep, parallel's guests and
+  jit tests, jit's same.rs, tc's program and library tests, tryst's
+  tests through run.rs and their shared common helpers); nothing in
+  `run` reads the history after the loop. Pinned by
+  `a_pass_leaves_no_console_history` and
+  `passes_print_what_the_whole_history_would` in main.rs.
+
 ### 2026-12-17 · Parallel mode looks at the link as a send finishes; links can announce frames (#192, PR 1)
 
 The first of three PRs Eelco approved for #192, from its survey: this

@@ -125,6 +125,12 @@ impl Console {
     pub fn text(&self) -> String {
         self.output.iter().map(|&c| char::from_u32(c).unwrap_or('\u{FFFD}')).collect()
     }
+
+    /// The output as text, emptied: what was printed since the last call.
+    /// Each code point is its own character, so no call splits one.
+    pub fn take_text(&mut self) -> String {
+        self.output.drain(..).map(|c| char::from_u32(c).unwrap_or('\u{FFFD}')).collect()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

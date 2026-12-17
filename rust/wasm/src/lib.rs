@@ -127,13 +127,7 @@ impl Session {
 
     /// What the console printed since the last call.
     pub fn take_output(&mut self) -> String {
-        self.machine
-            .bus
-            .console
-            .output
-            .drain(..)
-            .map(|c| char::from_u32(c).unwrap_or('\u{FFFD}'))
-            .collect()
+        self.machine.bus.console.take_text()
     }
 }
 
