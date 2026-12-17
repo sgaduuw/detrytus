@@ -9011,9 +9011,18 @@ minor; her four tests were kept).
   last round left; a key fed between chunks woke the hart later in that
   round, but the chunk still ended idle, and `turn` then waited on:
   for good on `Idle::Outside`, until the timer on `Until`. Fixed with
-  one rule in one place, hers: after a round's harts run, `idle` is
-  dropped if any hart in it no longer waits. Non-live runs never set
-  `idle`, so their step counts cannot move (TRACED).
+  one rule in one place, hers: after a round's harts run, the machine
+  is idle only if every hart running then still waits with nothing to
+  wake it (`can_wake`). Non-live runs never set `idle`, so their step
+  counts cannot move (TRACED). Her re-review found the first form of the
+  rule (drop `idle` if any hart of the round's order no longer waits)
+  panicked when the hart a key woke stopped itself with its removal
+  pending, so it was gone from the map ("no entry found for key"), and
+  lost the wake when the woken hart ran a second `wfi` at once (`wfi`
+  does not look for a pending interrupt). Both pinned in
+  rust/cli/tests/idle_wake.rs, failing on the first form (the panic at
+  machine.rs:525, and "waits on the outside world at 309 with the key
+  unread and hart 0 waiting").
 - **Important: a hot-plug change due the round after every hart
   starts waiting** was left out of what the skip waits for (its filter
   keeps only plugs after `now + 1`), so the machine reported

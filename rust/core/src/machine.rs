@@ -521,8 +521,15 @@ impl<R: Ram> Machine<R> {
         let outcome = self.run_harts(&order, steps);
         // The wait was decided before this round's devices, hot-plug
         // changes and harts: a key fed between chunks, or a plug due this
-        // round, can wake a hart here. Then nothing is waited for.
-        if self.idle.is_some() && order.iter().any(|h| !self.harts[h].waiting) {
+        // round, can wake a hart here, and the hart it woke may since have
+        // stopped and gone, or waited again with its wake still pending.
+        // So the machine is idle only if every hart running now still
+        // waits with nothing to wake it.
+        if self.idle.is_some()
+            && !self.bus.harts.running().iter().all(|h| {
+                self.harts.get(h).is_some_and(|hart| hart.waiting && !can_wake(hart, &self.bus))
+            })
+        {
             self.idle = None;
         }
         self.order = order;
