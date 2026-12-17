@@ -458,7 +458,8 @@ impl<R: Ram> Machine<R> {
 
     /// The caller waited `ticks` of real time for an idle machine
     /// (`idle`): move the clock on that far, but no further than it was
-    /// waiting for, so a timer is never early. Nothing if not idle.
+    /// waiting for, so a timer is never early by more than the tick each
+    /// idle round counts. Nothing if not idle.
     pub fn pass_idle(&mut self, ticks: i64) {
         let room = match self.idle.take() {
             None => return,
@@ -518,6 +519,12 @@ impl<R: Ram> Machine<R> {
             self.apply_hotplug();
         }
         let outcome = self.run_harts(&order, steps);
+        // The wait was decided before this round's devices, hot-plug
+        // changes and harts: a key fed between chunks, or a plug due this
+        // round, can wake a hart here. Then nothing is waited for.
+        if self.idle.is_some() && order.iter().any(|h| !self.harts[h].waiting) {
+            self.idle = None;
+        }
         self.order = order;
         outcome
     }
