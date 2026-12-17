@@ -521,10 +521,11 @@ if that is later. The figures are rounds mode's, read as microseconds
 100 + TX_LEN microseconds. The link is looked at for arriving frames
 as each send finishes, so a frame the link hands straight back
 (loopback's, or a reply it made as it took the frame) is there at
-once; and besides that when the link announces that frames wait. Every
-link `run` attaches announces: `--net user` and `udp:` each have a
-thread that waits on the host's sockets and tells the device thread as
-a frame comes (#192). A link that did not announce would be looked at
+once; and besides that when the link announces that frames wait. On a
+unix host every link `run` attaches announces: `--net user` and `udp:`
+each have a thread that waits on the host's sockets and tells the
+device thread as a frame comes (#192). A link that does not announce
+(on another host, or if its thread cannot be started) is looked at
 every 1,000 microseconds. Against an interpreted hart, which
 runs some tens of steps a microsecond, a block read then costs tens of
 thousands of steps where rounds mode charges 1,100, so a parallel run

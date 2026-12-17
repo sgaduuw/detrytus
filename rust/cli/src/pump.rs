@@ -81,8 +81,13 @@ fn wait(set: &mut [PollFd], timeout: i32) -> std::io::Result<()> {
         fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
     }
     // SAFETY: poll reads and writes `set.len()` pollfds, which the slice
-    // holds for the call; a descriptor closed since the set was built is
-    // reported as POLLNVAL, not touched.
+    // holds for the call, and only observes the descriptors. One closed
+    // by another thread after the set was built is reported as POLLNVAL
+    // (or, closed during the wait on Linux, does not end it); its number
+    // reused, poll watches the new object. Either way the worst is a
+    // wake for nothing or a wait cut short, and every close outside this
+    // thread (a `receive` or `send` that ends a flow) pokes it, so it
+    // builds its set again.
     if unsafe { poll(set.as_mut_ptr(), set.len() as Nfds, timeout) } < 0 {
         let e = std::io::Error::last_os_error();
         if e.kind() != ErrorKind::Interrupted {

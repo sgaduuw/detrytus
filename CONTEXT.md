@@ -8664,7 +8664,7 @@ look.
   socket while the queue has room.
 - **Wakes** go through a `UnixDatagram` pair, made with the link:
   `send`, a `receive` that passed, the connect and lookup threads (which
-  always poke: a poke with no thread to read it is lost harmlessly), and
+  always poke: see the waker pair below), and
   `Drop`, which stops the thread and joins it, so the link's sockets
   close with it.
 - **poll(2) is declared by hand**, as `socket` and `setsockopt` are:
@@ -8694,8 +8694,10 @@ look.
   a wake per look that ends empty; Eelco measures throughput.
 - **The waker pair is made with the link, not with the thread**, so a
   helper thread started before the machine asked still has something
-  to poke, with no lock and no ordering question; a poke with no
-  thread to take it waits harmlessly. A link with no pair is a startup
+  to poke, with no lock and no ordering question. Pokes with no thread
+  to take them wait in the pair's buffer until it fills, then are
+  dropped: either way nothing waits on them, and a thread started later
+  takes those that wait in its first pass. A link with no pair is a startup
   error (`--net: ...`), as a socket that cannot be opened is.
 - **The thread's first pass is not needed** (REASONED, and a mutant
   without it passes every test): sockets are level-triggered and pokes
@@ -8710,7 +8712,18 @@ look.
   other tests woke every link's thread and hid a missing wake: three
   mutants passed every test until this changed. In use this means the
   user link's thread also wakes, and passes, for ICMP the host gets for
-  others; it drains the socket, so that is a wake, not a spin.
+  others; it drains the socket, so that is a wake, not a spin. A raw
+  ping socket (where the host allows no datagram one, so as root) gets
+  every ICMP packet the host receives, and the thread wakes and passes
+  for each: also a wake per packet, not a spin.
+- **An accept that fails holds the forwarded ports off for 100 ms**
+  (`ACCEPT_RETRY`; Granny's review). Out of descriptors, a Linux host
+  leaves the connection in the listener's queue, so the listener stays
+  readable and the thread would spin under the lock until a descriptor
+  freed (REASONED for Linux; on macOS the connection is taken off the
+  queue and closed). Until the retry time the listeners are out of the
+  poll set and the deadline holds it. A connection reset before it was
+  taken (ECONNABORTED) is gone from the queue and is not a failure.
 - **Not done:** a ping test. A ping to a loopback address is answered
   from 127.0.0.1, which the link maps back to the gateway, so the reply
   does not match the ping it recorded (`pings` is keyed by the address
@@ -8737,6 +8750,14 @@ test is the only thing that can wake it.
   queue: at most one pass in 100 ms of quiet.
 - Dropping the link stops and joins its thread: the forwarded port can
   be bound again.
+- What waits in the link for the host (its socket full) reaches it as
+  it reads, with no send and no receive: the thread waits for room to
+  write (Granny's test).
+- After an accept fails (forced with a UDP socket posing as a
+  listener), the listeners are out of the poll set and the deadline
+  holds the retry time. Granny's fd-limit test, which fills the
+  descriptor table so a real connect cannot be accepted, is ignored (it
+  lowers the process's limit) and is run alone.
 - End to end, in parallel mode, a UDP link (as guests.rs's test with
   `Announced`): the hart sleeps in `wfi`, the datagram comes 5 ms after
   the buffer is armed, and the link is looked at once before it, at the
@@ -8760,6 +8781,11 @@ two full rounds agreeing; a mutant is today's code or one rule broken):
   test too, for the UDP link).
 - Pokes never taken: the thread never waits idle; 9 fail.
 - `Drop` that does not stop the thread: the drop test times out.
+- POLLOUT never asked for: the host's read fails with WouldBlock after
+  10 s (before Granny's test, every test passed with it).
+- Today's `poll_forward` against the accept test: "the listener is left
+  out" fails. Granny's fd-limit test, run alone, passes on macOS before
+  and after the fix, as she expected; it is for Linux.
 - Survivors, each REASONED: a held-back connection put in the set with
   no events (macOS reports nothing for it; Linux reports a hang-up
   whatever is asked, so it would spin there, where CI runs); `receive`
@@ -8769,13 +8795,15 @@ two full rounds agreeing; a mutant is today's code or one rule broken):
 status; this Mac, stable 1.100.1):
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
   clean.
-- `cargo test --workspace`: 1,015 passed, 0 failed, 2 ignored.
+- `cargo test --workspace`: 1,017 passed, 0 failed, 3 ignored (after
+  the review fixes; the third is the fd-limit test).
 - `cargo test --release -p detrytus-parallel`: `--lib --show-output`,
   as CI runs it, 22 passed; in full, the lib's 22, the 50 guest tests
   and the 5 JIT tests passed.
 - The wasm32 release build: built.
 - The CLI's unit tests 20 times in a row, and 20 more with six busy
-  processes competing for the cores: 40 of 40 passed.
+  processes competing for the cores: 40 of 40 passed. After the review
+  fixes, the 18 thread tests 20 times in a row: 20 of 20 passed.
 - Not run here: the Linux `nfds_t` branch is compiled only by CI; Miri
   does not run the CLI. Throughput and idle CPU are for Eelco's
   measurement, not this PR's tests.
