@@ -33,6 +33,18 @@ pub enum Outcome {
     Unsupported(String),
 }
 
+/// What an idle machine waits for in real time (`Machine::set_real_time`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    /// A timer compare, a `wrs` deadline, a hot-plug change or the
+    /// link's next look: the clock may pass up to this time
+    /// (`Machine::pass_idle`), and the round after it wakes a hart.
+    Until(i64),
+    /// Nothing inside the machine: only a frame the link announces, or
+    /// a key, can wake a hart.
+    Outside,
+}
+
 /// A hot-plug change the platform makes at a set time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotplug {
@@ -62,6 +74,14 @@ pub struct Machine<R: Ram = TryteRam> {
     pace: Option<i64>,
     /// Set when a skip stopped at that limit, short of the wake-up.
     paced: bool,
+    /// Idle time is waited for in real time by the caller rather than
+    /// skipped (`set_real_time`).
+    real_time: bool,
+    /// What the machine waits for, while every hart waits in real time.
+    idle: Option<Idle>,
+    /// The caller passed idle time up to what the machine waited for
+    /// (`pass_idle`): the next round is the wake-up, with no skip.
+    passed: bool,
     /// Compiled code, if a compiler is attached (`set_accelerator`).
     accel: Option<Box<dyn Accelerator<Bus<R>>>>,
     /// Ticks skipped since the last skip stopped at the limit: short
@@ -137,6 +157,9 @@ impl<R: Ram> Machine<R> {
             stalled: false,
             pace: None,
             paced: false,
+            real_time: false,
+            idle: None,
+            passed: false,
             accel: None,
             skipped: 0,
             epochs: vec![0; harts::HARTS as usize],
@@ -394,7 +417,9 @@ impl<R: Ram> Machine<R> {
     /// command or send in flight, no frame that could arrive, no hot-plug
     /// change due): only the world outside,
     /// such as console input, could. A live console uses this to sleep
-    /// until something is typed rather than spin.
+    /// until something is typed rather than spin. In real time, a link
+    /// that announces its frames makes this `Idle::Outside` instead, and
+    /// the harts keep waiting.
     pub fn take_stalled(&mut self) -> bool {
         std::mem::take(&mut self.stalled)
     }
@@ -414,9 +439,42 @@ impl<R: Ram> Machine<R> {
         std::mem::take(&mut self.paced)
     }
 
+    /// Wait over idle time in real time, as a live console does: when
+    /// every hart waits for a timer compare, a `wrs` deadline, a hot-plug
+    /// change or a frame from outside, the clock does not move and the
+    /// chunk ends (`run_until_stalled`); the caller waits for it, then
+    /// says how long it waited (`pass_idle`). The machine's own work (a
+    /// block command, a send) is still skipped to at once. Takes the place
+    /// of `set_pace`.
+    pub fn set_real_time(&mut self, on: bool) {
+        self.real_time = on;
+    }
+
+    /// What the machine waits for, if every hart waits in real time
+    /// (`set_real_time`).
+    pub fn idle(&self) -> Option<Idle> {
+        self.idle
+    }
+
+    /// The caller waited `ticks` of real time for an idle machine
+    /// (`idle`): move the clock on that far, but no further than it was
+    /// waiting for, so a timer is never early. Nothing if not idle.
+    pub fn pass_idle(&mut self, ticks: i64) {
+        let room = match self.idle.take() {
+            None => return,
+            Some(Idle::Until(t)) => (t - self.time).max(0),
+            Some(Idle::Outside) => i64::MAX,
+        };
+        self.time = advance(self.time, ticks.clamp(0, room));
+        // At the wake-up the next round must run as an unpaced skip's
+        // would: skipping again there would find the deadline reached
+        // and take the machine for stalled.
+        self.passed = ticks >= room;
+    }
+
     /// As `run`, but stop early, with `StepLimit`, once the machine stalls
-    /// (`take_stalled`) or a skip is paced (`take_paced`); also gives the
-    /// steps taken.
+    /// (`take_stalled`), a skip is paced (`take_paced`) or every hart
+    /// waits in real time (`idle`); also gives the steps taken.
     pub fn run_until_stalled(&mut self, max_steps: u64) -> (Outcome, u64) {
         let mut steps = 0;
         while steps < max_steps {
@@ -424,7 +482,7 @@ impl<R: Ram> Machine<R> {
             if let Some(outcome) = self.round(steps) {
                 return (outcome, steps);
             }
-            if self.stalled || self.paced {
+            if self.stalled || self.paced || self.idle.is_some() {
                 return (Outcome::StepLimit, steps);
             }
             // A fast round never skips idle time, so it neither stalls
@@ -449,7 +507,8 @@ impl<R: Ram> Machine<R> {
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         order.extend_from_slice(self.bus.harts.running());
-        if order.iter().all(|h| self.harts[h].waiting) {
+        let passed = std::mem::take(&mut self.passed);
+        if !passed && order.iter().all(|h| self.harts[h].waiting) {
             self.skip_idle_time(&order);
         }
         self.time = advance(self.time, 1);
@@ -507,6 +566,10 @@ impl<R: Ram> Machine<R> {
     /// first thing that could wake one: a timer, a hot-plug change, a
     /// block command or a send finishing, or the link being looked at for
     /// a frame that could arrive. If nothing could, wake them all, as `wfi` is allowed to return early.
+    /// In real time (`set_real_time`) only the machine's own work is
+    /// skipped to: for the rest the clock stays, and the machine says what
+    /// it waits for (`idle`), a frame from a link that announces its
+    /// frames included, rather than waking the harts.
     /// (Stopped harts never wait: a hart is replaced when it starts.)
     fn skip_idle_time(&mut self, running: &[i64]) {
         let bus = &self.bus;
@@ -544,6 +607,25 @@ impl<R: Ram> Machine<R> {
             return;
         }
         let paced = asked.into_iter().chain(net).min();
+        if self.real_time {
+            match paced {
+                // Nothing to wait for: the next round is the wake-up.
+                Some(t) if t <= now => return,
+                Some(t) => {
+                    self.idle = Some(Idle::Until(t));
+                    return;
+                }
+                // Only a frame the link announces, or a key, can come:
+                // the harts keep waiting, as they would for a timer.
+                None if self.bus.net.announces
+                    && self.bus.net.link.as_ref().is_some_and(|l| l.may_receive()) =>
+                {
+                    self.idle = Some(Idle::Outside);
+                    return;
+                }
+                None => {}
+            }
+        }
         match paced {
             Some(t) => match self.pace {
                 Some(limit) if t - now > limit - self.skipped => {

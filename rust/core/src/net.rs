@@ -172,6 +172,13 @@ pub struct NetDevice {
     pub armed: Option<Buffer>,
     /// Frames that have arrived and wait for a buffer.
     pub arrived: VecDeque<Vec<u8>>,
+    /// Rounds mode was told the link announces its frames
+    /// (`Bus::listen`): it plans no wake for the link's next look, and
+    /// looks when told (`look`) and as a send finishes.
+    pub announces: bool,
+    /// Look at the link in the next round, on a multiple of
+    /// `POLL_ROUNDS` or not (`Bus::look_at_link`).
+    pub look: bool,
 }
 
 impl Default for NetDevice {
@@ -192,6 +199,8 @@ impl Default for NetDevice {
             sending: None,
             armed: None,
             arrived: VecDeque::new(),
+            announces: false,
+            look: false,
         }
     }
 }
