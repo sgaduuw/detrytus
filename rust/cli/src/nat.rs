@@ -38,6 +38,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{
     Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -80,13 +81,17 @@ const WSCALE: u8 = 4;
 /// the most a scaled window can offer. A machine that does not scale
 /// sees at most 65,535 of it.
 const BUFFER: usize = 65535 << WSCALE;
-/// How long the link waits for an acknowledgment before sending again,
-/// how many times, and how long a host connect may take.
+/// How long the link waits for an acknowledgment before sending again
+/// (`UserLink::rto`), how many times, and how long a host connect may
+/// take.
 const RTO: Duration = Duration::from_millis(1000);
 const TRIES: u32 = 8;
 const CONNECT: Duration = Duration::from_secs(10);
 /// A UDP port of the machine's keeps its host socket this long unused.
 const UDP_IDLE: Duration = Duration::from_secs(120);
+/// How long the forwarded ports wait after an accept failed (out of
+/// descriptors, say) before the link tries them again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// A DHCP message: where its options start, past the magic cookie that
 /// ends the fixed part, and the message types it uses.
@@ -116,8 +121,20 @@ pub struct UserLink {
     lookups: Vec<Lookup>,
     /// Forwarded ports: a host listener for each, and the machine's port.
     forwards: Vec<(TcpListener, u16)>,
+    /// After an accept failed: when the listeners are tried again.
+    accept_retry: Option<Instant>,
     next_port: u16,
     ident: u16,
+    /// How long a connection waits for an acknowledgment before sending
+    /// again: `RTO`, shorter in tests.
+    rto: Duration,
+    /// What a helper thread (a connect, a lookup) calls once it has sent
+    /// its answer, so an I/O thread waiting on the host (`pump.rs`)
+    /// takes it then, not at its next wake.
+    poke: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Held by a test to keep helper threads from starting their work.
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<()>>,
 }
 
 struct Lookup {
@@ -200,9 +217,30 @@ impl UserLink {
             tcp: HashMap::new(),
             lookups: Vec::new(),
             forwards: Vec::new(),
+            accept_retry: None,
             next_port: FORWARD_PORTS,
             ident: 0,
+            rto: RTO,
+            poke: None,
+            #[cfg(test)]
+            hold: Arc::default(),
         }
+    }
+
+    /// Run `work` on a thread of its own, then poke the I/O thread, if
+    /// there is one, to take what the work sent.
+    fn helper(&self, work: impl FnOnce() + Send + 'static) {
+        let poke = self.poke.clone();
+        #[cfg(test)]
+        let hold = Arc::clone(&self.hold);
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            drop(hold.lock());
+            work();
+            if let Some(poke) = poke {
+                poke();
+            }
+        });
     }
 
     /// Forward the host's 127.0.0.1 port `host` to the machine's port
@@ -335,7 +373,7 @@ impl UserLink {
             return;
         }
         let (tell, told) = channel();
-        std::thread::spawn(move || {
+        self.helper(move || {
             let found = (name.as_str(), 0).to_socket_addrs().ok().map(|addrs| {
                 let mut v4: Vec<Ipv4Addr> = Vec::new();
                 for a in addrs {
@@ -559,7 +597,7 @@ impl UserLink {
         }
         let to = SocketAddr::V4(SocketAddrV4::new(host_side(key.to), key.to_port));
         let (tell, told) = channel();
-        std::thread::spawn(move || {
+        self.helper(move || {
             let _ = tell.send(TcpStream::connect_timeout(&to, CONNECT));
         });
         let iss = initial_sequence(key.port);
@@ -592,11 +630,29 @@ impl UserLink {
 
     /// Connections to forwarded ports: each one a connection from the
     /// gateway to the machine, its SYN sent at the next step.
+    /// An accept that fails, other than for want of a connection, holds
+    /// them all off for `ACCEPT_RETRY`: out of descriptors, a Linux host
+    /// leaves the connection queued and the listener readable, so trying
+    /// again at once would only fail again.
     fn poll_forward(&mut self) {
+        let now = Instant::now();
+        if self.accept_retry.is_some_and(|at| now < at) {
+            return;
+        }
+        self.accept_retry = None;
         let mut new = Vec::new();
         for (listener, guest) in &self.forwards {
-            while let Ok((stream, _)) = listener.accept() {
-                new.push((stream, *guest));
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => new.push((stream, *guest)),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    // Reset before it was taken: gone from the queue.
+                    Err(e) if e.kind() == ErrorKind::ConnectionAborted => {}
+                    Err(_) => {
+                        self.accept_retry = Some(now + ACCEPT_RETRY);
+                        break;
+                    }
+                }
             }
         }
         for (stream, guest) in new {
@@ -633,7 +689,7 @@ impl UserLink {
                     host_eof: false,
                     fin_sent: false,
                     fin_acked: false,
-                    sent_at: Instant::now() - RTO, // send the SYN now
+                    sent_at: Instant::now() - self.rto, // send the SYN now
                     tries: 0,
                     active: true,
                 },
@@ -740,7 +796,7 @@ impl UserLink {
                 Ok(Ok(stream)) if stream.set_nonblocking(true).is_ok() => {
                     let _ = stream.set_nodelay(true);
                     f.host = Host::Open(stream);
-                    f.sent_at = Instant::now() - RTO; // send the SYN+ACK now
+                    f.sent_at = Instant::now() - self.rto; // send the SYN+ACK now
                 }
                 _ => {
                     self.send_tcp(key, RST | ACK, 0, f.rcv_nxt, 0, &[], None);
@@ -766,7 +822,8 @@ impl UserLink {
         }
         // The host's data for the machine.
         let mut buf = [0u8; 4096];
-        while !f.host_eof && f.syn_acked && f.to_guest.len() < BUFFER {
+        while f.reads() {
+            let Host::Open(stream) = &mut f.host else { break };
             match stream.read(&mut buf) {
                 Ok(0) => f.host_eof = true,
                 Ok(n) => f.to_guest.extend(&buf[..n]),
@@ -779,7 +836,7 @@ impl UserLink {
         }
         // Sending again, from the oldest not acknowledged.
         let now = Instant::now();
-        if (f.snd_nxt != f.snd_una || !f.syn_acked) && now.duration_since(f.sent_at) >= RTO {
+        if f.unacknowledged() && now.duration_since(f.sent_at) >= self.rto {
             f.tries += 1;
             if f.tries > TRIES {
                 return self.abort(key, f);
@@ -914,6 +971,20 @@ impl UserLink {
 }
 
 impl TcpFlow {
+    /// Whether the link reads what the host sends: not before the
+    /// machine has the connection, nor past the end, nor more than the
+    /// buffer holds.
+    fn reads(&self) -> bool {
+        !self.host_eof && self.syn_acked && self.to_guest.len() < BUFFER
+    }
+
+    /// Whether something sent waits for the machine's acknowledgment (a
+    /// SYN counts until acknowledged), so the link sends it again
+    /// `rto` after it last sent.
+    fn unacknowledged(&self) -> bool {
+        self.snd_nxt != self.snd_una || !self.syn_acked
+    }
+
     /// The window to offer the machine.
     fn room(&self) -> usize {
         BUFFER - self.to_host.len()
@@ -951,6 +1022,58 @@ impl Link for UserLink {
 
     fn may_receive(&self) -> bool {
         true
+    }
+}
+
+/// What the I/O thread waits on (`pump.rs`): the ping socket, each UDP
+/// port's socket and each forwarded port's listener (unless an accept
+/// failed and they wait for `accept_retry`) for reading; each
+/// connection for reading while `step` would read it, and for writing
+/// while the machine's data waits for the host. A connection with
+/// neither is left out, so one held back or hung up does not wake the
+/// thread again and again. Connects and lookups are not sockets: their
+/// threads poke it (`helper`).
+#[cfg(unix)]
+impl crate::pump::HostSide for UserLink {
+    fn interest(&self, set: &mut Vec<crate::pump::PollFd>) {
+        use crate::pump::{POLLIN, POLLOUT, PollFd};
+        if let Some(ping) = &self.ping {
+            set.push(PollFd::new(&ping.socket, POLLIN));
+        }
+        set.extend(self.udp.values().map(|f| PollFd::new(&f.socket, POLLIN)));
+        if self.accept_retry.is_none() {
+            set.extend(self.forwards.iter().map(|(l, _)| PollFd::new(l, POLLIN)));
+        }
+        for f in self.tcp.values() {
+            let Host::Open(stream) = &f.host else { continue };
+            let read = if f.reads() { POLLIN } else { 0 };
+            let write = if f.to_host.is_empty() { 0 } else { POLLOUT };
+            if read | write != 0 {
+                set.push(PollFd::new(stream, read | write));
+            }
+        }
+    }
+
+    /// The first connection due to send again (a forwarded connection's
+    /// first SYN is due at once), UDP port to close, or retry of the
+    /// forwarded ports.
+    fn deadline(&self) -> Option<Instant> {
+        let resend = self.tcp.values().filter(|f| matches!(f.host, Host::Open(_)));
+        let resend = resend.filter(|f| f.unacknowledged()).map(|f| f.sent_at + self.rto);
+        let close = self.udp.values().map(|f| f.used + UDP_IDLE);
+        resend.chain(close).chain(self.accept_retry).min()
+    }
+
+    fn pass(&mut self) {
+        self.poll();
+    }
+
+    fn waiting(&self) -> bool {
+        !self.out.is_empty()
+    }
+
+    fn wake_by(&mut self, poke: crate::pump::Poke) {
+        self.poke = Some(poke);
     }
 }
 
@@ -1302,9 +1425,8 @@ mod tests {
         assert_eq!(host.read(&mut [0u8; 1]).unwrap_or(0), 0);
     }
 
-    #[test]
-    fn the_gateway_answers_arp_and_pings() {
-        let mut link = UserLink::new();
+    /// The machine asks who has the gateway's address.
+    fn arp_request() -> Vec<u8> {
         let mut arp = vec![0xff; 6];
         arp.extend_from_slice(&GUEST_MAC);
         arp.extend_from_slice(&[8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
@@ -1312,12 +1434,22 @@ mod tests {
         arp.extend_from_slice(&GUEST.octets());
         arp.extend_from_slice(&[0; 6]);
         arp.extend_from_slice(&GATEWAY.octets());
-        link.send(&arp);
-        let r = link.receive().unwrap();
+        arp
+    }
+
+    /// The gateway's answer to `arp_request`, checked.
+    fn arp_reply(r: &[u8]) {
         assert_eq!(&r[..6], &GUEST_MAC);
         assert_eq!(be16(&r[20..]), 2);
         assert_eq!(&r[22..28], &GATEWAY_MAC);
         assert_eq!(ip_at(&r[28..]), GATEWAY);
+    }
+
+    #[test]
+    fn the_gateway_answers_arp_and_pings() {
+        let mut link = UserLink::new();
+        link.send(&arp_request());
+        arp_reply(&link.receive().unwrap());
 
         let mut echo = vec![8, 0, 0, 0, 0x12, 0x34, 0, 7, 1, 2, 3];
         set_checksum(&mut echo, 2, 0);
@@ -1328,16 +1460,21 @@ mod tests {
         assert_eq!(checksum(&body, 0), 0);
     }
 
+    /// "hello" from the machine's UDP port 5000 to the host's `port`.
+    fn hello(port: u16) -> Vec<u8> {
+        let mut d = vec![0x13, 0x88, (port >> 8) as u8, port as u8, 0, 13, 0, 0];
+        d.extend_from_slice(b"hello");
+        let sum = pseudo(GUEST, GATEWAY, UDP, d.len());
+        set_checksum(&mut d, 6, sum);
+        ip_frame(GATEWAY, UDP, &d)
+    }
+
     #[test]
     fn udp_goes_to_the_host_and_answers_come_back() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let mut link = UserLink::new();
-        let mut d = vec![0x13, 0x88, (port >> 8) as u8, port as u8, 0, 13, 0, 0];
-        d.extend_from_slice(b"hello");
-        let sum = pseudo(GUEST, GATEWAY, UDP, d.len());
-        set_checksum(&mut d, 6, sum);
-        link.send(&ip_frame(GATEWAY, UDP, &d));
+        link.send(&hello(port));
         let mut buf = [0u8; 100];
         let (n, from) = server.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"hello");
@@ -1469,22 +1606,24 @@ mod tests {
         assert_eq!(sent_before_stall(&mut link), 1000);
     }
 
+    /// A DNS query from the machine's port 0xc001 to the name server.
+    fn query(id: u8, name: &[&str], qtype: u8) -> Vec<u8> {
+        let mut q = vec![0, id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, qtype, 0, 1]);
+        let mut d = vec![0xc0, 0x01, 0, 53, 0, (8 + q.len()) as u8, 0, 0];
+        d.extend_from_slice(&q);
+        let sum = pseudo(GUEST, NAMESERVER, UDP, d.len());
+        set_checksum(&mut d, 6, sum);
+        ip_frame(NAMESERVER, UDP, &d)
+    }
+
     #[test]
     fn the_name_server_answers_from_the_host() {
         let mut link = UserLink::new();
-        let query = |id: u8, name: &[&str], qtype: u8| {
-            let mut q = vec![0, id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-            for label in name {
-                q.push(label.len() as u8);
-                q.extend_from_slice(label.as_bytes());
-            }
-            q.extend_from_slice(&[0, 0, qtype, 0, 1]);
-            let mut d = vec![0xc0, 0x01, 0, 53, 0, (8 + q.len()) as u8, 0, 0];
-            d.extend_from_slice(&q);
-            let sum = pseudo(GUEST, NAMESERVER, UDP, d.len());
-            set_checksum(&mut d, 6, sum);
-            ip_frame(NAMESERVER, UDP, &d)
-        };
         link.send(&query(1, &["localhost"], 1));
         let (src, proto, body) = payload(&next(&mut link));
         assert_eq!((src, proto, be16(&body), be16(&body[2..])), (NAMESERVER, UDP, 53, 0xc001));
@@ -1512,5 +1651,440 @@ mod tests {
         let (_, _, rst) = payload(&next(&mut link));
         assert_eq!((rst[13], be32(&rst[8..])), (RST | ACK, 8));
         assert!(link.tcp.is_empty());
+    }
+
+    /// The user link on its I/O thread (`pump.rs`, #192): what the host
+    /// sends comes to the machine announced, with no look between, and
+    /// what the machine sends reaches the host with none.
+    #[cfg(unix)]
+    mod pumped {
+        use std::sync::mpsc::{Receiver, channel};
+
+        use super::*;
+        use crate::pump::testing::{
+            GIVE_UP, announced, events_now, passes_while_quiet, pumped, settled, until,
+        };
+        use crate::pump::{POLLHUP, POLLIN, Pumped};
+
+        /// Long enough for a thread that spins to make thousands of passes.
+        const QUIET: Duration = Duration::from_millis(100);
+
+        /// A user link without its ping socket. On macOS an ICMP datagram
+        /// socket also gets ICMP meant for other sockets (MEASURED: another
+        /// socket's port unreachable), so the other tests would wake the
+        /// thread and hide a wake that is missing.
+        fn without_ping() -> UserLink {
+            let mut nat = UserLink::new();
+            nat.ping = None;
+            nat
+        }
+
+        /// The machine's port 40000 connected to a host listener through a
+        /// user link on its thread, the handshake done: the link, its
+        /// announcements, the host's end, the link's first sequence number,
+        /// and the host's port. With no timer due for a minute, so only
+        /// the wake a test is about can move the link.
+        fn connected() -> (Pumped<UserLink>, Receiver<()>, TcpStream, u32, u16) {
+            let mut nat = without_ping();
+            nat.rto = Duration::from_secs(60);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            let (host, _) = listener.accept().unwrap();
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!(synack[13], SYN | ACK);
+            let iss = be32(&synack[4..]);
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK, &[]));
+            (link, told, host, iss, port)
+        }
+
+        /// The one connection's host stream, under the link's lock.
+        fn stream<T>(link: &Pumped<UserLink>, f: impl FnOnce(&TcpStream) -> T) -> T {
+            link.with(|nat| {
+                let flow = nat.tcp.values().next().expect("a connection");
+                let Host::Open(stream) = &flow.host else { panic!("not open") };
+                f(stream)
+            })
+        }
+
+        #[test]
+        fn a_forwarded_connection_is_announced_with_its_syn() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            nat.guest_mac = GUEST_MAC; // as the machine's earlier frames said
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            settled(&link);
+            let _host = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            // The accept and the SYN come in two passes: the second is due
+            // at once, not at the thread's next wake.
+            announced(&link, &told);
+            let (src, _, syn) = payload(&link.receive().unwrap());
+            assert_eq!((src, be16(&syn[2..]), syn[13]), (GATEWAY, 23, SYN));
+        }
+
+        #[test]
+        fn a_host_connect_is_announced_with_the_syn_ack() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let nat = without_ping();
+            let hold = Arc::clone(&nat.hold);
+            let (mut link, told) = pumped(nat);
+            // The connect is held back until the thread has passed after the
+            // SYN and gone back to wait: only the connect's thread can wake it.
+            let held = hold.lock().unwrap();
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            settled(&link);
+            let connecting = |nat: &mut UserLink| {
+                nat.tcp.len() == 1
+                    && matches!(nat.tcp.values().next().unwrap().host, Host::Connecting(_))
+            };
+            assert!(link.with(connecting), "the connect is under way");
+            drop(held);
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!((synack[13], be32(&synack[8..])), (SYN | ACK, 101));
+            drop(listener);
+        }
+
+        #[test]
+        fn a_name_lookup_is_announced_with_its_answer() {
+            let nat = without_ping();
+            let hold = Arc::clone(&nat.hold);
+            let (mut link, told) = pumped(nat);
+            // As for a connect: only the lookup's thread can wake it.
+            let held = hold.lock().unwrap();
+            link.send(&query(1, &["localhost"], 1));
+            settled(&link);
+            assert_eq!(link.with(|nat| nat.lookups.len()), 1, "the lookup is under way");
+            drop(held);
+            announced(&link, &told);
+            let (src, proto, body) = payload(&link.receive().unwrap());
+            assert_eq!((src, proto, be16(&body), be16(&body[2..])), (NAMESERVER, UDP, 53, 0xc001));
+            assert_eq!(body[9], 1, "the query's answer");
+        }
+
+        #[test]
+        fn a_udp_answer_is_announced() {
+            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            let (mut link, told) = pumped(without_ping());
+            link.send(&hello(port));
+            let mut buf = [0u8; 100];
+            server.set_read_timeout(Some(GIVE_UP)).unwrap();
+            let (n, from) = server.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"hello");
+            // Only the answer can wake the thread now.
+            settled(&link);
+            server.send_to(b"back", from).unwrap();
+            announced(&link, &told);
+            let (src, proto, body) = payload(&link.receive().unwrap());
+            assert_eq!((src, proto, &body[8..]), (GATEWAY, UDP, &b"back"[..]));
+        }
+
+        #[test]
+        fn data_from_the_host_is_announced() {
+            let (mut link, told, mut host, iss, _) = connected();
+            settled(&link);
+            host.write_all(b"pong").unwrap();
+            announced(&link, &told);
+            let (_, _, data) = payload(&link.receive().unwrap());
+            assert_eq!((be32(&data[4..]), &data[20..]), (iss + 1, &b"pong"[..]));
+        }
+
+        #[test]
+        fn what_the_machine_sends_reaches_the_host_with_no_look() {
+            let (mut link, _told, mut host, iss, port) = connected();
+            settled(&link);
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK | PSH, b"there"));
+            // No receive from here on: the thread writes it.
+            let mut buf = [0u8; 5];
+            host.set_read_timeout(Some(GIVE_UP)).unwrap();
+            host.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"there");
+        }
+
+        /// More than the host's socket takes waits in the link, and goes as
+        /// the host reads, with no look: the thread waits for room to write
+        /// (POLLOUT). Granny's review.
+        #[test]
+        fn what_waits_for_the_host_reaches_it_as_it_reads_with_no_look() {
+            let (mut link, _told, mut host, iss, port) = connected();
+            settled(&link);
+            // The machine sends until the host's socket is full and the rest
+            // waits in the link; the host reads nothing yet.
+            let chunk = [5u8; 16384];
+            let waits = |link: &Pumped<UserLink>| {
+                link.with(|nat| nat.tcp.values().any(|f| !f.to_host.is_empty()))
+            };
+            let (mut seq, mut sent) = (101u32, 0usize);
+            for _ in 0..2000 {
+                link.send(&segment(GATEWAY, 40000, port, seq, iss + 1, ACK | PSH, &chunk));
+                seq = seq.wrapping_add(chunk.len() as u32);
+                sent += chunk.len();
+                settled(&link);
+                if waits(&link) {
+                    break;
+                }
+            }
+            assert!(waits(&link), "data waits in the link for the host");
+            // No send and no receive from here on: only the host's reading
+            // can make room, and the thread must wait for that room.
+            let mut got = vec![0u8; sent];
+            host.set_read_timeout(Some(GIVE_UP)).unwrap();
+            host.read_exact(&mut got).expect("everything reaches the host");
+            assert!(got.iter().all(|&b| b == 5));
+        }
+
+        #[test]
+        fn an_unacknowledged_syn_ack_is_sent_again_unasked() {
+            let mut nat = without_ping();
+            nat.rto = Duration::from_millis(50);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!(synack[13], SYN | ACK);
+            // Not acknowledged: only the timer can bring it again.
+            settled(&link);
+            announced(&link, &told);
+            let (_, _, again) = payload(&link.receive().unwrap());
+            assert_eq!((again[13], be32(&again[4..])), (SYN | ACK, be32(&synack[4..])));
+            drop(listener);
+        }
+
+        #[test]
+        fn frames_that_wait_before_the_machine_asks_are_found_and_announced() {
+            let mut link = Pumped::new(without_ping()).unwrap();
+            link.send(&arp_request()); // its answer waits
+            let (tell, told) = channel();
+            assert!(link.wake_with(Arc::new(move || {
+                let _ = tell.send(());
+            })));
+            announced(&link, &told);
+            arp_reply(&link.receive().unwrap());
+        }
+
+        #[test]
+        fn dropping_the_link_stops_its_thread_and_closes_its_ports() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (link, _told) = pumped(nat);
+            settled(&link);
+            let (done, dropped) = channel();
+            std::thread::spawn(move || {
+                drop(link);
+                let _ = done.send(());
+            });
+            dropped.recv_timeout(GIVE_UP).expect("the thread stopped in time");
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the forwarded port is free");
+        }
+
+        /// An accept that fails, other than for want of a connection,
+        /// leaves the listeners out of the poll set until a retry time,
+        /// which the deadline holds. Out of descriptors (EMFILE), a Linux
+        /// host leaves the connection in the listener's queue, which stays
+        /// readable and would wake the thread again and again (Granny's
+        /// review). Forced here with a socket that cannot accept at all.
+        #[test]
+        fn a_failed_accept_leaves_the_listeners_out_until_a_retry() {
+            use crate::pump::HostSide;
+            use std::os::fd::{AsRawFd, OwnedFd};
+            let mut nat = without_ping();
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            udp.set_nonblocking(true).unwrap();
+            let cannot = TcpListener::from(OwnedFd::from(udp));
+            let fd = cannot.as_raw_fd();
+            let failed = cannot.accept().err().map(|e| e.kind());
+            assert!(failed.is_some_and(|k| k != ErrorKind::WouldBlock), "{failed:?}");
+            nat.forwards.push((cannot, 23));
+            let before = Instant::now();
+            nat.pass();
+            let after = Instant::now();
+            let mut set = Vec::new();
+            nat.interest(&mut set);
+            assert!(set.iter().all(|p| p.fd() != fd), "the listener is left out");
+            let retry = nat.deadline().expect("a retry time");
+            assert!(retry >= before + ACCEPT_RETRY && retry <= after + ACCEPT_RETRY);
+        }
+
+        /// After the retry time a connection waiting in a listener is
+        /// accepted, the hold is cleared and the listener is waited on
+        /// again; before it, nothing is accepted (Granny's re-review: with
+        /// the hold never cleared the thread would spin on a past deadline
+        /// and forwards would never accept again).
+        #[test]
+        fn after_the_retry_a_waiting_connection_is_accepted_and_the_hold_ends() {
+            use crate::pump::HostSide;
+            use std::os::fd::{AsRawFd, OwnedFd};
+            let mut nat = without_ping();
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            udp.set_nonblocking(true).unwrap();
+            nat.forwards.push((TcpListener::from(OwnedFd::from(udp)), 23));
+            nat.pass();
+            assert!(nat.accept_retry.is_some(), "the failed accept holds the ports off");
+            // The failing listener goes; a real one arrives with a connection.
+            nat.forwards.clear();
+            nat.forward(0, 24).unwrap_or_else(|e| panic!("{e}"));
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let _host = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            nat.pass();
+            assert_eq!(nat.tcp.len(), 0, "nothing is accepted while the ports are held off");
+            // The retry time is host time, so the test waits it out.
+            std::thread::sleep(ACCEPT_RETRY + Duration::from_millis(30));
+            nat.pass();
+            assert_eq!(nat.tcp.len(), 1, "the waiting connection is accepted after the retry");
+            assert!(nat.accept_retry.is_none(), "the hold ends");
+            let fd = nat.forwards[0].0.as_raw_fd();
+            let mut set = Vec::new();
+            nat.interest(&mut set);
+            assert!(set.iter().any(|p| p.fd() == fd), "the listener is waited on again");
+        }
+
+        /// Out of descriptors, a host connection to a forwarded port
+        /// cannot be accepted and stays in the listener's queue, so the
+        /// listener stays readable. The thread must not wake for it again
+        /// and again. Lowers the process's descriptor limit: run alone,
+        /// `cargo test -p detrytus-cli --bin detrytus -- --ignored --exact
+        /// nat::tests::pumped::a_connection_that_cannot_be_accepted_leaves_the_thread_waiting`.
+        /// (Granny's review; a macOS host takes the connection off the
+        /// queue and closes it, so it passes there either way.)
+        #[test]
+        #[ignore = "lowers the process's descriptor limit: run alone"]
+        fn a_connection_that_cannot_be_accepted_leaves_the_thread_waiting() {
+            #[repr(C)]
+            struct Rlimit {
+                cur: u64,
+                max: u64,
+            }
+            unsafe extern "C" {
+                fn getrlimit(resource: i32, rlp: *mut Rlimit) -> i32;
+                fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
+            }
+            #[cfg(target_os = "linux")]
+            const RLIMIT_NOFILE: i32 = 7;
+            #[cfg(not(target_os = "linux"))]
+            const RLIMIT_NOFILE: i32 = 8;
+
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            nat.guest_mac = GUEST_MAC;
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (link, _told) = pumped(nat);
+            settled(&link);
+
+            let mut was = Rlimit { cur: 0, max: 0 };
+            // SAFETY: both read or write one Rlimit, valid for the call.
+            assert_eq!(unsafe { getrlimit(RLIMIT_NOFILE, &mut was) }, 0);
+            let low = Rlimit { cur: 256.min(was.cur), max: was.max };
+            assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &low) }, 0);
+            // Every descriptor taken but one, which the host's connect takes.
+            let mut taken = Vec::new();
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                taken.push(f);
+            }
+            taken.pop();
+            let host = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+            let passes = passes_while_quiet(&link, QUIET);
+            drop(taken);
+            assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &was) }, 0);
+            host.expect("the host connects, into the listener's queue");
+            // One pass as the connect arrives and at most one more as the
+            // retry time ends inside the window; a spin makes thousands.
+            assert!(passes <= 2, "{passes} passes while the accept fails");
+        }
+
+        #[test]
+        fn an_idle_link_leaves_its_thread_waiting() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let (mut link, _told) = pumped(nat);
+            // A UDP port of the machine's, so its socket is waited on too.
+            link.send(&hello(server.local_addr().unwrap().port()));
+            settled(&link);
+            assert_eq!(link.with(|nat| nat.udp.len()), 1);
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes with nothing to do");
+        }
+
+        /// A connection whose reads the link holds back, its buffer for the
+        /// machine full and more from the host unread in the socket.
+        fn held_back() -> (Pumped<UserLink>, TcpStream, u32, u16) {
+            let (link, _told, mut host, iss, port) = connected();
+            host.set_nonblocking(true).unwrap();
+            let chunk = [7u8; 65536];
+            let mut left = BUFFER + chunk.len();
+            until("the link holds back its reads", || {
+                match host.write(&chunk[..left.min(chunk.len())]) {
+                    Ok(n) => left -= n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("{e}"),
+                }
+                left == 0 && link.with(|nat| nat.tcp.values().all(|f| !f.reads()))
+            });
+            // What the host wrote may still be on its way.
+            let unread = || stream(&link, |s| events_now(s, POLLIN) & POLLIN != 0);
+            until("the host's data waits in the socket", unread);
+            settled(&link);
+            (link, host, iss, port)
+        }
+
+        /// Make closing `stream` send a reset (SO_LINGER with no time).
+        fn reset_on_close(stream: &TcpStream) {
+            use std::os::fd::AsRawFd;
+            #[repr(C)]
+            struct Linger {
+                on: i32,
+                secs: i32,
+            }
+            unsafe extern "C" {
+                // As net.rs declares it; the value is cast to its pointer.
+                fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+            }
+            #[cfg(target_os = "linux")]
+            const SOL_SOCKET_SO_LINGER: (i32, i32) = (1, 13);
+            #[cfg(not(target_os = "linux"))]
+            const SOL_SOCKET_SO_LINGER: (i32, i32) = (0xffff, 0x80);
+            let (level, name) = SOL_SOCKET_SO_LINGER;
+            let linger = Linger { on: 1, secs: 0 };
+            let len = std::mem::size_of::<Linger>() as u32;
+            // SAFETY: `linger` is valid for `len` bytes for the call, and
+            // the descriptor is the stream's own, open while it lives.
+            let got = unsafe {
+                setsockopt(stream.as_raw_fd(), level, name, (&raw const linger).cast(), len)
+            };
+            assert_eq!(got, 0, "SO_LINGER: {}", std::io::Error::last_os_error());
+        }
+
+        #[test]
+        fn a_connection_held_back_leaves_the_thread_waiting() {
+            let (link, _host, _, _) = held_back();
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes while the reads are held back");
+        }
+
+        #[test]
+        fn a_connection_held_back_and_hung_up_leaves_the_thread_waiting() {
+            let (mut link, host, iss, port) = held_back();
+            // The host resets rather than ending: a FIN would wait behind
+            // the data the link holds back, in a window that is shut, and
+            // Linux reports a hang-up only once both ways are closed.
+            reset_on_close(&host);
+            drop(host);
+            // The machine's end too, so the socket is closed both ways.
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK | FIN, &[]));
+            until("the socket hangs up", || {
+                stream(&link, |s| events_now(s, POLLIN) & POLLHUP != 0)
+            });
+            settled(&link);
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes after the hang-up");
+        }
     }
 }

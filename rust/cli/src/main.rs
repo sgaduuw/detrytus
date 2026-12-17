@@ -29,6 +29,8 @@ mod nat;
 mod net;
 mod profile;
 mod program;
+#[cfg(unix)]
+mod pump;
 mod tc;
 mod threads;
 mod tryst;
