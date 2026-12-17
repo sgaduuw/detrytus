@@ -8261,3 +8261,168 @@ After it the changes are to tests and docs only: fmt, clippy and the
 workspace tests (991 passed) again, and miri.yml's step, the crate's
 whole lib under Stacked Borrows with the mutex, passes, 10 tests in
 623 s. Rounds run no changed code, so they were not run again.
+
+### 2026-12-17 · Parallel mode under load: httpd and the benchmark (#114, stage 5, PR 5)
+
+The load measurements the PR 5 survey asked for: trylobite's httpd
+under concurrent clients, and the benchmark, in rounds and under
+`--threads`, with the JIT and without. Labels: **MEASURED**,
+**TRACED**, **REASONED**.
+
+**Setup** (MEASURED unless marked).
+- detrytus built from c175b92, since rewritten as f40a3fc (REASONED:
+  the build worktrees are gone, so the commit cannot be checked
+  again). What supports it: the binary prints per-hart `compiled` in
+  `--stats`, which first came in 779ad64, and no runtime code changed
+  from 779ad64 to f40a3fc (TRACED); c175b92 and f40a3fc differ in
+  CONTEXT.md only (TRACED). The control is a
+  second build of the same commit from another path and target
+  directory.
+- trylobite 8b61340 (60ea6ba, the pin to 25ccdf1, plus the load tools:
+  `tools/httpbench.py` and `tools/benchmark.py` under `--threads`),
+  disk built with `TRYFS_TIME=1767225600`, httpd and dhcp running,
+  httpd's `recheck` at 86,400.
+- httpbench: seed 20261217, 7 rounds, the configurations in a random
+  order each round, 3 s to settle and a 3 s warm-up ending at a gate,
+  so no request spans the boundary. Three workloads per run: small
+  (`/small.html`, 8 clients, 10 s), big1 (`/big.bin`, about 1.5 MB, 1
+  client, 5 s) and big4 (`/big.bin`, 4 clients, 5 s).
+- Configurations: r = rounds with the JIT, rn = rounds `--no-jit`, t =
+  threads with the JIT, tn = threads `--no-jit`, tl = threads with the
+  JIT and `--device-latency none`; the digit is `--harts`. The
+  baseline is r1.
+- Host: this MacBook Neo, 2 performance and 4 efficiency cores; load
+  average at each run's start 1.2 to 7.1, median 2.2.
+- A ratio is the configuration's requests a second over r1's in the
+  same round, the median over the 7 rounds.
+
+**Clean** (MEASURED). 336 workload runs (16 configurations, 3
+workloads, 7 rounds) from 112 detrytus runs, one a configuration a
+round serving all three workloads; every one exit 0. None wedged, failed or exited early. No
+request errored after the warm-up and gate, of any kind, so the
+`closed, reused` errors seen while the tools were built did not come
+up here.
+
+**Resolution** (MEASURED). The control against r1, each round: small
+0.93 to 1.00 (median 0.97), big1 0.97 to 1.09 (1.01), big4 0.98 to
+1.09 (1.03). So differences under about 10% are not resolved by this
+matrix.
+
+| config | small | big1 | big4 | small p50 ms | big4 p50 ms | run CPU s | cores |
+|---|---|---|---|---|---|---|---|
+| r1 | 1.00 (249.9 req/s) | 1.00 (7.88 MB/s) | 1.00 (7.70 MB/s) | 31.7 | 764.5 | 26.1 | 0.88 |
+| control | 0.97 | 1.01 | 1.03 | 32.5 | 742.5 | 26.0 | 0.88 |
+| r3 | 0.52 | 0.43 | 0.55 | 61.1 | 1,376.4 | 27.0 | 0.89 |
+| r6 | 0.43 | 0.35 | 0.49 | 74.1 | 1,570.7 | 27.8 | 0.89 |
+| rn1 | 0.75 | 0.83 | 0.83 | 43.9 | 903.0 | 26.4 | 0.89 |
+| rn3 | 0.49 | 0.41 | 0.51 | 65.2 | 1,483.2 | 27.4 | 0.89 |
+| rn6 | 0.40 | 0.33 | 0.45 | 78.7 | 1,688.3 | 27.0 | 0.89 |
+| t1 | 0.63 | 0.09 | 0.10 | 51.5 | 7,379.5 | 14.3 | 0.42 |
+| t3 | 0.94 | 0.09 | 0.10 | 33.2 | 7,555.7 | 19.1 | 0.56 |
+| t6 | 0.93 | 0.09 | 0.10 | 33.1 | 7,699.1 | 19.9 | 0.58 |
+| tn1 | 0.52 | 0.09 | 0.10 | 62.4 | 7,904.2 | 15.9 | 0.46 |
+| tn3 | 0.83 | 0.09 | 0.10 | 38.8 | 7,971.8 | 20.6 | 0.60 |
+| tn6 | 0.83 | 0.09 | 0.10 | 38.3 | 8,025.6 | 21.4 | 0.62 |
+| tl1 | 4.01 | 2.68 | 3.23 | 8.2 | 232.7 | 26.6 | 0.91 |
+| tl3 | 3.42 | 2.30 | 2.85 | 8.3 | 258.1 | 41.7 | 1.42 |
+| tl6 | 2.48 | 2.04 | 2.54 | 12.3 | 285.6 | 44.0 | 1.50 |
+
+"Run CPU s" and "cores" (CPU time over wall time) are per run, and a
+run serves boot, warm-up and all three workloads, so they are not a
+workload's own. p99s are in the matrix's summary (matrix.txt).
+
+Each round's ratio, lowest to highest (MEASURED, from the matrix's
+per-run records):
+
+| config | small | big1 | big4 |
+|---|---|---|---|
+| control | 0.93 to 1.00 | 0.97 to 1.09 | 0.98 to 1.09 |
+| r3 | 0.50 to 0.57 | 0.41 to 0.44 | 0.52 to 0.56 |
+| r6 | 0.39 to 0.46 | 0.34 to 0.37 | 0.45 to 0.50 |
+| rn1 | 0.71 to 0.77 | 0.81 to 0.84 | 0.81 to 0.89 |
+| rn3 | 0.48 to 0.52 | 0.39 to 0.42 | 0.49 to 0.53 |
+| rn6 | 0.39 to 0.44 | 0.33 to 0.35 | 0.44 to 0.46 |
+| t1 | 0.60 to 0.71 | 0.09 to 0.10 | 0.10 to 0.11 |
+| t3 | 0.92 to 1.01 | 0.09 to 0.10 | 0.10 to 0.10 |
+| t6 | 0.92 to 1.01 | 0.09 to 0.10 | 0.09 to 0.11 |
+| tn1 | 0.50 to 0.56 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tn3 | 0.77 to 0.88 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tn6 | 0.82 to 0.89 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tl1 | 3.89 to 4.36 | 2.60 to 2.88 | 3.06 to 3.41 |
+| tl3 | 3.26 to 3.79 | 2.21 to 2.37 | 2.72 to 3.01 |
+| tl6 | 2.02 to 2.69 | 1.92 to 2.14 | 2.49 to 2.83 |
+
+**What it shows.**
+- **Rounds slows as harts are added** (MEASURED): small 0.52 at 3
+  harts and 0.43 at 6, big1 0.43 and 0.35, big4 0.55 and 0.49, at the
+  same 0.89 cores. Rounds runs every hart on one thread, so the added
+  harts share it (REASONED). Without the JIT, rn1 is 0.75 (small) and
+  0.83 (big1, big4).
+- **Threads at the default device latency** (MEASURED): small 0.63,
+  0.94 and 0.93 at 1, 3 and 6 harts; without the JIT 0.52, 0.83 and
+  0.83. big1 and big4 collapse to 0.09 to 0.10 at every hart count,
+  with or without the JIT: a big1 request takes about 2 s (p50 2,039 to
+  2,111 ms against r1's 186), so each run completed 3 big1 requests,
+  or 4 big4 requests (one a client). Requests in flight at the end of
+  the 5 s window are let finish, so those runs' wall ran past it: 5.76
+  to 6.38 s for big1 and 7.36 to 8.08 s for big4. The rates are
+  quantised, and the ratio says only that it is about a tenth.
+- **Why the big transfers collapse** (REASONED, not isolated here):
+  parallel mode charges the network device's stated latency in host
+  microseconds, and the device thread looks at the link every 1 ms
+  (detrytus #192, open). A big transfer is many sends, each paying
+  that, while small replies are few. The tl rows are consistent with
+  it (the collapse goes and the threads run 2 to 4 times r1), but tl
+  changes two things at once, so this matrix does not isolate the
+  cause.
+- **tl is not like-for-like with r1.** `--device-latency none` changes
+  the device model as well as the runner, so the tl ratios are not the
+  speed of threads against rounds. They show what threads reach with
+  device pacing removed: small 4.01, 3.42 and 2.48 at 1, 3 and 6 harts,
+  big1 2.68, 2.30 and 2.04, big4 3.23, 2.85 and 2.54, using 0.91, 1.42
+  and 1.50 cores across the run (MEASURED).
+- **6 harts on this host** (Eelco's direction): only 2 cores are
+  performance cores, so 6 harts' figures say nothing about scaling,
+  under threads or rounds. They are to be measured again on a larger
+  host. 3 harts also exceed the performance cores, so the same caution
+  applies there, less sharply (REASONED).
+
+**The benchmark** (MEASURED, trylobite's `tools/benchmark.py` on the
+same disk, `rsort < words | tee sorted | rsort -r -u | wc`;
+3 runs each, the configurations interleaved, load 1.9 to 2.4; every
+run exit 0 with the same output). Which binary it ran is not recorded:
+the script sets no `DETRYTUS`. It was this branch's runtime code
+(REASONED): every threads row prints `compiled`, which no build before
+779ad64 prints, and no runtime code changed from 779ad64 to f40a3fc.
+Wall time as benchmark.py reports
+it, then detrytus' own (`--stats`):
+
+| config | wall | detrytus wall | instructions | compiled |
+|---|---|---|---|---|
+| rounds, JIT | 3.0 to 3.3 s | n/a | 153,276,289 steps | n/a |
+| rounds, `--no-jit` | 4.6 to 4.9 s | n/a | 153,276,289 steps | n/a |
+| threads, JIT, 1 hart | 4.0 s | 3.641 to 3.651 s | 121.5 M | 78% |
+| threads, JIT, 3 harts | 4.2 to 4.3 s | 3.897 to 3.954 s | 133.8 to 134.0 M | 59 to 60% |
+| threads, JIT, 6 harts | 4.3 to 4.4 s | 3.916 to 4.007 s | 135.5 to 136.2 M | 57 to 58% |
+| threads, `--no-jit`, 1 hart | 4.6 to 4.7 s | 4.274 to 4.298 s | 121.6 M | 0 |
+| threads, `--no-jit`, 3 harts | 4.5 s | 4.121 to 4.171 s | 133.3 to 134.0 M | 0 |
+| threads, `--no-jit`, 6 harts | 4.5 to 4.6 s | 4.138 to 4.216 s | 133.3 to 133.9 M | 0 |
+
+- Rounds counts steps and threads instructions retired, so those
+  columns do not compare across the two (TRACED: platform.md, the
+  `--stats` line). The step count differs from the rounds gate's
+  162,320,961, likely because the guest code is trylobite 60ea6ba's,
+  not 9a1d1df's (REASONED, not traced; 8b61340 adds to 60ea6ba only
+  the two tools, their tests, docs, a .gitignore line and an
+  `httpbench` make target).
+- The per-hart counts, now in `--stats`, show where the work went. At
+  6 harts, harts -3 and -2 carry about 70 M compiled between them (30.5
+  to 31.1 M and 38.6 to 38.9 M), harts 1 and 2 compile almost nothing
+  (0 to 3,560), and harts -1 and 0 fall between (0.4 to 8.7 M). At 3
+  harts the split moves from run to run: hart -1 compiled 29.3, 29.6
+  and 50.0 M. Which hart runs a process is the guest scheduler's
+  choice, so the split is not a property of the build (REASONED).
+- Threads with the JIT took longer than rounds with it on this
+  benchmark, and the JIT gains less under threads: its wall is 0.85 to
+  0.87 of `--no-jit`'s at 1 hart, 0.93 to 0.98 at 3 and 6, against
+  0.61 to 0.72 in rounds (from the wall column, rounded to 0.1 s).
