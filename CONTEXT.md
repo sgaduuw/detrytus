@@ -8426,3 +8426,20 @@ it, then detrytus' own (`--stats`):
   benchmark, and the JIT gains less under threads: its wall is 0.85 to
   0.87 of `--no-jit`'s at 1 hart, 0.93 to 0.98 at 3 and 6, against
   0.61 to 0.72 in rounds (from the wall column, rounded to 0.1 s).
+
+### 2026-12-17 · The console's output is taken, not kept (#194)
+
+- `run` in rounds mode rebuilt the whole console output as a String each
+  pass to print its tail, so an idle `--live --net` run (about 1,000
+  passes a second) slowed with everything the guest had written.
+- It now takes the new output each pass (`Console::take_text`, as
+  threads mode and the wasm module already did), so a pass costs what
+  was printed in it and the buffer holds nothing between passes.
+  Each `u32` is one character, so no pass splits one and the bytes
+  written are the same.
+- Readers checked: the debugger keeps its own `printed` index into
+  `console.output` and does not run through this loop; `Console::text`
+  stays for the tests that read a run's whole console after it ends
+  (conformance, lockstep, parallel's guests); nothing in `run` reads
+  the history after the loop. Pinned by `a_pass_leaves_no_console_history`
+  in main.rs.

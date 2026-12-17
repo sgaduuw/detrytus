@@ -571,7 +571,7 @@ fn run_on<R: Ram>(
     let mut mix = mix::Mix::default();
     let mut profile = profile::Profile::default();
     let mut stdout = std::io::stdout();
-    let (mut done, mut printed) = (0u64, 0usize);
+    let mut done = 0u64;
     let mut result = loop {
         if let Some(live) = &mut live {
             // A machine waiting on the outside waits a little for a key,
@@ -628,10 +628,7 @@ fn run_on<R: Ram>(
                 }
             }
         }
-        let text = machine.bus.console.text();
-        // Output is best effort, as in Python: a closed pipe ends nothing.
-        let _ = stdout.write_all(&text.as_bytes()[printed..]).and_then(|()| stdout.flush());
-        printed = text.len();
+        emit_console(&mut machine.bus.console, &mut stdout);
         match outcome {
             Outcome::Exit { code, steps } => {
                 if args.stats {
@@ -669,6 +666,13 @@ fn run_on<R: Ram>(
         }
     }
     result
+}
+
+/// Write what the console printed since the last call.
+fn emit_console(console: &mut detrytus_core::bus::Console, out: &mut impl Write) {
+    let text = console.take_text();
+    // Output is best effort, as in Python: a closed pipe ends nothing.
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// `--symbols ROOT=FILE`: the address space it names and the file. The root
@@ -797,5 +801,24 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::from(status)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The work of a pass follows the new output only: the console holds
+    /// nothing once a pass has written it (#194).
+    #[test]
+    fn a_pass_leaves_no_console_history() {
+        let mut console = detrytus_core::bus::Console::default();
+        let mut out = Vec::new();
+        for pass in 0..3 {
+            console.output.extend("ab\u{e9}".chars().map(|c| c as u32));
+            emit_console(&mut console, &mut out);
+            assert!(console.output.is_empty(), "pass {pass} kept its output");
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), "ab\u{e9}".repeat(3));
     }
 }
