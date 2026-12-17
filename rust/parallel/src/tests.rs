@@ -408,3 +408,19 @@ fn a_frame_waiting_before_the_link_is_asked_to_announce_is_looked_at() {
     shared.catch_up(&mut d, 0);
     assert!(d.bus.net.armed.is_none(), "the frame that waited came into the buffer");
 }
+
+/// A link that announces its frames is never looked at on a schedule,
+/// so the device thread plans no wake for one: with nothing else due it
+/// sleeps until told, rather than waking for a look it will not make
+/// (`next_poll` stays where it was, so a planned look would be due at
+/// once, every time).
+#[test]
+fn an_idle_machine_with_an_announcing_link_plans_no_wake() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(WaitingBeforeAsked { frame: None }));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.listen(&mut d, &thread::current());
+    shared.catch_up(&mut d, 5_000);
+    assert_eq!(d.next_event(), i64::MAX, "nothing is due");
+}
