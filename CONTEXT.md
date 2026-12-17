@@ -8439,7 +8439,10 @@ it, then detrytus' own (`--stats`):
   written are the same.
 - Readers checked: the debugger keeps its own `printed` index into
   `console.output` and does not run through this loop; `Console::text`
-  stays for the tests that read a run's whole console after it ends
-  (conformance, lockstep, parallel's guests); nothing in `run` reads
-  the history after the loop. Pinned by `a_pass_leaves_no_console_history`
-  in main.rs.
+  stays for the tests that read a run's whole console after it ends,
+  each on its own machine (conformance, lockstep, parallel's guests and
+  jit tests, jit's same.rs, tc's program and library tests, tryst's
+  tests through run.rs and their shared common helpers); nothing in
+  `run` reads the history after the loop. Pinned by
+  `a_pass_leaves_no_console_history` and
+  `passes_print_what_the_whole_history_would` in main.rs.

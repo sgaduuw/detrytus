@@ -821,4 +821,21 @@ mod tests {
         }
         assert_eq!(String::from_utf8(out).unwrap(), "ab\u{e9}".repeat(3));
     }
+
+    /// Passes print what the whole history would, invalid code points
+    /// included: each becomes U+FFFD, as `Console::text` makes it.
+    #[test]
+    fn passes_print_what_the_whole_history_would() {
+        let points = [0x61, 0xE9, 0xD800, 0x1F600, 0x110000, u32::MAX, 0x0A];
+        let mut whole = detrytus_core::bus::Console::default();
+        whole.output.extend(points);
+        let mut console = detrytus_core::bus::Console::default();
+        let mut out = Vec::new();
+        for chunk in points.chunks(2) {
+            console.output.extend(chunk);
+            emit_console(&mut console, &mut out);
+        }
+        assert_eq!(out, whole.text().into_bytes());
+        assert_eq!(String::from_utf8(out).unwrap(), "a\u{e9}\u{fffd}\u{1f600}\u{fffd}\u{fffd}\n");
+    }
 }
