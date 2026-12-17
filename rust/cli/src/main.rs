@@ -6,7 +6,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use detrytus_asm::disasm::disassemble;
 use detrytus_core::accel::Accelerator;
@@ -73,15 +73,6 @@ const LIVE_CHUNK: u64 = 10_000;
 /// How long a stalled machine (Machine::take_stalled) waits for a key
 /// before it runs on.
 const LIVE_WAIT: Duration = Duration::from_millis(20);
-/// The same wait with a network link attached: a frame from the host
-/// waits for the next one, so it is short, as long as the link's poll
-/// (POLL_ROUNDS at LIVE_TICKS_PER_SECOND).
-const LIVE_NET_WAIT: Duration = Duration::from_millis(1);
-/// With a live console, how fast the clock moves while every hart
-/// waits for it (a timer, a deadline, the disk): ticks per second, so
-/// that a program sleeping a million ticks sleeps about a second rather
-/// than not at all. Running, the clock still moves a tick per step.
-const LIVE_TICKS_PER_SECOND: i64 = 1_000_000;
 
 struct RunArgs {
     files: Vec<String>,
@@ -542,12 +533,10 @@ fn run_on<R: Ram>(
     // Without a live console nothing can type into a run: once its input
     // is read, no more comes. A live one runs until it powers off.
     let mut live = None;
-    let wait = if args.net.is_some() { LIVE_NET_WAIT } else { LIVE_WAIT };
     if args.live {
         let terminal = std::io::stdin().is_terminal();
         live = Some(live::Live::start(terminal, terminal && args.console_size.is_none()));
-        let per_wait = LIVE_TICKS_PER_SECOND * wait.as_micros() as i64 / 1_000_000;
-        machine.set_pace(Some(per_wait));
+        machine.set_real_time(true);
     } else {
         machine.bus.console.closed = true;
     }
@@ -564,6 +553,12 @@ fn run_on<R: Ram>(
     if let Some(mac) = args.mac {
         machine.bus.net.mac = mac;
     }
+    // A live machine waits for the link's frames as it waits for keys;
+    // without a live console nothing waits, and the link is looked at on
+    // its schedule, so runs stay as they were.
+    if let Some(live) = &live {
+        machine.bus.listen(live.ready());
+    }
     // With more than one hart, trace lines say which ran each instruction.
     let several = args.harts > 1 || !args.hotplug.is_empty();
     if args.trace || args.mix || args.profile.is_some() {
@@ -576,25 +571,12 @@ fn run_on<R: Ram>(
     let mut done = 0u64;
     let mut result = loop {
         if let Some(live) = &mut live {
-            // A machine waiting on the outside waits a little for a key,
-            // rather than spin.
-            let stalled = machine.take_stalled();
-            let paced = machine.take_paced();
-            let console = &mut machine.bus.console;
-            // A paced skip waits its share of real time too: for a key, or
-            // just waits if no key can come.
-            let keys = console.input.is_empty() && !console.closed;
-            let waiting = (stalled || paced) && keys;
-            let typed = live.take(if waiting { wait } else { Duration::ZERO });
-            if paced && !keys {
-                std::thread::sleep(wait);
-            }
-            console.feed(&typed.text);
-            console.closed |= typed.closed;
-            if let Some((rows, columns)) = typed.size {
-                (console.rows, console.columns) = (rows, columns);
-            }
-            if typed.stop {
+            let stop = live::turn(&mut machine, |wait| {
+                let start = Instant::now();
+                let typed = live.wait(wait);
+                (typed, start.elapsed())
+            });
+            if stop {
                 break Err(Fail::after_output("stopped".to_string(), STOPPED));
             }
         }
