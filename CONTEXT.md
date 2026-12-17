@@ -8810,5 +8810,23 @@ status; this Mac, stable 1.100.1):
   processes competing for the cores: 40 of 40 passed. After the review
   fixes, the 18 thread tests 20 times in a row: 20 of 20 passed.
 - Not run here: the Linux `nfds_t` branch is compiled only by CI; Miri
-  does not run the CLI. Throughput and idle CPU are for Eelco's
-  measurement, not this PR's tests.
+  does not run the CLI.
+- After the re-review's test (4d6581c): `cargo test --workspace` 1,018
+  passed, 0 failed, 3 ignored; the thread tests 10 times in a row, 10
+  of 10 passed.
+
+Measured (MEASURED, 4d6581c against f1ccdef, both release builds with
+stable 1.100.1, on the 2P+4E laptop at load average 1.7 to 4.2):
+
+- Idle CPU, detrytus-site's disk booted with `--live --net user
+  --forward`, 60 s after a 40 s settle, two runs each: `--threads` 1.6
+  and 1.5% of one core at f1ccdef, 0.1 and 0.1% here (the device
+  thread now sleeps until the link announces). Rounds mode here: 2.1
+  and 1.9%, its 1 ms look unchanged until PR 3.
+- trylobite's `tools/httpbench.py`, 5 rounds, the f1ccdef build as the
+  control of `threads1n` (`--threads --device-latency none`): control
+  against this build 1.01 (`small`), 1.00 (`big1`), 1.02 (`big4`), so
+  neutral at this host's speed, and no slower with the link's reads
+  under its own lock. 0 errors in 60 runs. At the default latency,
+  `threads1` still runs at 0.13 (`small`) and 0.03 (`big1`, `big4`) of
+  `threads1n`: that cap is PR 4's.
