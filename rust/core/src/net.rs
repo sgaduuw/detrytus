@@ -8,6 +8,7 @@
 //! from is a [`Link`]'s business, so the core touches no sockets.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::bus::PAGE;
 
@@ -71,6 +72,11 @@ pub fn net_addr(offset: i64) -> i64 {
     CENTRE + offset
 }
 
+/// What a link calls to say that frames wait for the machine
+/// ([`Link::wake_with`]). It never waits, so it may be called from any
+/// thread at any time, inside `send` too.
+pub type Ready = Arc<dyn Fn() + Send + Sync>;
+
 /// Where frames go and come from: the wire. `Send`, so that a device
 /// thread can own it (parallel mode, platform.md).
 pub trait Link: Send {
@@ -82,6 +88,28 @@ pub trait Link: Send {
     /// true for the outside world, which keeps time moving while every
     /// hart waits.
     fn may_receive(&self) -> bool;
+    /// Asked once, before a run, by a machine that can be told: call
+    /// `ready` whenever a frame comes that `receive` would return, so
+    /// the machine need not look on a schedule. True if the link will.
+    /// - Call `ready` only once the frame is where `receive` finds it:
+    ///   the look it brings may come at once, from another thread.
+    /// - The machine then looks once at the start, after each send, and
+    ///   when told. So a frame that waits before this is asked, or comes
+    ///   during `send`, needs no call, and this need not call `ready`.
+    ///   That covers a frame queued while this runs only if the link
+    ///   keeps `ready` under the same lock as its queue of frames: then
+    ///   a frame queued while `ready` was not there yet is in the queue
+    ///   before this returns, and the look at the start finds it.
+    /// - Calls coalesce: one look takes every frame that waits, so one
+    ///   call for a batch of frames is enough.
+    /// - This runs with the machine's devices held (parallel mode's
+    ///   lock), so it must not wait for the machine.
+    ///
+    /// A machine that never asks (rounds mode) looks every
+    /// `POLL_ROUNDS` rounds.
+    fn wake_with(&mut self, _ready: Ready) -> bool {
+        false
+    }
 }
 
 /// A link that hands every frame sent straight back, as if a cable ran
@@ -102,6 +130,12 @@ impl Link for Loopback {
 
     fn may_receive(&self) -> bool {
         !self.frames.is_empty()
+    }
+
+    /// Its frames come only during `send`, after which a machine that
+    /// asks looks anyway, so it never needs to call `ready`.
+    fn wake_with(&mut self, _ready: Ready) -> bool {
+        true
     }
 }
 

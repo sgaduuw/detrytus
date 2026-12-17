@@ -11,7 +11,7 @@ use detrytus_core::block::{MemoryDisk, Transfer};
 use detrytus_core::bus::{Access, BusError, CONSOLE_OUT};
 use detrytus_core::isa;
 use detrytus_core::memory::Context;
-use detrytus_core::net::net_addr;
+use detrytus_core::net::{Buffer, Loopback, Sending, net_addr};
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 mod litmus;
@@ -352,4 +352,106 @@ fn an_access_after_done_at_sees_the_block_command_finished() {
     let mut ctx = Context::new(0);
     let status = port.read(&mut ctx, detrytus_core::block::block_addr(6), 3, Access::Load).unwrap();
     assert_eq!(status, detrytus_core::block::BLOCK_DONE, "STATUS read 10 ms after done_at");
+}
+
+/// A send finishing is a look at the link: a frame sent over the
+/// loopback link fills the armed buffer in the same catch-up that ends
+/// the send, long before the link's next scheduled look, so a loopback
+/// round trip waits for no look (#192).
+#[test]
+fn a_send_that_finishes_is_followed_by_a_look_at_the_link() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(Loopback::default()));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.catch_up(&mut d, 0);
+    assert!(d.next_poll > 5, "the next scheduled look is after the send ends");
+    d.bus.net.arm(Buffer { addr: 19683, size: 100 });
+    d.bus.net.begin_send(Sending { frame: (1..=20).collect(), done_at: 5 });
+    shared.catch_up(&mut d, 5);
+    assert!(d.bus.net.tx_finished, "the send finished");
+    assert!(d.bus.net.armed.is_none(), "the frame came back into the buffer");
+    assert_eq!(d.bus.peek(19683 + 19, 1).unwrap(), 20, "the frame's last octet");
+}
+
+/// A link that announces its frames, with one already waiting when the
+/// machine asks it to (`Link::wake_with`): there was no `ready` to call
+/// when that frame came, so nothing will announce it.
+struct WaitingBeforeAsked {
+    frame: Option<Vec<u8>>,
+}
+
+impl detrytus_core::net::Link for WaitingBeforeAsked {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        self.frame.take()
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+    fn wake_with(&mut self, _ready: detrytus_core::net::Ready) -> bool {
+        true
+    }
+}
+
+/// A frame that waits on an announcing link before the machine starts
+/// listening is looked at by the first catch-up, not left until the
+/// link's next announcement or the guest's next send (#192).
+#[test]
+fn a_frame_waiting_before_the_link_is_asked_to_announce_is_looked_at() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(WaitingBeforeAsked { frame: Some((1..=20).collect()) }));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.listen(&mut d, &thread::current());
+    d.bus.net.arm(Buffer { addr: 19683, size: 100 });
+    shared.catch_up(&mut d, 0);
+    assert!(d.bus.net.armed.is_none(), "the frame that waited came into the buffer");
+}
+
+/// A link that announces its frames is never looked at on a schedule,
+/// so the device thread plans no wake for one: with nothing else due it
+/// sleeps until told, rather than waking for a look it will not make
+/// (`next_poll` stays where it was, so a planned look would be due at
+/// once, every time).
+#[test]
+fn an_idle_machine_with_an_announcing_link_plans_no_wake() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(WaitingBeforeAsked { frame: None }));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.listen(&mut d, &thread::current());
+    shared.catch_up(&mut d, 5_000);
+    assert_eq!(d.next_event(), i64::MAX, "nothing is due");
+}
+
+/// A link whose `wake_with` panics.
+struct PanicsWhenAsked;
+
+impl detrytus_core::net::Link for PanicsWhenAsked {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+    fn wake_with(&mut self, _ready: detrytus_core::net::Ready) -> bool {
+        panic!("a link bug")
+    }
+}
+
+/// The link's own code runs when the run asks it to announce, under the
+/// devices' lock and outside every thread's guard: a panic there must
+/// still end the run with its message, as any thread's panic does, and
+/// leave no thread of the machine running.
+#[test]
+fn a_link_that_panics_when_asked_to_announce_ends_the_run() {
+    let mut m = Parallel::new(1, 1, 1);
+    m.bus().net.link = Some(Box::new(PanicsWhenAsked));
+    let report = within(move || m.run());
+    match report.ended {
+        Ended::Host(what) => assert!(what.contains("a link bug"), "{what}"),
+        other => panic!("ended {other:?}"),
+    }
 }

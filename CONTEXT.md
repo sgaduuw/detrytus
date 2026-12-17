@@ -5950,7 +5950,10 @@ The design is the approved survey's (2.5, 2.6, D5, D6). Labels:
    unchanged. So `advance_net` is not split further and the core is
    untouched by this PR (TRACED). The device thread looks every
    `POLL_ROUNDS` microseconds when a frame could come; whoever brings
-   the devices to now looks if that time has passed.
+   the devices to now looks if that time has passed. (Amended
+   2026-12-17, #192 PR 1: parallel mode also looks as each send
+   finishes, and a link that announces its frames is looked at only
+   then and when it announces.)
 5. **`wrs` and DMA.** A block read finishing or a frame put in an armed
    buffer writes RAM without epochs, which clears any reservation
    there. `Devices::advance` says when either happened, and the caller
@@ -5981,7 +5984,8 @@ The design is the approved survey's (2.5, 2.6, D5, D6). Labels:
    command finishes when the device thread or an access gets to it after
    its `done_at`, so late by host scheduling, never early. A frame on
    the loopback link waits up to 1 ms for the link's next look, where
-   rounds mode looks every 1,000 rounds. Disk I/O still runs under the
+   rounds mode looks every 1,000 rounds (no longer so since #192 PR 1:
+   the look follows the send). Disk I/O still runs under the
    lock (survey 2.6, accepted for stage 3).
 
 **Tests.** Guest programs in rust/parallel/tests/guests.rs, each
@@ -8446,3 +8450,174 @@ it, then detrytus' own (`--stats`):
   `run` reads the history after the loop. Pinned by
   `a_pass_leaves_no_console_history` and
   `passes_print_what_the_whole_history_would` in main.rs.
+
+### 2026-12-17 · Parallel mode looks at the link as a send finishes; links can announce frames (#192, PR 1)
+
+The first of three PRs Eelco approved for #192, from its survey: this
+one; then the user and UDP links on an I/O thread that waits in
+`poll(2)` and announces its frames (PR 2); then the device latency
+under threads (PR 3). Labels: **MEASURED**, **TRACED**, **REASONED**.
+
+**The problem** (TRACED at 610e8a8). In parallel mode the device
+thread looked at the link every `POLL_ROUNDS` (1,000) microseconds,
+whatever `--device-latency` said, and only then. So a loopback round
+trip waited for the next look even under `none`, and so would every
+frame a link makes in reply as it takes one (the user link's ACKs,
+ARP and DHCP answers), while a link with nothing to say still woke the
+device thread 1,000 times a second.
+
+**What changed.**
+- **The core** (rust/core/src/net.rs): `Link::wake_with(ready) -> bool`,
+  defaulting to false, and `Ready`, an `Arc<dyn Fn() + Send + Sync>`. A
+  machine that can be told asks once before a run; a link that answers
+  true calls `ready` whenever a frame comes that `receive` would
+  return, and only once `receive` would find it. A frame that comes
+  during `send`, or waits before the link is asked, needs no call:
+  the machine looks after every send and once at the start. Calls
+  coalesce, so one per batch is enough, and `wake_with` runs under the
+  devices lock, so it must not wait for the machine (its rustdoc says
+  all of this). `Loopback` answers true and never calls it: its frames
+  come only during `send`. Rounds mode never asks and keeps its look
+  every 1,000 rounds.
+- **Parallel** (rust/parallel/src/lib.rs). `run_with` asks the link
+  (`Shared::listen`) under the lock, once the device thread exists and
+  before it first takes the lock. `ready` sets `Shared::link_ready`,
+  then unparks the device thread. `Devices::advance` looks at the link
+  when the flag was set (taken by whoever catches up first, under the
+  lock), when a send finishes in that advance, and, only for a link
+  that does not announce, when `next_poll` has passed. `next_event`
+  leaves out the scheduled look for a link that announces.
+- **The look at the start.** `listen` sets the flag once the link
+  answers true, so the first catch-up looks for frames that waited
+  before the link had a `ready` to call. Without it such a frame
+  waited for the next announcement or send (Granny's review, TRACED).
+- **A panic in `wake_with`** is caught in `listen` and ends the run with
+  `Ended::Host`, recorded under the lock `listen` holds: it runs
+  outside every thread's `guarded`, and `guarded` would take the lock
+  again (Granny's review).
+- **No announcement is lost** (REASONED). The flag is stored before the
+  unpark; the device thread reads it under the lock after its park
+  returns, and an unpark made before it parks leaves a token, so its
+  next park returns at once. A hart that catches up first takes the
+  flag and looks itself; the device thread then finds nothing to do.
+
+**Decisions.**
+- **The look after a send is for every link**, not only those that
+  announce. It is what hands a loopback frame back at once, and today's
+  `--net user` link makes its replies inside `send` and flushes the
+  guest's data to the host only in a look (survey 1.3). The cost: the
+  user link's whole `poll` (a syscall or more per flow) runs under the
+  devices lock on every send, not once a millisecond. Miles's httpd
+  matrix (Measurement, below) resolved no cost from it. PR 2 moves that work to the I/O thread, where `receive`
+  becomes a pop.
+- **The waker holds its own `Arc<AtomicBool>` and the device thread's
+  handle, not the `Shared`.** The link lives in the bus, inside
+  `Shared`, so a waker holding `Shared` would be a cycle that never
+  frees the RAM; and `Parallel::bus()` after a run needs
+  `Arc::get_mut`, which fails while any other `Arc` or `Weak` to it
+  lives (TRACED).
+- **A send's look does not move `next_poll`**: a link that does not
+  announce is still looked at at least every 1,000 microseconds,
+  however many sends come between (REASONED: simplest, and the
+  schedule stays one rule).
+- **Not done**: the survey's loopback ping-pong guest bounded in wall
+  time. The unit test below pins the look after a send for one
+  catch-up only; the ping-pong would also have pinned the round trip's
+  latency end to end, through the device thread's wakes. A wall-time
+  bound on that would be flaky on this host, whose timed park
+  overshoots by up to 1.8 ms (MEASURED in #114 stage 3).
+
+**Tests.** Each new test was seen to fail before the parallel change
+and pass after it (MEASURED, interpreted and compiled).
+- rust/parallel/src/tests.rs,
+  `a_send_that_finishes_is_followed_by_a_look_at_the_link`: the loopback
+  link, a buffer armed, a send ending at 5 µs with the next scheduled
+  look after it; one catch-up to 5 µs must end the send and fill the
+  buffer. Before: "the frame came back into the buffer" failed.
+- rust/parallel/tests/guests.rs,
+  `the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi`:
+  hart 0 arms a buffer and sleeps in `wfi`; the link's frame comes 5 ms
+  later and the test calls `ready`. The link counts the looks made
+  before its frame came, which must be exactly one, the look at the
+  start. Before: 7 (interpreted) and 42 (compiled) looks; 15 of 15
+  runs give 1 after. Two mutants of the change hang it to the
+  20 s bound: `ready` without its unpark, and a catch-up that ignores
+  the flag.
+- The old outside-link test is now
+  `the_device_thread_looks_at_a_link_that_does_not_announce_for_a_hart_in_wfi`,
+  the same program through a shared helper: the scheduled look stays
+  pinned for links that do not announce (`--net user` and `udp:`
+  until PR 2).
+- From Granny's review, in rust/parallel/src/tests.rs:
+  - `a_frame_waiting_before_the_link_is_asked_to_announce_is_looked_at`
+    (hers): failed at fd4178d, "the frame that waited came into the
+    buffer"; passes with the look at the start.
+  - `an_idle_machine_with_an_announcing_link_plans_no_wake` (hers):
+    passed at fd4178d, and fails (`next_event` 0, not `i64::MAX`) with
+    `!self.announces` dropped from `next_event`, the mutant under which
+    the device thread spins and every other test passed.
+  - `a_link_that_panics_when_asked_to_announce_ends_the_run`: failed
+    before the fix with "the run ended in time: Disconnected" (the
+    panic escaped `run_with`); now the run ends with its message.
+- `the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi`
+  lost its 2 ms wait, which only set up a scheduled look that a
+  loopback link no longer gets.
+
+**Gates** (MEASURED on 5eab344, the PR's last code and docs, each by
+its own exit status; this Mac, stable 1.100.1, nightly 2026-12-12 for
+Miri):
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `cargo test`: 997 passed, 0 failed, 2 ignored.
+- `cargo test --release -p detrytus-parallel`: the lib's 22 passed
+  (`--lib --show-output`, as CI runs it); with `--tests`, the lib's
+  22, the 50 guest tests and the 5 JIT tests passed.
+- The wasm32 release build: built.
+- `cargo miri test -p detrytus-parallel --lib`: 14 passed, 652 s. The review's
+  unit tests take Miri through `listen`; no Miri test calls `ready`
+  from another thread.
+
+**Measurement** (MEASURED by Miles, release builds of fd4178d, the
+PR's first fix, against base 610e8a8; the review's later commits
+change only `listen` and the docs; trylobite a90b422 with
+`TRYFS_TIME=1767225600`; this Mac, other work running):
+- **Rounds step counts**: boot 1,375,950 steps and `make benchmark`
+  153,383,292, identical on base and branch with the same output. No
+  rounds code changed (TRACED), and this confirms it. (These are
+  a90b422's figures, not the 9a1d1df gate's.)
+- **httpd** (trylobite's `tools/httpbench.py`, 5 interleaved rounds,
+  seed 192; small, big1 and big4 under rounds1, t1, t3, t1n and t3n,
+  where n is `--device-latency none`): branch over base, the median
+  per-round ratio is 0.966 to 1.024 in all 15 cells, with 0 errors in
+  150 runs, and the same cores used. The extra look after each send,
+  under the lock, costs nothing this matrix could resolve.
+- **No throughput change from PR 1 alone is expected** (REASONED):
+  `--net user`, which httpbench uses, does not announce until PR 2, so
+  it is still looked at every millisecond. PR 1 adds only the look
+  after each send.
+- **`closed, reused` under `--warmup 0` is unchanged** (trylobite #317):
+  t1 small, 3 interleaved rounds, seed 317, 14 such errors on base
+  against 13 on the branch.
+
+**For PR 2** (REASONED).
+- `wake_with` is called once, in `run_with`, under the devices lock,
+  after the I/O thread may already be running. The front must keep
+  `ready` where the I/O thread reads it, and must not wait for the
+  machine there. It need not call `ready` for frames that already
+  wait: the machine looks once at the start.
+- That covers a frame the I/O thread queues while `wake_with` runs,
+  having found no `ready` yet, only if the front keeps `ready` under
+  the same lock as its queue (as the guest test's `Announced` keeps it
+  under a `Mutex`). Then a frame queued without a `ready` to call is in
+  the queue before `wake_with` returns, so before the look at the
+  start. A separate lock for each could let the I/O thread find no
+  `ready`, and queue the frame after that look (Granny's re-review).
+- The I/O thread must call `ready` only after the frames are in the
+  queue `receive` pops, or the look it brings may find nothing.
+- `ready` coalesces: one flag, one look that drains every frame. One
+  call per batch queued is enough; one per frame costs unparks.
+- In parallel mode `may_receive` no longer matters for a link that
+  announces; rounds mode still reads it for live pacing, so a front
+  used there should keep answering true.
+- `ready` never takes the lock, so it may be called from anywhere,
+  inside `send` included.

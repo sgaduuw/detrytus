@@ -31,9 +31,11 @@
 //! after it the part that needs no time (a buffer just armed takes a
 //! frame that waits); it wakes the device thread only when the access
 //! brought the next thing due forward. The devices state their latency
-//! in rounds; here those figures are microseconds, and the link is
-//! looked at every `POLL_ROUNDS` microseconds (CONTEXT.md,
-//! #114 stage 3).
+//! in rounds; here those figures are microseconds (CONTEXT.md,
+//! #114 stage 3). The link is looked at whenever a send finishes, and
+//! besides that when it announces that frames wait (`Link::wake_with`),
+//! or, for a link that does not announce, every `POLL_ROUNDS`
+//! microseconds (#192).
 //!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
@@ -47,8 +49,11 @@
 mod port;
 mod signals;
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -161,8 +166,12 @@ struct Devices {
     seeds: Entropy,
     /// Every hart thread started, for the run to join.
     lives: Vec<JoinHandle<Life>>,
-    /// When the link is next looked at for frames.
+    /// When the link is next looked at for frames, if it does not
+    /// announce them.
     next_poll: i64,
+    /// The link announces its frames (`Link::wake_with`), so it is never
+    /// looked at on a schedule.
+    announces: bool,
     /// Hot-plug changes still to come, by time (`Parallel::schedule`).
     schedule: Vec<(i64, Hotplug)>,
     /// Harts a CONTROL write started, for the device thread to give
@@ -175,30 +184,36 @@ struct Devices {
 
 impl Devices {
     /// Move the devices on to `now`, host microseconds (never back),
-    /// looking at the link every `POLL_ROUNDS` of them (CONTEXT.md, #114
-    /// stage 3): whether a block read or a frame landed in RAM.
-    fn advance(&mut self, now: i64) -> bool {
+    /// looking at the link if it has announced frames (`ready`), if a
+    /// send finishes (a frame may come straight back: loopback's, or a
+    /// reply the link made as it took the frame), and, for a link that
+    /// does not announce, every `POLL_ROUNDS` of them (CONTEXT.md, #114
+    /// stage 3; #192): whether a block read or a frame landed in RAM.
+    fn advance(&mut self, now: i64, ready: bool) -> bool {
         self.bus.now = self.bus.now.max(now);
-        let poll = self.bus.now >= self.next_poll;
-        if poll {
+        let sent = self.bus.net.done_at().is_some_and(|t| t <= self.bus.now);
+        let due = !self.announces && self.bus.now >= self.next_poll;
+        if due {
             self.next_poll = self.bus.now + POLL_ROUNDS;
         }
         let reading = self.bus.block.transfer.as_ref().is_some_and(|t| t.command == BLOCK_READ);
         let armed = self.bus.net.armed.is_some();
-        self.bus.advance_devices(poll);
+        self.bus.advance_devices(ready || sent || due);
         reading && self.bus.block.transfer.is_none() || armed && self.bus.net.armed.is_none()
     }
 
     /// The first time the device thread has something to do: a hart to
     /// start (at once), a block command or send finishing, the link's
-    /// next look if a frame could come, a hot-plug change. `i64::MAX`
-    /// for nothing.
+    /// next scheduled look if a frame could come (a link that announces
+    /// has none: its announcement wakes the thread), a hot-plug change.
+    /// `i64::MAX` for nothing.
     fn next_event(&self) -> i64 {
         if !self.starts.is_empty() {
             return i64::MIN;
         }
         let net = &self.bus.net;
-        let poll = net.link.as_ref().filter(|l| l.may_receive()).map(|_| self.next_poll);
+        let scheduled = net.link.as_ref().filter(|l| !self.announces && l.may_receive());
+        let poll = scheduled.map(|_| self.next_poll);
         let plug = self.schedule.first().map(|&(t, _)| t);
         [poll, self.bus.block.done_at(), net.done_at(), plug]
             .into_iter()
@@ -219,6 +234,10 @@ struct Shared {
     start: OnceLock<Instant>,
     /// The device thread, to wake. Set under the lock, read under it.
     device_thread: OnceLock<Thread>,
+    /// The link has announced frames since the devices were last caught
+    /// up (`Shared::listen`). Set by the link from any thread, without
+    /// the lock; taken under it.
+    link_ready: Arc<AtomicBool>,
     /// With the JIT, the visits before code is compiled
     /// (`Parallel::use_jit`).
     jit: Option<u32>,
@@ -269,7 +288,10 @@ impl Shared {
     /// over, so it wakes the harts in `wrs` as a store does. Under the
     /// lock.
     fn catch_up(&self, d: &mut Devices, now: i64) {
-        if d.advance(now) {
+        // Loaded first, so that the flag's cache line is written only
+        // when the flag was set.
+        let ready = self.link_ready.load(Relaxed) && self.link_ready.swap(false, Acquire);
+        if d.advance(now, ready) {
             self.signals.cleared();
         }
         if d.schedule.first().is_some_and(|&(t, _)| t <= d.bus.now) {
@@ -307,6 +329,38 @@ impl Shared {
             if let Some(devices) = self.device_thread.get() {
                 devices.unpark();
             }
+        }
+    }
+
+    /// Ask the link to announce its frames (`Link::wake_with`): its
+    /// `ready` sets `link_ready`, then unparks `devices`, the device
+    /// thread, which looks at the link when it next catches up, as
+    /// whoever catches up first does. Set before the unpark, and the
+    /// unpark's token kept by a thread not yet parked, so no
+    /// announcement is missed. A link that announces is looked at once
+    /// at the start too, for frames that came before it had a `ready`
+    /// to call. Under the lock, before the device thread first takes it,
+    /// so it plans its first sleep knowing, and the lock orders the
+    /// flag before the first catch-up. The link's own code runs here,
+    /// outside any thread's `guarded`, so a panic in it is recorded here
+    /// as `guarded` would: under the lock, which `guarded` would take.
+    fn listen(&self, d: &mut Devices, devices: &Thread) {
+        let (ready, devices) = (Arc::clone(&self.link_ready), devices.clone());
+        let Some(link) = &mut d.bus.net.link else {
+            return;
+        };
+        let asked = panic::catch_unwind(AssertUnwindSafe(|| {
+            link.wake_with(Arc::new(move || {
+                ready.store(true, Release);
+                devices.unpark();
+            }))
+        }));
+        match asked {
+            Ok(announces) => d.announces = announces,
+            Err(panic) => self.record(d, Ended::Host(panicked("the link", &panic))),
+        }
+        if d.announces {
+            self.link_ready.store(true, Relaxed);
         }
     }
 
@@ -359,14 +413,19 @@ impl Shared {
 /// so the other threads and the run never wait for one that is gone:
 /// the panic is returned then.
 fn guarded<T>(shared: &Shared, who: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
-    panic::catch_unwind(AssertUnwindSafe(work)).inspect_err(|panic| {
-        let what = panic
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        shared.end(Ended::Host(format!("{who} panicked: {what}")));
-    })
+    panic::catch_unwind(AssertUnwindSafe(work))
+        .inspect_err(|panic| shared.end(Ended::Host(panicked(who, panic))))
+}
+
+/// What a run that `who`'s panic ended says: who, and the panic's
+/// message if it has one.
+fn panicked(who: &str, panic: &Box<dyn Any + Send>) -> String {
+    let what = panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    format!("{who} panicked: {what}")
 }
 
 /// The device thread: sleep until the first thing due, then bring the
@@ -513,6 +572,7 @@ impl Parallel {
             seeds: Entropy::new(seed.wrapping_add(1)),
             lives: Vec::new(),
             next_poll: 0,
+            announces: false,
             schedule: Vec::new(),
             starts: Vec::new(),
             wake_at: i64::MAX,
@@ -524,6 +584,7 @@ impl Parallel {
             ram,
             start: OnceLock::new(),
             device_thread: OnceLock::new(),
+            link_ready: Arc::new(AtomicBool::new(false)),
             jit: None,
         };
         Parallel { shared: Arc::new(shared), seed, host_entropy: false }
@@ -607,6 +668,7 @@ impl Parallel {
             });
             match devices {
                 Ok(devices) => {
+                    shared.listen(&mut d, devices.thread());
                     let _ = shared.device_thread.set(devices.thread().clone());
                     Some(devices)
                 }
