@@ -8758,6 +8758,11 @@ test is the only thing that can wake it.
   holds the retry time. Granny's fd-limit test, which fills the
   descriptor table so a real connect cannot be accepted, is ignored (it
   lowers the process's limit) and is run alone.
+- After the retry time a connection waiting in a listener is accepted,
+  the hold is cleared and the listener is back in the poll set; before
+  it, nothing is accepted (Granny's re-review). Without the clearing,
+  which no other test needed, the deadline would stay in the past and
+  the thread would spin with the forwards shut.
 - End to end, in parallel mode, a UDP link (as guests.rs's test with
   `Announced`): the hart sleeps in `wfi`, the datagram comes 5 ms after
   the buffer is armed, and the link is looked at once before it, at the

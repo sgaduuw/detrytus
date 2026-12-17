@@ -1913,6 +1913,39 @@ mod tests {
             assert!(retry >= before + ACCEPT_RETRY && retry <= after + ACCEPT_RETRY);
         }
 
+        /// After the retry time a connection waiting in a listener is
+        /// accepted, the hold is cleared and the listener is waited on
+        /// again; before it, nothing is accepted (Granny's re-review: with
+        /// the hold never cleared the thread would spin on a past deadline
+        /// and forwards would never accept again).
+        #[test]
+        fn after_the_retry_a_waiting_connection_is_accepted_and_the_hold_ends() {
+            use crate::pump::HostSide;
+            use std::os::fd::{AsRawFd, OwnedFd};
+            let mut nat = without_ping();
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            udp.set_nonblocking(true).unwrap();
+            nat.forwards.push((TcpListener::from(OwnedFd::from(udp)), 23));
+            nat.pass();
+            assert!(nat.accept_retry.is_some(), "the failed accept holds the ports off");
+            // The failing listener goes; a real one arrives with a connection.
+            nat.forwards.clear();
+            nat.forward(0, 24).unwrap_or_else(|e| panic!("{e}"));
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let _host = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            nat.pass();
+            assert_eq!(nat.tcp.len(), 0, "nothing is accepted while the ports are held off");
+            // The retry time is host time, so the test waits it out.
+            std::thread::sleep(ACCEPT_RETRY + Duration::from_millis(30));
+            nat.pass();
+            assert_eq!(nat.tcp.len(), 1, "the waiting connection is accepted after the retry");
+            assert!(nat.accept_retry.is_none(), "the hold ends");
+            let fd = nat.forwards[0].0.as_raw_fd();
+            let mut set = Vec::new();
+            nat.interest(&mut set);
+            assert!(set.iter().any(|p| p.fd() == fd), "the listener is waited on again");
+        }
+
         /// Out of descriptors, a host connection to a forwarded port
         /// cannot be accepted and stays in the listener's queue, so the
         /// listener stays readable. The thread must not wake for it again
@@ -1961,7 +1994,9 @@ mod tests {
             drop(taken);
             assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &was) }, 0);
             host.expect("the host connects, into the listener's queue");
-            assert!(passes <= 1, "{passes} passes while the accept fails");
+            // One pass as the connect arrives and at most one more as the
+            // retry time ends inside the window; a spin makes thousands.
+            assert!(passes <= 2, "{passes} passes while the accept fails");
         }
 
         #[test]
