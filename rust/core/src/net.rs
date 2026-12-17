@@ -8,6 +8,7 @@
 //! from is a [`Link`]'s business, so the core touches no sockets.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::bus::PAGE;
 
@@ -71,6 +72,11 @@ pub fn net_addr(offset: i64) -> i64 {
     CENTRE + offset
 }
 
+/// What a link calls to say that frames wait for the machine
+/// ([`Link::wake_with`]). It never waits, so it may be called from any
+/// thread at any time, inside `send` too.
+pub type Ready = Arc<dyn Fn() + Send + Sync>;
+
 /// Where frames go and come from: the wire. `Send`, so that a device
 /// thread can own it (parallel mode, platform.md).
 pub trait Link: Send {
@@ -82,6 +88,15 @@ pub trait Link: Send {
     /// true for the outside world, which keeps time moving while every
     /// hart waits.
     fn may_receive(&self) -> bool;
+    /// Asked once, before a run, by a machine that can be told: call
+    /// `ready` whenever a frame comes that `receive` would return, so
+    /// the machine need not look on a schedule. True if the link will;
+    /// the machine then looks only when told and after each send, so a
+    /// frame that comes during `send` needs no call. A machine that
+    /// never asks (rounds mode) looks every `POLL_ROUNDS` rounds.
+    fn wake_with(&mut self, _ready: Ready) -> bool {
+        false
+    }
 }
 
 /// A link that hands every frame sent straight back, as if a cable ran
