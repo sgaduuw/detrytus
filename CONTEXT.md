@@ -8747,7 +8747,11 @@ test is the only thing that can wake it.
   code it waited for a look; nat.rs's older test calls `poll` by hand).
 - No spin: an idle link, a connection held back (the host's data unread
   in the socket), the same connection hung up both ways, and a full UDP
-  queue: at most one pass in 100 ms of quiet.
+  queue: at most one pass in 100 ms of quiet. The host hangs up with a
+  reset (`SO_LINGER` 0): its FIN would wait behind the data the link
+  holds back, in a shut window, and Linux reports a hang-up only once
+  both ways are closed, so the first CI run on Linux never saw one
+  (macOS reports it on the machine's end alone).
 - Dropping the link stops and joins its thread: the forwarded port can
   be bound again.
 - What waits in the link for the host (its socket full) reaches it as

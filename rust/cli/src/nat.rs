@@ -2035,6 +2035,33 @@ mod tests {
             (link, host, iss, port)
         }
 
+        /// Make closing `stream` send a reset (SO_LINGER with no time).
+        fn reset_on_close(stream: &TcpStream) {
+            use std::os::fd::AsRawFd;
+            #[repr(C)]
+            struct Linger {
+                on: i32,
+                secs: i32,
+            }
+            unsafe extern "C" {
+                // As net.rs declares it; the value is cast to its pointer.
+                fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+            }
+            #[cfg(target_os = "linux")]
+            const SOL_SOCKET_SO_LINGER: (i32, i32) = (1, 13);
+            #[cfg(not(target_os = "linux"))]
+            const SOL_SOCKET_SO_LINGER: (i32, i32) = (0xffff, 0x80);
+            let (level, name) = SOL_SOCKET_SO_LINGER;
+            let linger = Linger { on: 1, secs: 0 };
+            let len = std::mem::size_of::<Linger>() as u32;
+            // SAFETY: `linger` is valid for `len` bytes for the call, and
+            // the descriptor is the stream's own, open while it lives.
+            let got = unsafe {
+                setsockopt(stream.as_raw_fd(), level, name, (&raw const linger).cast(), len)
+            };
+            assert_eq!(got, 0, "SO_LINGER: {}", std::io::Error::last_os_error());
+        }
+
         #[test]
         fn a_connection_held_back_leaves_the_thread_waiting() {
             let (link, _host, _, _) = held_back();
@@ -2045,6 +2072,10 @@ mod tests {
         #[test]
         fn a_connection_held_back_and_hung_up_leaves_the_thread_waiting() {
             let (mut link, host, iss, port) = held_back();
+            // The host resets rather than ending: a FIN would wait behind
+            // the data the link holds back, in a window that is shut, and
+            // Linux reports a hang-up only once both ways are closed.
+            reset_on_close(&host);
             drop(host);
             // The machine's end too, so the socket is closed both ways.
             link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK | FIN, &[]));
