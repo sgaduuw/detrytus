@@ -9,8 +9,9 @@
 //! machine and the thread: `send` and `receive` do what they did, under
 //! the lock, and the thread runs the same host-side pass that `receive`
 //! runs when no frame waits. The thread starts when the machine asks the
-//! link to announce its frames, so a machine that never asks (rounds
-//! mode) works the link as before, when it looks.
+//! link to announce its frames (parallel mode, and a live rounds run),
+//! so a machine that never asks (a rounds run that is not live) works
+//! the link as before, when it looks.
 
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
@@ -216,7 +217,15 @@ impl<H: HostSide> Pumped<H> {
 /// The I/O thread: take the pokes, pass, tell the machine if frames wait,
 /// then wait for the host, a poke or the next deadline. A poke that comes
 /// after the pokes are taken ends the wait at once, so none is lost.
+///
+/// Every way out but `stop` is a panic, and every panic but one in poll(2)
+/// itself comes under the lock, which poisons it; a failed poll(2) takes
+/// the lock to panic. So the machine's next look fails too, and on the
+/// way out the thread tells it to look: a machine that waits only for
+/// announcements (an idle live run, parallel mode's device thread) would
+/// otherwise wait for good.
 fn pump<H: HostSide>(shared: Arc<Shared<H>>) {
+    let _dying = Dying(&shared);
     let mut set = Vec::new();
     loop {
         let timeout = {
@@ -244,6 +253,25 @@ fn pump<H: HostSide>(shared: Arc<Shared<H>>) {
             // Under the lock, so the machine's side sees it.
             let _state = shared.lock();
             panic!("the network link's poll failed: {e}");
+        }
+    }
+}
+
+/// Tells the machine, when the I/O thread panics, to look at the link,
+/// which it then finds failed. Made first, so dropped last, after the
+/// thread's own hold on the lock.
+struct Dying<'a, H>(&'a Shared<H>);
+
+impl<H> Drop for Dying<'_, H> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let state = self.0.link.lock().unwrap_or_else(PoisonError::into_inner);
+        let ready = state.ready.clone();
+        drop(state);
+        if let Some(ready) = ready {
+            ready();
         }
     }
 }
@@ -396,5 +424,57 @@ pub mod testing {
         let mut set = [PollFd::new(socket, events)];
         wait(&mut set, 0).expect("poll");
         set[0].revents
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::testing::{GIVE_UP, pumped, settled};
+    use super::*;
+
+    /// A host side whose first pass after a frame is sent panics, as a bug
+    /// in the link's host-side work would. (Failing on the second pass, as
+    /// first written, raced: `settled` holds before the thread's first
+    /// pass, which could then take the send's poke and never fail.)
+    #[derive(Default)]
+    struct FailsAfterASend {
+        sent: bool,
+    }
+
+    impl Link for FailsAfterASend {
+        fn send(&mut self, _: &[u8]) {
+            self.sent = true;
+        }
+        fn receive(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+        fn may_receive(&self) -> bool {
+            true
+        }
+    }
+
+    impl HostSide for FailsAfterASend {
+        fn interest(&self, _: &mut Vec<PollFd>) {}
+        fn deadline(&self) -> Option<Instant> {
+            None
+        }
+        fn pass(&mut self) {
+            assert!(!self.sent, "the host side failed");
+        }
+        fn waiting(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_link_thread_that_fails_tells_the_machine() {
+        let (mut link, told) = pumped(FailsAfterASend::default());
+        settled(&link);
+        link.send(&[0; 60]); // wakes the thread: its next pass panics
+        told.recv_timeout(GIVE_UP).expect("the machine was told the link failed");
+        let look = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.receive()));
+        assert!(look.is_err(), "the look finds the failure");
     }
 }
