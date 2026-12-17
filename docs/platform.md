@@ -517,9 +517,13 @@ device latency, measured in the host's time: it finishes no sooner
 than that latency after it is given, or when the host's work is done
 if that is later. The figures are rounds mode's, read as microseconds
 (provisional, CONTEXT.md #114 stage 3): a block command takes
-1,000 + 100·COUNT microseconds, 1,100 for one block; a send
-100 + TX_LEN microseconds; and the link is looked at for arriving
-frames every 1,000 microseconds. Against an interpreted hart, which
+1,000 + 100·COUNT microseconds, 1,100 for one block; and a send
+100 + TX_LEN microseconds. The link is looked at for arriving frames
+as each send finishes, so a frame the link hands straight back
+(loopback's, or a reply it made as it took the frame) is there at
+once; and besides that when the link announces that frames wait, or,
+for a link that does not announce (`--net user` and `udp:` for now),
+every 1,000 microseconds (#192). Against an interpreted hart, which
 runs some tens of steps a microsecond, a block read then costs tens of
 thousands of steps where rounds mode charges 1,100, so a parallel run
 is slower at I/O relative to computing than a rounds one. A kernel has
@@ -666,10 +670,13 @@ takes it too, and `restart` keeps it, as for `--clock`).
   rounds `--live` run, which already skips device waits without pacing
   (Time, above); it changes only what the guest sees. Parallel mode
   skips no device wait, live or not, so `none` shortens them there.
-- **The link is still looked at every 1,000 rounds**, every 1,000
-  microseconds in parallel mode. `none` covers a command and a send,
-  not the look for arriving frames, so a loopback round trip still
-  waits for the next look.
+- **The link is still looked at every 1,000 rounds** in rounds mode.
+  `none` covers a command and a send, not the look for arriving
+  frames, so a loopback round trip there still waits for the next
+  look. In parallel mode the link is looked at as each send finishes,
+  so a loopback round trip waits for no look; a link that does not
+  announce its frames (`--net user`, `udp:`) is still looked at every
+  1,000 microseconds for the frames the outside world sends on its own.
 
 ## Device interrupts and a block device
 
@@ -995,7 +1002,9 @@ Page −16 is centred on `N = −314928`. Every register is one word.
 - **The link** is looked at for arriving frames every 1,000 rounds
   (when `time` is a multiple of 1,000), so a socket is not asked on
   every step. When every hart waits and a frame could arrive, time
-  moves to the next look rather than skipping further.
+  moves to the next look rather than skipping further. Parallel mode
+  looks as each send finishes, and when a link announces frames
+  (Rounds and parallel mode, above).
 - **Finished state.** A send or receive that finishes, by success or
   failure, sets its channel's finished state; source 3 is pending while
   either channel's is set. The status keeps the outcome until the
