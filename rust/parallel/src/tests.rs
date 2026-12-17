@@ -424,3 +424,34 @@ fn an_idle_machine_with_an_announcing_link_plans_no_wake() {
     shared.catch_up(&mut d, 5_000);
     assert_eq!(d.next_event(), i64::MAX, "nothing is due");
 }
+
+/// A link whose `wake_with` panics.
+struct PanicsWhenAsked;
+
+impl detrytus_core::net::Link for PanicsWhenAsked {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+    fn wake_with(&mut self, _ready: detrytus_core::net::Ready) -> bool {
+        panic!("a link bug")
+    }
+}
+
+/// The link's own code runs when the run asks it to announce, under the
+/// devices' lock and outside every thread's guard: a panic there must
+/// still end the run with its message, as any thread's panic does, and
+/// leave no thread of the machine running.
+#[test]
+fn a_link_that_panics_when_asked_to_announce_ends_the_run() {
+    let mut m = Parallel::new(1, 1, 1);
+    m.bus().net.link = Some(Box::new(PanicsWhenAsked));
+    let report = within(move || m.run());
+    match report.ended {
+        Ended::Host(what) => assert!(what.contains("a link bug"), "{what}"),
+        other => panic!("ended {other:?}"),
+    }
+}

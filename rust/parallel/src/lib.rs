@@ -49,6 +49,7 @@
 mod port;
 mod signals;
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::AtomicBool;
@@ -340,17 +341,26 @@ impl Shared {
     /// at the start too, for frames that came before it had a `ready`
     /// to call. Under the lock, before the device thread first takes it,
     /// so it plans its first sleep knowing, and the lock orders the
-    /// flag before the first catch-up.
+    /// flag before the first catch-up. The link's own code runs here,
+    /// outside any thread's `guarded`, so a panic in it is recorded here
+    /// as `guarded` would: under the lock, which `guarded` would take.
     fn listen(&self, d: &mut Devices, devices: &Thread) {
         let (ready, devices) = (Arc::clone(&self.link_ready), devices.clone());
-        if let Some(link) = &mut d.bus.net.link {
-            d.announces = link.wake_with(Arc::new(move || {
+        let Some(link) = &mut d.bus.net.link else {
+            return;
+        };
+        let asked = panic::catch_unwind(AssertUnwindSafe(|| {
+            link.wake_with(Arc::new(move || {
                 ready.store(true, Release);
                 devices.unpark();
-            }));
-            if d.announces {
-                self.link_ready.store(true, Relaxed);
-            }
+            }))
+        }));
+        match asked {
+            Ok(announces) => d.announces = announces,
+            Err(panic) => self.record(d, Ended::Host(panicked("the link", &panic))),
+        }
+        if d.announces {
+            self.link_ready.store(true, Relaxed);
         }
     }
 
@@ -403,14 +413,19 @@ impl Shared {
 /// so the other threads and the run never wait for one that is gone:
 /// the panic is returned then.
 fn guarded<T>(shared: &Shared, who: &str, work: impl FnOnce() -> T) -> thread::Result<T> {
-    panic::catch_unwind(AssertUnwindSafe(work)).inspect_err(|panic| {
-        let what = panic
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        shared.end(Ended::Host(format!("{who} panicked: {what}")));
-    })
+    panic::catch_unwind(AssertUnwindSafe(work))
+        .inspect_err(|panic| shared.end(Ended::Host(panicked(who, panic))))
+}
+
+/// What a run that `who`'s panic ended says: who, and the panic's
+/// message if it has one.
+fn panicked(who: &str, panic: &Box<dyn Any + Send>) -> String {
+    let what = panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    format!("{who} panicked: {what}")
 }
 
 /// The device thread: sleep until the first thing due, then bring the
