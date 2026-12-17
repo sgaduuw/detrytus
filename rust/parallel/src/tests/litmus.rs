@@ -106,10 +106,10 @@ enum Op {
     AmoAdd(Word, i64),
     /// An AMO that stores what it read, polling until that is not 0.
     AmoAwait(Word),
-    /// A load, then a store of `f` of the value: a read-modify-write
-    /// without atomicity, for the twins of the atomicity cases. Loads
-    /// nothing.
-    LdSt(Word, fn(i64) -> i64),
+    /// A load, then a store of the value changed as the `Rmw` says: a
+    /// read-modify-write without atomicity, for the twins of the
+    /// atomicity cases. Loads nothing.
+    LdSt(Word, Rmw),
     /// `lw` whose address depends on the last value loaded (rule 7).
     LdAddr(Word),
     /// `sw` whose value depends on the last value loaded.
@@ -125,6 +125,28 @@ enum Op {
     Reserve(Word),
 }
 use Op::*;
+
+/// What an `LdSt` stores of the value it loaded: data, not a closure,
+/// so that a guest program can do the same (litmus/guest.rs).
+#[derive(Clone, Copy)]
+enum Rmw {
+    /// The value plus 1.
+    Inc,
+    /// The word with its low two trytes 1 and its high tryte kept.
+    LowTwoOnes,
+}
+
+impl Rmw {
+    fn of(self, v: i64) -> i64 {
+        match self {
+            Rmw::Inc => v + 1,
+            Rmw::LowTwoOnes => {
+                let high = (v - low(v, 2 * TRYTE_TRITS)) / (TRYTE_MOD * TRYTE_MOD);
+                1 + TRYTE_MOD + high * TRYTE_MOD * TRYTE_MOD
+            }
+        }
+    }
+}
 
 /// The most values one hart loads in a case.
 const REGS: usize = 4;
@@ -457,7 +479,7 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[LrScAdd(X)], &[LrScAdd(X)]],
-        twin: Some(&[&[LdSt(X, |v| v + 1)], &[LdSt(X, |v| v + 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::Inc)], &[LdSt(X, Rmw::Inc)]]),
         forbidden: |o| o.word(X) != 2,
     },
     Case {
@@ -467,7 +489,7 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[AmoAdd(X, 1)], &[AmoAdd(X, 1)]],
-        twin: Some(&[&[LdSt(X, |v| v + 1)], &[LdSt(X, |v| v + 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::Inc)], &[LdSt(X, Rmw::Inc)]]),
         forbidden: |o| o.word(X) != 2,
     },
     // A block run that covers a word in part, beside another hart's
@@ -479,16 +501,10 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[Fill(X, -1, 2, 1)], &[StTryte(X, 1, 1)]],
-        twin: Some(&[&[LdSt(X, low_two_ones)], &[StTryte(X, 1, 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::LowTwoOnes)], &[StTryte(X, 1, 1)]]),
         forbidden: |o| o.word(X) != ONES,
     },
 ];
-
-/// The word with its low two trytes 1 and its high tryte kept.
-fn low_two_ones(v: i64) -> i64 {
-    let high = (v - low(v, 2 * TRYTE_TRITS)) / (TRYTE_MOD * TRYTE_MOD);
-    1 + TRYTE_MOD + high * TRYTE_MOD * TRYTE_MOD
-}
 
 /// The value times a zero the compiler cannot see. Added to an address
 /// or a stored value it makes that depend on the value, as rule 7's
@@ -634,9 +650,9 @@ impl Hart {
                 };
                 self.load(v);
             }
-            LdSt(w, f) => {
+            LdSt(w, rmw) => {
                 let v = self.read(w, Access::Load);
-                self.write(w, f(v));
+                self.write(w, rmw.of(v));
             }
             LdAddr(w) => {
                 let at = w.addr() + nothing_from(self.last());
