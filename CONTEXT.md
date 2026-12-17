@@ -8561,6 +8561,13 @@ built trylobite 9a1d1df tree was at hand. No rounds code changed
   `ready` where the I/O thread reads it, and must not wait for the
   machine there. It need not call `ready` for frames that already
   wait: the machine looks once at the start.
+- That covers a frame the I/O thread queues while `wake_with` runs,
+  having found no `ready` yet, only if the front keeps `ready` under
+  the same lock as its queue (as the guest test's `Announced` keeps it
+  under a `Mutex`). Then a frame queued without a `ready` to call is in
+  the queue before `wake_with` returns, so before the look at the
+  start. A separate lock for each could let the I/O thread find no
+  `ready`, and queue the frame after that look (Granny's re-review).
 - The I/O thread must call `ready` only after the frames are in the
   queue `receive` pops, or the look it brings may find nothing.
 - `ready` coalesces: one flag, one look that drains every frame. One

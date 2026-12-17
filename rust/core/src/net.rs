@@ -96,6 +96,10 @@ pub trait Link: Send {
     /// - The machine then looks once at the start, after each send, and
     ///   when told. So a frame that waits before this is asked, or comes
     ///   during `send`, needs no call, and this need not call `ready`.
+    ///   That covers a frame queued while this runs only if the link
+    ///   keeps `ready` under the same lock as its queue of frames: then
+    ///   a frame queued while `ready` was not there yet is in the queue
+    ///   before this returns, and the look at the start finds it.
     /// - Calls coalesce: one look takes every frame that waits, so one
     ///   call for a batch of frames is enough.
     /// - This runs with the machine's devices held (parallel mode's
