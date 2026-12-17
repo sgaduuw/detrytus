@@ -90,10 +90,19 @@ pub trait Link: Send {
     fn may_receive(&self) -> bool;
     /// Asked once, before a run, by a machine that can be told: call
     /// `ready` whenever a frame comes that `receive` would return, so
-    /// the machine need not look on a schedule. True if the link will;
-    /// the machine then looks only when told and after each send, so a
-    /// frame that comes during `send` needs no call. A machine that
-    /// never asks (rounds mode) looks every `POLL_ROUNDS` rounds.
+    /// the machine need not look on a schedule. True if the link will.
+    /// - Call `ready` only once the frame is where `receive` finds it:
+    ///   the look it brings may come at once, from another thread.
+    /// - The machine then looks once at the start, after each send, and
+    ///   when told. So a frame that waits before this is asked, or comes
+    ///   during `send`, needs no call, and this need not call `ready`.
+    /// - Calls coalesce: one look takes every frame that waits, so one
+    ///   call for a batch of frames is enough.
+    /// - This runs with the machine's devices held (parallel mode's
+    ///   lock), so it must not wait for the machine.
+    ///
+    /// A machine that never asks (rounds mode) looks every
+    /// `POLL_ROUNDS` rounds.
     fn wake_with(&mut self, _ready: Ready) -> bool {
         false
     }
