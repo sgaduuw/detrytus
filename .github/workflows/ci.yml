@@ -36,9 +36,10 @@ jobs:
       - name: Test
         run: cargo test
       # The litmus table never shows a missing barrier in a debug build,
-      # so it is ignored there and runs here. --show-output prints each
-      # case's count and its allowed twin's, which say what this host
-      # can catch (CONTEXT.md, #114 stage 4).
+      # so it is ignored there and runs here, at the Port and as compiled
+      # guest programs. --show-output prints each case's count and its
+      # allowed twin's, which say what this host can catch (CONTEXT.md,
+      # #114 stages 4 and 5).
       - name: Test parallel, release
         timeout-minutes: 15
         run: cargo test --release -p detrytus-parallel --lib -- --show-output

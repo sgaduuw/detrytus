@@ -402,6 +402,16 @@ forbids too, and parallel mode's litmus tests
 (rust/parallel/src/tests/litmus.rs) skip the rest under it: those
 above, and an AMO keeping the hart's store before its later load.
 
+The same litmus table also runs as guest programs, each hart's shape
+compiled (litmus/guest.rs), so the accesses that race are compiled
+code's loads, stores and fences, as a program makes them under
+`--threads`. Interpreted, a guest shows no reordering on the hosts
+measured: the interpreter's work between two accesses hides it. Each
+case also checks that its harts ran next to nothing interpreted: at most
+one instruction per 100 tries, where a shape not compiled would cost
+several a try. `fence.i` and a page walk have no guest form, so those two
+cases run at the Port only (CONTEXT.md, #114 stage 5, PR 5).
+
 Device accesses are over-ordered in parallel mode. Every access to a
 device takes one lock, the device reads a command's RAM under it, and
 a completion's data reaches RAM under it before the access that sees

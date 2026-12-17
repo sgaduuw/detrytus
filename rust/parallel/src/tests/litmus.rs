@@ -1,10 +1,11 @@
 //! Litmus tests of parallel mode's memory order, at the `Port` (#114,
 //! stage 4): for each shape isa.md 5.5 forbids on RAM, harts on host
 //! threads run it through Ports many times, and no try may end in the
-//! forbidden outcome. Guest programs cannot do this yet: the
+//! forbidden outcome. Interpreted guest programs cannot do this: the
 //! interpreter puts tens of nanoseconds between two guest accesses,
-//! which hid every reordering (CONTEXT.md, #114 stage 4), so these wait
-//! for the JIT.
+//! which hid every reordering (CONTEXT.md, #114 stage 4). guest.rs runs
+//! the same table as guest programs compiled by the JIT (#114, stage 5,
+//! PR 5).
 //!
 //! Each case also has an allowed twin: the same shape without the
 //! ordering the case checks, its fences kept as fences with empty sets,
@@ -33,8 +34,14 @@ use std::hint::black_box;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, MutexGuard};
 
 use super::*;
+
+// Compiled code cannot run under Miri, and the assembler reads the
+// working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
+mod guest;
 
 /// A word the harts share, on a host cache line of its own: 27 words,
 /// 216 bytes, apart, in RAM page 1.
@@ -850,6 +857,18 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 /// thousands.
 const MIRI_TRIES: u64 = 20;
 
+/// Held by each table's test while it runs. libtest runs tests on
+/// threads at once, and the Port table and the guest table (guest.rs)
+/// each want the host's cores: run together they share them, and the
+/// twins show less, a third as often in one run seen. One at a time,
+/// each table's counts are its own.
+static LITMUS: Mutex<()> = Mutex::new(());
+
+/// `LITMUS`, held: also when the other table's test failed holding it.
+fn one_table_at_a_time() -> MutexGuard<'static, ()> {
+    LITMUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Every case of the table: no try may end in its forbidden outcome.
 /// Each case's count and its twin's are printed (`--show-output`).
 ///
@@ -863,6 +882,7 @@ const MIRI_TRIES: u64 = 20;
     ignore = "needs an optimised build to see reorderings: cargo test --release"
 )]
 fn no_litmus_case_ends_in_its_forbidden_outcome() {
+    let _alone = one_table_at_a_time();
     let shown = |counted: &Result<u64, String>| match counted {
         Ok(n) => n.to_string(),
         Err(why) => format!("failed ({why})"),
