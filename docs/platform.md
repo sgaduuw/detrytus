@@ -111,21 +111,28 @@ could wake: an enabled timer compare, a `wrs` deadline or a scheduled
 hot-plug change. If nothing could ever wake them, they all return from
 `wfi` at once, which the ISA allows.
 
-With a live console (`run` at a terminal, or `--live`) that skip can take
-real time: the clock moves over idle time at about a million ticks a
-second, 20,000 ticks every 20 ms, waiting for a key in between (1,000
-ticks every millisecond with a network link, so that a frame from the
-host waits at most about a millisecond). A
-program that sleeps a million ticks then sleeps about a second, as a
-person watching expects, rather than not at all. Only what the program
-asked to wait for (a timer compare, a `wrs` deadline, a hot-plug
-change) and what the outside world brings (the link looked at for a
-frame) take real time. The machine's own work does not: a skip to a
-block command or a send finishing goes by at once, and so do the
-link's looks on the way while one is in flight, as the device would be
-done by then on a real machine running flat out. Running, the clock
-still moves one tick per step, however fast that is; a run with
-`--input` skips at once, as before, and stays deterministic.
+With a live console (`run` at a terminal, or `--live`) that skip takes
+real time. The clock stays where it is while `run` waits for a key, a
+frame the network link announces, or the moment the harts wait for,
+whichever comes first; then it moves on by the real time that passed, a
+microsecond a tick, but never past that moment, so a timer is never
+early. A program that sleeps a million ticks then sleeps about a
+second, as a person watching expects, rather than not at all. Only what
+the program asked to wait for (a timer compare, a `wrs` deadline, a
+hot-plug change) and what the outside world brings (a frame, a key)
+take real time. The machine's own work does not: a skip to a block
+command or a send finishing goes by at once, and so do the link's
+looks on the way while one is in flight, as the device would be done by
+then on a real machine running flat out. A link that announces its
+frames (`--net user` and `udp:` on a unix host, and `--net loop`) is
+looked at in the round after it does, so an idle machine with nothing
+else to wait for sleeps until a frame or a key comes, and wakes for a
+frame as soon as the host wakes `run`. A link that does not announce
+(where its thread cannot start) is waited for until its next look, as
+below. With nothing to wait for and no such link, `run` waits up to
+20 ms for a key and every waiting hart returns from `wfi`, as above.
+Running, the clock still moves one tick per step, however fast that is;
+a run with `--input` skips at once, as before, and stays deterministic.
 
 ## The real-time clock
 
@@ -144,7 +151,7 @@ in Unix time; turning seconds into a date is software's job.
 - **Where the time comes from.** By default the host's clock, read at
   each access. `run --clock SECONDS` (and `debug --clock SECONDS`)
   instead starts the clock SECONDS after the epoch at tick 0 and moves
-  it a microsecond a tick, the rate a live console paces idle time at,
+  it a microsecond a tick, the rate a live console waits over idle time at,
   so a run that reads it is still the same every time.
 - **Writes are ignored.** Setting the time of day is the operating
   system's business: it keeps its own offset from the clock.
@@ -482,7 +489,7 @@ reads on different harts keep the order of real time, and `time` reads
 the same on every hart as isa.md 5.6 asks. That rests on the host's
 monotonic clock (Rust's `Instant`) being one clock across its cores,
 which detrytus assumes and does not check. That is the rate a live console
-already paces idle time at and `--clock` moves the real-time clock at,
+already waits over idle time at and `--clock` moves the real-time clock at,
 so code that reads ticks as microseconds (trylobite's 10,000-tick
 scheduling slice is meant as 10 ms) is right in a parallel run, and in
 a live rounds run only over idle time, since pacing applies only to
@@ -670,13 +677,15 @@ takes it too, and `restart` keeps it, as for `--clock`).
   that mistake. In parallel mode a command takes 1 microsecond under
   `none`, so the issuing hart can read BUSY.
 - **Not for `--live`, in rounds mode.** `none` does not speed up a
-  rounds `--live` run, which already skips device waits without pacing
-  (Time, above); it changes only what the guest sees. Parallel mode
+  rounds `--live` run, which already skips device waits without
+  waiting in real time (Time, above); it changes only what the guest sees. Parallel mode
   skips no device wait, live or not, so `none` shortens them there.
-- **The link is still looked at every 1,000 rounds** in rounds mode.
-  `none` covers a command and a send, not the look for arriving
-  frames, so a loopback round trip there still waits for the next
-  look. In parallel mode the link is looked at as each send finishes,
+- **The link is still looked at every 1,000 rounds** in a rounds run
+  that is not live. `none` covers a command and a send, not the look
+  for arriving frames, so a loopback round trip there still waits for
+  the next look. A live rounds run also looks as each send finishes,
+  so there it waits for no look (The network device, below). In
+  parallel mode the link is looked at as each send finishes,
   so a loopback round trip waits for no look, and when the link
   announces a frame the outside world sent on its own (`--net user`,
   `udp:`), so those wait for no look either.
@@ -1007,7 +1016,11 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   every step. When every hart waits and a frame could arrive, time
   moves to the next look rather than skipping further. Parallel mode
   looks as each send finishes, and when a link announces frames
-  (Rounds and parallel mode, above).
+  (Rounds and parallel mode, above). So does a live rounds run (Time,
+  above), whatever the round's number: in the round after the link
+  announces, in the round a send finishes in, and in the first round.
+  While every hart waits it plans no look for a link that announces,
+  and waits for the announcement in real time instead.
 - **Finished state.** A send or receive that finishes, by success or
   failure, sets its channel's finished state; source 3 is pending while
   either channel's is set. The status keeps the outcome until the

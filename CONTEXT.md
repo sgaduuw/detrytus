@@ -8834,3 +8834,169 @@ stable 1.100.1, on the 2P+4E laptop at load average 1.7 to 4.2):
   under its own lock. 0 errors in 60 runs. At the default latency,
   `threads1` still runs at 0.13 (`small`) and 0.03 (`big1`, `big4`) of
   `threads1n`: that cap is PR 4's.
+
+### 2026-12-17 · A live rounds run sleeps until a frame, a key or a deadline (#192, PR 3)
+
+The third of #192's four PRs, the rounds-mode extension of its survey,
+which Eelco approved with the guest clock as option O3. Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+**The problem** (TRACED at ea93dfd). PR 2's links announce their
+frames, but only parallel mode asked them to. A live rounds run with a
+link still moved the clock 1,000 ticks and then waited 1 ms
+(`LIVE_NET_WAIT`), so that its look every `POLL_ROUNDS` found a frame
+within about a millisecond: about 1,000 wakes a second while idle.
+And the clock moved before the wait, so a key that cut the wait short
+left the guest up to that slice ahead.
+
+**What changed.**
+- **The core** (machine.rs, bus.rs, net.rs). `Machine::set_real_time`,
+  next to `set_pace`: when every hart waits for a timer compare, a
+  `wrs` deadline, a hot-plug change or the link's next look, the clock
+  does not move; the machine records what it waits for
+  (`Machine::idle`: `Idle::Until(t)`, or `Idle::Outside` when only a
+  frame the link announces, or a key, can come) and the chunk ends.
+  `pass_idle(ticks)` then moves the clock on by the real time the
+  caller waited, never past `t`. The machine's own work (a block
+  command, a send) is still skipped to at once, as #103 decided.
+- **`Bus::listen(ready)`** asks the link (`Link::wake_with`) and
+  records whether it announces. For one that does, `net_wake` plans no
+  look; `look_at_link` makes the next round look whatever its number
+  (`net_wake` is then now, and `next_event` now + 1); and `advance`
+  looks in the first round and in each round a send finishes in, which
+  `wake_with`'s contract asks of every machine that asks (a frame
+  waiting before it asked, or made during a send, brings no call).
+  Running, the look every `POLL_ROUNDS` stays.
+- **The CLI** (live.rs, main.rs). The live console's threads and the
+  link now hand over on one channel (`Message`: bytes, end, size,
+  link). `Live::ready` sends `Link`, coalesced by an `AtomicBool`
+  cleared when a wait takes it, before the machine looks, so a frame
+  after the look sends again. A live rounds run calls
+  `set_real_time(true)` instead of `set_pace`, and `listen` once the
+  link is attached. Between chunks `live::turn` waits: until
+  `Idle::Until(t)`, `t - now` microseconds; for `Idle::Outside`, until
+  something comes; for a stall, up to `LIVE_WAIT` (20 ms) for a key, as
+  before; running, not at all. Then `pass_idle` with the time waited,
+  and a look at the link if it announced. `LIVE_NET_WAIT` is gone.
+
+**The guest clock, O3** (Eelco's choice from the survey). Wait first,
+then advance by the host time that passed, capped at what the harts
+wait for; a frame or a key after `e` microseconds moves `time` by `e`
+ticks, plus the round that looks. A timer is never early in real time,
+and is late only by the host's wake latency. The real-time and
+monotonic clock registers read the host and are not affected.
+
+**Superseded.**
+- **2026-11-23, "A live console paces idle time"**: the live command no
+  longer paces idle skips (20,000 ticks every 20 ms); it waits for what
+  the harts wait for in one wait, measured. "Only idle time is paced"
+  and "a run with `--input` still skips at once and stays
+  deterministic" still hold, with "paced" read as "waited for in real
+  time". The web page (`rust/wasm`) still paces through `set_pace`.
+- **#103, "A millisecond wait with a network link"** (`LIVE_NET_WAIT`):
+  removed. A link that announces is not looked at on a schedule while
+  idle; one that does not (its thread could not start, or not on unix)
+  is waited for until its next look, `Idle::Until`, which keeps the
+  millisecond. #103's "the link's looks (every `POLL_ROUNDS`) ... take
+  real time" now holds only for a link that does not announce.
+- **#192 PR 1, "Rounds mode never asks and keeps its look every 1,000
+  rounds"**, and PR 2's "rounds mode never asks, so it has no
+  thread": a live rounds run asks now, so the link's I/O thread runs
+  there too. A run that is not live never asks, and is unchanged.
+
+**Decisions.**
+- **The terminal's size goes through the same channel**, rather than
+  capping the wait at `SIZE_EVERY`: a cap would wake an idle machine
+  twice a second. The size thread sends only on a change; that ends a
+  wait, the machine goes idle again, and the clock has moved only by
+  the time that passed.
+- **Every announcement brings a look, idle or running.** The flag is
+  cleared when the wait takes the message, and the link's thread
+  announces again only when it next wakes, so a frame left in the link
+  would wait for the next look on the schedule, or forever while idle.
+- **`net_wake` is now while a look is due**, so the round that looks is
+  not taken for idle again before it runs (REASONED: without it the
+  told round would end its chunk idle with a frame on its way in; the
+  mutant fails the announce test).
+- **After `pass_idle` reaches what the harts waited for, the next round
+  does not skip** (`Machine::passed`). Found by the first test: at a
+  `wrs` deadline the skip drops the deadline as reached, sees nothing
+  to wait for and takes the stall path, which wakes the harts and would
+  cost the console's 20 ms wait (MEASURED: the test ran to a stall,
+  `StepLimit`, before this).
+- **The no-link idle loop is unchanged**, as the brief scoped it:
+  `Idle::Outside` needs a link that announces and may bring a frame
+  (`may_receive`); otherwise nothing to wait for is still a stall,
+  which wakes every hart and waits up to 20 ms for a key. That covers
+  an empty `--net loop` too, which waited 1 ms before and waits 20 now.
+- **Each wake costs a round**: the round that found every hart waiting
+  moves `time` by one, as every round does. A wait that runs to its
+  end lands exactly where an unpaced skip would; one cut short by a key
+  or a frame costs a tick more than the time waited.
+- **Plain fields, no atomics, in the core**, so Miri has nothing new to
+  check; the one atomic is in the CLI.
+
+**Tests.** Each was watched fail before the code that makes it pass,
+in stages: inert stubs of the new API first, then the real-time skip,
+then `pass_idle`, then the looks (MEASURED).
+- rust/cli/tests/pace.rs, on both RAM layouts:
+  - `in_real_time_the_clock_waits_for_the_caller_while_every_hart_waits`:
+    on the stubs `idle` was None (the skip jumped); with the skip, the
+    clock stayed at 7 where 100,003 was due; with `pass_idle`, the run
+    stalled at the deadline (the `passed` decision above).
+  - `passing_idle_time_short_of_a_timer_leaves_it_pending`: None, not
+    `Until(100005)`; then 10 where 99,995 was due.
+  - `in_real_time_a_link_that_does_not_announce_is_waited_for_until_its_next_look`:
+    None, not `Until(999)`.
+  - `in_real_time_an_announcing_link_is_waited_for_without_a_look_on_a_schedule`:
+    None at 987,000, not `Outside`; then 0 looks at the start, not 1.
+    Then a frame, `pass_idle(300)` and `look_at_link` give `time` 301
+    on, off the grid, the frame in the buffer, and one look more.
+  - `an_announcing_link_is_looked_at_as_a_send_finishes` (loopback) and
+    `a_frame_waiting_before_the_link_is_asked_is_looked_at`: the run
+    waited on the outside with the frame still in the link. The first
+    passed at first because its guest never acknowledged the send, so
+    `wfi` never waited; the guest now does.
+  - Guards: `in_real_time_the_machine_s_own_work_is_still_skipped_at_once`
+    and `in_real_time_with_no_link_and_nothing_to_wait_for_the_machine_still_stalls`
+    pass on today's skip, and fail against mutants (own work waited for
+    in real time; nothing to wait for always `Outside`).
+- rust/core/src/bus.rs, `an_announcing_link_plans_no_look_until_told`:
+  `Some(999)`, not None; then None, not `Some(5)`.
+- rust/cli/src/live.rs, `turn` against a fake wait and `Live::ready`,
+  seven tests: on a `turn` that never waited and a `ready` that never
+  sent, all seven failed (no wait where 99.996 ms, forever or 20 ms was
+  due; the clock unmoved; no look; no `Link`).
+- Mutants, each killed (MEASURED): no look as a send finishes; no look
+  at the start; `look_at_link` inert; `net_wake` ignoring a due look;
+  the flag never cleared. `next_event` ignoring a due look survives
+  every machine test and only the bus test catches it: a chunk always
+  runs a round, which takes the look, before `fast_rounds` reads
+  `next_event` (TRACED). It stays, so `next_event` says what it does.
+- Non-live runs: `examples/net.s` with `--net loop` takes 1,115 steps
+  before and after; `cargo test`'s golden transcripts and conformance
+  cases, which hold step counts, pass unchanged.
+
+**Gates** (MEASURED on this branch's code, each by its own exit status;
+this Mac, stable 1.100.1):
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `cargo test --workspace`: 1,034 passed, 0 failed, 3 ignored (1,018 at
+  ea93dfd, and 16 new).
+- `cargo test --release -p detrytus-parallel --lib -- --show-output`,
+  as CI runs it: 22 passed.
+- The wasm32 release build: built.
+- The new tests (pace.rs, live.rs's, the bus test) 20 times in a row:
+  20 of 20 passed.
+- Not run here: Linux, which only CI builds; nothing in this PR is
+  platform-specific. Miri does not run the CLI, and the core's change
+  adds no atomics.
+
+**A smoke run** (MEASURED, debug builds, not a CPU figure): a guest
+sleeping 1,000,000 ticks on a timer, `--live --net user`, stdin from
+/dev/null: 15 steps and 1.04 s, exit 1 (the timer was due when `wfi`
+ended), against 2,011 steps and 1.61 s at ea93dfd, whose millisecond
+waits overran; without `--net`, 16 steps and 1.06 s; not live, 14
+steps at once. `examples/net.s` live on `--net loop`: 449 steps, the
+frame taken as the send finished, against 1,115 not live. Idle CPU and
+throughput are Eelco's to measure.
