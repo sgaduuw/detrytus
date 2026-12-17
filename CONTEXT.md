@@ -8487,8 +8487,8 @@ device thread 1,000 times a second.
   `--net user` link makes its replies inside `send` and flushes the
   guest's data to the host only in a look (survey 1.3). The cost: the
   user link's whole `poll` (a syscall or more per flow) runs under the
-  devices lock on every send, not once a millisecond (REASONED, not
-  measured). PR 2 moves that work to the I/O thread, where `receive`
+  devices lock on every send, not once a millisecond. Miles's httpd
+  matrix (Measurement, below) resolved no cost from it. PR 2 moves that work to the I/O thread, where `receive`
   becomes a pop.
 - **The waker holds its own `Arc<AtomicBool>` and the device thread's
   handle, not the `Shared`.** The link lives in the bus, inside
@@ -8543,17 +8543,41 @@ and pass after it (MEASURED, interpreted and compiled).
   lost its 2 ms wait, which only set up a scheduled look that a
   loopback link no longer gets.
 
-**Gates** (MEASURED at fd4178d, before the review's fixes; to be run
-again on the final commit. This Mac, stable 1.100.1, nightly
-2026-12-12 for Miri): `cargo fmt --check`, `cargo clippy --all-targets -D warnings`,
-`cargo test` (994 passed, 2 ignored), `cargo test --release -p
-detrytus-parallel` (lib and integration tests), the wasm32 release
-build, and `cargo miri test -p detrytus-parallel --lib` (11 passed,
-632 s), each by its own exit status. Miri's tests do not run a link
-with `run_with`, so they do not reach the waker. Rounds mode's trylobite
-step counts (boot 850,387, benchmark 162,320,961) were not rerun: no
-built trylobite 9a1d1df tree was at hand. No rounds code changed
-(TRACED); the lockstep, conformance and golden suites pass.
+**Gates** (MEASURED on 5eab344, the PR's last code and docs, each by
+its own exit status; this Mac, stable 1.100.1, nightly 2026-12-12 for
+Miri):
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `cargo test`: 997 passed, 0 failed, 2 ignored.
+- `cargo test --release -p detrytus-parallel`: the lib's 22 passed
+  (`--lib --show-output`, as CI runs it); with `--tests`, the lib's
+  22, the 50 guest tests and the 5 JIT tests passed.
+- The wasm32 release build: built.
+- `cargo miri test -p detrytus-parallel --lib`: 14 passed, 652 s. The review's
+  unit tests take Miri through `listen`; no Miri test calls `ready`
+  from another thread.
+
+**Measurement** (MEASURED by Miles, release builds of fd4178d, the
+PR's first fix, against base 610e8a8; the review's later commits
+change only `listen` and the docs; trylobite a90b422 with
+`TRYFS_TIME=1767225600`; this Mac, other work running):
+- **Rounds step counts**: boot 1,375,950 steps and `make benchmark`
+  153,383,292, identical on base and branch with the same output. No
+  rounds code changed (TRACED), and this confirms it. (These are
+  a90b422's figures, not the 9a1d1df gate's.)
+- **httpd** (trylobite's `tools/httpbench.py`, 5 interleaved rounds,
+  seed 192; small, big1 and big4 under rounds1, t1, t3, t1n and t3n,
+  where n is `--device-latency none`): branch over base, the median
+  per-round ratio is 0.966 to 1.024 in all 15 cells, with 0 errors in
+  150 runs, and the same cores used. The extra look after each send,
+  under the lock, costs nothing this matrix could resolve.
+- **No throughput change from PR 1 alone is expected** (REASONED):
+  `--net user`, which httpbench uses, does not announce until PR 2, so
+  it is still looked at every millisecond. PR 1 adds only the look
+  after each send.
+- **`closed, reused` under `--warmup 0` is unchanged** (trylobite #317):
+  t1 small, 3 interleaved rounds, seed 317, 14 such errors on base
+  against 13 on the branch.
 
 **For PR 2** (REASONED).
 - `wake_with` is called once, in `run_with`, under the devices lock,
