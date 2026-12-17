@@ -1624,15 +1624,18 @@ translation in user space over a TAP device, which needs root.
   machine, and so can a person.
 - **Pings** use an unprivileged ICMP socket where the host allows one
   (Linux's `ping_group_range`, macOS always), else a raw socket for
-  root. `std` has neither, so `socket()` is declared by hand, the only
-  foreign call in the crate; the descriptor is then an ordinary
+  root. `std` has neither, so `socket()` is declared by hand, as
+  `setsockopt` (the UDP link's buffers) and `poll` (the links' I/O
+  thread, #192 PR 2) are too; the descriptor is then an ordinary
   `UdpSocket`. The echo identifier the machine chose is put back on the
   reply, since a ping socket replaces it.
 - **No port forwarding into the machine yet,** and no DNS: trylobite
   has no resolver. Either can come when wanted.
 - **The connect runs on a thread,** one per connection, so a slow
   connect never stalls the machine; everything else is non-blocking
-  sockets polled when the device polls the link.
+  sockets, worked when the machine looks at the link, and, once a
+  machine asks the link to announce its frames, by the link's I/O
+  thread as they become ready (#192 PR 2).
 
 ### 2026-11-25 · A name server on `--net user`
 
@@ -1643,7 +1646,8 @@ link now plays a name server at 10.0.0.3.
   forwarding the query to a DNS server: that honours the host's hosts
   file and works wherever the host resolves, with no server address to
   find per platform. Each lookup runs on a thread; the answer goes back
-  when the link is next polled.
+  when the machine next looks at the link, or at once where the link
+  has an I/O thread, which the lookup's thread wakes (#192 PR 2).
 - **A records only.** Any other type gets an empty answer, a failed
   lookup gets NXDOMAIN. The answer echoes the question and uses a
   compression pointer to it, TTL 60.
@@ -8621,3 +8625,157 @@ change only `listen` and the docs; trylobite a90b422 with
   used there should keep answering true.
 - `ready` never takes the lock, so it may be called from anywhere,
   inside `send` included.
+
+### 2026-12-17 · The user and UDP links announce their frames: an I/O thread (#192, PR 2)
+
+The second of #192's PRs, option (c) of its survey, which Eelco
+approved. Labels: **MEASURED**, **TRACED**, **REASONED**.
+
+**The problem** (TRACED at f1ccdef). PR 1 let a link announce its
+frames (`Link::wake_with`), but `--net user` and `udp:` did not, so
+parallel mode still looked at them every 1,000 microseconds, idle or
+not. And the user link did its host-side work (reading sockets,
+writing the machine's data to the host, sending again) only when the
+machine looked, so data the machine sent reached the host at the next
+look.
+
+**What changed** (rust/cli/src/pump.rs, nat.rs, net.rs).
+- **`Pumped<H>`**, one generic wrapper for both links. The link stays a
+  synchronous `Link` behind a mutex. `send` is as before and then pokes
+  the thread; `receive` pops the link's queue and, when it is empty,
+  runs the same host-side pass as before, then pokes the thread too.
+- **The thread starts in `wake_with`**, which answers true. Rounds mode
+  never asks, so it has no thread and works the link as before.
+- **Each loop:** under the lock, take every poke, then the pass, then
+  `ready` if frames wait, then the poll set and the next deadline;
+  poll(2) outside the lock. A poke after they are taken ends the wait
+  at once, so none is lost. `ready` is called only after the pass has put
+  frames where `receive` finds them, under the same lock.
+- **`HostSide`**, the trait the thread drives: `interest`, `deadline`,
+  `pass`, `waiting`, and `wake_by` for the link's own helper threads.
+  The user link waits on its ping socket, each UDP port's socket and
+  each forwarded port's listener for reading; on a connection for
+  reading only while `step` would read it (`TcpFlow::reads`, the one
+  place that decides it), for writing only while the machine's data
+  waits; and leaves a connection with neither out. Its deadline is the
+  first connection due to send again (`TcpFlow::unacknowledged` plus
+  `rto`; a forwarded connection's SYN is due at once) or UDP port to
+  close. The UDP link reads into a queue of at most 64 and waits on its
+  socket while the queue has room.
+- **Wakes** go through a `UnixDatagram` pair, made with the link:
+  `send`, a `receive` that passed, the connect and lookup threads (which
+  always poke: a poke with no thread to read it is lost harmlessly), and
+  `Drop`, which stops the thread and joins it, so the link's sockets
+  close with it.
+- **poll(2) is declared by hand**, as `socket` and `setsockopt` are:
+  `nfds_t` is an unsigned long on Linux and an unsigned int on macOS,
+  the BSDs and Android. No new dependency.
+- **Lock order.** The machine's side holds the devices lock and then
+  the link's; the thread holds the link's alone and calls `ready` under
+  it. That is safe only because parallel mode's `ready` sets a flag and
+  unparks a thread; a `ready` that took the devices lock would
+  deadlock. `Pumped`'s rustdoc says so.
+- **A failure on either side** poisons the link's lock, and the other
+  side then panics too, which parallel mode records as the host's
+  failure, rather than run on with a silent link. A poll(2) error other
+  than EINTR panics under the lock for the same reason.
+
+**Decisions.**
+- **(c), not (a) or (b)** (survey). (a), the thread owning the link,
+  makes `send` asynchronous and changes rounds mode; (b), poll only and
+  call `ready`, breaks the contract (a readable socket is often no
+  frame for this link) and spins on reads it holds back.
+- **`receive` keeps its pass**, as approved, and then pokes the thread:
+  a pass on the machine's side can take an event the thread's set was
+  built for (an accept, a read) between the set being built and the
+  wait, and leave work the thread does not know of (a SYN due now, a
+  retransmission). REASONED; no test can make that race happen on
+  demand, so this poke is the one wake no test pins (below). It costs
+  a wake per look that ends empty; Eelco measures throughput.
+- **The waker pair is made with the link, not with the thread**, so a
+  helper thread started before the machine asked still has something
+  to poke, with no lock and no ordering question; a poke with no
+  thread to take it waits harmlessly. A link with no pair is a startup
+  error (`--net: ...`), as a socket that cannot be opened is.
+- **The thread's first pass is not needed** (REASONED, and a mutant
+  without it passes every test): sockets are level-triggered and pokes
+  wait, so a first wait would end at once for anything that came before
+  the thread started. It stays, as the simplest order.
+- **The UDP link's queue** of 64 keeps a machine that does not look from
+  filling memory; the rest waits in the socket, which drops what it
+  cannot hold, as a wire would.
+- **Tests use a user link without its ping socket.** On macOS an ICMP
+  datagram socket also gets ICMP meant for other sockets (MEASURED: a
+  probe's ping socket read another socket's port unreachable), so the
+  other tests woke every link's thread and hid a missing wake: three
+  mutants passed every test until this changed. In use this means the
+  user link's thread also wakes, and passes, for ICMP the host gets for
+  others; it drains the socket, so that is a wake, not a spin.
+- **Not done:** a ping test. A ping to a loopback address is answered
+  from 127.0.0.1, which the link maps back to the gateway, so the reply
+  does not match the ping it recorded (`pings` is keyed by the address
+  pinged); only a ping to another host is answered, and a test cannot
+  count on one. Unchanged by this PR.
+
+**Tests** (rust/cli/src/nat.rs and net.rs, `tests::pumped`; helpers in
+`pump::testing`). Real loopback sockets; waits are bounded (10 s) and
+only end a hang. A test that triggers an event first waits until the
+thread waits with nothing to do (`Pumped::idle`: under the lock, its
+pokes taken and as many waits begun as passes made), so the event under
+test is the only thing that can wake it.
+- Announced with no look between, the first `receive` taking the frame
+  from the queue: a forwarded connection's SYN (needs the deadline: the
+  accept and the SYN are two passes), a host connect's SYN+ACK and a
+  lookup's answer (each helper held back by a lock until the thread
+  waits, so only its poke can wake it), a UDP answer, data from the
+  host, a SYN+ACK sent again by the timer alone (`rto` 50 ms), and
+  frames queued before the machine asked (user and UDP links).
+- What the machine sends reaches the host with no `receive` (on today's
+  code it waited for a look; nat.rs's older test calls `poll` by hand).
+- No spin: an idle link, a connection held back (the host's data unread
+  in the socket), the same connection hung up both ways, and a full UDP
+  queue: at most one pass in 100 ms of quiet.
+- Dropping the link stops and joins its thread: the forwarded port can
+  be bound again.
+- End to end, in parallel mode, a UDP link (as guests.rs's test with
+  `Announced`): the hart sleeps in `wfi`, the datagram comes 5 ms after
+  the buffer is armed, and the link is looked at once before it, at the
+  start.
+
+**Seen to fail** (MEASURED, each test against mutants of the change,
+two full rounds agreeing; a mutant is today's code or one rule broken):
+- Today's code, the links not announcing: all 16 fail; the end to end
+  test with "looked at 6 times before the frame came, not once".
+- A link that says it announces but has no thread: 14 of 16 time out
+  (the idle and drop tests pass: no thread, nothing to spin or stop).
+- No deadline: the forwarded SYN and the timer's SYN+ACK time out.
+- Helper threads that do not poke: the connect and lookup tests, and
+  those that connect first, time out.
+- `send` that does not wake the thread: 5 fail, among them what the
+  machine sends to the host (the read times out) and the UDP answer.
+- A held-back read waited on: 30,636 and 31,264 passes in 100 ms.
+- A full UDP queue waited on: 82,242 passes.
+- The UDP link's socket, the user link's UDP ports, or its listeners
+  not waited on: the matching announce tests time out (the end to end
+  test too, for the UDP link).
+- Pokes never taken: the thread never waits idle; 9 fail.
+- `Drop` that does not stop the thread: the drop test times out.
+- Survivors, each REASONED: a held-back connection put in the set with
+  no events (macOS reports nothing for it; Linux reports a hang-up
+  whatever is asked, so it would spin there, where CI runs); `receive`
+  without its poke (above); no first pass (above).
+
+**Gates** (MEASURED on this branch's last code, each by its own exit
+status; this Mac, stable 1.100.1):
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `cargo test --workspace`: 1,015 passed, 0 failed, 2 ignored.
+- `cargo test --release -p detrytus-parallel`: `--lib --show-output`,
+  as CI runs it, 22 passed; in full, the lib's 22, the 50 guest tests
+  and the 5 JIT tests passed.
+- The wasm32 release build: built.
+- The CLI's unit tests 20 times in a row, and 20 more with six busy
+  processes competing for the cores: 40 of 40 passed.
+- Not run here: the Linux `nfds_t` branch is compiled only by CI; Miri
+  does not run the CLI. Throughput and idle CPU are for Eelco's
+  measurement, not this PR's tests.

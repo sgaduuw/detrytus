@@ -521,9 +521,11 @@ if that is later. The figures are rounds mode's, read as microseconds
 100 + TX_LEN microseconds. The link is looked at for arriving frames
 as each send finishes, so a frame the link hands straight back
 (loopback's, or a reply it made as it took the frame) is there at
-once; and besides that when the link announces that frames wait, or,
-for a link that does not announce (`--net user` and `udp:` for now),
-every 1,000 microseconds (#192). Against an interpreted hart, which
+once; and besides that when the link announces that frames wait. Every
+link `run` attaches announces: `--net user` and `udp:` each have a
+thread that waits on the host's sockets and tells the device thread as
+a frame comes (#192). A link that did not announce would be looked at
+every 1,000 microseconds. Against an interpreted hart, which
 runs some tens of steps a microsecond, a block read then costs tens of
 thousands of steps where rounds mode charges 1,100, so a parallel run
 is slower at I/O relative to computing than a rounds one. A kernel has
@@ -674,9 +676,9 @@ takes it too, and `restart` keeps it, as for `--clock`).
   `none` covers a command and a send, not the look for arriving
   frames, so a loopback round trip there still waits for the next
   look. In parallel mode the link is looked at as each send finishes,
-  so a loopback round trip waits for no look; a link that does not
-  announce its frames (`--net user`, `udp:`) is still looked at every
-  1,000 microseconds for the frames the outside world sends on its own.
+  so a loopback round trip waits for no look, and when the link
+  announces a frame the outside world sent on its own (`--net user`,
+  `udp:`), so those wait for no look either.
 
 ## Device interrupts and a block device
 
