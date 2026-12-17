@@ -54,11 +54,26 @@ impl NetSpec {
                         Fail::new(format!("--forward {host}:{guest}: {}", strerror(&e)), NO_INPUT)
                     })?;
                 }
-                Ok(Box::new(link))
+                pumped(link)
             }
-            NetSpec::Udp { local, peer } => Ok(Box::new(UdpLink::open(local, peer)?)),
+            NetSpec::Udp { local, peer } => pumped(UdpLink::open(local, peer)?),
         }
     }
+}
+
+/// A link to the outside world, with an I/O thread to announce its
+/// frames once the machine asks (`pump.rs`).
+#[cfg(unix)]
+fn pumped(link: impl crate::pump::HostSide) -> Result<Box<dyn Link>, Fail> {
+    let link = crate::pump::Pumped::new(link)
+        .map_err(|e| Fail::new(format!("--net: {}", strerror(&e)), NO_INPUT))?;
+    Ok(Box::new(link))
+}
+
+/// Without poll(2), the machine looks on its schedule.
+#[cfg(not(unix))]
+fn pumped(link: impl Link + 'static) -> Result<Box<dyn Link>, Fail> {
+    Ok(Box::new(link))
 }
 
 /// A bare port means one on this host.
@@ -166,6 +181,30 @@ fn room_for_frames(socket: &UdpSocket) {
 #[cfg(not(unix))]
 fn room_for_frames(_: &UdpSocket) {}
 
+/// What the I/O thread waits on (`pump.rs`): the socket, while the queue
+/// has room. A full queue leaves the rest in the socket until the machine
+/// has taken it, and its last `receive` reads again and wakes the thread.
+#[cfg(unix)]
+impl crate::pump::HostSide for UdpLink {
+    fn interest(&self, set: &mut Vec<crate::pump::PollFd>) {
+        if self.out.len() < QUEUE {
+            set.push(crate::pump::PollFd::new(&self.socket, crate::pump::POLLIN));
+        }
+    }
+
+    fn deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    fn pass(&mut self) {
+        self.read();
+    }
+
+    fn waiting(&self) -> bool {
+        !self.out.is_empty()
+    }
+}
+
 impl Link for UdpLink {
     fn send(&mut self, frame: &[u8]) {
         let _ = self.socket.send(frame);
@@ -233,5 +272,181 @@ mod tests {
         let page: Vec<u8> = (0..FRAME_MAX).map(|i| (i % 251) as u8).collect();
         left.send(&page);
         assert_eq!(wait(&mut right), page);
+    }
+
+    /// The UDP link on its I/O thread (`pump.rs`, #192).
+    #[cfg(unix)]
+    mod pumped {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        use detrytus_core::net::Ready;
+        use detrytus_parallel::{Ended, Parallel};
+
+        use super::*;
+        use crate::pump::testing::{
+            GIVE_UP, announced, events_now, passes_while_quiet, pumped, settled, until,
+        };
+        use crate::pump::{POLLIN, Pumped};
+
+        /// A UDP link on a port of its own, and a socket as its peer.
+        fn link_and_peer() -> (UdpLink, UdpSocket) {
+            let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let link = UdpLink::open("127.0.0.1:0", &peer.local_addr().unwrap().to_string());
+            let link = link.ok().unwrap();
+            peer.connect(link.socket.local_addr().unwrap()).unwrap();
+            (link, peer)
+        }
+
+        #[test]
+        fn a_frame_from_the_peer_is_announced() {
+            let (link, peer) = link_and_peer();
+            let (mut link, told) = pumped(link);
+            settled(&link);
+            peer.send(&[1, 2, 3]).unwrap();
+            announced(&link, &told);
+            assert_eq!(link.receive(), Some(vec![1, 2, 3]));
+        }
+
+        #[test]
+        fn frames_that_wait_before_the_machine_asks_are_found_and_announced() {
+            let (mut link, peer) = link_and_peer();
+            peer.send(&[4, 5]).unwrap();
+            until("the frame read", || {
+                link.read();
+                !link.out.is_empty()
+            });
+            let mut link = Pumped::new(link).unwrap();
+            let (tell, told) = channel();
+            assert!(link.wake_with(Arc::new(move || {
+                let _ = tell.send(());
+            })));
+            announced(&link, &told);
+            assert_eq!(link.receive(), Some(vec![4, 5]));
+        }
+
+        #[test]
+        fn a_full_queue_leaves_the_rest_in_the_socket_until_taken() {
+            let (link, peer) = link_and_peer();
+            let sent = QUEUE + 6;
+            for i in 0..sent {
+                peer.send(&[i as u8; 20]).unwrap();
+            }
+            let (mut link, _told) = pumped(link);
+            until("a full queue", || link.with(|udp| udp.out.len() == QUEUE));
+            settled(&link);
+            let unread = link.with(|udp| events_now(&udp.socket, POLLIN) & POLLIN != 0);
+            assert!(unread, "the rest waits in the socket");
+            let passes = passes_while_quiet(&link, Duration::from_millis(100));
+            assert!(passes <= 1, "{passes} passes with the queue full");
+            let mut got = Vec::new();
+            until("every frame taken", || {
+                got.extend(std::iter::from_fn(|| link.receive()));
+                got.len() >= sent
+            });
+            assert!(got.iter().enumerate().all(|(i, f)| f == &[i as u8; 20]), "in order");
+        }
+
+        /// Hart 0 arms a receive buffer and sleeps in `wfi`; the frame's
+        /// length is its exit code.
+        const WFI: &str = r#"
+        .equ  POWER, -39366
+        .equ  DATA, 19683
+        .equ  IRQ, -255879
+        .equ  CLAIM, -3
+        .equ  ENABLE3, 27
+        .equ  NET, -314928
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RX_LEN, 15
+        li    s1, NET
+        li    t0, 0t+00           # ie trit 2: an external interrupt ends a wfi
+        csrw  mie, t0
+        li    s0, IRQ
+        li    t0, 1
+        sw    t0, ENABLE3(s0)
+        li    t0, DATA
+        sw    t0, RX_ADDR(s1)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        li    t0, 1
+        sw    t0, RX_COMMAND(s1)
+1:      wfi
+        lw    t0, CLAIM(s0)
+        beqz  t0, 1b
+        lw    t0, RX_STATUS(s1)
+        bnez  t0, fail
+        lw    a0, RX_LEN(s1)
+        li    t6, POWER
+        sw    a0, 0(t6)
+fail:   li    t6, POWER
+        li    a0, -1
+        sw    a0, 0(t6)
+"#;
+
+        /// A link that counts the looks made at it before its frame came.
+        struct Counted<L> {
+            link: L,
+            came: Arc<AtomicBool>,
+            early: Arc<AtomicUsize>,
+        }
+
+        impl<L: Link> Link for Counted<L> {
+            fn send(&mut self, frame: &[u8]) {
+                self.link.send(frame);
+            }
+            fn receive(&mut self) -> Option<Vec<u8>> {
+                if !self.came.load(Ordering::Acquire) {
+                    self.early.fetch_add(1, Ordering::Relaxed);
+                }
+                self.link.receive()
+            }
+            fn may_receive(&self) -> bool {
+                self.link.may_receive()
+            }
+            fn wake_with(&mut self, ready: Ready) -> bool {
+                self.link.wake_with(ready)
+            }
+        }
+
+        /// End to end, in parallel mode, as rust/parallel/tests/guests.rs's
+        /// `the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi`
+        /// but with a real link: the peer's datagram comes 5 ms after the
+        /// buffer is armed, five scheduled looks' worth. The link announces
+        /// it, so the only look before it is the one at the start.
+        #[test]
+        fn parallel_mode_looks_at_a_udp_link_only_when_it_announces() {
+            let (link, peer) = link_and_peer();
+            let came = Arc::new(AtomicBool::new(false));
+            let early = Arc::new(AtomicUsize::new(0));
+            let link = Pumped::new(link).unwrap();
+            let link = Counted { link, came: Arc::clone(&came), early: Arc::clone(&early) };
+            let image = detrytus_asm::assemble(WFI, None).expect("assembles");
+            let mut m = Parallel::new(10, 1958, 1);
+            for (&addr, &tryte) in &image.trytes {
+                m.bus().poke(addr, tryte);
+            }
+            m.bus().net.link = Some(Box::new(link));
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let report = m.run_with(|tend| {
+                    while tend.devices(|bus| bus.net.armed.is_none()) == Some(true) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    came.store(true, Ordering::Release);
+                    peer.send(&(1..=20).collect::<Vec<u8>>()).unwrap();
+                });
+                let _ = tx.send(report);
+            });
+            let report = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+            assert_eq!(report.ended, Ended::Exit(20));
+            let early = early.load(Ordering::Relaxed);
+            assert_eq!(early, 1, "looked at {early} times before the frame came, not once");
+        }
     }
 }

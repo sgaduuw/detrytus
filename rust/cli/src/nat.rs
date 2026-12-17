@@ -1001,6 +1001,54 @@ impl Link for UserLink {
     }
 }
 
+/// What the I/O thread waits on (`pump.rs`): the ping socket, each UDP
+/// port's socket and each forwarded port's listener for reading; each
+/// connection for reading while `step` would read it, and for writing
+/// while the machine's data waits for the host. A connection with
+/// neither is left out, so one held back or hung up does not wake the
+/// thread again and again. Connects and lookups are not sockets: their
+/// threads poke it (`helper`).
+#[cfg(unix)]
+impl crate::pump::HostSide for UserLink {
+    fn interest(&self, set: &mut Vec<crate::pump::PollFd>) {
+        use crate::pump::{POLLIN, POLLOUT, PollFd};
+        if let Some(ping) = &self.ping {
+            set.push(PollFd::new(&ping.socket, POLLIN));
+        }
+        set.extend(self.udp.values().map(|f| PollFd::new(&f.socket, POLLIN)));
+        set.extend(self.forwards.iter().map(|(listener, _)| PollFd::new(listener, POLLIN)));
+        for f in self.tcp.values() {
+            let Host::Open(stream) = &f.host else { continue };
+            let read = if f.reads() { POLLIN } else { 0 };
+            let write = if f.to_host.is_empty() { 0 } else { POLLOUT };
+            if read | write != 0 {
+                set.push(PollFd::new(stream, read | write));
+            }
+        }
+    }
+
+    /// The first connection due to send again (a forwarded connection's
+    /// first SYN is due at once), or UDP port to close.
+    fn deadline(&self) -> Option<Instant> {
+        let resend = self.tcp.values().filter(|f| matches!(f.host, Host::Open(_)));
+        let resend = resend.filter(|f| f.unacknowledged()).map(|f| f.sent_at + self.rto);
+        let close = self.udp.values().map(|f| f.used + UDP_IDLE);
+        resend.chain(close).min()
+    }
+
+    fn pass(&mut self) {
+        self.poll();
+    }
+
+    fn waiting(&self) -> bool {
+        !self.out.is_empty()
+    }
+
+    fn wake_by(&mut self, poke: crate::pump::Poke) {
+        self.poke = Some(poke);
+    }
+}
+
 // --- helpers -----------------------------------------------------------------
 
 /// A first sequence number, from the clock and a port.
@@ -1349,9 +1397,8 @@ mod tests {
         assert_eq!(host.read(&mut [0u8; 1]).unwrap_or(0), 0);
     }
 
-    #[test]
-    fn the_gateway_answers_arp_and_pings() {
-        let mut link = UserLink::new();
+    /// The machine asks who has the gateway's address.
+    fn arp_request() -> Vec<u8> {
         let mut arp = vec![0xff; 6];
         arp.extend_from_slice(&GUEST_MAC);
         arp.extend_from_slice(&[8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
@@ -1359,12 +1406,22 @@ mod tests {
         arp.extend_from_slice(&GUEST.octets());
         arp.extend_from_slice(&[0; 6]);
         arp.extend_from_slice(&GATEWAY.octets());
-        link.send(&arp);
-        let r = link.receive().unwrap();
+        arp
+    }
+
+    /// The gateway's answer to `arp_request`, checked.
+    fn arp_reply(r: &[u8]) {
         assert_eq!(&r[..6], &GUEST_MAC);
         assert_eq!(be16(&r[20..]), 2);
         assert_eq!(&r[22..28], &GATEWAY_MAC);
         assert_eq!(ip_at(&r[28..]), GATEWAY);
+    }
+
+    #[test]
+    fn the_gateway_answers_arp_and_pings() {
+        let mut link = UserLink::new();
+        link.send(&arp_request());
+        arp_reply(&link.receive().unwrap());
 
         let mut echo = vec![8, 0, 0, 0, 0x12, 0x34, 0, 7, 1, 2, 3];
         set_checksum(&mut echo, 2, 0);
@@ -1375,16 +1432,21 @@ mod tests {
         assert_eq!(checksum(&body, 0), 0);
     }
 
+    /// "hello" from the machine's UDP port 5000 to the host's `port`.
+    fn hello(port: u16) -> Vec<u8> {
+        let mut d = vec![0x13, 0x88, (port >> 8) as u8, port as u8, 0, 13, 0, 0];
+        d.extend_from_slice(b"hello");
+        let sum = pseudo(GUEST, GATEWAY, UDP, d.len());
+        set_checksum(&mut d, 6, sum);
+        ip_frame(GATEWAY, UDP, &d)
+    }
+
     #[test]
     fn udp_goes_to_the_host_and_answers_come_back() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let mut link = UserLink::new();
-        let mut d = vec![0x13, 0x88, (port >> 8) as u8, port as u8, 0, 13, 0, 0];
-        d.extend_from_slice(b"hello");
-        let sum = pseudo(GUEST, GATEWAY, UDP, d.len());
-        set_checksum(&mut d, 6, sum);
-        link.send(&ip_frame(GATEWAY, UDP, &d));
+        link.send(&hello(port));
         let mut buf = [0u8; 100];
         let (n, from) = server.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"hello");
@@ -1516,22 +1578,24 @@ mod tests {
         assert_eq!(sent_before_stall(&mut link), 1000);
     }
 
+    /// A DNS query from the machine's port 0xc001 to the name server.
+    fn query(id: u8, name: &[&str], qtype: u8) -> Vec<u8> {
+        let mut q = vec![0, id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, qtype, 0, 1]);
+        let mut d = vec![0xc0, 0x01, 0, 53, 0, (8 + q.len()) as u8, 0, 0];
+        d.extend_from_slice(&q);
+        let sum = pseudo(GUEST, NAMESERVER, UDP, d.len());
+        set_checksum(&mut d, 6, sum);
+        ip_frame(NAMESERVER, UDP, &d)
+    }
+
     #[test]
     fn the_name_server_answers_from_the_host() {
         let mut link = UserLink::new();
-        let query = |id: u8, name: &[&str], qtype: u8| {
-            let mut q = vec![0, id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-            for label in name {
-                q.push(label.len() as u8);
-                q.extend_from_slice(label.as_bytes());
-            }
-            q.extend_from_slice(&[0, 0, qtype, 0, 1]);
-            let mut d = vec![0xc0, 0x01, 0, 53, 0, (8 + q.len()) as u8, 0, 0];
-            d.extend_from_slice(&q);
-            let sum = pseudo(GUEST, NAMESERVER, UDP, d.len());
-            set_checksum(&mut d, 6, sum);
-            ip_frame(NAMESERVER, UDP, &d)
-        };
         link.send(&query(1, &["localhost"], 1));
         let (src, proto, body) = payload(&next(&mut link));
         assert_eq!((src, proto, be16(&body), be16(&body[2..])), (NAMESERVER, UDP, 53, 0xc001));
@@ -1559,5 +1623,263 @@ mod tests {
         let (_, _, rst) = payload(&next(&mut link));
         assert_eq!((rst[13], be32(&rst[8..])), (RST | ACK, 8));
         assert!(link.tcp.is_empty());
+    }
+
+    /// The user link on its I/O thread (`pump.rs`, #192): what the host
+    /// sends comes to the machine announced, with no look between, and
+    /// what the machine sends reaches the host with none.
+    #[cfg(unix)]
+    mod pumped {
+        use std::sync::mpsc::{Receiver, channel};
+
+        use super::*;
+        use crate::pump::testing::{
+            GIVE_UP, announced, events_now, passes_while_quiet, pumped, settled, until,
+        };
+        use crate::pump::{POLLHUP, POLLIN, Pumped};
+
+        /// Long enough for a thread that spins to make thousands of passes.
+        const QUIET: Duration = Duration::from_millis(100);
+
+        /// A user link without its ping socket. On macOS an ICMP datagram
+        /// socket also gets ICMP meant for other sockets (MEASURED: another
+        /// socket's port unreachable), so the other tests would wake the
+        /// thread and hide a wake that is missing.
+        fn without_ping() -> UserLink {
+            let mut nat = UserLink::new();
+            nat.ping = None;
+            nat
+        }
+
+        /// The machine's port 40000 connected to a host listener through a
+        /// user link on its thread, the handshake done: the link, its
+        /// announcements, the host's end, the link's first sequence number,
+        /// and the host's port. With no timer due for a minute, so only
+        /// the wake a test is about can move the link.
+        fn connected() -> (Pumped<UserLink>, Receiver<()>, TcpStream, u32, u16) {
+            let mut nat = without_ping();
+            nat.rto = Duration::from_secs(60);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            let (host, _) = listener.accept().unwrap();
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!(synack[13], SYN | ACK);
+            let iss = be32(&synack[4..]);
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK, &[]));
+            (link, told, host, iss, port)
+        }
+
+        /// The one connection's host stream, under the link's lock.
+        fn stream<T>(link: &Pumped<UserLink>, f: impl FnOnce(&TcpStream) -> T) -> T {
+            link.with(|nat| {
+                let flow = nat.tcp.values().next().expect("a connection");
+                let Host::Open(stream) = &flow.host else { panic!("not open") };
+                f(stream)
+            })
+        }
+
+        #[test]
+        fn a_forwarded_connection_is_announced_with_its_syn() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            nat.guest_mac = GUEST_MAC; // as the machine's earlier frames said
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            settled(&link);
+            let _host = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            // The accept and the SYN come in two passes: the second is due
+            // at once, not at the thread's next wake.
+            announced(&link, &told);
+            let (src, _, syn) = payload(&link.receive().unwrap());
+            assert_eq!((src, be16(&syn[2..]), syn[13]), (GATEWAY, 23, SYN));
+        }
+
+        #[test]
+        fn a_host_connect_is_announced_with_the_syn_ack() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let nat = without_ping();
+            let hold = Arc::clone(&nat.hold);
+            let (mut link, told) = pumped(nat);
+            // The connect is held back until the thread has passed after the
+            // SYN and gone back to wait: only the connect's thread can wake it.
+            let held = hold.lock().unwrap();
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            settled(&link);
+            let connecting = |nat: &mut UserLink| {
+                nat.tcp.len() == 1
+                    && matches!(nat.tcp.values().next().unwrap().host, Host::Connecting(_))
+            };
+            assert!(link.with(connecting), "the connect is under way");
+            drop(held);
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!((synack[13], be32(&synack[8..])), (SYN | ACK, 101));
+            drop(listener);
+        }
+
+        #[test]
+        fn a_name_lookup_is_announced_with_its_answer() {
+            let nat = without_ping();
+            let hold = Arc::clone(&nat.hold);
+            let (mut link, told) = pumped(nat);
+            // As for a connect: only the lookup's thread can wake it.
+            let held = hold.lock().unwrap();
+            link.send(&query(1, &["localhost"], 1));
+            settled(&link);
+            assert_eq!(link.with(|nat| nat.lookups.len()), 1, "the lookup is under way");
+            drop(held);
+            announced(&link, &told);
+            let (src, proto, body) = payload(&link.receive().unwrap());
+            assert_eq!((src, proto, be16(&body), be16(&body[2..])), (NAMESERVER, UDP, 53, 0xc001));
+            assert_eq!(body[9], 1, "the query's answer");
+        }
+
+        #[test]
+        fn a_udp_answer_is_announced() {
+            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            let (mut link, told) = pumped(without_ping());
+            link.send(&hello(port));
+            let mut buf = [0u8; 100];
+            server.set_read_timeout(Some(GIVE_UP)).unwrap();
+            let (n, from) = server.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], b"hello");
+            // Only the answer can wake the thread now.
+            settled(&link);
+            server.send_to(b"back", from).unwrap();
+            announced(&link, &told);
+            let (src, proto, body) = payload(&link.receive().unwrap());
+            assert_eq!((src, proto, &body[8..]), (GATEWAY, UDP, &b"back"[..]));
+        }
+
+        #[test]
+        fn data_from_the_host_is_announced() {
+            let (mut link, told, mut host, iss, _) = connected();
+            settled(&link);
+            host.write_all(b"pong").unwrap();
+            announced(&link, &told);
+            let (_, _, data) = payload(&link.receive().unwrap());
+            assert_eq!((be32(&data[4..]), &data[20..]), (iss + 1, &b"pong"[..]));
+        }
+
+        #[test]
+        fn what_the_machine_sends_reaches_the_host_with_no_look() {
+            let (mut link, _told, mut host, iss, port) = connected();
+            settled(&link);
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK | PSH, b"there"));
+            // No receive from here on: the thread writes it.
+            let mut buf = [0u8; 5];
+            host.set_read_timeout(Some(GIVE_UP)).unwrap();
+            host.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"there");
+        }
+
+        #[test]
+        fn an_unacknowledged_syn_ack_is_sent_again_unasked() {
+            let mut nat = without_ping();
+            nat.rto = Duration::from_millis(50);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (mut link, told) = pumped(nat);
+            link.send(&segment(GATEWAY, 40000, port, 100, 0, SYN, &[]));
+            announced(&link, &told);
+            let (_, _, synack) = payload(&link.receive().unwrap());
+            assert_eq!(synack[13], SYN | ACK);
+            // Not acknowledged: only the timer can bring it again.
+            settled(&link);
+            announced(&link, &told);
+            let (_, _, again) = payload(&link.receive().unwrap());
+            assert_eq!((again[13], be32(&again[4..])), (SYN | ACK, be32(&synack[4..])));
+            drop(listener);
+        }
+
+        #[test]
+        fn frames_that_wait_before_the_machine_asks_are_found_and_announced() {
+            let mut link = Pumped::new(without_ping()).unwrap();
+            link.send(&arp_request()); // its answer waits
+            let (tell, told) = channel();
+            assert!(link.wake_with(Arc::new(move || {
+                let _ = tell.send(());
+            })));
+            announced(&link, &told);
+            arp_reply(&link.receive().unwrap());
+        }
+
+        #[test]
+        fn dropping_the_link_stops_its_thread_and_closes_its_ports() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (link, _told) = pumped(nat);
+            settled(&link);
+            let (done, dropped) = channel();
+            std::thread::spawn(move || {
+                drop(link);
+                let _ = done.send(());
+            });
+            dropped.recv_timeout(GIVE_UP).expect("the thread stopped in time");
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the forwarded port is free");
+        }
+
+        #[test]
+        fn an_idle_link_leaves_its_thread_waiting() {
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let (mut link, _told) = pumped(nat);
+            // A UDP port of the machine's, so its socket is waited on too.
+            link.send(&hello(server.local_addr().unwrap().port()));
+            settled(&link);
+            assert_eq!(link.with(|nat| nat.udp.len()), 1);
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes with nothing to do");
+        }
+
+        /// A connection whose reads the link holds back, its buffer for the
+        /// machine full and more from the host unread in the socket.
+        fn held_back() -> (Pumped<UserLink>, TcpStream, u32, u16) {
+            let (link, _told, mut host, iss, port) = connected();
+            host.set_nonblocking(true).unwrap();
+            let chunk = [7u8; 65536];
+            let mut left = BUFFER + chunk.len();
+            until("the link holds back its reads", || {
+                match host.write(&chunk[..left.min(chunk.len())]) {
+                    Ok(n) => left -= n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("{e}"),
+                }
+                left == 0 && link.with(|nat| nat.tcp.values().all(|f| !f.reads()))
+            });
+            // What the host wrote may still be on its way.
+            let unread = || stream(&link, |s| events_now(s, POLLIN) & POLLIN != 0);
+            until("the host's data waits in the socket", unread);
+            settled(&link);
+            (link, host, iss, port)
+        }
+
+        #[test]
+        fn a_connection_held_back_leaves_the_thread_waiting() {
+            let (link, _host, _, _) = held_back();
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes while the reads are held back");
+        }
+
+        #[test]
+        fn a_connection_held_back_and_hung_up_leaves_the_thread_waiting() {
+            let (mut link, host, iss, port) = held_back();
+            drop(host);
+            // The machine's end too, so the socket is closed both ways.
+            link.send(&segment(GATEWAY, 40000, port, 101, iss + 1, ACK | FIN, &[]));
+            until("the socket hangs up", || {
+                stream(&link, |s| events_now(s, POLLIN) & POLLHUP != 0)
+            });
+            settled(&link);
+            let passes = passes_while_quiet(&link, QUIET);
+            assert!(passes <= 1, "{passes} passes after the hang-up");
+        }
     }
 }
