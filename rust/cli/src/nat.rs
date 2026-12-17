@@ -38,6 +38,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{
     Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -80,8 +81,9 @@ const WSCALE: u8 = 4;
 /// the most a scaled window can offer. A machine that does not scale
 /// sees at most 65,535 of it.
 const BUFFER: usize = 65535 << WSCALE;
-/// How long the link waits for an acknowledgment before sending again,
-/// how many times, and how long a host connect may take.
+/// How long the link waits for an acknowledgment before sending again
+/// (`UserLink::rto`), how many times, and how long a host connect may
+/// take.
 const RTO: Duration = Duration::from_millis(1000);
 const TRIES: u32 = 8;
 const CONNECT: Duration = Duration::from_secs(10);
@@ -118,6 +120,16 @@ pub struct UserLink {
     forwards: Vec<(TcpListener, u16)>,
     next_port: u16,
     ident: u16,
+    /// How long a connection waits for an acknowledgment before sending
+    /// again: `RTO`, shorter in tests.
+    rto: Duration,
+    /// What a helper thread (a connect, a lookup) calls once it has sent
+    /// its answer, so an I/O thread waiting on the host (`pump.rs`)
+    /// takes it then, not at its next wake.
+    poke: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Held by a test to keep helper threads from starting their work.
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<()>>,
 }
 
 struct Lookup {
@@ -202,7 +214,27 @@ impl UserLink {
             forwards: Vec::new(),
             next_port: FORWARD_PORTS,
             ident: 0,
+            rto: RTO,
+            poke: None,
+            #[cfg(test)]
+            hold: Arc::default(),
         }
+    }
+
+    /// Run `work` on a thread of its own, then poke the I/O thread, if
+    /// there is one, to take what the work sent.
+    fn helper(&self, work: impl FnOnce() + Send + 'static) {
+        let poke = self.poke.clone();
+        #[cfg(test)]
+        let hold = Arc::clone(&self.hold);
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            drop(hold.lock());
+            work();
+            if let Some(poke) = poke {
+                poke();
+            }
+        });
     }
 
     /// Forward the host's 127.0.0.1 port `host` to the machine's port
@@ -335,7 +367,7 @@ impl UserLink {
             return;
         }
         let (tell, told) = channel();
-        std::thread::spawn(move || {
+        self.helper(move || {
             let found = (name.as_str(), 0).to_socket_addrs().ok().map(|addrs| {
                 let mut v4: Vec<Ipv4Addr> = Vec::new();
                 for a in addrs {
@@ -559,7 +591,7 @@ impl UserLink {
         }
         let to = SocketAddr::V4(SocketAddrV4::new(host_side(key.to), key.to_port));
         let (tell, told) = channel();
-        std::thread::spawn(move || {
+        self.helper(move || {
             let _ = tell.send(TcpStream::connect_timeout(&to, CONNECT));
         });
         let iss = initial_sequence(key.port);
@@ -633,7 +665,7 @@ impl UserLink {
                     host_eof: false,
                     fin_sent: false,
                     fin_acked: false,
-                    sent_at: Instant::now() - RTO, // send the SYN now
+                    sent_at: Instant::now() - self.rto, // send the SYN now
                     tries: 0,
                     active: true,
                 },
@@ -740,7 +772,7 @@ impl UserLink {
                 Ok(Ok(stream)) if stream.set_nonblocking(true).is_ok() => {
                     let _ = stream.set_nodelay(true);
                     f.host = Host::Open(stream);
-                    f.sent_at = Instant::now() - RTO; // send the SYN+ACK now
+                    f.sent_at = Instant::now() - self.rto; // send the SYN+ACK now
                 }
                 _ => {
                     self.send_tcp(key, RST | ACK, 0, f.rcv_nxt, 0, &[], None);
@@ -766,7 +798,8 @@ impl UserLink {
         }
         // The host's data for the machine.
         let mut buf = [0u8; 4096];
-        while !f.host_eof && f.syn_acked && f.to_guest.len() < BUFFER {
+        while f.reads() {
+            let Host::Open(stream) = &mut f.host else { break };
             match stream.read(&mut buf) {
                 Ok(0) => f.host_eof = true,
                 Ok(n) => f.to_guest.extend(&buf[..n]),
@@ -779,7 +812,7 @@ impl UserLink {
         }
         // Sending again, from the oldest not acknowledged.
         let now = Instant::now();
-        if (f.snd_nxt != f.snd_una || !f.syn_acked) && now.duration_since(f.sent_at) >= RTO {
+        if f.unacknowledged() && now.duration_since(f.sent_at) >= self.rto {
             f.tries += 1;
             if f.tries > TRIES {
                 return self.abort(key, f);
@@ -914,6 +947,20 @@ impl UserLink {
 }
 
 impl TcpFlow {
+    /// Whether the link reads what the host sends: not before the
+    /// machine has the connection, nor past the end, nor more than the
+    /// buffer holds.
+    fn reads(&self) -> bool {
+        !self.host_eof && self.syn_acked && self.to_guest.len() < BUFFER
+    }
+
+    /// Whether something sent waits for the machine's acknowledgment (a
+    /// SYN counts until acknowledged), so the link sends it again
+    /// `rto` after it last sent.
+    fn unacknowledged(&self) -> bool {
+        self.snd_nxt != self.snd_una || !self.syn_acked
+    }
+
     /// The window to offer the machine.
     fn room(&self) -> usize {
         BUFFER - self.to_host.len()

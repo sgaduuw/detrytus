@@ -7,6 +7,7 @@
 //! `-netdev dgram` or `socket,udp=` backend, or a bridge to the host's
 //! network.
 
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
@@ -92,7 +93,14 @@ pub fn parse_mac(value: Option<String>) -> Result<u64, Fail> {
 /// dropped, as on a cable with nothing at the other end.
 pub struct UdpLink {
     socket: UdpSocket,
+    /// Frames read and not yet taken, oldest first: at most `QUEUE`, the
+    /// rest wait in the socket, which drops what it cannot hold.
+    out: VecDeque<Vec<u8>>,
 }
+
+/// The most frames read ahead of the machine: more than the device
+/// holds (`RX_QUEUE`), so a look finds all it can take.
+const QUEUE: usize = 64;
 
 impl UdpLink {
     fn open(local: &str, peer: &str) -> Result<UdpLink, Fail> {
@@ -110,7 +118,23 @@ impl UdpLink {
         socket.connect(peer_addr).map_err(|e| fail(peer, e))?;
         socket.set_nonblocking(true).map_err(|e| fail(local, e))?;
         room_for_frames(&socket);
-        Ok(UdpLink { socket })
+        Ok(UdpLink { socket, out: VecDeque::new() })
+    }
+
+    /// Read the datagrams that have come, while there is room for them.
+    fn read(&mut self) {
+        // One larger than a frame, so that a datagram too long to be one
+        // arrives too long, and the device drops it, rather than cut down.
+        let mut buf = [0u8; FRAME_MAX + 1];
+        // A refused earlier send can surface here once; try past it.
+        let mut errors = 0;
+        while self.out.len() < QUEUE && errors < 3 {
+            match self.socket.recv(&mut buf) {
+                Ok(n) => self.out.push_back(buf[..n].to_vec()),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => errors += 1,
+            }
+        }
     }
 }
 
@@ -148,18 +172,10 @@ impl Link for UdpLink {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        // One larger than a frame, so that a datagram too long to be one
-        // arrives too long, and the device drops it, rather than cut down.
-        let mut buf = [0u8; FRAME_MAX + 1];
-        // A refused earlier send can surface here once; try past it.
-        for _ in 0..3 {
-            match self.socket.recv(&mut buf) {
-                Ok(n) => return Some(buf[..n].to_vec()),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
-                Err(_) => continue,
-            }
+        if self.out.is_empty() {
+            self.read();
         }
-        None
+        self.out.pop_front()
     }
 
     fn may_receive(&self) -> bool {
