@@ -427,3 +427,48 @@ new:    addi  a0, zero, 2
     let (report, _) = run(&program, 3, true);
     assert_eq!(report.ended, Ended::Exit(2), "the old code ran after fence.i");
 }
+
+/// The report counts, per hart number, the instructions compiled code
+/// ran, of those it retired: nearly all of a loop with the JIT, none
+/// without. The guest litmus tests rest on this to know their shapes
+/// ran compiled (#114 stage 5, PR 5).
+#[test]
+fn the_report_counts_each_harts_compiled_instructions() {
+    let program = r#"
+        .equ  DONE, DATA
+        la    t1, work
+        li    t2, 1
+        li    s0, SLOTS - 27
+        sw    t1, START_PC(s0)
+        sw    t2, CONTROL(s0)
+work:   li    s2, 50000
+        li    t5, 1
+1:      addi  t0, t0, 1
+        addi  s2, s2, -1
+        bnez  s2, 1b
+        li    t4, DONE
+        amoadd t3, t5, (t4)
+        csrr  s1, hartid
+        bnez  s1, stop
+        li    t0, 2
+2:      lw    t3, 0(t4)
+        bne   t3, t0, 2b
+        li    t6, POWER
+        sw    zero, 0(t6)
+stop:   li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+"#;
+    let (report, _) = run(program, 2, true);
+    assert_eq!(report.ended, Ended::Exit(0));
+    assert!(report.compiled.keys().eq(report.instret.keys()), "{report:?}");
+    for (h, &n) in &report.instret {
+        let compiled = report.compiled[h];
+        assert!(n > 150_000, "hart {h} ran its loop: {report:?}");
+        assert!(compiled <= n && compiled * 10 >= n * 9, "hart {h}, compiled: {report:?}");
+    }
+    let (report, _) = run(program, 2, false);
+    assert_eq!(report.ended, Ended::Exit(0));
+    assert!(report.compiled.keys().eq(report.instret.keys()), "{report:?}");
+    assert!(report.compiled.values().all(|&n| n == 0), "interpreted: {report:?}");
+}

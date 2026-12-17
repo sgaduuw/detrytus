@@ -127,18 +127,23 @@ impl Ended {
 
 /// What a run reports: how it ended, how long it took, and how many
 /// instructions each hart number retired, summed over its lives
-/// (CONTEXT.md, #114 stage 3).
+/// (CONTEXT.md, #114 stage 3), and how many of those ran compiled
+/// (#114 stage 5, PR 5): a check that the JIT ran.
 #[derive(Clone, Debug)]
 pub struct Report {
     pub ended: Ended,
     pub wall: Duration,
     pub instret: BTreeMap<i64, i64>,
+    /// The same hart numbers as `instret`; all 0 without the JIT.
+    pub compiled: BTreeMap<i64, i64>,
 }
 
 /// One life of a hart, from its start to its stop or the halt.
 struct Life {
     hart: i64,
     instret: i64,
+    /// Of `instret`, the instructions compiled code ran.
+    compiled: i64,
 }
 
 /// What the devices' lock guards.
@@ -326,7 +331,7 @@ impl Shared {
         let shared = Arc::clone(self);
         let thread = thread::Builder::new().name(format!("hart {h}")).spawn(move || {
             let life = guarded(&shared, &format!("hart {h}'s thread"), || live(&shared, hart, fpu));
-            life.unwrap_or(Life { hart: h, instret: 0 })
+            life.unwrap_or(Life { hart: h, instret: 0, compiled: 0 })
         });
         match thread {
             Ok(thread) => {
@@ -403,6 +408,9 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     // Steps since the clock was read, and steps to interpret before the
     // JIT is asked again.
     let (mut steps, mut declined): (u64, u32) = (0, 0);
+    // Instructions compiled code ran: the JIT's own count of each run,
+    // summed once a run, for the report.
+    let mut compiled: u64 = 0;
     loop {
         let bits = shared.signals.bits(h);
         if bits & HALT != 0 {
@@ -422,6 +430,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
                 if ran > 0 {
                     hart.retire(ran);
                     steps += ran;
+                    compiled += ran;
                     continue;
                 }
                 declined = DECLINED_STEPS;
@@ -446,7 +455,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
             break;
         }
     }
-    Life { hart: h, instret: hart.instret }
+    Life { hart: h, instret: hart.instret, compiled: compiled as i64 }
 }
 
 /// Sleep while the hart waits in `wfi` or `wrs`, until something wakes
@@ -625,16 +634,17 @@ impl Parallel {
             devices.join().expect("the device thread's panic is caught");
         }
         let lives = std::mem::take(&mut shared.lock().lives);
-        let mut instret = BTreeMap::new();
+        let (mut instret, mut compiled) = (BTreeMap::new(), BTreeMap::new());
         for life in lives {
             // `guarded` returns even from a panic.
             let life = life.join().expect("a hart thread's panic is caught");
             *instret.entry(life.hart).or_insert(0) += life.instret;
+            *compiled.entry(life.hart).or_insert(0) += life.compiled;
         }
         if let Err(panic) = commanded {
             panic::resume_unwind(panic);
         }
-        Report { ended, wall: start.elapsed(), instret }
+        Report { ended, wall: start.elapsed(), instret, compiled }
     }
 }
 

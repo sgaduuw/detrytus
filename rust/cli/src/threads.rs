@@ -7,6 +7,7 @@
 //! still open) or for the run's end, then under the devices' lock hands
 //! over what was typed and takes what was written.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
 
@@ -70,11 +71,14 @@ pub(crate) fn run(args: &RunArgs) -> Result<u8, Fail> {
     drop(live); // the terminal as it was, before the last output
     write_out(std::mem::take(&mut machine.bus().console.output));
     if let (true, Ended::Exit(code)) = (args.stats, &report.ended) {
-        let harts: Vec<String> = report.instret.iter().map(|(h, n)| format!("{h}:{n}")).collect();
+        let harts = |counts: &BTreeMap<i64, i64>| {
+            counts.iter().map(|(h, n)| format!("{h}:{n}")).collect::<Vec<_>>().join(" ")
+        };
         eprintln!(
-            "\ndetrytus: {:.3} s, exit {code}, instret {}",
+            "\ndetrytus: {:.3} s, exit {code}, instret {}, compiled {}",
             report.wall.as_secs_f64(),
-            harts.join(" ")
+            harts(&report.instret),
+            harts(&report.compiled)
         );
     }
     told(report.ended)

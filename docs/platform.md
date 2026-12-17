@@ -319,7 +319,7 @@ parts below say what to rely on instead.
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
-| `--stats` | a count of rounds and the exit status | wall time, the exit status and each hart number's `instret` |
+| `--stats` | a count of rounds and the exit status | wall time, the exit status, and each hart number's `instret` and how much of it ran compiled |
 | The JIT | on unless `--no-jit` | on unless `--no-jit`, a JIT on each hart's thread |
 | `debug`, the WebAssembly module | always | not available |
 
@@ -603,8 +603,10 @@ its condition comes to hold or the next one (Time, above).
 - **`--stats`** reports, on a power-off, the wall time, `exit N` as
   rounds mode's line has it, and the `instret` of each hart number that
   ran, summed across that number's starts (a hart stopped and started
-  again begins at 0 each time), instead of a count of rounds:
-  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7`.
+  again begins at 0 each time), instead of a count of rounds; then, for
+  the same hart numbers, how many of those instructions compiled code
+  ran, all 0 with `--no-jit`, which shows whether the JIT ran:
+  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7, compiled -1:0 0:0 1:0`.
 - **Not live only.** `--live` is not needed. Without a terminal, or
   with `--input`, a `--threads` run closes the console once the input
   is read, as rounds mode does. At a terminal with no `--input` the
