@@ -281,6 +281,9 @@ fn fence_i_and_fence_vm_reach_the_port() {
 /// Every `lr` is one `load_reserved`, every `sc` whose reservation holds
 /// one `store_conditional`, whatever their `aq` and `rl`: the Port
 /// orders both as strongly as any of them asks (platform.md, Fences).
+/// The guest litmus (litmus/guest.rs) relies on this: it gives every
+/// `lr` and `sc` `.aqrl`. A Port told `aq` and `rl` needs it to give
+/// each case's own.
 #[test]
 fn lr_and_sc_reach_the_port_as_one_call_each_whatever_their_ordering() {
     for suffix in ["", ".aq", ".rl", ".aqrl"] {
@@ -298,7 +301,8 @@ fn lr_and_sc_reach_the_port_as_one_call_each_whatever_their_ordering() {
 /// Every AMO, `cas` included, is one `update` of the word, whatever its
 /// `aq` and `rl`, with nothing else around it: the Port's update is a
 /// sequentially consistent host read-modify-write, which orders as much
-/// as any of them asks.
+/// as any of them asks. The guest litmus (litmus/guest.rs) relies on
+/// this: it gives every AMO `.aqrl`.
 #[test]
 fn every_amo_reaches_the_port_as_one_update_whatever_its_ordering() {
     for suffix in SUFFIXES {

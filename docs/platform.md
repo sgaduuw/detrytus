@@ -319,7 +319,7 @@ parts below say what to rely on instead.
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
-| `--stats` | a count of rounds and the exit status | wall time, the exit status and each hart number's `instret` |
+| `--stats` | a count of rounds and the exit status | wall time, the exit status, and each hart number's `instret` and how much of it ran compiled |
 | The JIT | on unless `--no-jit` | on unless `--no-jit`, a JIT on each hart's thread |
 | `debug`, the WebAssembly module | always | not available |
 
@@ -401,6 +401,16 @@ code against Rust's model, so it can judge only the shapes that model
 forbids too, and parallel mode's litmus tests
 (rust/parallel/src/tests/litmus.rs) skip the rest under it: those
 above, and an AMO keeping the hart's store before its later load.
+
+The same litmus table also runs as guest programs, each hart's shape
+compiled (litmus/guest.rs), so the accesses that race are compiled
+code's loads, stores and fences, as a program makes them under
+`--threads`. Interpreted, a guest shows no reordering on the hosts
+measured: the interpreter's work between two accesses hides it. Each
+case also checks that its harts ran next to nothing interpreted: at most
+one instruction per 100 tries, where a shape not compiled would cost
+several a try. `fence.i` and a page walk have no guest form, so those two
+cases run at the Port only (CONTEXT.md, #114 stage 5, PR 5).
 
 Device accesses are over-ordered in parallel mode. Every access to a
 device takes one lock, the device reads a command's RAM under it, and
@@ -603,8 +613,10 @@ its condition comes to hold or the next one (Time, above).
 - **`--stats`** reports, on a power-off, the wall time, `exit N` as
   rounds mode's line has it, and the `instret` of each hart number that
   ran, summed across that number's starts (a hart stopped and started
-  again begins at 0 each time), instead of a count of rounds:
-  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7`.
+  again begins at 0 each time), instead of a count of rounds; then, for
+  the same hart numbers, how many of those instructions compiled code
+  ran, all 0 with `--no-jit`, which shows whether the JIT ran:
+  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7, compiled -1:0 0:0 1:0`.
 - **Not live only.** `--live` is not needed. Without a terminal, or
   with `--input`, a `--threads` run closes the console once the input
   is read, as rounds mode does. At a terminal with no `--input` the

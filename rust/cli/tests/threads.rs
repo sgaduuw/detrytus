@@ -223,27 +223,70 @@ early:  li    t6, POWER
 }
 
 /// `--stats` under threads: the wall time, `exit N` where a pattern can
-/// find it, and every hart number that ran with its instructions; no
-/// count of steps, which parallel mode has not.
+/// find it, every hart number that ran with its instructions, and how
+/// many of those ran compiled, for the same hart numbers: none with
+/// `--no-jit`. No count of steps, which parallel mode has not.
+/// harts.s ends before any of its code is hot (`detrytus_jit::HOT`), so
+/// its compiled counts are 0 with the JIT too: a loop that runs long
+/// enough to compile shows that the count is the JIT's.
 #[test]
 fn stats_give_the_exit_and_every_harts_instructions() {
-    let (status, _, stderr) =
-        detrytus(&["run", "examples/harts.s", "--harts", "3", "--threads", "--no-jit", "--stats"]);
-    assert_eq!(status, 0, "{stderr:?}");
-    let line = stderr.lines().find(|l| l.starts_with("detrytus: ")).expect("a stats line");
-    let rest = line.strip_prefix("detrytus: ").unwrap();
-    let (wall, rest) = rest.split_once(" s, ").expect("the wall time first");
-    assert!(wall.parse::<f64>().is_ok(), "{line:?}");
-    let (exit, instret) = rest.split_once(", instret ").expect("exit, then instret");
-    assert_eq!(exit, "exit 0", "{line:?}");
-    let harts: Vec<(i64, i64)> = instret
-        .split(' ')
-        .map(|h| h.split_once(':').expect("HART:COUNT"))
-        .map(|(h, n)| (h.parse().unwrap(), n.parse().unwrap()))
-        .collect();
-    assert_eq!(harts.iter().map(|&(h, _)| h).collect::<Vec<_>>(), [-1, 0, 1], "{line:?}");
-    assert!(harts.iter().all(|&(_, n)| n > 0), "{line:?}");
-    assert!(!line.contains("steps"), "{line:?}");
+    /// Each hart number with its count.
+    type Harts = Vec<(i64, i64)>;
+    let stats = |args: &[&str]| -> (String, Harts, Harts) {
+        let (status, _, stderr) = detrytus(args);
+        assert_eq!(status, 0, "{stderr:?}");
+        let line = stderr.lines().find(|l| l.starts_with("detrytus: ")).expect("a stats line");
+        let rest = line.strip_prefix("detrytus: ").unwrap();
+        let (wall, rest) = rest.split_once(" s, ").expect("the wall time first");
+        assert!(wall.parse::<f64>().is_ok(), "{line:?}");
+        let (exit, rest) = rest.split_once(", instret ").expect("exit, then instret");
+        assert_eq!(exit, "exit 0", "{line:?}");
+        let (instret, compiled) = rest.split_once(", compiled ").expect("instret, then compiled");
+        let harts = |counts: &str| -> Harts {
+            counts
+                .split(' ')
+                .map(|h| h.split_once(':').expect("HART:COUNT"))
+                .map(|(h, n)| (h.parse().unwrap(), n.parse().unwrap()))
+                .collect()
+        };
+        let (instret, compiled) = (harts(instret), harts(compiled));
+        assert!(instret.iter().all(|&(_, n)| n > 0), "{line:?}");
+        let pairs = instret.iter().zip(&compiled);
+        assert!(pairs.clone().all(|(i, c)| i.0 == c.0 && c.1 <= i.1), "{line:?}");
+        assert_eq!(instret.len(), compiled.len(), "{line:?}");
+        assert!(!line.contains("steps"), "{line:?}");
+        (line.to_string(), instret, compiled)
+    };
+    for jit in [false, true] {
+        let mut args = vec!["run", "examples/harts.s", "--harts", "3", "--threads", "--stats"];
+        if !jit {
+            args.push("--no-jit");
+        }
+        let (line, instret, compiled) = stats(&args);
+        assert_eq!(instret.iter().map(|&(h, _)| h).collect::<Vec<_>>(), [-1, 0, 1], "{line:?}");
+        if !jit {
+            assert!(compiled.iter().all(|&(_, n)| n == 0), "{line:?}");
+        }
+    }
+    let source = "
+        .equ  POWER, -39366
+        li    t0, 20000
+1:      addi  t0, t0, -1
+        bne   t0, zero, 1b
+        li    t6, POWER
+        sw    zero, 0(t6)
+";
+    let scratch = Scratch::new("compiled");
+    let file = scratch.file("loop.s", source);
+    for jit in [false, true] {
+        let mut args = vec!["run", &file, "--threads", "--stats"];
+        if !jit {
+            args.push("--no-jit");
+        }
+        let (line, _, compiled) = stats(&args);
+        assert_eq!(compiled.iter().any(|&(_, n)| n > 0), jit, "{line:?}");
+    }
 }
 
 /// A live console whose input has ended (stdin at its end here; Ctrl-D

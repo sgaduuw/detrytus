@@ -1,10 +1,11 @@
 //! Litmus tests of parallel mode's memory order, at the `Port` (#114,
 //! stage 4): for each shape isa.md 5.5 forbids on RAM, harts on host
 //! threads run it through Ports many times, and no try may end in the
-//! forbidden outcome. Guest programs cannot do this yet: the
+//! forbidden outcome. Interpreted guest programs cannot do this: the
 //! interpreter puts tens of nanoseconds between two guest accesses,
-//! which hid every reordering (CONTEXT.md, #114 stage 4), so these wait
-//! for the JIT.
+//! which hid every reordering (CONTEXT.md, #114 stage 4). guest.rs runs
+//! the same table as guest programs compiled by the JIT (#114, stage 5,
+//! PR 5).
 //!
 //! Each case also has an allowed twin: the same shape without the
 //! ordering the case checks, its fences kept as fences with empty sets,
@@ -33,8 +34,14 @@ use std::hint::black_box;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, MutexGuard};
 
 use super::*;
+
+// Compiled code cannot run under Miri, and the assembler reads the
+// working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
+mod guest;
 
 /// A word the harts share, on a host cache line of its own: 27 words,
 /// 216 bytes, apart, in RAM page 1.
@@ -106,10 +113,10 @@ enum Op {
     AmoAdd(Word, i64),
     /// An AMO that stores what it read, polling until that is not 0.
     AmoAwait(Word),
-    /// A load, then a store of `f` of the value: a read-modify-write
-    /// without atomicity, for the twins of the atomicity cases. Loads
-    /// nothing.
-    LdSt(Word, fn(i64) -> i64),
+    /// A load, then a store of the value changed as the `Rmw` says: a
+    /// read-modify-write without atomicity, for the twins of the
+    /// atomicity cases. Loads nothing.
+    LdSt(Word, Rmw),
     /// `lw` whose address depends on the last value loaded (rule 7).
     LdAddr(Word),
     /// `sw` whose value depends on the last value loaded.
@@ -125,6 +132,28 @@ enum Op {
     Reserve(Word),
 }
 use Op::*;
+
+/// What an `LdSt` stores of the value it loaded: data, not a closure,
+/// so that a guest program can do the same (litmus/guest.rs).
+#[derive(Clone, Copy)]
+enum Rmw {
+    /// The value plus 1.
+    Inc,
+    /// The word with its low two trytes 1 and its high tryte kept.
+    LowTwoOnes,
+}
+
+impl Rmw {
+    fn of(self, v: i64) -> i64 {
+        match self {
+            Rmw::Inc => v + 1,
+            Rmw::LowTwoOnes => {
+                let high = (v - low(v, 2 * TRYTE_TRITS)) / (TRYTE_MOD * TRYTE_MOD);
+                1 + TRYTE_MOD + high * TRYTE_MOD * TRYTE_MOD
+            }
+        }
+    }
+}
 
 /// The most values one hart loads in a case.
 const REGS: usize = 4;
@@ -457,7 +486,7 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[LrScAdd(X)], &[LrScAdd(X)]],
-        twin: Some(&[&[LdSt(X, |v| v + 1)], &[LdSt(X, |v| v + 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::Inc)], &[LdSt(X, Rmw::Inc)]]),
         forbidden: |o| o.word(X) != 2,
     },
     Case {
@@ -467,7 +496,7 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[AmoAdd(X, 1)], &[AmoAdd(X, 1)]],
-        twin: Some(&[&[LdSt(X, |v| v + 1)], &[LdSt(X, |v| v + 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::Inc)], &[LdSt(X, Rmw::Inc)]]),
         forbidden: |o| o.word(X) != 2,
     },
     // A block run that covers a word in part, beside another hart's
@@ -479,16 +508,10 @@ static CASES: &[Case] = &[
         tries: 200_000,
         reset: &[&[St(X, 0)], &[]],
         harts: &[&[Fill(X, -1, 2, 1)], &[StTryte(X, 1, 1)]],
-        twin: Some(&[&[LdSt(X, low_two_ones)], &[StTryte(X, 1, 1)]]),
+        twin: Some(&[&[LdSt(X, Rmw::LowTwoOnes)], &[StTryte(X, 1, 1)]]),
         forbidden: |o| o.word(X) != ONES,
     },
 ];
-
-/// The word with its low two trytes 1 and its high tryte kept.
-fn low_two_ones(v: i64) -> i64 {
-    let high = (v - low(v, 2 * TRYTE_TRITS)) / (TRYTE_MOD * TRYTE_MOD);
-    1 + TRYTE_MOD + high * TRYTE_MOD * TRYTE_MOD
-}
 
 /// The value times a zero the compiler cannot see. Added to an address
 /// or a stored value it makes that depend on the value, as rule 7's
@@ -634,9 +657,9 @@ impl Hart {
                 };
                 self.load(v);
             }
-            LdSt(w, f) => {
+            LdSt(w, rmw) => {
                 let v = self.read(w, Access::Load);
-                self.write(w, f(v));
+                self.write(w, rmw.of(v));
             }
             LdAddr(w) => {
                 let at = w.addr() + nothing_from(self.last());
@@ -834,6 +857,18 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
 /// thousands.
 const MIRI_TRIES: u64 = 20;
 
+/// Held by each table's test while it runs. libtest runs tests on
+/// threads at once, and the Port table and the guest table (guest.rs)
+/// each want the host's cores: run together they share them, and the
+/// twins show less, a third as often in one run seen. One at a time,
+/// each table's counts are its own.
+static LITMUS: Mutex<()> = Mutex::new(());
+
+/// `LITMUS`, held: also when the other table's test failed holding it.
+fn one_table_at_a_time() -> MutexGuard<'static, ()> {
+    LITMUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Every case of the table: no try may end in its forbidden outcome.
 /// Each case's count and its twin's are printed (`--show-output`).
 ///
@@ -847,6 +882,7 @@ const MIRI_TRIES: u64 = 20;
     ignore = "needs an optimised build to see reorderings: cargo test --release"
 )]
 fn no_litmus_case_ends_in_its_forbidden_outcome() {
+    let _alone = one_table_at_a_time();
     let shown = |counted: &Result<u64, String>| match counted {
         Ok(n) => n.to_string(),
         Err(why) => format!("failed ({why})"),

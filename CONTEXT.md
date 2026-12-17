@@ -8016,3 +8016,413 @@ work is shell and kernel code every hart runs.
   instructions again.
 - The threads speed gain: harts are parked 58 to 79% of the time, and
   compiling takes about 23% of the busy time (Granny's profile).
+
+### 2026-12-17 · Guest litmus under the JIT; compiled counts in `--stats` (#114, stage 5, PR 5)
+
+The code of stage 5's PR 5, as the PR 5 survey proposed and Eelco
+approved: one litmus table, two runners, and a count of compiled
+instructions in the threads report. Labels: **MEASURED**, **TRACED**,
+**REASONED**. Every figure is from this Mac, an Apple A18 Pro (2
+performance and 4 efficiency cores, arm64 with LSE), release builds,
+with the load average (1, 5, 15 minutes) given where timing matters.
+x86-64 is REASONED only: no x86 host was available.
+
+**One table, two runners.** rust/parallel/src/tests/litmus/guest.rs, a
+child of the Port table's module, makes each case into a guest program
+and runs it on hart threads with `Parallel::use_jit(1)`, so the accesses
+that race are compiled code's own loads, stores and fences.
+- Its one change to the Port table: `LdSt`'s closure became data,
+  `Rmw::{Inc, LowTwoOnes}`, each with its Rust function and its guest
+  code (Q3). The Port table passed unchanged after it.
+- 25 of the 27 cases have a guest form. "MP+fence w,w+fence.i" and
+  "MP+fence w,w+page walk" are printed as skipped and stay at the Port:
+  `fence.i` is never compiled, and a walk needs paging, for an emulator
+  property the Port case pins.
+- A try is the Port's: reset, meet, shape, each hart's loads stored to
+  a line of its own, meet, the leading hart reads the outcome, meet. A
+  meet is `amoadd` on the meet word, a compiled poll, then `fence r,
+  rw`. The AMO ends a compiled run, so the poll and the shape after it
+  are one compiled function.
+- The leading hart keeps a table of distinct outcomes with counts in
+  RAM (at most 64). The host rebuilds each `Outcome` and judges it with
+  the case's own `forbidden`, so both runners use one set of closures.
+  A failed case prints its outcomes.
+- A hung run is given up through `Tend::stop()` when the progress word
+  the leading hart writes after each try has not moved for 20 s, as at
+  the Port. MEASURED under mutant A1 (an AMO as a load then a store,
+  which breaks the harness's own meets): the case and its twin were
+  each given up after 20 s, "after 1 of 200000" and "after 3 of
+  200000", and the test failed by name in 42.19 s. That build went on
+  to the next case, so a harness broken for every case would take 40 s
+  each, beyond CI's 15-minute step, losing all the output. Since
+  Granny's review the first case or twin given up ends the table, and
+  the test fails saying so.
+- Release builds only, as the Port table, and `#[cfg(not(miri))]`:
+  Miri cannot run compiled code, and the assembler reads the working
+  directory.
+
+**Choices the survey left open, and where this differs from it.**
+- **Every `lr`, `sc` and AMO in a shape carries `.aqrl`**, not the
+  suffixes the case's name gives. The Port is not told `aq` or `rl`
+  (mapping.rs pins that), so the run is the same either way. With both
+  bits each program is one isa.md 5.5 holds to the case's rule, and an
+  `Op` needs no new field, which would have been a second change to
+  the Port table.
+- **An `sc` that fails** bumps a word, and the host fails the case, as
+  the Port's `Sc` panics. The survey's outcome slot would have shifted
+  the loads' slots that `forbidden` indexes.
+- **`Reserve`** is the next hart's `lr`, behind one more meet, as the
+  survey said.
+- **A dependency** is on `sub t0, r, r`. TRACED: the JIT loads each
+  operand from the register file separately (`Gen::reg`), so the `isub`
+  has two values and Cranelift at `opt_level` none cannot fold it.
+  On arm64 the guest registers live in memory, so a dependency runs
+  through a store and a reload, which the architecture's dependency
+  order covers (REASONED), as it does for the interpreter.
+- **The compiled check applies to twins too.** A twin that ran
+  interpreted would print a count that means nothing.
+
+**Compiled counts (Q4).** `Report` gains `compiled`, per hart number as
+`instret`. Each hart thread sums the JIT's own count of each compiled
+run, the `ran` it already retires: one add a run, on the hart thread's
+loop only, so rounds mode's code is untouched. Its cost was not
+measured: one add per compiled run of up to 4,096 instructions, on a
+count the JIT already returns, is within "nothing in rounds gets
+slower" and below what a threads measurement could resolve (REASONED).
+`--stats` under threads
+prints it after `instret`, all 0 with `--no-jit`. The rounds line is
+unchanged. tests/jit.rs and the CLI's threads tests pin both (each seen
+failing first). harts.s retires too few instructions to compile at
+`HOT`, so the CLI test also runs a 20,000-turn loop and asserts some
+hart compiled: with the count forced to 0 it failed on "instret
+0:40002, compiled 0:0" (MEASURED).
+
+**The guard (Q2): a bound on interpreted instructions.** As first
+built, a hart had to run 90% of its instructions compiled. Granny's
+review showed that measures the wrong thing: the meets' polls are most
+of the instructions, so a shape that is not compiled, 8 interpreted
+steps a try, still shows 91 to 93%. Under J1 (a `fence` ends the block)
+IRIW passed that guard at 90.2% in one run of three (the harts ranged
+63.7 to 90.2%, not the 75 to 80% first written here). The check now
+bounds what each hart interprets: at most 1 instruction per 100 tries
+(`INTERPRETED_PER_100_TRIES`), 2,000 for a case's 200,000. A correct
+build's leading hart interprets 8 (16 in IRIW), the others 0 or 1
+(Granny's count): starting and stopping. The 90% share is dropped: the
+bound implies more than 99.9% here, and the share is what failed.
+MEASURED, with the mutants in a scratch copy (`git archive` of the
+branch), load 2.6 to 3.5. The new code names only the first hart over
+the bound, so the last column is that hart's share alone; another
+hart of the same run may have fallen below 90%:
+
+| mutant | new bound, 3 runs each | the 90% share of the hart reported, same runs |
+|---|---|---|
+| J1 `Lower::FENCE` false | every case and twin fails, 45 of 45, 3 of 3 | at 90.1 to 91.9% in IRIW's case and twin and WRC's twin in every run, WRC's case in 2; whether the run would pass is not known from these runs. At 512ab42 (the old guard, run 3 above) IRIW's case did pass, at 90.2% |
+| J5 `lt` not compiled (refused in the JIT's gather) | CoRR, a word then a tryte of it, fails, 1,600,001 interpreted, 3 of 3 | passes, at 91.6 to 93.0% |
+| J6 `tfill` not compiled | tfill beside an st fails, 1,600,008 interpreted, 3 of 3 | fails too, at 87.4 to 88.1% |
+| `use_jit(1)` removed (one run, load 5.2) | every case and twin fails, all instructions interpreted | fails |
+
+**Twins on this host** (MEASURED, 3 runs, load 2.7, 5.3, 10.0 with
+Syncthing using about a core, the table 8.33 to 8.38 s), against the
+Port twins of PR B:
+
+| case | guest twin | Port twin (PR B) |
+|---|---|---|
+| SB+fence w,r+fence w,r | 42,115; 39,633; 44,498 | 12,394; 902; 13,609 |
+| SB+lr.rl+fence w,r | 0; 0; 0 | 58,234; 21,944; 31,125 |
+| SB+amoswap.aqrl+fence w,r | 60,001; 55,613; 56,194 | 28,479; 34,143; 47,804 |
+| SB+amoadd.aqrl z between+fence w,r | 60,738; 66,891; 60,624 | 53,043; 59,428; 30,679 |
+| MP+amoswap.rl+amo.aq | 13,216; 7,979; 9,484 | 2,595; 2,145; 10,881 |
+| 2+2W+fence w,w+fence w,w | 4; 24; 5 | 0; 0; 0 |
+| R+fence w,w+fence w,r | 4,449; 5,069; 3,563 | 0; 9; 0 |
+| lr/sc increments | 124,901; 121,739; 115,269 | 196,693 to 199,421 |
+| amoadd increments | 130,931; 110,956; 100,935 | 197,512 to 199,548 |
+| tfill beside an st | 97,557; 96,494; 107,589 | 155,578 to 164,587 |
+| MP (fences, address dependency, sc.rl, lr.aq), LB (all three), IRIW, WRC, S | 0 in every run | 0 |
+
+- **2+2W's twin shows, a first:** it never showed at the Port on this
+  core, nor on CI's runners (PR E). R's shows in every run.
+- **SB+lr.rl's twin cannot show compiled.** The case's `Reserve` of Y
+  goes to the next hart, hart -1, which then stores to Y in the shape:
+  a store to a word it reserved itself. A compiled store that clears an
+  epoch ends its run and calls `cleared` (port.rs), so a run boundary,
+  the thread loop and the barrier in `cleared` sit between that store
+  and the hart's next load, and the window closes (REASONED from the
+  lowering, TRACED in PR 4). The case stays validated at the Port (P4).
+
+**Mutants** (MEASURED, each applied in the PR worktree, rebuilt, the
+guest table run 3 times, then restored and checked against HEAD; load
+2.2 to 6.8 over the matrix, Syncthing using about a core. Since
+Granny's review mutants go in a scratch copy, as an interrupted run
+would have left one in the tree. The J1 row is the first guard's; the
+bound's is above.) The Port column is
+stage 4's matrix (PR B), except the P1 variant's, measured here. J
+mutants change only compiled code, which the Port table never runs.
+
+| mutant | guest table, forbidden per run | Port table (PR B) |
+|---|---|---|
+| P1 `fence(SeqCst)` emptied in `Port::fence` | SB+fences 3 of 3 (37,215; 40,630; 36,176); SB+amoadd between 1 of 3 (6); SB+amoswap 1 of 3 (2) | SB+fences 3 of 3 (4,538 to 10,418); SB+amoadd between 2 of 3; SB+amoswap 1; R 1 |
+| P1 variant: the arm removed, `fence w, r` falls to an Acquire fence | none, 3 runs | none, 2 runs (here, load 2.4) |
+| P2 Release arm removed | none | none |
+| P3 Acquire arm removed | none | none |
+| P4 the `lr` barrier removed | none | SB+lr 3 of 3 (37,004 to 39,657) |
+| K1 AMO compare-and-swap Relaxed | 3 of 3, but 1 to 5 tries a run, a different case each time | SB+amoadd between 3 of 3 (1,618 to 2,819); MP+amos 3 of 3 (329 to 904) |
+| K2 `sc` compare-and-swap Relaxed | none | none |
+| A2 `sc` a load, compare, store | lr/sc increments 3 of 3 (24,094; 28,582; 32,347) | lr/sc increments 2 of 2 |
+| J1 `Lower::FENCE` false (a fence ends the block) | by the first, 90% guard: every case in 2 runs; in the third IRIW passed, its twin failing | n/a |
+| J2 the compiled fence helper does nothing | 3 of 3: SB+fences 138,699 to 142,699; R 69,676 to 84,819; 2+2W 8,892 to 14,285; MP+fences 535 to 9,172; S 4 to 8; SB+amoswap 498 to 640; SB+amoadd between 3 to 677 | n/a |
+
+- **Which P1 stage 4 meant.** The two readings part. The emptied
+  `fence(SeqCst)` matches Sherlock's probe (35,726 to 41,838) and these
+  counts. Falling through to Acquire (`dmb ishld`) failed neither runner
+  on this core. The emptied form at the Port, 2 runs here, gave
+  SB+fences 4 and 8 (load 2.3), far fewer than stage 4's, so the guest
+  table is now the stronger check on this core. `Port::fence` is
+  unchanged since #114 began, so stage 4's P1 can only be a build with
+  no barrier for `fence w, r`. That the Acquire form holds is odd: the
+  architecture lets `dmb ishld` pass an earlier store to a later load,
+  and the twins (no fence) show 40,000 a run. This core appears to
+  order it anyway (REASONED from 0 in 5 runs). Nothing should rely on
+  that.
+- **K1 is weak evidence.** 1 to 5 tries in 200,000, in a case that
+  changes from run to run, mostly cases with no AMO of their own. The
+  likely cause is the harness: its meets are AMOs, and a Relaxed AMO no
+  longer releases each hart's reset and results to the others
+  (REASONED). The Port table catches K1 cleanly and remains the check
+  for it.
+- **What the guest table cannot see, and why** (REASONED unless
+  marked). The Port table, with Miri, still carries these:
+  - P2: it weakens `fence w, w` and `fence r, w`, which order the MP
+    writer, LB, 2+2W, S and R. Their twins are 0 here, or 2+2W's 4 to
+    24 in 200,000, too rare for a mutant to show in 3 runs. Miri catches
+    P2 (PR E).
+  - P3: it weakens `fence r, r`, the reader side of MP, IRIW and WRC,
+    and the meets' `fence r, rw`. No load-to-load reordering has shown
+    on this core, at the Port or compiled. Miri catches P3.
+  - P4: only SB+lr.rl uses the `lr` barrier, and its twin cannot show
+    compiled (above). The Port catches P4.
+  - K2: only MP+sc.rl's reader would see it, a reader-side shape that is
+    0 here, as at the Port. Miri catches K2.
+- **J2 is the guest table's own catch**: a compiled `fence` that orders
+  nothing fails SB, R, 2+2W, MP and S. No Port case runs the JIT's
+  fence. J2 empties every compiled fence at once, the meets' `fence r,
+  rw` included, which may add to the MP and S counts (REASONED). So it
+  shows that losing them all is caught, not that each fence is: P2 and
+  P3, each one kind of fence, pass.
+- A1 is left out of the matrix: it breaks every meet, so each case is
+  given up (above). A3, A4 and J3, the tryte store and run mutants,
+  were not run.
+
+**Validated by the guest table on this host:** SB+fences (P1, J2),
+R (J2), 2+2W (J2), MP+fences (J2), S (J2, weakly), SB+amoswap and
+SB+amoadd between (J2; P1 weakly), lr/sc increments (A2), and every
+case's compiled run (J1, J5, J6, the interpreted bound). MP+amos, amoadd increments and
+tfill beside an st have twins that show, but no mutant of theirs was
+run here.
+
+**x86-64 (REASONED).** TSO allows only a store's passing a later load.
+The compiled store and load are adjacent `mov`s, so the SB-shaped
+twins and R's should show there. P1 should fail, as `fence w, r` is
+then an `mfence`. MP, LB, IRIW, WRC, 2+2W and S cannot show under TSO.
+The Port's SB twins were 0 on CI's x86 runner (PR E), so the first CI
+run of this PR is the first x86 evidence either way.
+
+**CI.** No workflow change beyond a comment. ci.yml's "Test parallel,
+release" step already runs the crate's lib tests with `--show-output`,
+and miri.yml's run of the crate skips the module. libtest runs tests
+on threads at once, so the Port table and the guest table first ran
+together, sharing the cores: in two such runs the guest SB twin was
+13,130 and 18,434, against 39,633 to 44,498 alone, which would have
+confounded the first x86 figures. Both table tests now hold one mutex
+(`LITMUS`), so each runs alone. MEASURED, the whole step, interleaved
+with a build without the mutex, 3 pairs, load 3.4 to 5.4:
+
+| | step | guest SB twin | guest SB+amoswap twin |
+|---|---|---|---|
+| one table at a time | 11.92, 12.80, 12.59 s | 36,689; 40,701; 35,253 | 54,653; 42,831; 37,499 |
+| both at once | 11.02, 11.88, 11.36 s | 8,209; 28,949; 18,051 | 20,305; 27,221; 25,558 |
+
+Run together, the guest SB twin came out about half as often: 18,403
+a run on average, against 37,548. The Port's own SB twin ranged 122 to
+1,049 with the mutex and 82 to 32,309 without. Without the guest
+table the step's tests took 3.00 and 4.72 s, so it adds about 8 s here.
+A 4-vCPU runner should take 10 to 30 s more (REASONED; IRIW's four
+harts are the slow case where cores are short). The 15-minute step
+timeout stays.
+
+**Gates** (MEASURED). Before Granny's review, load 1.4 to 5.5: fmt and
+clippy (`--workspace --all-targets -D warnings`) pass. The workspace
+tests: 991 passed, 2 ignored. The release parallel tests: 71 passed.
+wasm32 builds, actionlint passes, and `rust/jit/tests/clif` is
+unchanged. Miri (nightly 2026-12-12): miri-fast's five steps pass
+under Stacked and Tree Borrows. Rounds are unchanged on trylobite
+9a1d1df: boot 850,387 steps and the benchmark 162,320,961, tryte and
+packed, with the JIT and without, the output the same in all four.
+After it the changes are to tests and docs only: fmt, clippy and the
+workspace tests (991 passed) again, and miri.yml's step, the crate's
+whole lib under Stacked Borrows with the mutex, passes, 10 tests in
+623 s. Rounds run no changed code, so they were not run again.
+
+### 2026-12-17 · Parallel mode under load: httpd and the benchmark (#114, stage 5, PR 5)
+
+The load measurements the PR 5 survey asked for: trylobite's httpd
+under concurrent clients, and the benchmark, in rounds and under
+`--threads`, with the JIT and without. Labels: **MEASURED**,
+**TRACED**, **REASONED**.
+
+**Setup** (MEASURED unless marked).
+- detrytus built from c175b92, since rewritten as f40a3fc (REASONED:
+  the build worktrees are gone, so the commit cannot be checked
+  again). What supports it: the binary prints per-hart `compiled` in
+  `--stats`, which first came in 779ad64, and no runtime code changed
+  from 779ad64 to f40a3fc (TRACED); c175b92 and f40a3fc differ in
+  CONTEXT.md only (TRACED). The control is a
+  second build of the same commit from another path and target
+  directory.
+- trylobite 8b61340 (60ea6ba, the pin to 25ccdf1, plus the load tools:
+  `tools/httpbench.py` and `tools/benchmark.py` under `--threads`),
+  disk built with `TRYFS_TIME=1767225600`, httpd and dhcp running,
+  httpd's `recheck` at 86,400.
+- httpbench: seed 20261217, 7 rounds, the configurations in a random
+  order each round, 3 s to settle and a 3 s warm-up ending at a gate,
+  so no request spans the boundary. Three workloads per run: small
+  (`/small.html`, 8 clients, 10 s), big1 (`/big.bin`, about 1.5 MB, 1
+  client, 5 s) and big4 (`/big.bin`, 4 clients, 5 s).
+- Configurations: r = rounds with the JIT, rn = rounds `--no-jit`, t =
+  threads with the JIT, tn = threads `--no-jit`, tl = threads with the
+  JIT and `--device-latency none`; the digit is `--harts`. The
+  baseline is r1.
+- Host: this MacBook Neo, 2 performance and 4 efficiency cores; load
+  average at each run's start 1.2 to 7.1, median 2.2.
+- A ratio is the configuration's requests a second over r1's in the
+  same round, the median over the 7 rounds.
+
+**Clean** (MEASURED). 336 workload runs (16 configurations, 3
+workloads, 7 rounds) from 112 detrytus runs, one a configuration a
+round serving all three workloads; every one exit 0. None wedged, failed or exited early. No
+request errored after the warm-up and gate, of any kind, so the
+`closed, reused` errors seen while the tools were built did not come
+up here.
+
+**Resolution** (MEASURED). The control against r1, each round: small
+0.93 to 1.00 (median 0.97), big1 0.97 to 1.09 (1.01), big4 0.98 to
+1.09 (1.03). So differences under about 10% are not resolved by this
+matrix.
+
+| config | small | big1 | big4 | small p50 ms | big4 p50 ms | run CPU s | cores |
+|---|---|---|---|---|---|---|---|
+| r1 | 1.00 (249.9 req/s) | 1.00 (7.88 MB/s) | 1.00 (7.70 MB/s) | 31.7 | 764.5 | 26.1 | 0.88 |
+| control | 0.97 | 1.01 | 1.03 | 32.5 | 742.5 | 26.0 | 0.88 |
+| r3 | 0.52 | 0.43 | 0.55 | 61.1 | 1,376.4 | 27.0 | 0.89 |
+| r6 | 0.43 | 0.35 | 0.49 | 74.1 | 1,570.7 | 27.8 | 0.89 |
+| rn1 | 0.75 | 0.83 | 0.83 | 43.9 | 903.0 | 26.4 | 0.89 |
+| rn3 | 0.49 | 0.41 | 0.51 | 65.2 | 1,483.2 | 27.4 | 0.89 |
+| rn6 | 0.40 | 0.33 | 0.45 | 78.7 | 1,688.3 | 27.0 | 0.89 |
+| t1 | 0.63 | 0.09 | 0.10 | 51.5 | 7,379.5 | 14.3 | 0.42 |
+| t3 | 0.94 | 0.09 | 0.10 | 33.2 | 7,555.7 | 19.1 | 0.56 |
+| t6 | 0.93 | 0.09 | 0.10 | 33.1 | 7,699.1 | 19.9 | 0.58 |
+| tn1 | 0.52 | 0.09 | 0.10 | 62.4 | 7,904.2 | 15.9 | 0.46 |
+| tn3 | 0.83 | 0.09 | 0.10 | 38.8 | 7,971.8 | 20.6 | 0.60 |
+| tn6 | 0.83 | 0.09 | 0.10 | 38.3 | 8,025.6 | 21.4 | 0.62 |
+| tl1 | 4.01 | 2.68 | 3.23 | 8.2 | 232.7 | 26.6 | 0.91 |
+| tl3 | 3.42 | 2.30 | 2.85 | 8.3 | 258.1 | 41.7 | 1.42 |
+| tl6 | 2.48 | 2.04 | 2.54 | 12.3 | 285.6 | 44.0 | 1.50 |
+
+"Run CPU s" and "cores" (CPU time over wall time) are per run, and a
+run serves boot, warm-up and all three workloads, so they are not a
+workload's own. p99s are in the matrix's summary (matrix.txt).
+
+Each round's ratio, lowest to highest (MEASURED, from the matrix's
+per-run records):
+
+| config | small | big1 | big4 |
+|---|---|---|---|
+| control | 0.93 to 1.00 | 0.97 to 1.09 | 0.98 to 1.09 |
+| r3 | 0.50 to 0.57 | 0.41 to 0.44 | 0.52 to 0.56 |
+| r6 | 0.39 to 0.46 | 0.34 to 0.37 | 0.45 to 0.50 |
+| rn1 | 0.71 to 0.77 | 0.81 to 0.84 | 0.81 to 0.89 |
+| rn3 | 0.48 to 0.52 | 0.39 to 0.42 | 0.49 to 0.53 |
+| rn6 | 0.39 to 0.44 | 0.33 to 0.35 | 0.44 to 0.46 |
+| t1 | 0.60 to 0.71 | 0.09 to 0.10 | 0.10 to 0.11 |
+| t3 | 0.92 to 1.01 | 0.09 to 0.10 | 0.10 to 0.10 |
+| t6 | 0.92 to 1.01 | 0.09 to 0.10 | 0.09 to 0.11 |
+| tn1 | 0.50 to 0.56 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tn3 | 0.77 to 0.88 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tn6 | 0.82 to 0.89 | 0.09 to 0.10 | 0.09 to 0.10 |
+| tl1 | 3.89 to 4.36 | 2.60 to 2.88 | 3.06 to 3.41 |
+| tl3 | 3.26 to 3.79 | 2.21 to 2.37 | 2.72 to 3.01 |
+| tl6 | 2.02 to 2.69 | 1.92 to 2.14 | 2.49 to 2.83 |
+
+**What it shows.**
+- **Rounds slows as harts are added** (MEASURED): small 0.52 at 3
+  harts and 0.43 at 6, big1 0.43 and 0.35, big4 0.55 and 0.49, at the
+  same 0.89 cores. Rounds runs every hart on one thread, so the added
+  harts share it (REASONED). Without the JIT, rn1 is 0.75 (small) and
+  0.83 (big1, big4).
+- **Threads at the default device latency** (MEASURED): small 0.63,
+  0.94 and 0.93 at 1, 3 and 6 harts; without the JIT 0.52, 0.83 and
+  0.83. big1 and big4 collapse to 0.09 to 0.10 at every hart count,
+  with or without the JIT: a big1 request takes about 2 s (p50 2,039 to
+  2,111 ms against r1's 186), so each run completed 3 big1 requests,
+  or 4 big4 requests (one a client). Requests in flight at the end of
+  the 5 s window are let finish, so those runs' wall ran past it: 5.76
+  to 6.38 s for big1 and 7.36 to 8.08 s for big4. The rates are
+  quantised, and the ratio says only that it is about a tenth.
+- **Why the big transfers collapse** (REASONED, not isolated here):
+  parallel mode charges the network device's stated latency in host
+  microseconds, and the device thread looks at the link every 1 ms
+  (detrytus #192, open). A big transfer is many sends, each paying
+  that, while small replies are few. The tl rows are consistent with
+  it (the collapse goes and the threads run 2 to 4 times r1), but tl
+  changes two things at once, so this matrix does not isolate the
+  cause.
+- **tl is not like-for-like with r1.** `--device-latency none` changes
+  the device model as well as the runner, so the tl ratios are not the
+  speed of threads against rounds. They show what threads reach with
+  device pacing removed: small 4.01, 3.42 and 2.48 at 1, 3 and 6 harts,
+  big1 2.68, 2.30 and 2.04, big4 3.23, 2.85 and 2.54, using 0.91, 1.42
+  and 1.50 cores across the run (MEASURED).
+- **6 harts on this host** (Eelco's direction): only 2 cores are
+  performance cores, so 6 harts' figures say nothing about scaling,
+  under threads or rounds. They are to be measured again on a larger
+  host. 3 harts also exceed the performance cores, so the same caution
+  applies there, less sharply (REASONED).
+
+**The benchmark** (MEASURED, trylobite's `tools/benchmark.py` on the
+same disk, `rsort < words | tee sorted | rsort -r -u | wc`;
+3 runs each, the configurations interleaved, load 1.9 to 2.4; every
+run exit 0 with the same output). Which binary it ran is not recorded:
+the script sets no `DETRYTUS`. It was this branch's runtime code
+(REASONED): every threads row prints `compiled`, which no build before
+779ad64 prints, and no runtime code changed from 779ad64 to f40a3fc.
+Wall time as benchmark.py reports
+it, then detrytus' own (`--stats`):
+
+| config | wall | detrytus wall | instructions | compiled |
+|---|---|---|---|---|
+| rounds, JIT | 3.0 to 3.3 s | n/a | 153,276,289 steps | n/a |
+| rounds, `--no-jit` | 4.6 to 4.9 s | n/a | 153,276,289 steps | n/a |
+| threads, JIT, 1 hart | 4.0 s | 3.641 to 3.651 s | 121.5 M | 78% |
+| threads, JIT, 3 harts | 4.2 to 4.3 s | 3.897 to 3.954 s | 133.8 to 134.0 M | 59 to 60% |
+| threads, JIT, 6 harts | 4.3 to 4.4 s | 3.916 to 4.007 s | 135.5 to 136.2 M | 57 to 58% |
+| threads, `--no-jit`, 1 hart | 4.6 to 4.7 s | 4.274 to 4.298 s | 121.6 M | 0 |
+| threads, `--no-jit`, 3 harts | 4.5 s | 4.121 to 4.171 s | 133.3 to 134.0 M | 0 |
+| threads, `--no-jit`, 6 harts | 4.5 to 4.6 s | 4.138 to 4.216 s | 133.3 to 133.9 M | 0 |
+
+- Rounds counts steps and threads instructions retired, so those
+  columns do not compare across the two (TRACED: platform.md, the
+  `--stats` line). The step count differs from the rounds gate's
+  162,320,961, likely because the guest code is trylobite 60ea6ba's,
+  not 9a1d1df's (REASONED, not traced; 8b61340 adds to 60ea6ba only
+  the two tools, their tests, docs, a .gitignore line and an
+  `httpbench` make target).
+- The per-hart counts, now in `--stats`, show where the work went. At
+  6 harts, harts -3 and -2 carry about 70 M compiled between them (30.5
+  to 31.1 M and 38.6 to 38.9 M), harts 1 and 2 compile almost nothing
+  (0 to 3,560), and harts -1 and 0 fall between (0.4 to 8.7 M). At 3
+  harts the split moves from run to run: hart -1 compiled 29.3, 29.6
+  and 50.0 M. Which hart runs a process is the guest scheduler's
+  choice, so the split is not a property of the build (REASONED).
+- Threads with the JIT took longer than rounds with it on this
+  benchmark, and the JIT gains less under threads: its wall is 0.85 to
+  0.87 of `--no-jit`'s at 1 hart, 0.93 to 0.98 at 3 and 6, against
+  0.61 to 0.72 in rounds (from the wall column, rounded to 0.1 s).
