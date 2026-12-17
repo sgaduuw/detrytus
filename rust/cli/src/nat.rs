@@ -89,6 +89,9 @@ const TRIES: u32 = 8;
 const CONNECT: Duration = Duration::from_secs(10);
 /// A UDP port of the machine's keeps its host socket this long unused.
 const UDP_IDLE: Duration = Duration::from_secs(120);
+/// How long the forwarded ports wait after an accept failed (out of
+/// descriptors, say) before the link tries them again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// A DHCP message: where its options start, past the magic cookie that
 /// ends the fixed part, and the message types it uses.
@@ -118,6 +121,8 @@ pub struct UserLink {
     lookups: Vec<Lookup>,
     /// Forwarded ports: a host listener for each, and the machine's port.
     forwards: Vec<(TcpListener, u16)>,
+    /// After an accept failed: when the listeners are tried again.
+    accept_retry: Option<Instant>,
     next_port: u16,
     ident: u16,
     /// How long a connection waits for an acknowledgment before sending
@@ -212,6 +217,7 @@ impl UserLink {
             tcp: HashMap::new(),
             lookups: Vec::new(),
             forwards: Vec::new(),
+            accept_retry: None,
             next_port: FORWARD_PORTS,
             ident: 0,
             rto: RTO,
@@ -624,11 +630,29 @@ impl UserLink {
 
     /// Connections to forwarded ports: each one a connection from the
     /// gateway to the machine, its SYN sent at the next step.
+    /// An accept that fails, other than for want of a connection, holds
+    /// them all off for `ACCEPT_RETRY`: out of descriptors, a Linux host
+    /// leaves the connection queued and the listener readable, so trying
+    /// again at once would only fail again.
     fn poll_forward(&mut self) {
+        let now = Instant::now();
+        if self.accept_retry.is_some_and(|at| now < at) {
+            return;
+        }
+        self.accept_retry = None;
         let mut new = Vec::new();
         for (listener, guest) in &self.forwards {
-            while let Ok((stream, _)) = listener.accept() {
-                new.push((stream, *guest));
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => new.push((stream, *guest)),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    // Reset before it was taken: gone from the queue.
+                    Err(e) if e.kind() == ErrorKind::ConnectionAborted => {}
+                    Err(_) => {
+                        self.accept_retry = Some(now + ACCEPT_RETRY);
+                        break;
+                    }
+                }
             }
         }
         for (stream, guest) in new {
@@ -1002,7 +1026,8 @@ impl Link for UserLink {
 }
 
 /// What the I/O thread waits on (`pump.rs`): the ping socket, each UDP
-/// port's socket and each forwarded port's listener for reading; each
+/// port's socket and each forwarded port's listener (unless an accept
+/// failed and they wait for `accept_retry`) for reading; each
 /// connection for reading while `step` would read it, and for writing
 /// while the machine's data waits for the host. A connection with
 /// neither is left out, so one held back or hung up does not wake the
@@ -1016,7 +1041,9 @@ impl crate::pump::HostSide for UserLink {
             set.push(PollFd::new(&ping.socket, POLLIN));
         }
         set.extend(self.udp.values().map(|f| PollFd::new(&f.socket, POLLIN)));
-        set.extend(self.forwards.iter().map(|(listener, _)| PollFd::new(listener, POLLIN)));
+        if self.accept_retry.is_none() {
+            set.extend(self.forwards.iter().map(|(l, _)| PollFd::new(l, POLLIN)));
+        }
         for f in self.tcp.values() {
             let Host::Open(stream) = &f.host else { continue };
             let read = if f.reads() { POLLIN } else { 0 };
@@ -1028,12 +1055,13 @@ impl crate::pump::HostSide for UserLink {
     }
 
     /// The first connection due to send again (a forwarded connection's
-    /// first SYN is due at once), or UDP port to close.
+    /// first SYN is due at once), UDP port to close, or retry of the
+    /// forwarded ports.
     fn deadline(&self) -> Option<Instant> {
         let resend = self.tcp.values().filter(|f| matches!(f.host, Host::Open(_)));
         let resend = resend.filter(|f| f.unacknowledged()).map(|f| f.sent_at + self.rto);
         let close = self.udp.values().map(|f| f.used + UDP_IDLE);
-        resend.chain(close).min()
+        resend.chain(close).chain(self.accept_retry).min()
     }
 
     fn pass(&mut self) {
@@ -1823,6 +1851,85 @@ mod tests {
             });
             dropped.recv_timeout(GIVE_UP).expect("the thread stopped in time");
             TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the forwarded port is free");
+        }
+
+        /// An accept that fails, other than for want of a connection,
+        /// leaves the listeners out of the poll set until a retry time,
+        /// which the deadline holds. Out of descriptors (EMFILE), a Linux
+        /// host leaves the connection in the listener's queue, which stays
+        /// readable and would wake the thread again and again (Granny's
+        /// review). Forced here with a socket that cannot accept at all.
+        #[test]
+        fn a_failed_accept_leaves_the_listeners_out_until_a_retry() {
+            use crate::pump::HostSide;
+            use std::os::fd::{AsRawFd, OwnedFd};
+            let mut nat = without_ping();
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            udp.set_nonblocking(true).unwrap();
+            let cannot = TcpListener::from(OwnedFd::from(udp));
+            let fd = cannot.as_raw_fd();
+            let failed = cannot.accept().err().map(|e| e.kind());
+            assert!(failed.is_some_and(|k| k != ErrorKind::WouldBlock), "{failed:?}");
+            nat.forwards.push((cannot, 23));
+            let before = Instant::now();
+            nat.pass();
+            let after = Instant::now();
+            let mut set = Vec::new();
+            nat.interest(&mut set);
+            assert!(set.iter().all(|p| p.fd() != fd), "the listener is left out");
+            let retry = nat.deadline().expect("a retry time");
+            assert!(retry >= before + ACCEPT_RETRY && retry <= after + ACCEPT_RETRY);
+        }
+
+        /// Out of descriptors, a host connection to a forwarded port
+        /// cannot be accepted and stays in the listener's queue, so the
+        /// listener stays readable. The thread must not wake for it again
+        /// and again. Lowers the process's descriptor limit: run alone,
+        /// `cargo test -p detrytus-cli --bin detrytus -- --ignored --exact
+        /// nat::tests::pumped::a_connection_that_cannot_be_accepted_leaves_the_thread_waiting`.
+        /// (Granny's review; a macOS host takes the connection off the
+        /// queue and closes it, so it passes there either way.)
+        #[test]
+        #[ignore = "lowers the process's descriptor limit: run alone"]
+        fn a_connection_that_cannot_be_accepted_leaves_the_thread_waiting() {
+            #[repr(C)]
+            struct Rlimit {
+                cur: u64,
+                max: u64,
+            }
+            unsafe extern "C" {
+                fn getrlimit(resource: i32, rlp: *mut Rlimit) -> i32;
+                fn setrlimit(resource: i32, rlp: *const Rlimit) -> i32;
+            }
+            #[cfg(target_os = "linux")]
+            const RLIMIT_NOFILE: i32 = 7;
+            #[cfg(not(target_os = "linux"))]
+            const RLIMIT_NOFILE: i32 = 8;
+
+            let mut nat = without_ping();
+            nat.forward(0, 23).unwrap_or_else(|e| panic!("{e}"));
+            nat.guest_mac = GUEST_MAC;
+            let port = nat.forwards[0].0.local_addr().unwrap().port();
+            let (link, _told) = pumped(nat);
+            settled(&link);
+
+            let mut was = Rlimit { cur: 0, max: 0 };
+            // SAFETY: both read or write one Rlimit, valid for the call.
+            assert_eq!(unsafe { getrlimit(RLIMIT_NOFILE, &mut was) }, 0);
+            let low = Rlimit { cur: 256.min(was.cur), max: was.max };
+            assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &low) }, 0);
+            // Every descriptor taken but one, which the host's connect takes.
+            let mut taken = Vec::new();
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                taken.push(f);
+            }
+            taken.pop();
+            let host = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+            let passes = passes_while_quiet(&link, QUIET);
+            drop(taken);
+            assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &was) }, 0);
+            host.expect("the host connects, into the listener's queue");
+            assert!(passes <= 1, "{passes} passes while the accept fails");
         }
 
         #[test]

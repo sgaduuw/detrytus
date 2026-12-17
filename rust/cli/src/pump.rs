@@ -40,6 +40,12 @@ impl PollFd {
     pub fn new(socket: &impl AsRawFd, events: i16) -> PollFd {
         PollFd { fd: socket.as_raw_fd(), events, revents: 0 }
     }
+
+    /// The descriptor waited on.
+    #[cfg(test)]
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
 }
 
 /// `nfds_t`: an unsigned long on Linux and some others, an unsigned
