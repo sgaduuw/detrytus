@@ -9,9 +9,10 @@ use detrytus_asm::assemble;
 use detrytus_core::{Hotplug, Idle, Machine, Outcome};
 
 /// Hart 0 starts hart -1, then sleeps until a timer a second away and
-/// powers off with hart -1's STATE + 2 (ABSENT: 1). Hart -1 takes the
-/// console's interrupt, waits for a key and, the key come, stops itself.
-/// Its removal is asked for while it waits, so it goes when it stops.
+/// powers off with hart -1's STATE + 2 (ABSENT is -1, so 1). Hart -1
+/// takes the console's interrupt, waits for a key and, the key come,
+/// stops itself. Its removal is asked for while it waits, so it goes
+/// when it stops.
 const STOPS_ON_A_KEY: &str = "
         .equ  SLOTS, -59049
         .equ  LOCAL, -78732
