@@ -118,6 +118,12 @@ impl Link for Loopback {
     fn may_receive(&self) -> bool {
         !self.frames.is_empty()
     }
+
+    /// Its frames come only during `send`, after which a machine that
+    /// asks looks anyway, so it never needs to call `ready`.
+    fn wake_with(&mut self, _ready: Ready) -> bool {
+        true
+    }
 }
 
 /// A frame on its way out.

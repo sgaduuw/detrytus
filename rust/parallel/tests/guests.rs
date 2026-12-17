@@ -11,7 +11,8 @@
 //! `compiled::`; #114, stage 5, PR 4).
 
 use std::cell::Cell;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use detrytus_asm::assemble;
 use detrytus_core::block::MemoryDisk;
 use detrytus_core::latency::DeviceLatency;
 use detrytus_core::machine::Hotplug;
-use detrytus_core::net::Loopback;
+use detrytus_core::net::{Loopback, Ready};
 use detrytus_parallel::{Ended, Parallel, Report};
 
 /// How long a run may take before the test fails.
@@ -758,11 +759,11 @@ fail:   li    t6, POWER
 
 /// Hart 0 first waits in `wfi` for a block command, so the device thread
 /// has run and planned its sleep with nothing due. A buffer is armed,
-/// the link looked at, and then hart 0 sends a frame
-/// to itself over the loopback link and sleeps in `wfi`, touching no
-/// device but to take each interrupt: the device thread alone must wake
-/// for the send's end (its interrupt) and then for the link's next look
-/// (the frame, into the armed buffer, and its interrupt).
+/// and then hart 0 sends a frame to itself over the loopback link and
+/// sleeps in `wfi`, touching no device but to take each interrupt: the
+/// device thread alone must wake for the send's end, and look at the
+/// link as the send ends (#192), so the frame fills the armed buffer
+/// with no scheduled look, which a loopback link does not get.
 fn the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi() {
     let program = format!(
         r#"{BLOCK}
@@ -807,12 +808,6 @@ fn the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi() {
         sw    t0, RX_SIZE(s1)
         li    t0, 1
         sw    t0, RX_COMMAND(s1)  # armed: no frame waits
-        csrr  t1, time
-        li    t2, 2000
-        add   t2, t1, t2
-2:      csrr  t1, time
-        blt   t1, t2, 2b
-        lw    t0, RX_STATUS(s1)   # 2 ms on: the link is looked at here
         li    t0, DATA
         sw    t0, TX_ADDR(s1)
         li    t0, 20
@@ -845,16 +840,17 @@ list:   .word 1
 }
 
 /// The outside world: a link on which one frame of 20 octets turns up
-/// once `come` is set, whether anyone looks or not.
+/// once `come` is set, whether anyone looks or not. It does not announce
+/// the frame, so the machine must look for it on a schedule.
 struct Later {
-    come: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    come: Arc<AtomicBool>,
     frame: Option<Vec<u8>>,
 }
 
 impl detrytus_core::net::Link for Later {
     fn send(&mut self, _: &[u8]) {}
     fn receive(&mut self) -> Option<Vec<u8>> {
-        if !self.come.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.come.load(Ordering::Acquire) {
             return None;
         }
         self.frame.take()
@@ -864,12 +860,42 @@ impl detrytus_core::net::Link for Later {
     }
 }
 
-/// Hart 0 arms a buffer and sleeps in `wfi` with no device touched; a
-/// frame turns up on the outside link once the buffer is armed, and the
-/// test's thread then leaves the devices alone. Only the device thread's
-/// look at the link every `POLL_ROUNDS` microseconds can bring it in and
-/// wake the hart.
-fn the_device_thread_looks_at_the_link_for_a_hart_in_wfi() {
+/// The outside world as a link that announces its frames (#192): as
+/// `Later`, but it hands the machine's `ready` to the test, which calls
+/// it once the frame has come, and it counts the looks made before the
+/// frame came. A machine that is told of frames needs none of those.
+struct Announced {
+    later: Later,
+    ready: Arc<Mutex<Option<Ready>>>,
+    early: Arc<AtomicUsize>,
+}
+
+impl detrytus_core::net::Link for Announced {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        if !self.later.come.load(Ordering::Acquire) {
+            self.early.fetch_add(1, Ordering::Relaxed);
+        }
+        self.later.receive()
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+    fn wake_with(&mut self, ready: Ready) -> bool {
+        *self.ready.lock().unwrap() = Some(ready);
+        true
+    }
+}
+
+/// Hart 0 arms a buffer and sleeps in `wfi` with no device touched;
+/// `link`'s frame turns up once the buffer is armed and `arrive` has
+/// been called on the test's thread, which then leaves the devices
+/// alone: only the device thread can bring the frame in and wake the
+/// hart. The run's report.
+fn a_hart_in_wfi_waits_for_a_frame_from(
+    link: impl detrytus_core::net::Link + 'static,
+    arrive: impl FnOnce() + Send + 'static,
+) -> Report {
     let program = format!(
         r#"{BLOCK}
         .equ  NET, -314928
@@ -908,21 +934,55 @@ fail:   li    t6, POWER
     for (&addr, &tryte) in &image.trytes {
         m.bus().poke(addr, tryte);
     }
-    let come = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let frame = Some((1..=20).collect());
-    m.bus().net.link = Some(Box::new(Later { come: std::sync::Arc::clone(&come), frame }));
+    m.bus().net.link = Some(Box::new(link));
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let report = m.run_with(|tend| {
             while tend.devices(|bus| bus.net.armed.is_none()) == Some(true) {
                 thread::sleep(Duration::from_millis(1));
             }
-            come.store(true, std::sync::atomic::Ordering::Release);
+            arrive();
         });
         let _ = tx.send(report);
     });
-    let report = rx.recv_timeout(GIVE_UP).expect("the run ended in time");
+    rx.recv_timeout(GIVE_UP).expect("the run ended in time")
+}
+
+/// A link that does not announce its frames (`Later`): only the device
+/// thread's look at it every `POLL_ROUNDS` microseconds can bring the
+/// frame in.
+fn the_device_thread_looks_at_a_link_that_does_not_announce_for_a_hart_in_wfi() {
+    let come = Arc::new(AtomicBool::new(false));
+    let later = Later { come: Arc::clone(&come), frame: Some((1..=20).collect()) };
+    let report = a_hart_in_wfi_waits_for_a_frame_from(later, move || {
+        come.store(true, Ordering::Release);
+    });
     assert_eq!(report.ended, Ended::Exit(20));
+}
+
+/// A link that announces its frames (`Announced`) is looked at when it
+/// says a frame has come, and not on a schedule: the frame comes 5 ms
+/// after the buffer is armed, five scheduled looks' worth, and none of
+/// them may be made (#192).
+fn the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi() {
+    let come = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(Mutex::new(None::<Ready>));
+    let early = Arc::new(AtomicUsize::new(0));
+    let link = Announced {
+        later: Later { come: Arc::clone(&come), frame: Some((1..=20).collect()) },
+        ready: Arc::clone(&ready),
+        early: Arc::clone(&early),
+    };
+    let report = a_hart_in_wfi_waits_for_a_frame_from(link, move || {
+        thread::sleep(Duration::from_millis(5));
+        come.store(true, Ordering::Release);
+        if let Some(ready) = ready.lock().unwrap().as_ref() {
+            ready();
+        }
+    });
+    assert_eq!(report.ended, Ended::Exit(20));
+    let early = early.load(Ordering::Relaxed);
+    assert_eq!(early, 0, "looked at {early} times before it announced a frame");
 }
 
 /// The command's closure panics (`run_with`): the run must still end and
@@ -1088,7 +1148,8 @@ both!(
     console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi,
     a_frame_the_running_thread_hands_in_fills_an_armed_buffer,
     the_device_thread_finishes_a_send_and_looks_at_the_link_for_a_hart_in_wfi,
-    the_device_thread_looks_at_the_link_for_a_hart_in_wfi,
+    the_device_thread_looks_at_a_link_that_does_not_announce_for_a_hart_in_wfi,
+    the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi,
     a_panic_in_run_with_leaves_no_thread_of_the_machine_running,
     tend_stop_ends_a_run_that_waits_said_was_going_on,
     tend_wait_returns_when_the_run_ends,

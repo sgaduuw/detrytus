@@ -11,7 +11,7 @@ use detrytus_core::block::{MemoryDisk, Transfer};
 use detrytus_core::bus::{Access, BusError, CONSOLE_OUT};
 use detrytus_core::isa;
 use detrytus_core::memory::Context;
-use detrytus_core::net::net_addr;
+use detrytus_core::net::{Buffer, Loopback, Sending, net_addr};
 use detrytus_core::trits::{TRYTE_MOD, TRYTE_TRITS, low};
 
 mod litmus;
@@ -352,4 +352,24 @@ fn an_access_after_done_at_sees_the_block_command_finished() {
     let mut ctx = Context::new(0);
     let status = port.read(&mut ctx, detrytus_core::block::block_addr(6), 3, Access::Load).unwrap();
     assert_eq!(status, detrytus_core::block::BLOCK_DONE, "STATUS read 10 ms after done_at");
+}
+
+/// A send finishing is a look at the link: a frame sent over the
+/// loopback link fills the armed buffer in the same catch-up that ends
+/// the send, long before the link's next scheduled look, so a loopback
+/// round trip waits for no look (#192).
+#[test]
+fn a_send_that_finishes_is_followed_by_a_look_at_the_link() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(Loopback::default()));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.catch_up(&mut d, 0);
+    assert!(d.next_poll > 5, "the next scheduled look is after the send ends");
+    d.bus.net.arm(Buffer { addr: 19683, size: 100 });
+    d.bus.net.begin_send(Sending { frame: (1..=20).collect(), done_at: 5 });
+    shared.catch_up(&mut d, 5);
+    assert!(d.bus.net.tx_finished, "the send finished");
+    assert!(d.bus.net.armed.is_none(), "the frame came back into the buffer");
+    assert_eq!(d.bus.peek(19683 + 19, 1).unwrap(), 20, "the frame's last octet");
 }
