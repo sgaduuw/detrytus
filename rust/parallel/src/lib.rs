@@ -336,8 +336,11 @@ impl Shared {
     /// thread, which looks at the link when it next catches up, as
     /// whoever catches up first does. Set before the unpark, and the
     /// unpark's token kept by a thread not yet parked, so no
-    /// announcement is missed. Under the lock, before the device thread
-    /// first takes it, so it plans its first sleep knowing.
+    /// announcement is missed. A link that announces is looked at once
+    /// at the start too, for frames that came before it had a `ready`
+    /// to call. Under the lock, before the device thread first takes it,
+    /// so it plans its first sleep knowing, and the lock orders the
+    /// flag before the first catch-up.
     fn listen(&self, d: &mut Devices, devices: &Thread) {
         let (ready, devices) = (Arc::clone(&self.link_ready), devices.clone());
         if let Some(link) = &mut d.bus.net.link {
@@ -345,6 +348,9 @@ impl Shared {
                 ready.store(true, Release);
                 devices.unpark();
             }));
+            if d.announces {
+                self.link_ready.store(true, Relaxed);
+            }
         }
     }
 

@@ -373,3 +373,38 @@ fn a_send_that_finishes_is_followed_by_a_look_at_the_link() {
     assert!(d.bus.net.armed.is_none(), "the frame came back into the buffer");
     assert_eq!(d.bus.peek(19683 + 19, 1).unwrap(), 20, "the frame's last octet");
 }
+
+/// A link that announces its frames, with one already waiting when the
+/// machine asks it to (`Link::wake_with`): there was no `ready` to call
+/// when that frame came, so nothing will announce it.
+struct WaitingBeforeAsked {
+    frame: Option<Vec<u8>>,
+}
+
+impl detrytus_core::net::Link for WaitingBeforeAsked {
+    fn send(&mut self, _: &[u8]) {}
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        self.frame.take()
+    }
+    fn may_receive(&self) -> bool {
+        true
+    }
+    fn wake_with(&mut self, _ready: detrytus_core::net::Ready) -> bool {
+        true
+    }
+}
+
+/// A frame that waits on an announcing link before the machine starts
+/// listening is looked at by the first catch-up, not left until the
+/// link's next announcement or the guest's next send (#192).
+#[test]
+fn a_frame_waiting_before_the_link_is_asked_to_announce_is_looked_at() {
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().net.link = Some(Box::new(WaitingBeforeAsked { frame: Some((1..=20).collect()) }));
+    let shared = Arc::clone(&m.shared);
+    let mut d = shared.lock();
+    shared.listen(&mut d, &thread::current());
+    d.bus.net.arm(Buffer { addr: 19683, size: 100 });
+    shared.catch_up(&mut d, 0);
+    assert!(d.bus.net.armed.is_none(), "the frame that waited came into the buffer");
+}

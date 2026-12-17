@@ -863,7 +863,8 @@ impl detrytus_core::net::Link for Later {
 /// The outside world as a link that announces its frames (#192): as
 /// `Later`, but it hands the machine's `ready` to the test, which calls
 /// it once the frame has come, and it counts the looks made before the
-/// frame came. A machine that is told of frames needs none of those.
+/// frame came. A machine that is told of frames needs only one of those,
+/// the look at the start for frames that came before it asked.
 struct Announced {
     later: Later,
     ready: Arc<Mutex<Option<Ready>>>,
@@ -963,7 +964,7 @@ fn the_device_thread_looks_at_a_link_that_does_not_announce_for_a_hart_in_wfi() 
 /// A link that announces its frames (`Announced`) is looked at when it
 /// says a frame has come, and not on a schedule: the frame comes 5 ms
 /// after the buffer is armed, five scheduled looks' worth, and none of
-/// them may be made (#192).
+/// them may be made; only the one look at the start (#192).
 fn the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi() {
     let come = Arc::new(AtomicBool::new(false));
     let ready = Arc::new(Mutex::new(None::<Ready>));
@@ -982,7 +983,7 @@ fn the_device_thread_looks_at_a_link_when_it_announces_a_frame_for_a_hart_in_wfi
     });
     assert_eq!(report.ended, Ended::Exit(20));
     let early = early.load(Ordering::Relaxed);
-    assert_eq!(early, 0, "looked at {early} times before it announced a frame");
+    assert_eq!(early, 1, "looked at {early} times before it announced a frame, not once");
 }
 
 /// The command's closure panics (`run_with`): the run must still end and
