@@ -105,8 +105,9 @@ pub trait Link: Send {
     /// - This runs with the machine's devices held (parallel mode's
     ///   lock), so it must not wait for the machine.
     ///
-    /// A machine that never asks (rounds mode) looks every
-    /// `POLL_ROUNDS` rounds.
+    /// A machine that never asks (a rounds run that is not live) looks
+    /// every `POLL_ROUNDS` rounds. A live rounds run asks, and still
+    /// looks every `POLL_ROUNDS` rounds while running.
     fn wake_with(&mut self, _ready: Ready) -> bool {
         false
     }

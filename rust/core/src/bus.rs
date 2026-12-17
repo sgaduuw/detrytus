@@ -488,6 +488,9 @@ impl<R: Ram> Bus<R> {
     /// for the armed buffer. Until then a round's `advance` changes
     /// nothing.
     pub(crate) fn next_event(&self, now: i64) -> i64 {
+        // A due look cannot be seen here today: it is set between chunks
+        // and taken by the round every chunk starts with, before
+        // `fast_rounds` asks. Kept so that this says what it does.
         if self.net.look || self.net.armed.is_some() && !self.net.arrived.is_empty() {
             return now + 1;
         }

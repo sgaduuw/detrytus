@@ -8882,8 +8882,10 @@ left the guest up to that slice ahead.
 **The guest clock, O3** (Eelco's choice from the survey). Wait first,
 then advance by the host time that passed, capped at what the harts
 wait for; a frame or a key after `e` microseconds moves `time` by `e`
-ticks, plus the round that looks. A timer is never early in real time,
-and is late only by the host's wake latency. The real-time and
+ticks, plus the round that looks. A timer is never early in real time
+by more than a tick per wake (Granny's review: each idle round counts
+one tick nobody waited for, so 10,000 wakes before it make it 10 ms
+early at most), and is late only by the host's wake latency. The real-time and
 monotonic clock registers read the host and are not affected.
 
 **Superseded.**
@@ -9000,3 +9002,60 @@ waits overran; without `--net`, 16 steps and 1.06 s; not live, 14
 steps at once. `examples/net.s` live on `--net loop`: 449 steps, the
 frame taken as the send finished, against 1,115 not live. Idle CPU and
 throughput are Eelco's to measure.
+
+**Granny's review** (at dadd118: one critical, two important, five
+minor; her four tests were kept).
+- **Critical: a key typed while every hart waited was answered only at
+  the next frame, key or deadline** (MEASURED by her). The idle
+  decision is made at the start of a round, against wake state the
+  last round left; a key fed between chunks woke the hart later in that
+  round, but the chunk still ended idle, and `turn` then waited on:
+  for good on `Idle::Outside`, until the timer on `Until`. Fixed with
+  one rule in one place, hers: after a round's harts run, `idle` is
+  dropped if any hart in it no longer waits. Non-live runs never set
+  `idle`, so their step counts cannot move (TRACED).
+- **Important: a hot-plug change due the round after every hart
+  starts waiting** was left out of what the skip waits for (its filter
+  keeps only plugs after `now + 1`), so the machine reported
+  `Outside`, and the plug woke hart 0 that round. The same rule covers
+  it. The late plug the filter gives paced and unpaced skips is older
+  than this PR and would change non-live timing: left for a change of
+  its own.
+- **Important: a link I/O thread that dies hung a machine waiting only
+  for announcements**: an idle live run on `Outside`, and, since PR 2,
+  parallel mode's device thread. Now the thread tells the machine as it
+  panics (a guard made first in `pump`, dropped last), and the machine's
+  look finds the lock poisoned and fails. Every way out of `pump` but
+  `stop` is a panic, and each comes under the lock: a failed poll(2)
+  takes it to panic (TRACED), so there is no other exit to cover.
+- **Minor**, all taken: the stale "rounds mode never asks" in
+  `Link::wake_with`'s rustdoc and pump.rs's module doc, and threads.rs's
+  comment naming `LIVE_NET_WAIT`; "a timer is never early" is now "never
+  early by more than a tick per wake" (above, and platform.md);
+  platform.md no longer lists `--net loop` among links an idle machine
+  sleeps on (empty, it stalls); `Live::take`'s rustdoc says a new size
+  ends its wait; `next_event`'s due look stays, with a comment saying
+  why nothing reaches it today.
+
+**The review's tests**, each seen to fail at dadd118 for its reason,
+then pass (MEASURED):
+- rust/cli/tests/idle_key.rs: "waits on the outside world at 309 with
+  the key read and hart 0 running"; "waits until 1000008 at 315 with
+  the key read and hart 0 running".
+- rust/cli/tests/idle_plug.rs: "waits on the outside world at 5 with
+  hart 0 running".
+- pump.rs, `a_link_thread_that_fails_tells_the_machine`: "the machine
+  was told the link failed: Timeout"; without the guard, 3 of 3 runs
+  time out, with it 10 of 10 pass. As first written it failed on the
+  host side's second pass and was flaky with the fix in (4 of 10):
+  `settled` already holds before the thread's first pass, which could
+  take the send's poke and never fail. It now fails on the first pass
+  after a send.
+
+**Gates after the review** (MEASURED, each by its own exit status):
+`cargo fmt --check` and clippy as CI runs it, clean; `cargo test
+--workspace` 1,038 passed, 0 failed, 3 ignored; the parallel release
+lib, 22 passed; the wasm32 release build, built; the new and changed
+tests (pace.rs, idle_key.rs, idle_plug.rs, live.rs's, pump.rs's, the
+bus test) 20 times in a row, 20 of 20. The live 1,000,000-tick sleep
+with `--net user` still takes 15 or 16 steps and 1.01 to 1.02 s.

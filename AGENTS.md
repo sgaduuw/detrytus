@@ -99,6 +99,7 @@ and hides a failure.
 | `rust/wasm/src/` | the machine as a WebAssembly module for a web page (`docs/wasm.md`); boots `rust/cli/src/boot.s` |
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | idle time: paced, as the web page does, or waited for in real time, as a live console does (the link's looks included), on both RAM layouts |
+| `rust/cli/tests/idle_key.rs`, `idle_plug.rs` | in real time, a key fed or a hot-plug change due while every hart waits wakes a hart in that round, and the machine is then not idle |
 | `rust/cli/tests/lockstep.rs` | one hart running among waiting ones: batched rounds, interpreted and compiled, against single rounds; on `PackedRam` too, interpreted and compiled, against `TryteRam` |
 | `rust/cli/tests/threads.rs` | `run --threads`, bounded in wall time: every example against rounds mode, with the JIT and without, schedule-free; every hart stopped (status 124), `--input` closed after its bytes, `--stats`' harts |
 | `rust/cli/tests/reservations.rs` | reservations where isa.md 7.9 leaves a choice, which the conformance suite cannot hold: a failing `sc` never faults, and where the two RAM layouts part |

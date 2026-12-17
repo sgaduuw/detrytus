@@ -153,7 +153,9 @@ impl Live {
     }
 
     /// What has been typed, waiting up to `wait` for the first of it;
-    /// once the console has closed, at once.
+    /// once the console has closed, at once. A new terminal size ends
+    /// the wait too, with nothing typed: parallel mode's console loop
+    /// then hands the size over and waits again.
     pub fn take(&mut self, wait: Duration) -> Typed {
         self.wait(Some(if self.ended { Duration::ZERO } else { wait }))
     }
