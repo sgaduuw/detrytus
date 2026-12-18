@@ -518,8 +518,8 @@ fn a_link_that_panics_when_asked_to_announce_ends_the_run() {
 /// looking wakes without parking its thread: the look before the park
 /// (`sleep_with`'s poll, #201) sees the reservation gone. The poll here
 /// is far longer than the store's delay, so the test does not depend on
-/// the host's timing; a park panics. Not under Miri: it sleeps 20 ms
-/// and spins on the host's clock meanwhile, which Miri runs far slower.
+/// the host's timing; a park panics. Not under Miri: the assembler reads
+/// the working directory, which Miri's isolation refuses.
 #[cfg(not(miri))]
 #[test]
 fn a_hart_in_wrs_sees_a_store_while_it_looks_and_never_parks() {
@@ -554,7 +554,9 @@ fn a_hart_in_wrs_sees_a_store_while_it_looks_and_never_parks() {
 }
 
 /// Only `wrs` looks before it parks; `wfi`, which mostly waits long,
-/// parks at once (`poll_for`, #201).
+/// parks at once (`poll_for`, #201). Not under Miri: the assembler reads
+/// the working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
 #[test]
 fn only_wrs_looks_before_it_parks() {
     let image = detrytus_asm::assemble(
