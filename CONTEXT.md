@@ -9222,6 +9222,13 @@ load", REASONED there, not isolated).
 - **5 µs to set up a send** (doorbell, descriptor fetch, DMA start) is
   the least certain figure: plausible for a host NIC, not sourced from
   a datasheet. It is small against a full frame's 13 µs on the wire.
+- **What the figures bound** (Granny's review, TRACED): throughput only
+  for a hart that does not sleep. A hart that polls STATUS sees a
+  command finish at its figure (its access catches the devices up,
+  `Port::device`, `catch_up`); a hart asleep in `wfi` is woken after
+  the host's wake-up lateness besides (platform.md, Waiting: 50 µs
+  sleeps take a median 66 to 80 µs, up to 1,827), which is longer than
+  6 or 30 µs, so for it the figure is a floor.
 
 **Rejected.**
 - **A third word for `--device-latency`** (say `fast`), in the
@@ -9255,9 +9262,11 @@ entries say so. The 2026-12-13 `--device-latency` entry's
   `a_block_command_wakes_a_hart_in_wfi_at_realistic_latency`: its floor
   is now 60 µs (two one-block commands), a lower bound only, so it
   cannot fail on the old figures and is not a guard of the new ones.
-- Rounds tests untouched and passing: bus.rs's two latency tests,
-  idle_skip.rs, pace.rs, lockstep.rs, the conformance suite and the
-  golden transcripts.
+- Rounds tests passing: bus.rs's two latency tests
+  (`realistic_latency_keeps_the_stated_rounds` edited only in its
+  imports, which moved into it), and, untouched, idle_skip.rs,
+  pace.rs, lockstep.rs, the conformance suite and the golden
+  transcripts.
 
 **Gates** (MEASURED on this branch, each by its own exit status; this
 Mac, stable 1.100.1): `cargo fmt --check` and `cargo clippy
@@ -9266,3 +9275,56 @@ passed, 0 failed, 3 ignored (1,044 at abb8431, and 4 new); `cargo test
 --release -p detrytus-parallel --lib`, 23 passed; the wasm32 release
 build, built; guests.rs and the new unit tests 10 times in a row, 10 of
 10. Throughput under the new figures is Eelco's to measure.
+
+**Granny's review** (no critical, one important, five minor; all
+taken).
+- **Important, the docs.** The figures are below the host's sleep
+  floor, so platform.md's step comparison held only for a polling
+  hart. It now says so (about 700 to 850 steps at the measured 24 to 28
+  steps a microsecond, for a hart that polls), and the figures
+  paragraph and this entry say the figure is a floor for a hart in
+  `wfi` (above).
+- **Minor.** main.rs's `device_latency` comment no longer says rounds;
+  this entry says the bus.rs test was edited in its imports; a long
+  line in platform.md's Options is rewrapped, and its BUSY bullet says
+  a driver cannot rely on reading BUSY under parallel mode's
+  `realistic` either (6 µs a send, 30 a block; trylobite's netd
+  already takes DONE at once, netd.s:275-278, as Granny TRACED);
+  send's ceiling holds for `len` of -148 and up, which the comment now
+  says, and a `debug_assert` pins `start_send`'s range.
+- **Minor, the guards.** `a_parallel_machine_takes_parallel_mode_s_figures`
+  now assigns `bus.latency` as threads.rs does before storing the
+  commands, and `none_in_a_parallel_machine_is_one_microsecond` (rust/parallel/src/tests.rs)
+  pins `none` at 1 µs for a block command and a send. Both pass on the
+  code; each was seen to fail under a mutant, then restored (MEASURED):
+  - the delay sites reading `TimeBase::Rounds` for `self.time_base`:
+    "a one-block command, left: Some(1100), right: Some(30)";
+  - `Parallel::bus()`, the path the command line assigns `latency`
+    through, resetting `time_base`: the same;
+  - `none` ignored in the `Microseconds` arm: "a block command under
+    none, left: Some(30), right: Some(1)", and latency.rs's
+    `dropped_takes_one_tick_in_either_base`, "left: 30, right: 1".
+
+**Measured by Granny** (MEASURED; release builds, Rust 1.100.1,
+trylobite 1133a6b's disk, httpbench 3 rounds, seed 193, abb8431 as the
+base; this 2P+4E laptop):
+- `--threads` at the default latency, 1 hart, base to PR 4: small 148
+  to 1,038 req/s; big1 0.63 to 19.2 MB/s; big4 0.69 to 22.4 MB/s. The
+  new default is 0.91 to 0.99 of `none` (`none`: 1,048 req/s, 20.4 and
+  24.6 MB/s).
+- `none` unchanged: a controlled run against abb8431, ratios 0.98,
+  1.01 and 1.00.
+- 3 and 6 harts at the new default are slower than 1 (small 719 and
+  574 req/s; big1 15.9 and 14.2, big4 19.0 and 17.2 MB/s), where base,
+  at the old figures, was capped near 0.6 MB/s whatever the count.
+  Noted only, not caused by this PR (REASONED: the device model is no
+  longer the limit, and more harts contend on this 2P+4E host).
+- Idle `--live --threads --net user`: 0.1% of a core before and after.
+- trylobite #317's setup (small, `--warmup 0`, 6 rounds, seed 317, 1
+  hart): 12 errors on both builds; 144 to 944 req/s.
+
+**Gates after the review** (MEASURED, each by its own exit status):
+fmt and clippy as CI runs it, clean; `cargo test --workspace` 1,049
+passed, 0 failed, 3 ignored (one test more); the parallel release lib,
+24 passed; the wasm32 release build, built; detrytus-parallel's tests
+(lib, guests.rs, jit.rs) and latency.rs's 10 times in a row, 10 of 10.

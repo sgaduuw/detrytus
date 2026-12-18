@@ -528,7 +528,11 @@ In parallel mode a block command or a network send also takes a
 device latency, measured in the host's time: it finishes no sooner
 than that latency after it is given, or when the host's work is done
 if that is later. The figures are parallel mode's own, those of fast
-hardware of today (CONTEXT.md, #192 PR 4), in whole microseconds:
+hardware of today (CONTEXT.md, #192 PR 4), in whole microseconds. A
+hart that polls STATUS sees a command finish at its figure; a hart
+asleep in `wfi` is woken after the host's wake-up lateness besides
+(Waiting, below), which can be longer than the figure, so for it the
+figure is a floor:
 
 - **A block command** takes 20 + 10·COUNT microseconds: 30 for one
   block, 100 for eight. That is an NVMe-class drive at queue depth 1.
@@ -548,10 +552,12 @@ unix host every link `run` attaches announces: `--net user` and `udp:`
 each have a thread that waits on the host's sockets and tells the
 device thread as a frame comes (#192). A link that does not announce
 (on another host, or if its thread cannot be started) is looked at
-every 1,000 microseconds. Against an interpreted hart, which
-runs some tens of steps a microsecond, a one-block read then costs some
-hundreds of steps, the order of the 1,100 rounds that rounds mode
-charges; a compiled hart runs more steps in the same time. A kernel has
+every 1,000 microseconds. For a hart that polls, a one-block read
+then costs about 700 to 850 steps at the 24 to 28 steps a microsecond
+measured for an interpreted hart, the order of the 1,100 rounds that
+rounds mode charges; a compiled hart runs more steps in the same time.
+A hart asleep in `wfi` is woken after the host's wake-up lateness
+(Waiting), so the figure is a floor there. A kernel has
 a real wait to fill in either mode, unless the run asks for
 `--device-latency none` (Options, below), which makes a command or a
 send take 1 microsecond.
@@ -680,9 +686,10 @@ mode's in microseconds of host time (Time and devices, above). The
 two are different figures, not one figure in two units. `none` drops
 it: in rounds mode a command finishes in the next round, so a run
 stays deterministic and shows only the machine's own cost; in parallel
-mode it finishes when the host's work is done. Either way a guest still waits for STATUS or the interrupt, so
-a correct driver works under both. Both modes have it (`debug`
-takes it too, and `restart` keeps it, as for `--clock`).
+mode it finishes when the host's work is done. Either way a guest
+still waits for STATUS or the interrupt, so a correct driver works
+under both. Both modes have it (`debug` takes it too, and `restart`
+keeps it, as for `--clock`).
 
 - **No BUSY under `none`, in rounds mode.** A command stored in a
   round finishes at the start of the next, before the issuing hart's
@@ -692,7 +699,10 @@ takes it too, and `restart` keeps it, as for `--clock`).
   or asserts BUSY, works under `realistic` because the command takes at
   least 100 rounds, and can fail under `none`; so `none` also exposes
   that mistake. In parallel mode a command takes 1 microsecond under
-  `none`, so the issuing hart can read BUSY.
+  `none`, so the issuing hart can read BUSY. In parallel mode a
+  command takes at least 6 microseconds (a send) or 30 (a block)
+  under `realistic`, so a driver cannot rely on reading BUSY after
+  issuing one.
 - **Not for `--live`, in rounds mode.** `none` does not speed up a
   rounds `--live` run, which already skips device waits without
   waiting in real time (Time, above); it changes only what the guest sees. Parallel mode
