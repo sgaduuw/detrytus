@@ -98,6 +98,13 @@ const DECLINED_STEPS: u32 = 8;
 /// Waiting).
 const RECHECK: Duration = Duration::from_micros(50);
 
+/// How long a hart's thread in `wrs` keeps looking at its word, its
+/// lines and the halt before it parks (platform.md, Waiting). Measured
+/// on trylobite's httpd at 6 harts (#201): 20 gave 1.17 times the
+/// requests a second of no look, 5 about a third of that gain, and 50, or
+/// looking in `wfi` too, no more for more host CPU.
+const POLL_WRS: Duration = Duration::from_micros(20);
+
 /// How a parallel run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -522,7 +529,32 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
 /// Sleep while the hart waits in `wfi` or `wrs`, until something wakes
 /// it (`can_wake`): false if the machine halted instead.
 fn sleep(shared: &Shared, hart: &mut Hart, port: &Port) -> bool {
+    let poll = poll_for(hart);
+    sleep_with(shared, hart, port, poll, |wait| match wait {
+        Some(wait) => thread::park_timeout(wait),
+        None => thread::park(),
+    })
+}
+
+/// How long a waiting hart's thread looks again before it parks. A
+/// `wrs` most often waits on a lock another hart holds for a few
+/// microseconds, where a park costs a host wake of tens (#201); a `wfi`
+/// most often waits far longer, so looking would only spend a host core.
+fn poll_for(hart: &Hart) -> Duration {
+    if hart.watching() { POLL_WRS } else { Duration::ZERO }
+}
+
+/// `sleep`, looking again for `poll` before the thread parks, and
+/// parking by `park` (with how long at most, or None for no bound).
+fn sleep_with(
+    shared: &Shared,
+    hart: &mut Hart,
+    port: &Port,
+    poll: Duration,
+    mut park: impl FnMut(Option<Duration>),
+) -> bool {
     let h = hart.context().hart();
+    let parks_at = Instant::now() + poll;
     loop {
         let bits = shared.signals.bits(h);
         if bits & HALT != 0 {
@@ -534,18 +566,19 @@ fn sleep(shared: &Shared, hart: &mut Hart, port: &Port) -> bool {
             wake(hart);
             return true;
         }
+        if Instant::now() < parks_at {
+            std::hint::spin_loop();
+            continue;
+        }
         // A deadline is only ever set while watching.
         let due = hart.timer_deadline().into_iter().chain(hart.deadline()).min();
         let wait = due.map(|t| Duration::from_micros((t - hart.time).max(1) as u64));
         if hart.watching() {
             let wait = wait.map_or(RECHECK, |w| w.min(RECHECK));
             let held = || port.holds_reservation(hart.context());
-            shared.signals.watch(h, held, || thread::park_timeout(wait));
+            shared.signals.watch(h, held, || park(Some(wait)));
         } else {
-            match wait {
-                Some(wait) => thread::park_timeout(wait),
-                None => thread::park(),
-            }
+            park(wait);
         }
     }
 }
