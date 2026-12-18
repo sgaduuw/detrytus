@@ -354,6 +354,35 @@ fn an_access_after_done_at_sees_the_block_command_finished() {
     assert_eq!(status, detrytus_core::block::BLOCK_DONE, "STATUS read 10 ms after done_at");
 }
 
+/// A parallel machine's devices count host microseconds, so `realistic`
+/// is parallel mode's figures there, not rounds mode's (#192 PR 4): a
+/// one-block command takes 30 us, not 1,100, and a send of the smallest
+/// frame 6 us, not 114. No run has begun, so the host's clock reads 0.
+#[test]
+fn a_parallel_machine_takes_parallel_mode_s_figures() {
+    const TX_ADDR: i64 = -12;
+    const TX_LEN: i64 = -9;
+    const TX_COMMAND: i64 = -6;
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+    m.bus().net.link = Some(Box::new(Loopback::default()));
+    poke_word(&mut m, 19683, 2); // the scatter list: page 2
+    let shared = Arc::clone(&m.shared);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let ctx = &mut Context::new(0);
+    let block = detrytus_core::block::block_addr;
+    port.write(ctx, block(0), 3, 19683).unwrap(); // LIST
+    port.write(ctx, block(-3), 3, 1).unwrap(); // COUNT
+    port.write(ctx, block(3), 3, BLOCK_READ).unwrap(); // COMMAND
+    port.write(ctx, net_addr(TX_ADDR), 3, 19683).unwrap();
+    port.write(ctx, net_addr(TX_LEN), 3, 14).unwrap();
+    port.write(ctx, net_addr(TX_COMMAND), 3, detrytus_core::net::NET_SEND).unwrap();
+    let d = shared.lock();
+    assert_eq!(d.bus.now, 0, "the host's clock before the run");
+    assert_eq!(d.bus.block.done_at(), Some(30), "a one-block command");
+    assert_eq!(d.bus.net.done_at(), Some(6), "a send of 14 octets");
+}
+
 /// A send finishing is a look at the link: a frame sent over the
 /// loopback link fills the armed buffer in the same catch-up that ends
 /// the send, long before the link's next scheduled look, so a loopback

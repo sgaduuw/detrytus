@@ -30,12 +30,13 @@
 //! woken. A hart's device access does the same catching up first, and
 //! after it the part that needs no time (a buffer just armed takes a
 //! frame that waits); it wakes the device thread only when the access
-//! brought the next thing due forward. The devices state their latency
-//! in rounds; here those figures are microseconds (CONTEXT.md,
-//! #114 stage 3). The link is looked at whenever a send finishes, and
-//! besides that when it announces that frames wait (`Link::wake_with`),
-//! or, for a link that does not announce, every `POLL_ROUNDS`
-//! microseconds (#192).
+//! brought the next thing due forward. The devices' clock counts host
+//! microseconds here, so their latency is parallel mode's own figures,
+//! a fast drive's and a gigabit link's, not rounds mode's (`TimeBase`,
+//! CONTEXT.md #192 PR 4). The link is looked at whenever a send
+//! finishes, and besides that when it announces that frames wait
+//! (`Link::wake_with`), or, for a link that does not announce, every
+//! `POLL_ROUNDS` microseconds (#192).
 //!
 //! The first outcome recorded under the lock is the run's; recording it
 //! halts every hart, and any device access after it acts as power-off.
@@ -66,6 +67,7 @@ use detrytus_core::entropy::Entropy;
 use detrytus_core::fpu::Fpu;
 use detrytus_core::hart::{Hart, Stop};
 use detrytus_core::harts::{self, MAX_HART, Start};
+use detrytus_core::latency::TimeBase;
 use detrytus_core::machine::{Hotplug, can_wake, hart_numbers, wake};
 use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
@@ -564,8 +566,12 @@ impl Parallel {
         assert!((1..=harts::HARTS).contains(&n), "a machine has 1 to 729 harts");
         let present = hart_numbers(n);
         let ram = Arc::new(PackedRam::new(ram_pages));
+        let mut bus = Bus::with_ram(ram_pages, &present, Arc::clone(&ram));
+        // The devices' clock counts host microseconds here, so
+        // `realistic` means parallel mode's figures (#192 PR 4).
+        bus.time_base = TimeBase::Microseconds;
         let devices = Devices {
-            bus: Bus::with_ram(ram_pages, &present, Arc::clone(&ram)),
+            bus,
             ended: None,
             epochs: vec![Epochs::first_life(); harts::HARTS as usize],
             fpus: BTreeMap::new(),
