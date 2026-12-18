@@ -554,7 +554,8 @@ device thread as a frame comes (#192). A link that does not announce
 (on another host, or if its thread cannot be started) is looked at
 every 1,000 microseconds. For a hart that polls, a one-block read
 then costs about 700 to 850 steps at the 24 to 28 steps a microsecond
-measured for an interpreted hart, the order of the 1,100 rounds that
+of an interpreted hart (24 measured for a load and store loop; 28 from
+256 steps in about 9 microseconds), the order of the 1,100 rounds that
 rounds mode charges; a compiled hart runs more steps in the same time.
 A hart asleep in `wfi` is woken after the host's wake-up lateness
 (Waiting), so the figure is a floor there. A kernel has
@@ -701,8 +702,9 @@ keeps it, as for `--clock`).
   that mistake. In parallel mode a command takes 1 microsecond under
   `none`, so the issuing hart can read BUSY. In parallel mode a
   command takes at least 6 microseconds (a send) or 30 (a block)
-  under `realistic`, so a driver cannot rely on reading BUSY after
-  issuing one.
+  under `realistic`, so the issuing hart usually reads BUSY, but one
+  the host deschedules for longer than that reads DONE at once; a
+  driver cannot rely on BUSY.
 - **Not for `--live`, in rounds mode.** `none` does not speed up a
   rounds `--live` run, which already skips device waits without
   waiting in real time (Time, above); it changes only what the guest sees. Parallel mode

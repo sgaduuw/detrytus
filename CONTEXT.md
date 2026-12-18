@@ -9274,14 +9274,16 @@ Mac, stable 1.100.1): `cargo fmt --check` and `cargo clippy
 passed, 0 failed, 3 ignored (1,044 at abb8431, and 4 new); `cargo test
 --release -p detrytus-parallel --lib`, 23 passed; the wasm32 release
 build, built; guests.rs and the new unit tests 10 times in a row, 10 of
-10. Throughput under the new figures is Eelco's to measure.
+10. Throughput under the new figures: measured below.
 
 **Granny's review** (no critical, one important, five minor; all
 taken).
 - **Important, the docs.** The figures are below the host's sleep
   floor, so platform.md's step comparison held only for a polling
-  hart. It now says so (about 700 to 850 steps at the measured 24 to 28
-  steps a microsecond, for a hart that polls), and the figures
+  hart. It now says so (about 700 to 850 steps at 24 to 28 steps a
+  microsecond, for a hart that polls: 24 measured for a load and store
+  loop in the #114 review, 28 from parallel mode's 256 steps in about
+  9 microseconds), and the figures
   paragraph and this entry say the figure is a floor for a hart in
   `wfi` (above).
 - **Minor.** main.rs's `device_latency` comment no longer says rounds;
@@ -9305,7 +9307,7 @@ taken).
     none, left: Some(30), right: Some(1)", and latency.rs's
     `dropped_takes_one_tick_in_either_base`, "left: 30, right: 1".
 
-**Measured by Granny** (MEASURED; release builds, Rust 1.100.1,
+**Measured by Avasarala** (MEASURED; release builds, Rust 1.100.1,
 trylobite 1133a6b's disk, httpbench 3 rounds, seed 193, abb8431 as the
 base; this 2P+4E laptop):
 - `--threads` at the default latency, 1 hart, base to PR 4: small 148
@@ -9316,7 +9318,8 @@ base; this 2P+4E laptop):
   1.01 and 1.00.
 - 3 and 6 harts at the new default are slower than 1 (small 719 and
   574 req/s; big1 15.9 and 14.2, big4 19.0 and 17.2 MB/s), where base,
-  at the old figures, was capped near 0.6 MB/s whatever the count.
+  at the old figures, was capped near 0.6 MB/s whatever the count
+  (big1 0.63, 0.62 and 0.62 MB/s at 1, 3 and 6 harts).
   Noted only, not caused by this PR (REASONED: the device model is no
   longer the limit, and more harts contend on this 2P+4E host).
 - Idle `--live --threads --net user`: 0.1% of a core before and after.
