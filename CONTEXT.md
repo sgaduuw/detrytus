@@ -4027,6 +4027,9 @@ conforms with no code change.
   of the era the ISA imagines are still to be chosen. This narrows
   #103's direction for parallel mode: a device takes the time a real one
   would, while caps beyond that (#103's pacing) stay ruled out.
+  (Decided 2026-12-18, #192 PR 4: fast hardware of today, a block
+  command 20 + 10·COUNT µs and a send 5 + ⌈(TX_LEN + 24) / 125⌉ µs, a
+  gigabit link; rounds mode's figures unchanged. See that entry.)
 
 **Open questions:**
 - The `wrs` re-check timeout, and whether platform.md states a bound
@@ -4407,6 +4410,8 @@ Parallel mode's half waits for its own stages. Labels as above:
 1. **One enum, one decision.** `DeviceLatency { Realistic, Dropped }`
    in rust/core/src/latency.rs, default `Realistic`, parsed from the
    words `realistic` and `none`. `DeviceLatency::rounds(realistic)`
+   (since #192 PR 4, `block(base, count)` and `send(base, len)`, which
+   also pick the mode's figures)
    returns the stated rounds or 1, and both delay sites use it: the
    block command's `done_at` and the send's (TRACED: bus.rs
    `start_transfer`, `start_send`). The variant is `Dropped`, not
@@ -5946,7 +5951,9 @@ The design is the approved survey's (2.5, 2.6, D5, D6). Labels:
    bus already adds `DeviceLatency::rounds` to its `now`, which is host
    microseconds here, so a block read is 1.1 ms and a send of n octets
    100 + n us; `none` is 1 us (TRACED, and MEASURED as a lower bound by
-   the realistic test below).
+   the realistic test below). (Superseded 2026-12-18, #192 PR 4:
+   parallel mode has figures of its own, 30 us for a one-block command
+   and 5 + ⌈(n + 24) / 125⌉ us for a send.)
 4. **The link poll** (D6). The core's `Bus::advance_devices(poll)`
    (stage 3, PR 1) already splits the link's look from the rest: with
    `poll` false it finishes the send in flight and fills an armed
@@ -6401,7 +6408,9 @@ written, and trylobite is booted under `--threads`. Labels:
 longer call parallel mode planned. In platform.md:
 
 1. **Device latency** (survey 5.1, D5). The figures are rounds mode's
-   read as microseconds, provisional: a block command 1,000 +
+   read as microseconds, provisional (superseded 2026-12-18, #192 PR 4,
+   by parallel mode's own figures; the look and `none` are unchanged):
+   a block command 1,000 +
    100·COUNT us (1,100 for one block), a send 100 + TX_LEN us, a look
    at the link every 1,000 us, and 1 us a command under
    `--device-latency none` (TRACED: block.rs `SETUP_ROUNDS`,
@@ -9154,3 +9163,171 @@ round won by this branch.
 Idle CPU with the idle harness (site.img, 40 s settle, 60 s measured):
 `--live --net user` 0.0% and 0.0% of one core (0.01 s and 0.00 s CPU),
 `--live` 0.0% (0.01 s).
+
+### 2026-12-18 · Parallel mode's own device latency: a fast drive and a gigabit link (#192, PR 4)
+
+The last of #192's four PRs, closing the open item "Device latency
+figures for parallel mode" (#114 stage 3, Not decided). Eelco approved
+the design. Labels: **MEASURED**, **TRACED**, **REASONED**.
+
+**The problem** (TRACED at abb8431). Only a block command and a send
+take latency (bus.rs `start_transfer`, `start_send`). Parallel mode's
+bus counts host microseconds (rust/parallel/src/lib.rs, `Shared::now`),
+so rounds mode's figures, read there, made a one-block command 1.1 ms
+and a send 100 µs plus a microsecond an octet, about 1 MB/s: the cap
+the load benchmark took to be behind the collapse of big transfers
+under threads at the default latency (2026-12-17, "Parallel mode under
+load", REASONED there, not isolated).
+
+**What changed.**
+- **The figures** (in whole microseconds, `realistic` under
+  `--threads`):
+  - a block command, 20 + 10·COUNT: 30 for one block, 100 for eight;
+  - a send, 5 + ⌈(TX_LEN + 24) / 125⌉: 6 for the smallest frame (14
+    octets), 18 for a full Ethernet frame (1,514), 163 for the largest
+    (19,683).
+- **Where the decision lives.** `DeviceLatency::rounds(i64)` is gone;
+  `DeviceLatency::block(base, count)` and `send(base, len)` in
+  rust/core/src/latency.rs hold every formula, and `or_next` is still
+  the one place `realistic` or `none` is decided. `TimeBase { Rounds,
+  Microseconds }` says what the bus's `now` counts, and so whose figures
+  `realistic` means. It is a field of its own, `Bus.time_base`
+  (default `Rounds`), not part of `DeviceLatency`: the command line
+  sets `latency` from a word in both modes (main.rs, threads.rs), and
+  the clock is the machine's fact, not the user's choice, so neither
+  can overwrite the other. `Parallel::new` sets `Microseconds`, so a
+  library or test user of detrytus-parallel gets the figures, not only
+  `run --threads`. Rounds mode's constants stay in block.rs and net.rs;
+  parallel mode's sit beside them (`SETUP_US`, `US_PER_BLOCK`;
+  `TX_SETUP_US`, `OCTETS_PER_US`, `WIRE_OCTETS`).
+- **Unchanged.** Rounds mode's figures, so non-live timing, step
+  counts, golden transcripts and conformance cases do not move.
+  `--device-latency` still takes `realistic` or `none`, and its usage
+  and error text are as they were: `realistic` means "this mode's
+  figures". `none` is still one tick in either mode (1 round, or 1
+  µs). The link's look (`POLL_ROUNDS`) is not device latency and does
+  not change.
+
+**The figures' sources** (REASONED; none measured here).
+- **Gigabit serialisation**: 1 Gb/s is 8 ns an octet, 125 octets a
+  microsecond. A frame here has no preamble and no FCS of its own
+  (net.rs, `FRAME_MIN`), so the wire's 24 octets besides it are added:
+  preamble and start delimiter 8, FCS 4, interframe gap 12 (IEEE
+  802.3).
+- **The drive**: NVMe at queue depth 1 reads in roughly 10 to 100 µs,
+  and streams 3.5 to 7 GB/s (PCIe 3 and 4, four lanes). A block is a
+  page, 19,683 trytes, about 35 kB as bits (19,683 × log2 19,683 / 8),
+  which takes about 5 to 10 µs at those rates: hence 10 a block, and
+  20 of setup, the fast end of a queue-depth-1 read.
+- **5 µs to set up a send** (doorbell, descriptor fetch, DMA start) is
+  the least certain figure: plausible for a host NIC, not sourced from
+  a datasheet. It is small against a full frame's 13 µs on the wire.
+- **What the figures bound** (Granny's review, TRACED): throughput only
+  for a hart that does not sleep. A hart that polls STATUS sees a
+  command finish at its figure (its access catches the devices up,
+  `Port::device`, `catch_up`); a hart asleep in `wfi` is woken after
+  the host's wake-up lateness besides (platform.md, Waiting: 50 µs
+  sleeps take a median 66 to 80 µs, up to 1,827), which is longer than
+  6 or 30 µs, so for it the figure is a floor.
+
+**Rejected.**
+- **A third word for `--device-latency`** (say `fast`), in the
+  approved design: the command line and golden transcripts would
+  change. `realistic` keeps its name and means this mode's figures.
+- **The clock inside `DeviceLatency`** (`Realistic(TimeBase)`): the CLI
+  assigns `bus.latency` from the parsed word after `Parallel::new`, and
+  tests do too (guests.rs, idle_skip.rs, lockstep.rs), which would
+  silently reset the clock to rounds.
+
+**Superseded.** #114 stage 3's "Latency in microseconds" (D5) and
+stage 5's platform.md item "Device latency ... provisional": parallel
+mode no longer reads rounds mode's figures as microseconds. Both
+entries say so. The 2026-12-13 `--device-latency` entry's
+`DeviceLatency::rounds` is now `block` and `send`.
+
+**Tests.** Each new one was seen to fail on inert stubs of the new API
+(`Microseconds` returning rounds mode's figures), then pass (MEASURED):
+- rust/core/src/latency.rs: the send examples (14 to 6, 101 and 102 at
+  the microsecond's edge, 1,514 to 18, 19,683 to 163), "left: 114,
+  right: 6"; the block examples (1 to 30, 8 to 100), "left: 1100,
+  right: 30". Rounds mode's figures and `none`'s one tick in either
+  base are pinned beside them.
+- rust/parallel/src/tests.rs,
+  `a_parallel_machine_takes_parallel_mode_s_figures`: a one-block
+  command and a 14-octet send stored through a Port on a fresh
+  `Parallel`, `done_at` 30 and 6; "a one-block command, left:
+  Some(1100), right: Some(30)". A mutant that leaves `time_base` unset
+  in `Parallel::new` fails it the same way.
+- rust/parallel/tests/guests.rs,
+  `a_block_command_wakes_a_hart_in_wfi_at_realistic_latency`: its floor
+  is now 60 µs (two one-block commands), a lower bound only, so it
+  cannot fail on the old figures and is not a guard of the new ones.
+- Rounds tests passing: bus.rs's two latency tests
+  (`realistic_latency_keeps_the_stated_rounds` edited only in its
+  imports, which moved into it), and, untouched, idle_skip.rs,
+  pace.rs, lockstep.rs, the conformance suite and the golden
+  transcripts.
+
+**Gates** (MEASURED on this branch, each by its own exit status; this
+Mac, stable 1.100.1): `cargo fmt --check` and `cargo clippy
+--all-targets -- -D warnings` clean; `cargo test --workspace` 1,048
+passed, 0 failed, 3 ignored (1,044 at abb8431, and 4 new); `cargo test
+--release -p detrytus-parallel --lib`, 23 passed; the wasm32 release
+build, built; guests.rs and the new unit tests 10 times in a row, 10 of
+10. Throughput under the new figures: measured below.
+
+**Granny's review** (no critical, one important, five minor; all
+taken).
+- **Important, the docs.** The figures are below the host's sleep
+  floor, so platform.md's step comparison held only for a polling
+  hart. It now says so (about 700 to 850 steps at 24 to 28 steps a
+  microsecond, for a hart that polls: 24 measured for a load and store
+  loop in the #114 review, 28 from parallel mode's 256 steps in about
+  9 microseconds), and the figures
+  paragraph and this entry say the figure is a floor for a hart in
+  `wfi` (above).
+- **Minor.** main.rs's `device_latency` comment no longer says rounds;
+  this entry says the bus.rs test was edited in its imports; a long
+  line in platform.md's Options is rewrapped, and its BUSY bullet says
+  a driver cannot rely on reading BUSY under parallel mode's
+  `realistic` either (6 µs a send, 30 a block; trylobite's netd
+  already takes DONE at once, netd.s:275-278, as Granny TRACED);
+  send's ceiling holds for `len` of -148 and up, which the comment now
+  says, and a `debug_assert` pins `start_send`'s range.
+- **Minor, the guards.** `a_parallel_machine_takes_parallel_mode_s_figures`
+  now assigns `bus.latency` as threads.rs does before storing the
+  commands, and `none_in_a_parallel_machine_is_one_microsecond` (rust/parallel/src/tests.rs)
+  pins `none` at 1 µs for a block command and a send. Both pass on the
+  code; each was seen to fail under a mutant, then restored (MEASURED):
+  - the delay sites reading `TimeBase::Rounds` for `self.time_base`:
+    "a one-block command, left: Some(1100), right: Some(30)";
+  - `Parallel::bus()`, the path the command line assigns `latency`
+    through, resetting `time_base`: the same;
+  - `none` ignored in the `Microseconds` arm: "a block command under
+    none, left: Some(30), right: Some(1)", and latency.rs's
+    `dropped_takes_one_tick_in_either_base`, "left: 30, right: 1".
+
+**Measured by Avasarala** (MEASURED; release builds, Rust 1.100.1,
+trylobite 1133a6b's disk, httpbench 3 rounds, seed 193, abb8431 as the
+base; this 2P+4E laptop):
+- `--threads` at the default latency, 1 hart, base to PR 4: small 148
+  to 1,038 req/s; big1 0.63 to 19.2 MB/s; big4 0.69 to 22.4 MB/s. The
+  new default is 0.91 to 0.99 of `none` (`none`: 1,048 req/s, 20.4 and
+  24.6 MB/s).
+- `none` unchanged: a controlled run against abb8431, ratios 0.98,
+  1.01 and 1.00.
+- 3 and 6 harts at the new default are slower than 1 (small 719 and
+  574 req/s; big1 15.9 and 14.2, big4 19.0 and 17.2 MB/s), where base,
+  at the old figures, was capped near 0.6 MB/s whatever the count
+  (big1 0.63, 0.62 and 0.62 MB/s at 1, 3 and 6 harts).
+  Noted only, not caused by this PR (REASONED: the device model is no
+  longer the limit, and more harts contend on this 2P+4E host).
+- Idle `--live --threads --net user`: 0.1% of a core before and after.
+- trylobite #317's setup (small, `--warmup 0`, 6 rounds, seed 317, 1
+  hart): 12 errors on both builds; 144 to 944 req/s.
+
+**Gates after the review** (MEASURED, each by its own exit status):
+fmt and clippy as CI runs it, clean; `cargo test --workspace` 1,049
+passed, 0 failed, 3 ignored (one test more); the parallel release lib,
+24 passed; the wasm32 release build, built; detrytus-parallel's tests
+(lib, guests.rs, jit.rs) and latency.rs's 10 times in a row, 10 of 10.

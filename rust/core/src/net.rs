@@ -59,6 +59,18 @@ pub const RX_QUEUE: usize = 9;
 /// Rounds a send takes: a fixed setup, then one round per octet.
 pub const TX_SETUP_ROUNDS: i64 = 100;
 
+/// Microseconds a send takes in parallel mode to set up, before its
+/// octets go on the wire (CONTEXT.md, #192 PR 4).
+pub const TX_SETUP_US: i64 = 5;
+
+/// Octets a gigabit link carries a microsecond (8 ns an octet).
+pub const OCTETS_PER_US: i64 = 125;
+
+/// Octets a frame costs on the wire besides its own: preamble and start
+/// delimiter 8, frame check sequence 4, interframe gap 12. A frame here
+/// has no preamble and no FCS of its own (`FRAME_MIN`).
+pub const WIRE_OCTETS: i64 = 24;
+
 /// The link is looked at for arriving frames every this many rounds, so
 /// a socket is not asked on every step.
 pub const POLL_ROUNDS: i64 = 1000;

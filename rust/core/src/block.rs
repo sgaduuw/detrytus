@@ -40,6 +40,12 @@ pub const BLOCK_FAILED: i64 = -1;
 pub const SETUP_ROUNDS: i64 = 1000;
 pub const ROUNDS_PER_BLOCK: i64 = 100;
 
+/// Microseconds a command takes in parallel mode, the same shape at a
+/// fast drive's speed: an NVMe-class read at queue depth 1 (CONTEXT.md,
+/// #192 PR 4).
+pub const SETUP_US: i64 = 20;
+pub const US_PER_BLOCK: i64 = 10;
+
 /// The address of the register at `offset`: for tests.
 pub fn block_addr(offset: i64) -> i64 {
     CENTRE + offset

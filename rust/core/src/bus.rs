@@ -17,15 +17,14 @@ use std::collections::VecDeque;
 
 use crate::accel::{JitMemory, RamView};
 use crate::block::{BLOCK_PAGE, BLOCK_READ, BLOCK_TRYTES, BlockDevice, Request, Transfer};
-use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS};
 use crate::clock::Clock;
 use crate::fpu::{FPU_PAGE, Fpu};
 use crate::harts::{HartController, LOCAL_PAGE, SLOTS_PAGE};
 use crate::irq::{BLOCK_SOURCE, CONSOLE_SOURCE, IRQ_PAGE, InterruptController, Lines, NET_SOURCE};
-use crate::latency::DeviceLatency;
+use crate::latency::{DeviceLatency, TimeBase};
 use crate::memory::{Context, Memory};
+use crate::net::Sending;
 use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS, Ready};
-use crate::net::{Sending, TX_SETUP_ROUNDS};
 use crate::packed::PackedRam;
 use crate::ram::{Ram, RamId, TryteRam};
 use crate::trits::split_high;
@@ -178,10 +177,14 @@ pub struct Bus<R: Ram = TryteRam> {
     pub clock: Clock,
     /// The machine's clock, for devices that take time: set by the
     /// machine before each step, and the same for every hart in a
-    /// round, so it is the devices' clock rather than a hart's.
+    /// round, so it is the devices' clock rather than a hart's. Rounds,
+    /// or host microseconds in parallel mode (`time_base`).
     pub now: i64,
-    /// What the devices that take time cost in rounds.
+    /// What the devices that take time cost.
     pub latency: DeviceLatency,
+    /// What `now` counts, rounds or host microseconds, and so whose
+    /// figures `latency` means: rounds unless the machine says otherwise.
+    pub time_base: TimeBase,
 }
 
 /// The round before a device's command finishes at `done_at`, if one is
@@ -317,6 +320,7 @@ impl<R: Ram> Bus<R> {
             clock: Clock::default(),
             now: 0,
             latency: DeviceLatency::default(),
+            time_base: TimeBase::default(),
         }
     }
 
@@ -345,7 +349,7 @@ impl<R: Ram> Bus<R> {
                 command,
                 first,
                 pages,
-                done_at: self.now + self.latency.rounds(SETUP_ROUNDS + ROUNDS_PER_BLOCK * count),
+                done_at: self.now + self.latency.block(self.time_base, count),
             }),
             None => self.block.fail(),
         }
@@ -394,7 +398,7 @@ impl<R: Ram> Bus<R> {
         match frame {
             Some(frame) => self.net.begin_send(Sending {
                 frame,
-                done_at: self.now + self.latency.rounds(TX_SETUP_ROUNDS + len),
+                done_at: self.now + self.latency.send(self.time_base, len),
             }),
             None => self.net.fail_send(),
         }
@@ -1107,6 +1111,8 @@ mod tests {
 
     #[test]
     fn realistic_latency_keeps_the_stated_rounds() {
+        use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS};
+        use crate::net::TX_SETUP_ROUNDS;
         let (mut bus, mut send) = (Bus::new(5), Bus::new(5));
         assert_eq!(bus.latency, DeviceLatency::Realistic);
         start_read(&mut bus, 7);

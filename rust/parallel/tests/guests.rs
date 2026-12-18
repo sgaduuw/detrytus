@@ -481,11 +481,11 @@ fn a_block_command_wakes_a_hart_in_wfi_with_no_device_latency() {
     a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Dropped);
 }
 
-/// At the stated figures read as microseconds (platform.md, Time):
-/// 1.1 ms a block, so the run takes at least 2.2 ms.
+/// At parallel mode's figures (platform.md, Time and devices): 30 us
+/// for a one-block command, so the run's two take at least 60 us.
 fn a_block_command_wakes_a_hart_in_wfi_at_realistic_latency() {
     let report = a_block_command_wakes_a_hart_in_wfi(DeviceLatency::Realistic);
-    assert!(report.wall >= Duration::from_micros(2200), "{:?}", report.wall);
+    assert!(report.wall >= Duration::from_micros(60), "{:?}", report.wall);
 }
 
 /// Over the loopback link, hart 0 sends a frame of 20 octets and only
