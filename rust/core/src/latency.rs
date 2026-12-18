@@ -6,7 +6,7 @@
 use std::str::FromStr;
 
 use crate::block::{ROUNDS_PER_BLOCK, SETUP_ROUNDS, SETUP_US, US_PER_BLOCK};
-use crate::net::{OCTETS_PER_US, TX_SETUP_ROUNDS, TX_SETUP_US, WIRE_OCTETS};
+use crate::net::{FRAME_MAX, FRAME_MIN, OCTETS_PER_US, TX_SETUP_ROUNDS, TX_SETUP_US, WIRE_OCTETS};
 
 /// What a block command or a network send costs. One setting for the
 /// whole machine, so every device means the same by it.
@@ -46,8 +46,12 @@ impl DeviceLatency {
     pub fn send(self, base: TimeBase, len: i64) -> i64 {
         self.or_next(match base {
             TimeBase::Rounds => TX_SETUP_ROUNDS + len,
-            // Whole microseconds, rounded up: `len` is at least FRAME_MIN.
+            // Whole microseconds, rounded up: adding OCTETS_PER_US - 1
+            // before the division gives the ceiling only while the sum is
+            // not negative (len >= -148). start_send passes FRAME_MIN to
+            // FRAME_MAX only.
             TimeBase::Microseconds => {
+                debug_assert!((FRAME_MIN as i64..=FRAME_MAX as i64).contains(&len), "{len}");
                 TX_SETUP_US + (len + WIRE_OCTETS + OCTETS_PER_US - 1) / OCTETS_PER_US
             }
         })

@@ -104,7 +104,8 @@ struct RunArgs {
     threads: bool,
     /// Where the real-time clock's time comes from (`--clock`).
     clock: Source,
-    /// What a block command and a send cost in rounds (`--device-latency`).
+    /// What a block command and a send cost, in the mode's own figures
+    /// (`--device-latency`).
     device_latency: DeviceLatency,
     /// `--seed N`: the entropy CSR's seeded, repeatable stream; without
     /// it, the host's random source.

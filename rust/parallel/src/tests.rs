@@ -364,6 +364,7 @@ fn a_parallel_machine_takes_parallel_mode_s_figures() {
     const TX_LEN: i64 = -9;
     const TX_COMMAND: i64 = -6;
     let mut m = Parallel::new(2, 1, 1);
+    m.bus().latency = detrytus_core::latency::DeviceLatency::Realistic; // as threads.rs assigns the parsed word
     m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
     m.bus().net.link = Some(Box::new(Loopback::default()));
     poke_word(&mut m, 19683, 2); // the scatter list: page 2
@@ -381,6 +382,34 @@ fn a_parallel_machine_takes_parallel_mode_s_figures() {
     assert_eq!(d.bus.now, 0, "the host's clock before the run");
     assert_eq!(d.bus.block.done_at(), Some(30), "a one-block command");
     assert_eq!(d.bus.net.done_at(), Some(6), "a send of 14 octets");
+}
+
+/// `--device-latency none` is one microsecond under threads too, and the
+/// command line's assignment of the word leaves the figures parallel mode's.
+#[test]
+fn none_in_a_parallel_machine_is_one_microsecond() {
+    use detrytus_core::latency::DeviceLatency;
+    const TX_ADDR: i64 = -12;
+    const TX_LEN: i64 = -9;
+    const TX_COMMAND: i64 = -6;
+    let mut m = Parallel::new(2, 1, 1);
+    m.bus().block.disk = Some(Box::new(MemoryDisk::new(1)));
+    m.bus().net.link = Some(Box::new(Loopback::default()));
+    m.bus().latency = DeviceLatency::Dropped;
+    poke_word(&mut m, 19683, 2);
+    let shared = Arc::clone(&m.shared);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let ctx = &mut Context::new(0);
+    let block = detrytus_core::block::block_addr;
+    port.write(ctx, block(0), 3, 19683).unwrap();
+    port.write(ctx, block(-3), 3, 1).unwrap();
+    port.write(ctx, block(3), 3, BLOCK_READ).unwrap();
+    port.write(ctx, net_addr(TX_ADDR), 3, 19683).unwrap();
+    port.write(ctx, net_addr(TX_LEN), 3, 14).unwrap();
+    port.write(ctx, net_addr(TX_COMMAND), 3, detrytus_core::net::NET_SEND).unwrap();
+    let d = shared.lock();
+    assert_eq!(d.bus.block.done_at(), Some(1), "a block command under none");
+    assert_eq!(d.bus.net.done_at(), Some(1), "a send under none");
 }
 
 /// A send finishing is a look at the link: a frame sent over the
