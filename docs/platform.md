@@ -593,8 +593,8 @@ does not do so yet (trylobite#278).
 In parallel mode `wfi` and `wrs` put the hart's host thread to sleep, so
 a waiting hart costs no host core for long. A `wrs` first keeps looking
 at what would end it for 20 microseconds, and parks only if nothing has:
-the lock it most often waits on is let go within a few microseconds,
-and a park costs a host wake of tens. A `wfi`, which most often waits
+the lock a `wrs` waits on is most often let go within that, and a park
+costs a host wake of tens of microseconds. A `wfi`, which most often waits
 far longer, parks at once. What wakes it:
 
 - **An interrupt** coming pending and enabled. A mailbox send, a device

@@ -518,8 +518,8 @@ fn a_link_that_panics_when_asked_to_announce_ends_the_run() {
 /// looking wakes without parking its thread: the look before the park
 /// (`sleep_with`'s poll, #201) sees the reservation gone. The poll here
 /// is far longer than the store's delay, so the test does not depend on
-/// the host's timing; a park panics. Not under Miri: the hart steps
-/// through assembled code, and the look spins on the host's clock.
+/// the host's timing; a park panics. Not under Miri: it sleeps 20 ms
+/// and spins on the host's clock meanwhile, which Miri runs far slower.
 #[cfg(not(miri))]
 #[test]
 fn a_hart_in_wrs_sees_a_store_while_it_looks_and_never_parks() {

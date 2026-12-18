@@ -9385,9 +9385,19 @@ requests a second, 6 harts unless said):
 | `wrs` and `wfi` 20 µs | 672 | 644 | 16.4 MB/s | 1,031 | 2.04 |
 | `wrs` and `wfi` 50 µs | 715 | 686 | 13.0 MB/s | 1,046 | 2.27 |
 
-20 µs on `wrs` alone takes the gain; looking in `wfi` too, or for 50,
-buys no more for more host CPU, and 50 cost big1 a fifth. Idle
+20 µs on `wrs` alone takes the gain. 5 µs takes half of it on small
+with `none`, and none at the default latency. Looking in `wfi` too buys
+no more on the whole for more host CPU: `wrs` and `wfi` at 50 µs edged
+small (715 and 686 against 708 and 668) but cost big1 a fifth. `wrs`
+alone at 50 µs was not measured. Idle
 `--live --threads --net user` stays 0.0 to 0.1% at 1 and 6 harts.
+
+More harts than host cores (the review's question: a `wrs` that spins
+can hold a core the lock's holder needs): this branch against 9d4a472,
+3 rounds interleaved, `none`. At 12 harts on this 6-core host, small
+670 against 614 req/s (1.09 times), big1 16.2 against 16.2 MB/s; the
+same rounds at 6 harts, small 729 against 619 (1.18), and 668 against
+605 (1.10) at the default latency (MEASURED).
 
 **What is left** (REASONED). 6 harts still serve 0.68 of what 1 does:
 trylobite runs all kernel work under one lock, routes every device

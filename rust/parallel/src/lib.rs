@@ -100,9 +100,9 @@ const RECHECK: Duration = Duration::from_micros(50);
 
 /// How long a hart's thread in `wrs` keeps looking at its word, its
 /// lines and the halt before it parks (platform.md, Waiting). Measured
-/// on trylobite's httpd at 6 harts (#201): 20 gave 1.17 times the
-/// requests a second of no look, 5 about a third of that gain, and 50, or
-/// looking in `wfi` too, no more for more host CPU.
+/// on trylobite's httpd at 6 harts (#201): 20 gave 1.11 to 1.17 times
+/// the requests a second of parking at once; 5 gave less, and looking in
+/// `wfi` too (at 5, 20 or 50) no more on the whole, for more host CPU.
 const POLL_WRS: Duration = Duration::from_micros(20);
 
 /// How a parallel run ended.
