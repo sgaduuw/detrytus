@@ -591,7 +591,11 @@ does not do so yet (trylobite#278).
 ### Waiting
 
 In parallel mode `wfi` and `wrs` put the hart's host thread to sleep, so
-a waiting hart costs no host core. What wakes it:
+a waiting hart costs no host core for long. A `wrs` first keeps looking
+at what would end it for 20 microseconds, and parks only if nothing has:
+the lock it most often waits on is let go within a few microseconds,
+and a park costs a host wake of tens. A `wfi`, which most often waits
+far longer, parks at once. What wakes it:
 
 - **An interrupt** coming pending and enabled. A mailbox send, a device
   raising its interrupt, a write to the interrupt controller that makes
@@ -613,9 +617,11 @@ What a guest may rely on:
   `wrs` may sleep through a store that left its word with the same
   trytes and epoch. The harm is bounded: the next store to the word, an
   interrupt, or the deadline still ends the wait.
-- **It may come late**: by the time the host takes to wake a thread,
-  and where only the `wrs` look again finds the change, by that look's
-  50 microsecond sleep and the host's lateness in ending it, typically
+- **It may come late**: within its first 20 microseconds a `wrs` sees
+  the change as it comes, the time of one look. After that, and in a
+  `wfi`, by the time the host takes to wake a thread, and where only
+  the `wrs` look again finds the change, by that look's 50 microsecond
+  sleep and the host's lateness in ending it, typically
   60 to 90 microseconds in all, now and then over 1 ms on a busy host.
   None of it is a bound: on an arm64 Mac a thread asked to sleep 50
   microseconds woke after a median of 66 to 80, 78 to 133 at the 99th

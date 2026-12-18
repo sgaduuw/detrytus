@@ -3954,7 +3954,10 @@ across the hart's own stores, and waits that end within a round.
    only to a round; it now says a wake may come a little late, a delay
    the platform keeps short, but is never missed. Rejected: `wfi` and
    `wrs` as no-ops (the ISA allows it), which burns a host core per
-   idle hart.
+   idle hart. (Amended 2026-12-18, #201: a `wrs` looks for 20 µs
+   before it parks, since a guest lock's handoff then cost a host wake;
+   `wfi` still parks at once. Log entry "A `wrs` looks before it
+   parks".)
 7. **The interpreter first, the JIT later.** The first `--threads`
    build interprets every instruction; compiled code for parallel mode
    is its own later stage. The interpreter already runs without the JIT
@@ -9331,3 +9334,70 @@ fmt and clippy as CI runs it, clean; `cargo test --workspace` 1,049
 passed, 0 failed, 3 ignored (one test more); the parallel release lib,
 24 passed; the wasm32 release build, built; detrytus-parallel's tests
 (lib, guests.rs, jit.rs) and latency.rs's 10 times in a row, 10 of 10.
+
+### 2026-12-18 · A `wrs` looks before it parks (#201)
+
+#201: under `--threads`, 3 and 6 harts served fewer requests than 1
+once #192 PR 4 made the devices fast. Eelco approved the design. Labels:
+**MEASURED**, **TRACED**, **REASONED**. trylobite's httpbench, `small`
+and `big1`, on detrytus 9d4a472 unless said.
+
+**What it was not.**
+- **Not #192 PR 4.** abb8431 with `--device-latency none` falls the
+  same way: ratios to 1 hart of 1.00, 0.98, 0.85 and 0.61 at 1, 2, 3
+  and 6 harts, against 1.00, 0.98, 0.80 and 0.58 on 9d4a472 (MEASURED).
+- **Not the JIT's invalidation or declines.** Counters in a scratch
+  build: a code write flushed each hart's JIT once in a run; declines on
+  an instruction that does not compile stayed flat; per-hart warm-up
+  grew (compiles 1,150 to 4,150), but a hot threshold of 50, not 1,000,
+  took 6 harts only from 0.51 to 0.65 of 1 (MEASURED).
+- **Not guest instructions.** A per-pc profile at 6 harts against 1:
+  user code flat (74.2k against 74.5k instructions a request), the
+  kernel 46.6k to 61.2k, mostly `sys_futex` and `rk_pick`; 10% more
+  work in all, for 45% fewer requests. A spin in trystd's lock cut
+  `sys_futex` by a third and left the rate where it was, 0.99 times
+  (MEASURED).
+
+**What it was** (MEASURED, counters in a scratch build, `small`,
+`none`). At 6 harts a request cost about 125 `wrs` parks, a hart
+waiting on trylobite's kernel lock, averaging 22 µs each, and 221
+unparks; at 2 harts 35 parks of 10 µs; at 1 hart none. Each handoff of
+the guest's lock cost a host thread's wake while the lock sat free.
+With the JIT a request is about 1 ms of guest work, so those handoffs
+are much of it; with `--no-jit` it is about 3 ms, and more harts helped
+(1.20 times at 2, 1.11 at 6) (REASONED from the figures).
+
+**What changed.** `sleep` (rust/parallel/src/lib.rs) is `sleep_with`
+with a poll and a park: a hart in `wrs` looks at its lines, the halt,
+its reservation and its deadline for `POLL_WRS`, 20 µs, before it
+parks; one in `wfi` parks at once (`poll_for`). It costs a host core
+only while a `wrs` waits, which is while a lock is held elsewhere.
+
+**Measured** (3 rounds, each build once a round in a shuffled order;
+requests a second, 6 harts unless said):
+
+| build | small, `none` | small, default | big1, `none` | 1 hart small | cores at 6 |
+|---|---|---|---|---|---|
+| 9d4a472 | 606 | 604 | 15.8 MB/s | 1,042 | 1.50 |
+| `wrs` 5 µs | 657 | 596 | 16.4 MB/s | 1,035 | 1.65 |
+| `wrs` 20 µs (this) | 708 | 668 | 16.7 MB/s | 1,032 | 1.85 |
+| `wrs` and `wfi` 5 µs | 605 | 612 | 16.7 MB/s | 1,044 | 1.68 |
+| `wrs` and `wfi` 20 µs | 672 | 644 | 16.4 MB/s | 1,031 | 2.04 |
+| `wrs` and `wfi` 50 µs | 715 | 686 | 13.0 MB/s | 1,046 | 2.27 |
+
+20 µs on `wrs` alone takes the gain; looking in `wfi` too, or for 50,
+buys no more for more host CPU, and 50 cost big1 a fifth. Idle
+`--live --threads --net user` stays 0.0 to 0.1% at 1 and 6 harts.
+
+**What is left** (REASONED). 6 harts still serve 0.68 of what 1 does:
+trylobite runs all kernel work under one lock, routes every device
+interrupt to hart 0, and has one netd and one ipd, so a request's path
+stays serial and each hop between harts costs what one hart never
+pays. That is trylobite's (trylobite #328). A successful `sc` waking
+every hart parked in `wrs` (`Signals::cleared`) is real but now rarer,
+as fewer harts park.
+
+**Tests.** `a_hart_in_wrs_sees_a_store_while_it_looks_and_never_parks`
+(a store 20 ms in, with a 10 s look and a park that panics) and
+`only_wrs_looks_before_it_parks`; each failed with its half undone (no
+look; `wfi` given the look).
