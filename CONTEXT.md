@@ -9068,3 +9068,77 @@ lib, 22 passed; the wasm32 release build, built; the new and changed
 tests (pace.rs, idle_key.rs, idle_plug.rs, live.rs's, pump.rs's, the
 bus test) 20 times in a row, 20 of 20. The live 1,000,000-tick sleep
 with `--net user` still takes 15 or 16 steps and 1.01 to 1.02 s.
+
+**A throughput regression under load, found and fixed** (2026-12-18).
+The coordinator's httpbench at c00c2c3 against ea93dfd (5 rounds,
+MEASURED): live rounds small 358.7 against 556.4 req/s (0.64), big1
+7.19 against 19.10 MB/s (0.38), big4 about 14.9 against 19.7 MB/s;
+threads1n unchanged; idle CPU down from about 2% to 0.0 to 0.1%. Two
+causes, each found by ablation on an instrumented scratch build (one
+httpbench round each; figures MEASURED, single runs):
+
+| build (big1, then small where run)        | big1 MB/s | small req/s |
+|---|---|---|
+| c00c2c3                                    | 7.10      | 360         |
+| no `listen` in live rounds (base's looks)  | 18.55     | 559         |
+| announcing, but grid looks planned again   | 12.74     |             |
+| idle waits capped at 1 ms                  | 8.94      |             |
+| no look as a send finishes                 | 7.08      |             |
+| a look after every idle wait               | 7.03      |             |
+| cause 1 fixed only                         | 14.92     | 345         |
+| cause 2 fixed only                         | 7.56      | 727         |
+| both fixed                                 | 22.39     | 752         |
+
+- **Cause 1: a timer due during the machine's own work was waited out
+  in real time** (TRACED). httpd sends 19,629-octet segments, each a
+  send of about 15,000 rounds, and the guest's timer falls due some
+  12,000 ticks in, before the send ends. With a look planned every
+  1,000 rounds, ea93dfd skipped toward it unpaced in 1,000-round steps
+  ("nor are the link's poll rounds on the way"), so only the last
+  fraction of a millisecond was paced. An announcing link plans no
+  look, so the skip went straight to `Idle::Until(timer)`: a 12 ms
+  wait, overshot by about 6 ms on this host (median 5.7 ms), about 31
+  times a second, nearly half of the run's wall time under big1. Fix:
+  in real time, while the machine's own work is in flight, what the
+  program asked for that falls due first is skipped to at once too
+  (machine.rs, `skip_idle_time`). The clock runs ahead of the host's
+  while the machine works, as it does while a hart runs, and waits only
+  when nothing of its own is in flight. The web page's pace is
+  untouched. An idle machine has no own work in flight, so idle CPU
+  cannot move.
+- **Cause 2: every look at a pumped link passed over the host side
+  and woke its thread** (MEASURED). With the thread running,
+  `Pumped::receive` still ran the host-side pass when nothing waited,
+  then poked the thread, which passed again: a datagram, a wake and
+  lock traffic per look, and a look comes every 1,000 rounds while a
+  hart runs (about 14,000 thread passes a second under big1, the main
+  thread in `__psynch_mutexwait`). Fix (pump.rs): with the thread
+  running, a look takes only what waits; the thread makes every pass
+  and announces what it queues. Taking a frame still wakes the thread,
+  as a full queue may let it read again
+  (`a_full_queue_leaves_the_rest_in_the_socket_until_taken` fails in
+  10 s without that wake). Parallel mode's device thread looks the
+  same way and gets the same saving.
+
+**Tests**, each seen to fail before its fix (MEASURED):
+- pace.rs,
+  `in_real_time_a_timer_due_during_the_machine_s_own_work_is_not_waited_for`
+  (TIMED_SENDER: a timer 500 ticks in, a send of 1,614 rounds): "waited
+  in real time for a timer due during a send", left 1, right 0.
+- pump.rs, `a_look_at_a_link_its_thread_drives_leaves_the_host_side_to_it`:
+  "the machine's look passed over the host side", left 1, right 0.
+
+**Gates after the fix** (MEASURED, each by its own exit status): fmt
+and clippy clean; `cargo test --workspace` 1,042 passed, 0 failed, 3
+ignored; the parallel release lib, 22 passed; the wasm32 release build,
+built; the new and changed tests (pace.rs, idle_key.rs, idle_plug.rs,
+idle_wake.rs, pump.rs's, net.rs's, live.rs's) 20 times in a row, 20 of
+20.
+
+**Confirming httpbench** (MEASURED, 3 rounds, seed 193, ea93dfd as the
+control): small 734.5 against 547.1 req/s, p50 9.9 against 13.9 ms;
+big1 22.59 against 18.89 MB/s; big4 25.51 against 19.88 MB/s. Every
+round won by this branch.
+Idle CPU with the idle harness (site.img, 40 s settle, 60 s measured):
+`--live --net user` 0.0% and 0.0% of one core (0.01 s and 0.00 s CPU),
+`--live` 0.0% (0.01 s).
