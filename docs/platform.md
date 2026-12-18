@@ -327,7 +327,7 @@ parts below say what to rely on instead.
 | `sc` after its address moved to another physical word | stores to the new word | fails |
 | Code another hart wrote | seen at once | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
-| Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after the same figures in microseconds of host time (by default) |
+| Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after parallel mode's own figures, in microseconds of host time (by default; Time and devices) |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
@@ -527,11 +527,21 @@ the clock again after such a step, before the next.
 In parallel mode a block command or a network send also takes a
 device latency, measured in the host's time: it finishes no sooner
 than that latency after it is given, or when the host's work is done
-if that is later. The figures are rounds mode's, read as microseconds
-(provisional, CONTEXT.md #114 stage 3): a block command takes
-1,000 + 100·COUNT microseconds, 1,100 for one block; and a send
-100 + TX_LEN microseconds. The link is looked at for arriving frames
-as each send finishes, so a frame the link hands straight back
+if that is later. The figures are parallel mode's own, those of fast
+hardware of today (CONTEXT.md, #192 PR 4), in whole microseconds:
+
+- **A block command** takes 20 + 10·COUNT microseconds: 30 for one
+  block, 100 for eight. That is an NVMe-class drive at queue depth 1.
+- **A send** takes 5 microseconds to set up, then its octets on a
+  gigabit link, 125 a microsecond, counting the 24 octets a frame costs
+  on the wire besides TX_LEN (preamble and start delimiter 8, frame
+  check sequence 4, interframe gap 12), rounded up:
+  5 + ⌈(TX_LEN + 24) / 125⌉ microseconds. The smallest frame (14
+  octets) takes 6, a full Ethernet frame (1,514) 18, and the largest
+  (19,683) 163.
+
+The link is looked at for arriving frames as each send finishes, so
+a frame the link hands straight back
 (loopback's, or a reply it made as it took the frame) is there at
 once; and besides that when the link announces that frames wait. On a
 unix host every link `run` attaches announces: `--net user` and `udp:`
@@ -539,9 +549,9 @@ each have a thread that waits on the host's sockets and tells the
 device thread as a frame comes (#192). A link that does not announce
 (on another host, or if its thread cannot be started) is looked at
 every 1,000 microseconds. Against an interpreted hart, which
-runs some tens of steps a microsecond, a block read then costs tens of
-thousands of steps where rounds mode charges 1,100, so a parallel run
-is slower at I/O relative to computing than a rounds one. A kernel has
+runs some tens of steps a microsecond, a one-block read then costs some
+hundreds of steps, the order of the 1,100 rounds that rounds mode
+charges; a compiled hart runs more steps in the same time. A kernel has
 a real wait to fill in either mode, unless the run asks for
 `--device-latency none` (Options, below), which makes a command or a
 send take 1 microsecond.
@@ -664,11 +674,13 @@ module run on the default layout only.
 
 `run --device-latency realistic|none`, in either mode, sets how long a
 block command or a network send takes. `realistic`, the default, is
-each device's stated latency: rounds in rounds mode, host time in
-parallel mode. `none` drops it: in rounds mode a command finishes in
-the next round, so a run stays deterministic and shows only the
-machine's own cost; in parallel mode it finishes when the host's work
-is done. Either way a guest still waits for STATUS or the interrupt, so
+each device's stated latency in the mode's own figures: rounds mode's
+in rounds (The block device and The network device, below), parallel
+mode's in microseconds of host time (Time and devices, above). The
+two are different figures, not one figure in two units. `none` drops
+it: in rounds mode a command finishes in the next round, so a run
+stays deterministic and shows only the machine's own cost; in parallel
+mode it finishes when the host's work is done. Either way a guest still waits for STATUS or the interrupt, so
 a correct driver works under both. Both modes have it (`debug`
 takes it too, and `restart` keeps it, as for `--clock`).
 
@@ -812,7 +824,9 @@ Page −14 is centred on `D = −275562`.
   `--device-latency none` it finishes in the next round instead. A
   program that touches the pages while the command is busy sees them
   change, or has its changes written, only when it finishes; in
-  parallel mode what it sees or writes then is not defined.
+  parallel mode what it sees or writes then is not defined. Parallel
+  mode's command takes 20 + 10·COUNT microseconds instead (Time and
+  devices).
 - **Failure.** A command fails, and STATUS reads `BLOCK_FAILED`, when
   COUNT is below 1, a block in the run is not on the disk, or a list
   word is not a RAM page (the boot page and device pages are not). A
@@ -1004,7 +1018,8 @@ Page −16 is centred on `N = −314928`. Every register is one word.
   not RAM, or a tryte is not an octet. Otherwise it finishes 100 +
   TX_LEN rounds later in rounds mode with the default `--device-latency
   realistic`, when the frame leaves on the link; with `none`, in the next
-  round.
+  round. In parallel mode it takes 5 + ⌈(TX_LEN + 24) / 125⌉
+  microseconds, a gigabit link's time (Time and devices).
 - **Receiving.** RX_COMMAND checks the buffer: if any of its RX_SIZE
   trytes is not RAM, or RX_SIZE is below 1, the receive fails at once.
   The next frame to arrive is then written into it, RX_LEN is set and

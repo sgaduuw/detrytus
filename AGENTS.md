@@ -79,7 +79,7 @@ and hides a failure.
 | `rust/core/src/packed.rs` | `PackedRam`, parallel mode's layout: a word to a host atomic, three tryte lanes and a reservation epoch; in rounds mode a diagnostic (`run --ram packed`), which the JIT runs on too (`packed::jit`: the offsets compiled code uses) |
 | `rust/core/src/irq.rs` | the interrupt controller: enables, routes, sources in service |
 | `rust/core/src/block.rs` | the block device: its registers and the command in flight |
-| `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs in rounds, `realistic` or `none`; one setting both modes read: in detrytus-parallel the same figures count host microseconds |
+| `rust/core/src/latency.rs` | `DeviceLatency`: what a block command or a send costs, `realistic` or `none`, one setting both modes read; and `TimeBase`, what the bus's clock counts, which picks the figures `realistic` means: rounds mode's in rounds, parallel mode's in host microseconds (detrytus-parallel sets it) |
 | `rust/core/src/net.rs` | the network device: its registers, the frame in flight, frames waiting for a buffer, and the `Link` trait with the loopback link |
 | `rust/core/src/clock.rs` | the real-time clock: Unix time from the host, from a fixed start a microsecond a tick, or as the host last told it (WebAssembly) |
 | `rust/core/src/harts.rs` | the hart controller: hart states, mailboxes, group sends, hot-plug events |
