@@ -64,8 +64,8 @@ pub(crate) fn run(args: &RunArgs) -> Result<u8, Fail> {
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
         live::Live::start(terminal, terminal && args.console_size.is_none())
     });
-    // Rounds mode's `LIVE_NET_WAIT` is not needed: the device thread
-    // looks at the link, not this one.
+    // This thread waits only for keys: the device thread looks at the
+    // link, when it announces a frame or on its schedule.
     let take = live.as_mut().map(|live| move |wait| live.take(wait));
     let report = machine.run_with(|tend| keep_console(tend, take, LIVE_WAIT));
     drop(live); // the terminal as it was, before the last output

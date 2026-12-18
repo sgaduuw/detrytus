@@ -8834,3 +8834,323 @@ stable 1.100.1, on the 2P+4E laptop at load average 1.7 to 4.2):
   under its own lock. 0 errors in 60 runs. At the default latency,
   `threads1` still runs at 0.13 (`small`) and 0.03 (`big1`, `big4`) of
   `threads1n`: that cap is PR 4's.
+
+### 2026-12-17 · A live rounds run sleeps until a frame, a key or a deadline (#192, PR 3)
+
+The third of #192's four PRs, the rounds-mode extension of its survey,
+which Eelco approved with the guest clock as option O3. Labels:
+**MEASURED**, **TRACED**, **REASONED**.
+
+**The problem** (TRACED at ea93dfd). PR 2's links announce their
+frames, but only parallel mode asked them to. A live rounds run with a
+link still moved the clock 1,000 ticks and then waited 1 ms
+(`LIVE_NET_WAIT`), so that its look every `POLL_ROUNDS` found a frame
+within about a millisecond: about 1,000 wakes a second while idle.
+And the clock moved before the wait, so a key that cut the wait short
+left the guest up to that slice ahead.
+
+**What changed.**
+- **The core** (machine.rs, bus.rs, net.rs). `Machine::set_real_time`,
+  next to `set_pace`: when every hart waits for a timer compare, a
+  `wrs` deadline, a hot-plug change or the link's next look, the clock
+  does not move; the machine records what it waits for
+  (`Machine::idle`: `Idle::Until(t)`, or `Idle::Outside` when only a
+  frame the link announces, or a key, can come) and the chunk ends.
+  `pass_idle(ticks)` then moves the clock on by the real time the
+  caller waited, never past `t`. The machine's own work (a block
+  command, a send) is still skipped to at once, as #103 decided.
+- **`Bus::listen(ready)`** asks the link (`Link::wake_with`) and
+  records whether it announces. For one that does, `net_wake` plans no
+  look; `look_at_link` makes the next round look whatever its number
+  (`net_wake` is then now, and `next_event` now + 1); and `advance`
+  looks in the first round and in each round a send finishes in, which
+  `wake_with`'s contract asks of every machine that asks (a frame
+  waiting before it asked, or made during a send, brings no call).
+  Running, the look every `POLL_ROUNDS` stays.
+- **The CLI** (live.rs, main.rs). The live console's threads and the
+  link now hand over on one channel (`Message`: bytes, end, size,
+  link). `Live::ready` sends `Link`, coalesced by an `AtomicBool`
+  cleared when a wait takes it, before the machine looks, so a frame
+  after the look sends again. A live rounds run calls
+  `set_real_time(true)` instead of `set_pace`, and `listen` once the
+  link is attached. Between chunks `live::turn` waits: until
+  `Idle::Until(t)`, `t - now` microseconds; for `Idle::Outside`, until
+  something comes; for a stall, up to `LIVE_WAIT` (20 ms) for a key, as
+  before; running, not at all. Then `pass_idle` with the time waited,
+  and a look at the link if it announced. `LIVE_NET_WAIT` is gone.
+
+**The guest clock, O3** (Eelco's choice from the survey). Wait first,
+then advance by the host time that passed, capped at what the harts
+wait for; a frame or a key after `e` microseconds moves `time` by `e`
+ticks, plus the round that looks. A timer waited for is never early
+in real time by more than a tick per wake (Granny's review: each idle round counts
+one tick nobody waited for, so 10,000 wakes before it make it 10 ms
+early at most), and is late only by the host's wake latency. One
+exception, from the regression fix below: what falls due while the
+machine's own work is in flight (a block command, a send) is not waited
+for, so its clock runs ahead of real time then. The real-time and
+monotonic clock registers read the host and are not affected.
+
+**Superseded.**
+- **2026-11-23, "A live console paces idle time"**: the live command no
+  longer paces idle skips (20,000 ticks every 20 ms); it waits for what
+  the harts wait for in one wait, measured. "Only idle time is paced"
+  and "a run with `--input` still skips at once and stays
+  deterministic" still hold, with "paced" read as "waited for in real
+  time". The web page (`rust/wasm`) still paces through `set_pace`.
+- **#103, "A millisecond wait with a network link"** (`LIVE_NET_WAIT`):
+  removed. A link that announces is not looked at on a schedule while
+  idle; one that does not (its thread could not start, or not on unix)
+  is waited for until its next look, `Idle::Until`, which keeps the
+  millisecond. #103's "the link's looks (every `POLL_ROUNDS`) ... take
+  real time" now holds only for a link that does not announce.
+- **#192 PR 1, "Rounds mode never asks and keeps its look every 1,000
+  rounds"**, and PR 2's "rounds mode never asks, so it has no
+  thread": a live rounds run asks now, so the link's I/O thread runs
+  there too. A run that is not live never asks, and is unchanged.
+
+**Decisions.**
+- **The terminal's size goes through the same channel**, rather than
+  capping the wait at `SIZE_EVERY`: a cap would wake an idle machine
+  twice a second. The size thread sends only on a change; that ends a
+  wait, the machine goes idle again, and the clock has moved only by
+  the time that passed.
+- **Every announcement brings a look, idle or running.** The flag is
+  cleared when the wait takes the message, and the link's thread
+  announces again only when it next wakes, so a frame left in the link
+  would wait for the next look on the schedule, or forever while idle.
+- **`net_wake` is now while a look is due**, so the round that looks is
+  not taken for idle again before it runs (REASONED: without it the
+  told round would end its chunk idle with a frame on its way in; the
+  mutant fails the announce test).
+- **After `pass_idle` reaches what the harts waited for, the next round
+  does not skip** (`Machine::passed`). Found by the first test: at a
+  `wrs` deadline the skip drops the deadline as reached, sees nothing
+  to wait for and takes the stall path, which wakes the harts and would
+  cost the console's 20 ms wait (MEASURED: the test ran to a stall,
+  `StepLimit`, before this).
+- **The no-link idle loop is unchanged**, as the brief scoped it:
+  `Idle::Outside` needs a link that announces and may bring a frame
+  (`may_receive`); otherwise nothing to wait for is still a stall,
+  which wakes every hart and waits up to 20 ms for a key. That covers
+  an empty `--net loop` too, which waited 1 ms before and waits 20 now.
+- **Each wake costs a round**: the round that found every hart waiting
+  moves `time` by one, as every round does. A wait that runs to its
+  end lands exactly where an unpaced skip would; one cut short by a key
+  or a frame costs a tick more than the time waited.
+- **Plain fields, no atomics, in the core**, so Miri has nothing new to
+  check; the one atomic is in the CLI.
+
+**Tests.** Each was watched fail before the code that makes it pass,
+in stages: inert stubs of the new API first, then the real-time skip,
+then `pass_idle`, then the looks (MEASURED).
+- rust/cli/tests/pace.rs, on both RAM layouts:
+  - `in_real_time_the_clock_waits_for_the_caller_while_every_hart_waits`:
+    on the stubs `idle` was None (the skip jumped); with the skip, the
+    clock stayed at 7 where 100,003 was due; with `pass_idle`, the run
+    stalled at the deadline (the `passed` decision above).
+  - `passing_idle_time_short_of_a_timer_leaves_it_pending`: None, not
+    `Until(100005)`; then 10 where 99,995 was due.
+  - `in_real_time_a_link_that_does_not_announce_is_waited_for_until_its_next_look`:
+    None, not `Until(999)`.
+  - `in_real_time_an_announcing_link_is_waited_for_without_a_look_on_a_schedule`:
+    None at 987,000, not `Outside`; then 0 looks at the start, not 1.
+    Then a frame, `pass_idle(300)` and `look_at_link` give `time` 301
+    on, off the grid, the frame in the buffer, and one look more.
+  - `an_announcing_link_is_looked_at_as_a_send_finishes` (loopback) and
+    `a_frame_waiting_before_the_link_is_asked_is_looked_at`: the run
+    waited on the outside with the frame still in the link. The first
+    passed at first because its guest never acknowledged the send, so
+    `wfi` never waited; the guest now does.
+  - Guards: `in_real_time_the_machine_s_own_work_is_still_skipped_at_once`
+    and `in_real_time_with_no_link_and_nothing_to_wait_for_the_machine_still_stalls`
+    pass on today's skip, and fail against mutants (own work waited for
+    in real time; nothing to wait for always `Outside`).
+- rust/core/src/bus.rs, `an_announcing_link_plans_no_look_until_told`:
+  `Some(999)`, not None; then None, not `Some(5)`.
+- rust/cli/src/live.rs, `turn` against a fake wait and `Live::ready`,
+  seven tests: on a `turn` that never waited and a `ready` that never
+  sent, all seven failed (no wait where 99.996 ms, forever or 20 ms was
+  due; the clock unmoved; no look; no `Link`).
+- Mutants, each killed (MEASURED): no look as a send finishes; no look
+  at the start; `look_at_link` inert; `net_wake` ignoring a due look;
+  the flag never cleared. `next_event` ignoring a due look survives
+  every machine test and only the bus test catches it: a chunk always
+  runs a round, which takes the look, before `fast_rounds` reads
+  `next_event` (TRACED). It stays, so `next_event` says what it does.
+- Non-live runs: `examples/net.s` with `--net loop` takes 1,115 steps
+  before and after; `cargo test`'s golden transcripts and conformance
+  cases, which hold step counts, pass unchanged.
+
+**Gates** (MEASURED on this branch's code, each by its own exit status;
+this Mac, stable 1.100.1):
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `cargo test --workspace`: 1,034 passed, 0 failed, 3 ignored (1,018 at
+  ea93dfd, and 16 new).
+- `cargo test --release -p detrytus-parallel --lib -- --show-output`,
+  as CI runs it: 22 passed.
+- The wasm32 release build: built.
+- The new tests (pace.rs, live.rs's, the bus test) 20 times in a row:
+  20 of 20 passed.
+- Not run here: Linux, which only CI builds; nothing in this PR is
+  platform-specific. Miri does not run the CLI, and the core's change
+  adds no atomics.
+
+**A smoke run** (MEASURED, debug builds, not a CPU figure): a guest
+sleeping 1,000,000 ticks on a timer, `--live --net user`, stdin from
+/dev/null: 15 steps and 1.04 s, exit 1 (the timer was due when `wfi`
+ended), against 2,011 steps and 1.61 s at ea93dfd, whose millisecond
+waits overran; without `--net`, 16 steps and 1.06 s; not live, 14
+steps at once. `examples/net.s` live on `--net loop`: 449 steps, the
+frame taken as the send finished, against 1,115 not live. Idle CPU and
+throughput are Eelco's to measure.
+
+**Granny's review** (at dadd118: one critical, two important, five
+minor; her four tests were kept).
+- **Critical: a key typed while every hart waited was answered only at
+  the next frame, key or deadline** (MEASURED by her). The idle
+  decision is made at the start of a round, against wake state the
+  last round left; a key fed between chunks woke the hart later in that
+  round, but the chunk still ended idle, and `turn` then waited on:
+  for good on `Idle::Outside`, until the timer on `Until`. Fixed with
+  one rule in one place, hers: after a round's harts run, the machine
+  is idle only if every hart running then still waits with nothing to
+  wake it (`can_wake`). Non-live runs never set `idle`, so their step
+  counts cannot move (TRACED). Her re-review found the first form of the
+  rule (drop `idle` if any hart of the round's order no longer waits)
+  panicked when the hart a key woke stopped itself with its removal
+  pending, so it was gone from the map ("no entry found for key"), and
+  lost the wake when the woken hart ran a second `wfi` at once (`wfi`
+  does not look for a pending interrupt). Both pinned in
+  rust/cli/tests/idle_wake.rs, failing on the first form (the panic at
+  machine.rs:525, and "waits on the outside world at 309 with the key
+  unread and hart 0 waiting").
+- **Important: a hot-plug change due the round after every hart
+  starts waiting** was left out of what the skip waits for (its filter
+  keeps only plugs after `now + 1`), so the machine reported
+  `Outside`, and the plug woke hart 0 that round. The same rule covers
+  it. The late plug the filter gives paced and unpaced skips is older
+  than this PR and would change non-live timing: left for a change of
+  its own.
+- **Important: a link I/O thread that dies hung a machine waiting only
+  for announcements**: an idle live run on `Outside`, and, since PR 2,
+  parallel mode's device thread. Now the thread tells the machine as it
+  panics (a guard made first in `pump`, dropped last), and the machine's
+  look finds the lock poisoned and fails. Every way out of `pump` but
+  `stop` is a panic, and each comes under the lock: a failed poll(2)
+  takes it to panic (TRACED), so there is no other exit to cover.
+- **Minor**, all taken: the stale "rounds mode never asks" in
+  `Link::wake_with`'s rustdoc and pump.rs's module doc, and threads.rs's
+  comment naming `LIVE_NET_WAIT`; "a timer is never early" is now "never
+  early by more than a tick per wake" (above, and platform.md);
+  platform.md no longer lists `--net loop` among links an idle machine
+  sleeps on (empty, it stalls); `Live::take`'s rustdoc says a new size
+  ends its wait; `next_event`'s due look stays, with a comment saying
+  why nothing reaches it today.
+
+**The review's tests**, each seen to fail at dadd118 for its reason,
+then pass (MEASURED):
+- rust/cli/tests/idle_key.rs: "waits on the outside world at 309 with
+  the key read and hart 0 running"; "waits until 1000008 at 315 with
+  the key read and hart 0 running".
+- rust/cli/tests/idle_plug.rs: "waits on the outside world at 5 with
+  hart 0 running".
+- pump.rs, `a_link_thread_that_fails_tells_the_machine`: "the machine
+  was told the link failed: Timeout"; without the guard, 3 of 3 runs
+  time out, with it 10 of 10 pass. As first written it failed on the
+  host side's second pass and was flaky with the fix in (4 of 10):
+  `settled` already holds before the thread's first pass, which could
+  take the send's poke and never fail. It now fails on the first pass
+  after a send.
+
+**Gates after the review** (MEASURED, each by its own exit status):
+`cargo fmt --check` and clippy as CI runs it, clean; `cargo test
+--workspace` 1,038 passed, 0 failed, 3 ignored; the parallel release
+lib, 22 passed; the wasm32 release build, built; the new and changed
+tests (pace.rs, idle_key.rs, idle_plug.rs, live.rs's, pump.rs's, the
+bus test) 20 times in a row, 20 of 20. The live 1,000,000-tick sleep
+with `--net user` still takes 15 or 16 steps and 1.01 to 1.02 s.
+
+**A throughput regression under load, found and fixed** (2026-12-18).
+The coordinator's httpbench at c00c2c3 against ea93dfd (5 rounds,
+MEASURED): live rounds small 358.7 against 556.4 req/s (0.64), big1
+7.19 against 19.10 MB/s (0.38), big4 about 14.9 against 19.7 MB/s;
+threads1n unchanged; idle CPU down from about 2% to 0.0 to 0.1%. Two
+causes, each found by ablation on an instrumented scratch build (one
+httpbench round each; figures MEASURED, single runs):
+
+| build (big1, then small where run)        | big1 MB/s | small req/s |
+|---|---|---|
+| c00c2c3                                    | 7.10      | 360         |
+| no `listen` in live rounds (base's looks)  | 18.55     | 559         |
+| announcing, but grid looks planned again   | 12.74     |             |
+| idle waits capped at 1 ms                  | 8.94      |             |
+| no look as a send finishes                 | 7.08      |             |
+| a look after every idle wait               | 7.03      |             |
+| cause 1 fixed only                         | 14.92     | 345         |
+| cause 2 fixed only                         | 7.56      | 727         |
+| both fixed                                 | 22.39     | 752         |
+
+- **Cause 1: a timer due during the machine's own work was waited out
+  in real time** (TRACED). httpd sends 19,629-octet segments, each a
+  send of about 15,000 rounds, and the guest's timer falls due some
+  12,000 ticks in, before the send ends. With a look planned every
+  1,000 rounds, ea93dfd skipped toward it unpaced in 1,000-round steps
+  ("nor are the link's poll rounds on the way"), so only the last
+  fraction of a millisecond was paced. That held only with a link
+  looked at on that grid: a plain `--live` without `--net` paced such a
+  timer in real time (`set_pace`, ea93dfd main.rs:545-550), as during a
+  disk command. An announcing link plans no
+  look, so the skip went straight to `Idle::Until(timer)`: a 12 ms
+  wait, overshot by about 6 ms on this host (median 5.7 ms), about 31
+  times a second, nearly half of the run's wall time under big1. Fix:
+  in real time, while the machine's own work is in flight, what the
+  program asked for that falls due first is skipped to at once too
+  (machine.rs, `skip_idle_time`): a timer compare, a `wrs` deadline, a
+  hot-plug change. The clock runs ahead of the host's while the machine
+  works, as it does while a hart runs, and waits only when nothing of
+  its own is in flight. This is new behaviour, not base's made explicit:
+  with a link it extends what the look grid did by accident, and
+  without one a timer due during a disk command no longer waits (at
+  most one command's time, 1,100 microseconds for one block). The web
+  page's pace is untouched. An idle machine has no own work in flight,
+  so idle CPU cannot move. Granny's re-review added a test that the
+  timer wakes the hart when due, not at the send's end (a skip to the
+  end fails it: "the timer due at 505 woke the hart at 1628").
+- **Cause 2: every look at a pumped link passed over the host side
+  and woke its thread** (MEASURED). With the thread running,
+  `Pumped::receive` still ran the host-side pass when nothing waited,
+  then poked the thread, which passed again: a datagram, a wake and
+  lock traffic per look, and a look comes every 1,000 rounds while a
+  hart runs (about 14,000 thread passes a second under big1, the main
+  thread in `__psynch_mutexwait`). Fix (pump.rs): with the thread
+  running, a look takes only what waits; the thread makes every pass
+  and announces what it queues. Taking a frame still wakes the thread,
+  as a full queue may let it read again
+  (`a_full_queue_leaves_the_rest_in_the_socket_until_taken` fails in
+  10 s without that wake). Parallel mode's device thread looks the
+  same way and gets the same saving.
+
+**Tests**, each seen to fail before its fix (MEASURED):
+- pace.rs,
+  `in_real_time_a_timer_due_during_the_machine_s_own_work_is_not_waited_for`
+  (TIMED_SENDER: a timer 500 ticks in, a send of 1,614 rounds): "waited
+  in real time for a timer due during a send", left 1, right 0.
+- pump.rs, `a_look_at_a_link_its_thread_drives_leaves_the_host_side_to_it`:
+  "the machine's look passed over the host side", left 1, right 0.
+
+**Gates after the fix** (MEASURED, each by its own exit status): fmt
+and clippy clean; `cargo test --workspace` 1,042 passed, 0 failed, 3
+ignored; the parallel release lib, 22 passed; the wasm32 release build,
+built; the new and changed tests (pace.rs, idle_key.rs, idle_plug.rs,
+idle_wake.rs, pump.rs's, net.rs's, live.rs's) 20 times in a row, 20 of
+20.
+
+**Confirming httpbench** (MEASURED, 3 rounds, seed 193, ea93dfd as the
+control): small 734.5 against 547.1 req/s, p50 9.9 against 13.9 ms;
+big1 22.59 against 18.89 MB/s; big4 25.51 against 19.88 MB/s. Every
+round won by this branch.
+Idle CPU with the idle harness (site.img, 40 s settle, 60 s measured):
+`--live --net user` 0.0% and 0.0% of one core (0.01 s and 0.00 s CPU),
+`--live` 0.0% (0.01 s).

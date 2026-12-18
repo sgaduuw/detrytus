@@ -24,7 +24,7 @@ use crate::harts::{HartController, LOCAL_PAGE, SLOTS_PAGE};
 use crate::irq::{BLOCK_SOURCE, CONSOLE_SOURCE, IRQ_PAGE, InterruptController, Lines, NET_SOURCE};
 use crate::latency::DeviceLatency;
 use crate::memory::{Context, Memory};
-use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS};
+use crate::net::{self, Buffer, FRAME_MAX, FRAME_MIN, NET_PAGE, NetDevice, POLL_ROUNDS, Ready};
 use crate::net::{Sending, TX_SETUP_ROUNDS};
 use crate::packed::PackedRam;
 use crate::ram::{Ram, RamId, TryteRam};
@@ -408,14 +408,39 @@ impl<R: Ram> Bus<R> {
         }
     }
 
+    /// Ask the link to announce its frames (`Link::wake_with`), for a
+    /// caller that waits for them in real time (a live console, which
+    /// calls `look_at_link` when `ready` is called): true if it will.
+    pub fn listen(&mut self, ready: Ready) -> bool {
+        let announces = self.net.link.as_mut().is_some_and(|link| link.wake_with(ready));
+        self.net.announces = announces;
+        // A frame that waited before the link was asked brings no call.
+        self.net.look |= announces;
+        announces
+    }
+
+    /// Look at the link in the next round, whether or not its number is
+    /// a multiple of `POLL_ROUNDS`: the link announced a frame.
+    pub fn look_at_link(&mut self) {
+        self.net.look = true;
+    }
+
     /// When the network device next needs a round for the link, for a
     /// machine whose harts all wait: now if a frame is ready for the
-    /// armed buffer, else the round before the link is next looked at if
-    /// a frame could come. The outside world brings those frames, so a
-    /// paced machine waits for them in real time.
+    /// armed buffer or the link is to be looked at (`look_at_link`), else
+    /// the round before the link is next looked at if a frame could come,
+    /// unless it announces its frames (`listen`), which plans no look. The
+    /// outside world brings those frames, so a paced machine waits for
+    /// them in real time.
     pub fn net_wake(&self, now: i64) -> Option<i64> {
         if self.net.armed.is_some() && !self.net.arrived.is_empty() {
             return Some(now);
+        }
+        if self.net.look {
+            return Some(now);
+        }
+        if self.net.announces {
+            return None;
         }
         self.net.link.as_ref().filter(|l| l.may_receive()).map(|_| {
             let next = now + 1;
@@ -458,11 +483,15 @@ impl<R: Ram> Bus<R> {
     }
 
     /// The first round after `now` in which `advance` may do anything:
-    /// a block command or send finishing, the link being looked at (if a
-    /// frame could come), or a frame ready for the armed buffer. Until then a round's
-    /// `advance` changes nothing.
+    /// a block command or send finishing, the link being looked at (on
+    /// its schedule if a frame could come, or when told), or a frame ready
+    /// for the armed buffer. Until then a round's `advance` changes
+    /// nothing.
     pub(crate) fn next_event(&self, now: i64) -> i64 {
-        if self.net.armed.is_some() && !self.net.arrived.is_empty() {
+        // A due look cannot be seen here today: it is set between chunks
+        // and taken by the round every chunk starts with, before
+        // `fast_rounds` asks. Kept so that this says what it does.
+        if self.net.look || self.net.armed.is_some() && !self.net.arrived.is_empty() {
             return now + 1;
         }
         let poll = self.net.link.as_ref().filter(|l| l.may_receive()).map(|_| {
@@ -475,9 +504,14 @@ impl<R: Ram> Bus<R> {
     }
 
     /// Let the devices that take time move on to `now`, looking at the
-    /// link once every `POLL_ROUNDS` rounds.
+    /// link once every `POLL_ROUNDS` rounds; and, for a link that
+    /// announces its frames (`listen`), when told (`look_at_link`) and as
+    /// a send finishes, for a frame it made as it took that one, which it
+    /// need not announce (`Link::wake_with`).
     pub fn advance(&mut self) {
-        self.advance_devices(self.now.rem_euclid(POLL_ROUNDS) == 0);
+        let sent = self.net.announces && self.net.done_at().is_some_and(|t| t <= self.now);
+        let told = std::mem::take(&mut self.net.look);
+        self.advance_devices(self.now.rem_euclid(POLL_ROUNDS) == 0 || told || sent);
     }
 
     /// Let the devices that take time move on to `now`, taking frames
@@ -773,6 +807,42 @@ mod tests {
         }
         bus.net.link = Some(Box::new(Open));
         assert_eq!(bus.next_event(5), crate::net::POLL_ROUNDS);
+    }
+
+    /// A link that announces its frames plans no wake for its next look
+    /// while every hart waits: it says when a frame comes, and the next
+    /// round then looks (`look_at_link`), on the grid or off it. Running,
+    /// the scheduled look stays.
+    #[test]
+    fn an_announcing_link_plans_no_look_until_told() {
+        use crate::net::Link;
+        struct Open;
+        impl Link for Open {
+            fn send(&mut self, _: &[u8]) {}
+            fn receive(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn may_receive(&self) -> bool {
+                true
+            }
+            fn wake_with(&mut self, _: Ready) -> bool {
+                true
+            }
+        }
+        let mut bus = Bus::new(1);
+        bus.net.link = Some(Box::new(Open));
+        assert_eq!(bus.net_wake(5), Some(POLL_ROUNDS - 1), "not asked: the scheduled look");
+        assert!(bus.listen(std::sync::Arc::new(|| {})));
+        bus.now = 1;
+        bus.advance(); // the look at the start
+        assert_eq!(bus.net_wake(5), None);
+        assert_eq!(bus.next_event(5), POLL_ROUNDS, "running, the scheduled look stays");
+        bus.look_at_link();
+        assert_eq!(bus.net_wake(5), Some(5), "told: the next round looks");
+        assert_eq!(bus.next_event(5), 6);
+        bus.now = 6;
+        bus.advance();
+        assert_eq!(bus.net_wake(6), None, "the look is taken once");
     }
 
     /// Rounds mode looks at the link in rounds that are a multiple of
