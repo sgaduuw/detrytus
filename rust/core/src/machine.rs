@@ -614,10 +614,23 @@ impl<R: Ram> Machine<R> {
         // outside world when nothing else is in flight.
         let own = self.bus.block_wake(now).into_iter().chain(self.bus.send_wake(now)).min();
         let asked = timers.chain(deadlines).chain(plugs).min();
-        if let Some(t) = own.map(|t| net.map_or(t, |n| t.min(n)))
+        let skip = own.map(|t| net.map_or(t, |n| t.min(n)));
+        if let Some(t) = skip
             && asked.is_none_or(|p| t <= p)
         {
             self.time = advance(now, t - now);
+            return;
+        }
+        // In real time, what the program asked for that falls due before
+        // the machine's own work ends takes no real time either: the
+        // clock runs ahead of the host's while the machine works, as it
+        // does while a hart runs, and waits only once nothing of its own
+        // is in flight. (A pace still steps it: the web page's clock.)
+        if self.real_time
+            && skip.is_some()
+            && let Some(p) = asked
+        {
+            self.time = advance(now, p - now);
             return;
         }
         let paced = asked.into_iter().chain(net).min();

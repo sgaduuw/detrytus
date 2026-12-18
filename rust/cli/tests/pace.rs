@@ -361,6 +361,33 @@ const INTERRUPTED_SENDER: &str = "
         sw    a0, 0(t6)
 ";
 
+/// SENDER, with a timer due 500 ticks in, long before the send's 1,614
+/// rounds end (interrupts off: once due, it ends every `wfi` at once).
+const TIMED_SENDER: &str = "
+        .equ  POWER, -39366
+        .equ  NET, -314928
+        .equ  FRAME, 19683
+        li    t0, 0t+0            # ie: the timer
+        csrw  mie, t0
+        li    t2, 0
+        csrw  mtimecmph, t2
+        csrr  t0, time
+        addi  t0, t0, 500
+        csrw  mtimecmp, t0
+        li    s0, NET
+        li    t0, FRAME
+        sw    t0, -12(s0)
+        li    t1, 1514
+        sw    t1, -9(s0)
+        li    t1, 1
+        sw    t1, -6(s0)
+2:      wfi
+        lw    a0, -3(s0)
+        bne   a0, r0, 2b
+        li    t6, POWER
+        sw    a0, 0(t6)
+";
+
 /// A link from the outside world that announces its frames: the test
 /// hands it frames, and it counts the looks that found nothing more.
 #[derive(Clone, Default)]
@@ -488,6 +515,23 @@ fn in_real_time_the_machine_s_own_work_is_still_skipped_at_once() {
         let (outcome, idle) = run_real(&mut m);
         assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
         assert_eq!(idle, 0, "waited in real time for a send");
+    }
+}
+
+#[test]
+fn in_real_time_a_timer_due_during_the_machine_s_own_work_is_not_waited_for() {
+    on_both!(body);
+    fn body<R: Layout>() {
+        // The send takes no real time, so neither does a timer that falls
+        // due on its way: a live httpd waited out a 12 ms timer per
+        // 230 KB it sent (#192).
+        let mut m = loaded::<R>(TIMED_SENDER);
+        m.bus.net.link = Some(Box::new(Announcing::default()));
+        assert!(m.bus.listen(nobody()));
+        m.set_real_time(true);
+        let (outcome, idle) = run_real(&mut m);
+        assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+        assert_eq!(idle, 0, "waited in real time for a timer due during a send");
     }
 }
 

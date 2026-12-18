@@ -122,9 +122,10 @@ second, as a person watching expects, rather than not at all. Only what
 the program asked to wait for (a timer compare, a `wrs` deadline, a
 hot-plug change) and what the outside world brings (a frame, a key)
 take real time. The machine's own work does not: a skip to a block
-command or a send finishing goes by at once, and so do the link's
-looks on the way while one is in flight, as the device would be done by
-then on a real machine running flat out. A link that announces its
+command or a send finishing goes by at once, and so does whatever falls
+due on the way while one is in flight (the link's looks, a timer the
+program set), as the device would be done by then on a real machine
+running flat out. A link that announces its
 frames (`--net user` and `udp:` on a unix host) is looked at in the
 round after it does, so an idle machine with nothing else to wait for
 sleeps until a frame or a key comes, and wakes for a frame as soon as
