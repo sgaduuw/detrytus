@@ -388,6 +388,36 @@ const TIMED_SENDER: &str = "
         sw    a0, 0(t6)
 ";
 
+/// TIMED_SENDER, keeping the compare it set (s2) and the clock when its
+/// first `wfi` ends (s3).
+const TIMED_SENDER_NOTED: &str = "
+        .equ  POWER, -39366
+        .equ  NET, -314928
+        .equ  FRAME, 19683
+        li    t0, 0t+0            # ie: the timer
+        csrw  mie, t0
+        li    t2, 0
+        csrw  mtimecmph, t2
+        csrr  s2, time
+        addi  s2, s2, 500
+        csrw  mtimecmp, s2
+        li    s0, NET
+        li    t0, FRAME
+        sw    t0, -12(s0)
+        li    t1, 1514
+        sw    t1, -9(s0)
+        li    t1, 1
+        sw    t1, -6(s0)
+        wfi
+        csrr  s3, time
+2:      lw    a0, -3(s0)
+        bne   a0, r0, 4f
+        li    t6, POWER
+        sw    a0, 0(t6)
+4:      wfi
+        j     2b
+";
+
 /// A link from the outside world that announces its frames: the test
 /// hands it frames, and it counts the looks that found nothing more.
 #[derive(Clone, Default)]
@@ -532,6 +562,28 @@ fn in_real_time_a_timer_due_during_the_machine_s_own_work_is_not_waited_for() {
         let (outcome, idle) = run_real(&mut m);
         assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
         assert_eq!(idle, 0, "waited in real time for a timer due during a send");
+    }
+}
+
+#[test]
+fn in_real_time_a_timer_due_during_the_machine_s_own_work_wakes_the_hart_when_due() {
+    on_both!(body);
+    fn body<R: Layout>() {
+        // When the first `wfi` ends: in real time, and skipping at once.
+        let woke = |real: bool| {
+            let mut m = loaded::<R>(TIMED_SENDER_NOTED);
+            m.bus.net.link = Some(Box::new(Announcing::default()));
+            assert!(m.bus.listen(nobody()));
+            m.set_real_time(real);
+            let (outcome, idle) = run_real(&mut m);
+            assert!(matches!(outcome, Outcome::Exit { code: 0, .. }), "{outcome:?}");
+            assert_eq!(idle, 0, "waited in real time for a timer due during a send");
+            let hart = m.boot_hart();
+            (hart.reg("s2").unwrap(), hart.reg("s3").unwrap())
+        };
+        let ((due, at), (_, unpaced)) = (woke(true), woke(false));
+        assert!(at < due + 1000, "the timer due at {due} woke the hart at {at}, the send's end");
+        assert_eq!(at, unpaced, "woke at {at}, skipping at once at {unpaced} (due {due})");
     }
 }
 
