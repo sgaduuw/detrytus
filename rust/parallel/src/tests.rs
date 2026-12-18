@@ -513,3 +513,73 @@ fn a_link_that_panics_when_asked_to_announce_ends_the_run() {
         other => panic!("ended {other:?}"),
     }
 }
+
+/// A hart in `wrs` whose word another hart stores to while it is still
+/// looking wakes without parking its thread: the look before the park
+/// (`sleep_with`'s poll, #201) sees the reservation gone. The poll here
+/// is far longer than the store's delay, so the test does not depend on
+/// the host's timing; a park panics. Not under Miri: the assembler reads
+/// the working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
+#[test]
+fn a_hart_in_wrs_sees_a_store_while_it_looks_and_never_parks() {
+    let image = detrytus_asm::assemble(
+        "        li    t0, 19683\n        lr    t1, (t0)\n        wrs   zero\n",
+        None,
+    )
+    .expect("assembles");
+    let mut m = Parallel::new(2, 1, 2);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let shared = Arc::clone(&m.shared);
+    within(move || {
+        let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+        let mut hart = Hart::new(0);
+        while !hart.waiting() {
+            hart.step(&mut port).expect("the setup runs");
+        }
+        assert!(hart.watching(), "in wrs, watching its word");
+        let storer = Arc::clone(&shared);
+        let other = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            let mut port = Port::new(storer, Fpu::default());
+            port.update(&mut Context::new(1), 19683, |_| 7).unwrap();
+        });
+        let parked = |_| panic!("the hart parked while it should still look");
+        assert!(sleep_with(&shared, &mut hart, &port, Duration::from_secs(10), parked));
+        other.join().unwrap();
+        assert!(!hart.waiting(), "woken");
+    });
+}
+
+/// Only `wrs` looks before it parks; `wfi`, which mostly waits long,
+/// parks at once (`poll_for`, #201). Not under Miri: the assembler reads
+/// the working directory, which Miri's isolation refuses.
+#[cfg(not(miri))]
+#[test]
+fn only_wrs_looks_before_it_parks() {
+    let image = detrytus_asm::assemble(
+        "        li    t0, 19683\n        lr    t1, (t0)\n        wrs   zero\n        wfi\n",
+        None,
+    )
+    .expect("assembles");
+    let mut m = Parallel::new(2, 1, 1);
+    for (&addr, &tryte) in &image.trytes {
+        m.bus().poke(addr, tryte);
+    }
+    let shared = Arc::clone(&m.shared);
+    let mut port = Port::new(Arc::clone(&shared), Fpu::default());
+    let mut hart = Hart::new(0);
+    while !hart.waiting() {
+        hart.step(&mut port).expect("the setup runs");
+    }
+    assert_eq!(poll_for(&hart), POLL_WRS, "wrs looks");
+    port.update(&mut Context::new(0), 19683, |_| 7).unwrap();
+    assert!(sleep_with(&shared, &mut hart, &port, Duration::ZERO, |_| panic!("parked")));
+    while !hart.waiting() {
+        hart.step(&mut port).expect("on to wfi");
+    }
+    assert!(!hart.watching(), "in wfi");
+    assert_eq!(poll_for(&hart), Duration::ZERO, "wfi does not");
+}
