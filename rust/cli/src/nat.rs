@@ -1709,6 +1709,24 @@ mod tests {
             })
         }
 
+        /// The machine looks as a send finishes (`Link::wake_with`): rounds
+        /// mode's `advance` and parallel mode's `catch_up`. The gateway's
+        /// ARP and ping answers are made in `send`, so that look finds them
+        /// with the thread running, with no pass and no announcement.
+        #[test]
+        fn a_reply_made_as_the_link_takes_a_frame_is_found_by_the_look_after_it() {
+            let (mut link, _told) = pumped(without_ping());
+            settled(&link);
+            link.send(&arp_request());
+            arp_reply(&link.receive().expect("the ARP answer, at the look after the send"));
+            let mut echo = vec![8, 0, 0, 0, 0x12, 0x34, 0, 7, 1, 2, 3];
+            set_checksum(&mut echo, 2, 0);
+            link.send(&ip_frame(GATEWAY, ICMP, &echo));
+            let answer = link.receive().expect("the echo reply, at the look after the send");
+            let (src, proto, body) = payload(&answer);
+            assert_eq!((src, proto, body[0]), (GATEWAY, ICMP, 0));
+        }
+
         #[test]
         fn a_forwarded_connection_is_announced_with_its_syn() {
             let mut nat = without_ping();
