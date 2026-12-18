@@ -444,8 +444,9 @@ impl<R: Ram> Machine<R> {
     /// change or a frame from outside, the clock does not move and the
     /// chunk ends (`run_until_stalled`); the caller waits for it, then
     /// says how long it waited (`pass_idle`). The machine's own work (a
-    /// block command, a send) is still skipped to at once. Takes the place
-    /// of `set_pace`.
+    /// block command, a send) is still skipped to at once, and so is
+    /// whatever falls due before it ends (a timer, a deadline, a hot-plug
+    /// change, a look at the link). Takes the place of `set_pace`.
     pub fn set_real_time(&mut self, on: bool) {
         self.real_time = on;
     }
@@ -458,8 +459,8 @@ impl<R: Ram> Machine<R> {
 
     /// The caller waited `ticks` of real time for an idle machine
     /// (`idle`): move the clock on that far, but no further than it was
-    /// waiting for, so a timer is never early by more than the tick each
-    /// idle round counts. Nothing if not idle.
+    /// waiting for, so a timer waited for is never early by more than the
+    /// tick each idle round counts. Nothing if not idle.
     pub fn pass_idle(&mut self, ticks: i64) {
         let room = match self.idle.take() {
             None => return,
@@ -580,10 +581,11 @@ impl<R: Ram> Machine<R> {
     /// first thing that could wake one: a timer, a hot-plug change, a
     /// block command or a send finishing, or the link being looked at for
     /// a frame that could arrive. If nothing could, wake them all, as `wfi` is allowed to return early.
-    /// In real time (`set_real_time`) only the machine's own work is
-    /// skipped to: for the rest the clock stays, and the machine says what
-    /// it waits for (`idle`), a frame from a link that announces its
-    /// frames included, rather than waking the harts.
+    /// In real time (`set_real_time`) the machine's own work is skipped
+    /// to, and whatever falls due before it ends: for the rest the clock
+    /// stays, and the machine says what it waits for (`idle`), a frame
+    /// from a link that announces its frames included, rather than waking
+    /// the harts.
     /// (Stopped harts never wait: a hart is replaced when it starts.)
     fn skip_idle_time(&mut self, running: &[i64]) {
         let bus = &self.bus;

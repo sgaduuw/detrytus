@@ -8882,10 +8882,13 @@ left the guest up to that slice ahead.
 **The guest clock, O3** (Eelco's choice from the survey). Wait first,
 then advance by the host time that passed, capped at what the harts
 wait for; a frame or a key after `e` microseconds moves `time` by `e`
-ticks, plus the round that looks. A timer is never early in real time
-by more than a tick per wake (Granny's review: each idle round counts
+ticks, plus the round that looks. A timer waited for is never early
+in real time by more than a tick per wake (Granny's review: each idle round counts
 one tick nobody waited for, so 10,000 wakes before it make it 10 ms
-early at most), and is late only by the host's wake latency. The real-time and
+early at most), and is late only by the host's wake latency. One
+exception, from the regression fix below: what falls due while the
+machine's own work is in flight (a block command, a send) is not waited
+for, so its clock runs ahead of real time then. The real-time and
 monotonic clock registers read the host and are not affected.
 
 **Superseded.**
@@ -9095,17 +9098,26 @@ httpbench round each; figures MEASURED, single runs):
   12,000 ticks in, before the send ends. With a look planned every
   1,000 rounds, ea93dfd skipped toward it unpaced in 1,000-round steps
   ("nor are the link's poll rounds on the way"), so only the last
-  fraction of a millisecond was paced. An announcing link plans no
+  fraction of a millisecond was paced. That held only with a link
+  looked at on that grid: a plain `--live` without `--net` paced such a
+  timer in real time (`set_pace`, ea93dfd main.rs:545-550), as during a
+  disk command. An announcing link plans no
   look, so the skip went straight to `Idle::Until(timer)`: a 12 ms
   wait, overshot by about 6 ms on this host (median 5.7 ms), about 31
   times a second, nearly half of the run's wall time under big1. Fix:
   in real time, while the machine's own work is in flight, what the
   program asked for that falls due first is skipped to at once too
-  (machine.rs, `skip_idle_time`). The clock runs ahead of the host's
-  while the machine works, as it does while a hart runs, and waits only
-  when nothing of its own is in flight. The web page's pace is
-  untouched. An idle machine has no own work in flight, so idle CPU
-  cannot move.
+  (machine.rs, `skip_idle_time`): a timer compare, a `wrs` deadline, a
+  hot-plug change. The clock runs ahead of the host's while the machine
+  works, as it does while a hart runs, and waits only when nothing of
+  its own is in flight. This is new behaviour, not base's made explicit:
+  with a link it extends what the look grid did by accident, and
+  without one a timer due during a disk command no longer waits (at
+  most one command's time, 1,100 microseconds for one block). The web
+  page's pace is untouched. An idle machine has no own work in flight,
+  so idle CPU cannot move. Granny's re-review added a test that the
+  timer wakes the hart when due, not at the send's end (a skip to the
+  end fails it: "the timer due at 505 woke the hart at 1628").
 - **Cause 2: every look at a pumped link passed over the host side
   and woke its thread** (MEASURED). With the thread running,
   `Pumped::receive` still ran the host-side pass when nothing waited,

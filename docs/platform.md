@@ -115,17 +115,18 @@ With a live console (`run` at a terminal, or `--live`) that skip takes
 real time. The clock stays where it is while `run` waits for a key, a
 frame the network link announces, or the moment the harts wait for,
 whichever comes first; then it moves on by the real time that passed, a
-microsecond a tick, but never past that moment, so a timer is never
-early by more than a tick for each wake (the round that found every
+microsecond a tick, but never past that moment, so a timer waited for
+is never early by more than a tick for each wake (the round that found every
 hart waiting counts one, as every round does). A program that sleeps a million ticks then sleeps about a
 second, as a person watching expects, rather than not at all. Only what
 the program asked to wait for (a timer compare, a `wrs` deadline, a
 hot-plug change) and what the outside world brings (a frame, a key)
 take real time. The machine's own work does not: a skip to a block
 command or a send finishing goes by at once, and so does whatever falls
-due on the way while one is in flight (the link's looks, a timer the
-program set), as the device would be done by then on a real machine
-running flat out. A link that announces its
+due on the way while one is in flight (the link's looks, a timer
+compare, a `wrs` deadline, a hot-plug change), as the device would be
+done by then on a real machine running flat out; that clock runs ahead
+of real time, as it does while a hart runs. A link that announces its
 frames (`--net user` and `udp:` on a unix host) is looked at in the
 round after it does, so an idle machine with nothing else to wait for
 sleeps until a frame or a key comes, and wakes for a frame as soon as

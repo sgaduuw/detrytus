@@ -183,7 +183,7 @@ fn room_for_frames(_: &UdpSocket) {}
 
 /// What the I/O thread waits on (`pump.rs`): the socket, while the queue
 /// has room. A full queue leaves the rest in the socket until the machine
-/// has taken it, and its last `receive` reads again and wakes the thread.
+/// takes some: each frame taken wakes the thread, which reads again.
 #[cfg(unix)]
 impl crate::pump::HostSide for UdpLink {
     fn interest(&self, set: &mut Vec<crate::pump::PollFd>) {
