@@ -9411,3 +9411,82 @@ as fewer harts park.
 (a store 20 ms in, with a 10 s look and a park that panics) and
 `only_wrs_looks_before_it_parks`; each failed with its half undone (no
 look; `wfi` given the look).
+
+### 2026-12-19 · A code write drops only its page's compiled code (#203, PR 1)
+
+PR 1 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, which
+Eelco approved with rounds mode included and per-hart counts in
+`--stats`. Labels: **MEASURED**, **TRACED**, **REASONED**. No timing
+here: the spec's measurements come after review, on this laptop and on
+coruscant.
+
+**What changed.**
+1. **A count a page.** `Ram::code_writes_on(page)`: `PackedRam` keeps
+   an `AtomicU64` in each `Page`, beside `code_at` and in its cache
+   line (a const assert holds it there); `TryteRam` a map by page. A
+   code write bumps the page's count (Relaxed), then the RAM's
+   (Release). The RAM's count stays the one load the fetch and
+   block-entry paths make. A store that reaches two pages counts on
+   each.
+2. **Marks current per page.** A page's marks are current while
+   `code_at` is no less than its own count: in `is_code`,
+   `shared_mark_code` and the packed lowering's `marked`, which loads
+   the page's count where it loaded `Ctx::code_writes` (gone, it had no
+   other reader); packed.clif changes in those 13 loads and nowhere
+   else. `TryteRam` forgets the hit page's marks only. The `clearing`
+   protocol is unchanged. packed_threads.rs's race test now makes its
+   concurrent code write on the page the harts mark, so it still races
+   that page's count; with the lock taken out it lost marks in 3 of 3
+   runs (4,218 to 8,979 of 20,000 rounds) (MEASURED).
+3. **The JIT keeps code by physical page** (`PageCode`): the page's
+   count at its first key's visit, the keys of its blocks and visits,
+   and a Cranelift module of its own, made from an instruction set
+   found once (`host_isa`, an `Arc`). When the RAM's count has moved,
+   an out-of-line walk fences with Acquire and drops every page whose
+   count moved: blocks, visits, module. The block-entry path keeps its
+   one load and one compare. `fence.i` (`code_drops`), `BLOCKS_MAX` and
+   a new RAM still drop everything; the hart's decode cache still drops
+   whole on any code write.
+4. **Counts in `--stats`** under threads, per hart number after
+   `compiled`: `compiles` (blocks compiled) and `drops` (compiled blocks
+   dropped, for any cause), summed over a number's lives. No golden
+   file records that line (its wall time varies); threads.rs parses it.
+
+**Ordering, as built** (REASONED). Hart A's store hits a current mark
+on page P: `P.writes.fetch_add(1, Relaxed)`, then
+`code_writes.fetch_add(1, Release)`. Hart B loads `code_writes`
+Relaxed before each block; if it differs from what B last saw, B runs
+`fence(Acquire)` and loads each kept page's count Relaxed. If B's load
+read A's increment or a later one (RMWs continue its release sequence),
+the fence synchronises with A's Release and B sees P's new count; an
+older read leaves it for a later block. Only B's thread frees B's
+modules, between blocks. A gathering hart notes the page's count before
+it gathers, so a write racing the gather leaves the block older than
+the page. What is not closed: the note is a Relaxed load, and the
+page's count is bumped Relaxed, so nothing orders another hart's store
+before it against the gather's reads after it. A hart can note a page's
+new count yet read the old word, from RAM or from its decode cache
+(keyed on the RAM's count), and compile that. The block then lasts
+until `fence.i` or the page's next code write, which platform.md now
+says in place of "a later code write anywhere"; rounds mode, one
+thread, cannot see it. Native runs cannot show these orderings (the litmus
+table's experience); no Miri model covers the walk.
+
+**Tests.** Each failed first for its reason. Per-page counts on every
+path (packed.rs) against a stub; marks per page on both layouts and a
+store over code on two pages (ram_layouts.rs) with marks stale
+RAM-wide; `a_code_write_drops_only_its_own_pages_blocks` (same.rs:
+pages P and Q, P rewritten five times, also Q jumping into P) dropped
+25 blocks, not P's 5; `a_code_write_on_one_page_keeps_other_harts_code_from_other_pages`
+(parallel tests/jit.rs) dropped 4, 3 and 5 blocks on harts -1, 0, 1,
+not 1, 0, 1 (MEASURED). `a_compiled_loop_that_patches_its_own_page_runs_as_interpreted`
+passes on the old JIT, and fails, with the rounds test, when the walk
+keeps written pages (40 for 120). The self-modifying-code and `fence.i`
+tests pass unchanged.
+
+**Left to measure** (the spec's Measurement section): with-exec
+against no-exec throughput at 1 and 6 harts; module setup per page,
+which a page pays each time it compiles after a write; and the risk
+the spec names, `TryteRam` pages whose marks no longer go stale with a
+write elsewhere, which keep sending compiled stores to the core.
+

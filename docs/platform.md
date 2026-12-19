@@ -572,8 +572,9 @@ operations in global memory order, or a later store to the same
 trytes. That is the contract in both modes.
 
 detrytus also notes every word a hart has decoded, and a store over
-one makes every hart drop its decoded and compiled code before its next
-fetch. In rounds mode every hart therefore sees new code at once,
+one makes every hart drop its decoded code before its next fetch, and
+the code it compiled from the page the store hit; code compiled from
+other pages is kept. In rounds mode every hart therefore sees new code at once,
 `fence.i` or not. Parallel mode keeps that invalidation as a best
 effort only. The store counts a code write, and another hart drops its
 code at the first fetch that sees the new count, which is as soon as
@@ -581,7 +582,7 @@ the count reaches its core: no barrier makes that prompt, but nothing
 holds it back either. A hart that was decoding the word as the store
 landed, or that sees the new count before the stored word itself
 (nothing orders the two), may decode the old instruction; it runs it
-until it runs `fence.i`, or until a later code write anywhere.
+until it runs `fence.i`, or until a later code write to the same page.
 `fence.i` drops the hart's compiled code with its decoded code, whatever
 the count said. Software must not rely on the invalidation. A kernel that
 writes code on one hart and runs it on another has the running hart run
@@ -646,7 +647,8 @@ its condition comes to hold or the next one (Time, above).
   instruction in the order it ran. Parallel mode has neither rounds nor one order.
   Also refused: `--ram tryte`, as parallel mode runs on packed RAM.
 - **The JIT** is on unless `--no-jit`, as in rounds mode: each hart's
-  thread compiles its own hot code, with a code cache of its own.
+  thread compiles its own hot code, with a code cache of its own, from
+  which a code write drops only what was compiled from the page written.
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run
