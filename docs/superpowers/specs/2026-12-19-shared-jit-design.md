@@ -236,6 +236,23 @@ and overturn if wrong:
    with the hart's life; at `BLOCKS_MAX` those taken just before the
    store empties count on the page's next set.
 
+Eelco decided, for PR 3 (2026-12-19), approving this design:
+
+- **A `fence.i` keeps the shared store.** It clears the hart's own
+  lookaside, its pages' sets and its cold tallies, and retires nothing.
+  This replaces PR 2's call 2 (a `fence.i` retires the whole store),
+  which was right only while trylobite runs no `fence.i`.
+- **Revalidation on the miss path, not the hit path.** A block found in
+  the store is compared with what the hart now fetches before it is
+  kept; the block-entry path gains nothing.
+- **A mismatch retires the page's set; it counts no code write.** A
+  counted write moves the RAM's count, and every hart drops its whole
+  decode cache on that; retiring the set is enough for the contract,
+  as the other harts have not fenced.
+- **Measured against the worst case:** a scratch trylobite with
+  trylobite#278's stopgap, a `fence.i` on every dispatch, on the #328
+  harness, laptop and coruscant.
+
 ## Approaches
 
 ### Granularity of invalidation
@@ -568,6 +585,47 @@ reported a data race between the holder's read of the payload and the
 free; it reported the use after free (a dangling box) only with its race
 detector off (`-Zmiri-disable-data-race-detector`).
 
+### PR 3: `fence.i` by revalidation
+
+Parallel mode only: in rounds mode `fence.i` never moves `code_drops`
+(`STALE_CODE` is false), so the JIT never sees one there (TRACED,
+lib.rs `run`).
+
+- **What a `fence.i` drops.** Where `run` finds the hart's
+  `code_drops` moved, it calls `forget_all` in place of `retire_all`:
+  the hart's lookaside, its `local` pages and its `cold` tallies go, and
+  `dropped` counts the blocks, as now. The store is not touched, so
+  every set and block stays for the other harts and for this one.
+- **Every page is new to the hart.** With `local` empty, its next miss
+  on a page takes the page's set by the adopt path (`!made`), with the
+  adopt check as now. Nothing else marks a fence: what follows covers
+  it.
+- **Blocks keep where their words came from.** A block keeps the pcs
+  of its instructions, beside `insns` (`gather` has them), so it can be
+  checked: each instruction's `d.word` and `advance` against a fetch at
+  its pc.
+- **The revalidation.** On `Visit::Found(Some(block))`, after the
+  found check and before `sync_instructions`, the hart fetches each of
+  the block's pcs with `Hart::jit_fetch` and compares word and advance.
+  - All alike: keep the block, as now.
+  - A fetch that fails (`None`): leave the pc to the interpreter this
+    time; keep the set, as the interpreter will raise what it raises.
+  - A word or advance unlike: `forget` the page, retire its set, and
+    leave the pc to the interpreter. The page's next set starts empty
+    and compiles from the hart's current code.
+- **Every found block is checked, not only after a fence.** A found
+  block is taken once a key a hart a set's life, so the check costs a
+  decode an instruction on the miss path (REASONED: about 1,290 blocks
+  at 6 harts in the #328 harness, each decoded once a hart). It also
+  covers a block another hart compiled from code it had decoded before
+  a write this hart has fetched past. A block this hart compiled itself
+  is kept as compiled (`Visit::Claim`), not checked.
+- **Why it is exact for the contract** (REASONED). After `fence.i` the
+  hart's decode cache is empty; `jit_fetch` decodes from RAM, after the
+  fence's Acquire, so it reads what a re-decode would. A block whose
+  words all match is the code the hart would decode now. Its fetches
+  mark the words as code, as the interpreter's would.
+
 ## Compile cost
 
 The cheap levers are already pulled: `opt_level` `none`, the
@@ -668,6 +726,21 @@ Each seen to fail for its reason before it is relied on.
   guest-litmus guard, at most one interpreted instruction per 100 tries
   for each hart, which found the decline-on-busy design's cost
   (Decided, 3).
+- **PR 3:**
+  - a `fence.i` on one hart leaves the store: another JIT on the same
+    store, and the fencing one, run the loop afterwards with no new
+    compile (tests/shared.rs);
+  - port_like.rs `fence_i_drops_compiled_code_the_best_effort_missed`
+    passes, and fails with the revalidation removed (the old block
+    runs after the `fence.i`);
+  - a block whose words changed with no counted write is not taken
+    after a `fence.i`, its set is retired, and the next compile runs the
+    new code (port_like.rs, scripted);
+  - a block another hart compiled from old words, found by a hart that
+    has fetched the new ones, is not taken (port_like.rs or shared.rs);
+  - threads: harts that each `fence.i` between runs of one loop compile
+    it once (tests/jit.rs), and
+    `fence_i_after_another_harts_code_write_runs_the_new_code` passes.
 
 ## What changes elsewhere
 
