@@ -136,9 +136,9 @@ fn aligned(addr: i64) -> bool {
 struct Page {
     words: [AtomicU64; PAGE_WORDS],
     /// One bit a word, current only while `code_at` is no less than
-    /// the RAM's `code_writes` as read after it (`current`): a code
-    /// write makes every page's marks stale at once, as `TryteRam`
-    /// forgets all its marks.
+    /// the page's `writes` as read after it (`current`): a code write
+    /// on the page makes its marks stale, and no other page's, as
+    /// `TryteRam` forgets the page's marks (#203).
     code: [AtomicU64; CODE_WORDS],
     code_at: AtomicU64,
     /// How many code writes have hit this page (`Ram::code_writes_on`),
@@ -162,10 +162,14 @@ pub mod jit {
     /// Where a page's decoded-code map starts, in bytes from the page's
     /// address, which is that of its first word.
     pub const CODE: i32 = offset_of!(Page, code) as i32;
-    /// Where the RAM's code-write count stood when the page's marks were
-    /// last made current: they are current while it is no less than the
-    /// count now (`Ram::code_writes`).
+    /// Where the page's code-write count stood when its marks were last
+    /// made current: they are current while it is no less than the
+    /// count now (`WRITES`).
     pub const CODE_AT: i32 = offset_of!(Page, code_at) as i32;
+    /// The page's count of code writes (`Ram::code_writes_on`), beside
+    /// `CODE_AT`, in the same cache line.
+    pub const WRITES: i32 = offset_of!(Page, writes) as i32;
+    const _: () = assert!(CODE_AT / 64 == WRITES / 64);
     const _: () = assert!(offset_of!(Page, words) == 0);
     const _: () = assert!(CODE_WORDS * 64 >= super::PAGE_WORDS);
 }
@@ -229,9 +233,10 @@ pub struct PackedRam {
     chunks: Box<[AtomicPtr<Chunk>]>,
     /// How many stores have hit a decoded word.
     code_writes: AtomicU64,
-    /// Held to clear a page's stale marks and tag it with the count
-    /// (`shared_mark_code`): a page is cleared once per code write, and
-    /// each hart that sees it stale before then waits once. A leaf lock.
+    /// Held to clear a page's stale marks and tag it with its count
+    /// (`shared_mark_code`): a page is cleared once per code write on it,
+    /// and each hart that sees it stale before then waits once. A leaf
+    /// lock.
     clearing: Mutex<()>,
 }
 
@@ -286,18 +291,18 @@ impl PackedRam {
     /// Whether word `w` of `pg` is decoded code, as of now: its bit is
     /// set and the page's marks are current. Marks tagged with a count
     /// newer than the one read here are current too: under threads the
-    /// count can be read older than a `code_at` another hart has just
-    /// tagged (both `Relaxed`), and with `==` a store over that fresh
-    /// mark counted nothing. In rounds mode no `code_at` is ever above
-    /// the count, so `>=` is `==` there (#114, stage 5, PR 4).
+    /// page's count can be read older than a `code_at` another hart has
+    /// just tagged (both `Relaxed`), and with `==` a store over that
+    /// fresh mark counted nothing. In rounds mode no `code_at` is ever
+    /// above the count, so `>=` is `==` there (#114, stage 5, PR 4).
     fn is_code(&self, pg: &Page, w: usize) -> bool {
         self.current(pg) && pg.code[w / 64].load(Relaxed) & 1 << (w % 64) != 0
     }
 
-    /// Whether `pg`'s marks are current (`is_code`): its tag, then the
+    /// Whether `pg`'s marks are current (`is_code`): its tag, then its
     /// count, as they were always read.
     fn current(&self, pg: &Page) -> bool {
-        pg.code_at.load(Relaxed) >= self.code_writes.load(Relaxed)
+        pg.code_at.load(Relaxed) >= pg.writes.load(Relaxed)
     }
 
     /// A store hit decoded code on `pg`: every hart drops what it
@@ -649,13 +654,13 @@ impl PackedRam {
         let pg = self.page_or_new(page);
         // Acquire: a hart that sees the page current sets its bit after
         // the clear that made it so, never before.
-        if pg.code_at.load(Acquire) != self.code_writes.load(Relaxed) {
-            // The first mark after a code write clears the stale marks.
-            // Harts doing so at once, or with counts read either side of
-            // a code write, would clear each other's fresh bits, or tag
-            // the page with an older count, as separate steps.
+        if pg.code_at.load(Acquire) != pg.writes.load(Relaxed) {
+            // The first mark after a code write on the page clears its
+            // stale marks. Harts doing so at once, or with counts read
+            // either side of a code write, would clear each other's fresh
+            // bits, or tag the page with an older count, as separate steps.
             let _one = self.clearing.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = self.code_writes.load(Relaxed);
+            let now = pg.writes.load(Relaxed);
             if pg.code_at.load(Relaxed) != now {
                 for bits in &pg.code {
                     bits.store(0, Relaxed);
@@ -665,8 +670,9 @@ impl PackedRam {
         }
         // A later code write may clear the page before this bit lands,
         // which leaves a spare mark: one write counted too many. One that
-        // clears it after it lands moved the count past what the hart read
-        // before decoding, so the hart drops its decoded code anyway.
+        // clears it after it lands moved the RAM's count past what the
+        // hart read before decoding, so the hart drops its decoded code
+        // anyway.
         pg.code[w / 64].fetch_or(1 << (w % 64), Relaxed);
     }
 
@@ -1161,7 +1167,7 @@ mod tests {
 
     /// As `TryteRam`: the first store to a decoded word counts once, on
     /// the RAM and on the word's page and no other, and makes the page's
-    /// marks stale; marks after it count again.
+    /// marks stale, not another page's; marks after it count again.
     #[test]
     fn a_store_to_decoded_code_is_one_code_write() {
         let mut p = ram();
@@ -1209,9 +1215,9 @@ mod tests {
     }
 
     /// Under threads a store can load a page's `code_at` after another
-    /// hart tagged it with a newer count, and the count itself before
-    /// that hart's code write: marks newer than the count it read are
-    /// current, not stale (#114, stage 5, PR 4; the JIT's lowering
+    /// hart tagged it with a newer count, and the page's count itself
+    /// before that hart's code write: marks newer than the count it read
+    /// are current, not stale (#114, stage 5, PR 4; the JIT's lowering
     /// tests `>=` too). Set up here as such a store would see it.
     #[test]
     fn marks_newer_than_the_count_read_are_current() {
@@ -1219,14 +1225,15 @@ mod tests {
         let ctx = &mut Context::new(0);
         p.mark_code(W);
         p.mark_code(3 * PAGE);
-        let now = p.code_writes();
-        let tag = |p: &PackedRam, page: i64| p.page(page).unwrap().code_at.store(now + 1, Relaxed);
+        let tag = |p: &PackedRam, page: i64| {
+            let pg = p.page(page).unwrap();
+            pg.code_at.store(pg.writes.load(Relaxed) + 1, Relaxed);
+        };
         tag(&p, 2);
         p.store(ctx, W, 3, 1);
-        assert_eq!(p.code_writes(), now + 1, "a store over the newer mark");
+        assert_eq!((p.code_writes(), p.code_writes_on(2)), (1, 1), "a store over the newer mark");
         tag(&p, 3);
-        p.code_writes.store(now, Relaxed);
         p.dma_page_in(3, &[0; PAGE as usize]);
-        assert_eq!(p.code_writes(), now + 1, "a block read over the newer mark");
+        assert_eq!((p.code_writes(), p.code_writes_on(3)), (2, 1), "a block read over it");
     }
 }

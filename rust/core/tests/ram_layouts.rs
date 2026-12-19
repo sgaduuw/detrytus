@@ -2,7 +2,8 @@
 //! harts, each access made on `TryteRam` and on `PackedRam`, must read
 //! the same, reserve and store conditionally the same, and leave the
 //! same trytes and the same counts of code writes, on the RAM and on
-//! each page.
+//! each page; and on both, a code write leaves other pages' decoded
+//! words decoded.
 //!
 //! The runs keep to what isa.md 7.9 settles: a hart's `sc` goes to the
 //! word its `lr` reserved, and a hart drops its own reservation before
@@ -181,3 +182,53 @@ fn seeded_runs_agree_on_both_layouts() {
     }
 }
 
+/// The RAM's count of code writes, then pages 2's and 3's.
+fn counts<R: Ram>(ram: &R) -> (u64, u64, u64) {
+    (ram.code_writes(), ram.code_writes_on(2), ram.code_writes_on(3))
+}
+
+/// A code write on page 2 leaves page 3's marks current: a store over a
+/// word decoded on page 3 still counts, on page 3 alone, and so does a
+/// block read over page 3 (#203). Once a page was written, its own
+/// marks have gone.
+fn marks_stay_current_per_page<R: Ram>(mut ram: R) {
+    let ctx = &mut Context::new(0);
+    let (p, q) = (W, W + PAGE);
+    ram.mark_code(p);
+    ram.mark_code(q);
+    ram.mark_code(q + 3);
+    ram.store(ctx, p, 3, 1);
+    assert_eq!(counts(&ram), (1, 1, 0), "page 2 written");
+    ram.store(ctx, q, 3, 1);
+    assert_eq!(counts(&ram), (2, 1, 1), "page 3's mark was current");
+    ram.store(ctx, q + 3, 3, 1);
+    assert_eq!(counts(&ram), (2, 1, 1), "page 3's marks went with its write");
+    ram.store(ctx, p, 3, 2);
+    assert_eq!(counts(&ram), (2, 1, 1), "page 2's went with its own");
+    ram.mark_code(p);
+    ram.mark_code(q);
+    ram.store(ctx, p, 1, 3);
+    ram.dma_page_in(3, &[0; PAGE as usize]);
+    assert_eq!(counts(&ram), (4, 2, 2), "a block read of page 3 after a write on 2");
+}
+
+#[test]
+fn marks_stay_current_per_page_on_both_layouts() {
+    marks_stay_current_per_page(TryteRam::default());
+    marks_stay_current_per_page(PackedRam::new(5));
+}
+
+/// A word store that spans two pages, over decoded words on both, is a
+/// code write on each.
+fn a_store_over_code_on_two_pages_counts_on_each<R: Ram>(mut ram: R) {
+    ram.mark_code(TOP - 1);
+    ram.mark_code(TOP + 2);
+    ram.store(&mut Context::new(0), TOP, 3, 1);
+    assert_eq!(counts(&ram), (2, 1, 1));
+}
+
+#[test]
+fn a_store_over_code_on_two_pages_counts_on_each_on_both_layouts() {
+    a_store_over_code_on_two_pages_counts_on_each(TryteRam::default());
+    a_store_over_code_on_two_pages_counts_on_each(PackedRam::new(5));
+}

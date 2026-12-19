@@ -24,10 +24,11 @@
 //!   counts the break. Any store to a decoded word whose marks are
 //!   current (`PackedRam::is_code`) is left to the core likewise, which
 //!   counts the code write; the helper ends the block, or the run,
-//!   after it (decision 5, (a)). The marks are checked against
-//!   the count the call began with (`Ctx::code_writes`): in rounds
-//!   mode it cannot move during a call; under threads it can, and marks
-//!   made at a newer count go to the core, which checks them exactly.
+//!   after it (decision 5, (a)). The marks are checked against the
+//!   page's own count of code writes, as the core checks them (#203):
+//!   in rounds mode it cannot move during a call; under threads it can,
+//!   and marks made at a newer count go to the core, which checks them
+//!   exactly.
 //!
 //! The layout's offsets and widths are packed.rs's (`packed::jit`).
 
@@ -41,7 +42,7 @@ use detrytus_core::trits::TRYTE_MOD;
 
 use super::Lower;
 use crate::{
-    BINARY, BINARY_SIGNED, CTX_CODE_WRITES, Gen, INV3, NETWORK, PAGE_SLOTS, REFUSED, SLOT_BYTES,
+    BINARY, BINARY_SIGNED, Gen, INV3, NETWORK, PAGE_SLOTS, REFUSED, SLOT_BYTES,
     SLOT_HOST,
 };
 
@@ -135,7 +136,7 @@ impl Lower for PackedRam {
                 let (last, _) = word_of(g, &found, n - 1);
                 let mut leave = g.b.ins().iconst(types::I8, 0);
                 for w in [first, last] {
-                    let code = marked(g, cx, found.base, w);
+                    let code = marked(g, found.base, w);
                     leave = g.b.ins().bor(leave, code);
                 }
                 let go = g.b.create_block();
@@ -195,7 +196,7 @@ impl Lower for PackedRam {
                 let (rest, lo) = g.split(value);
                 if width == 1 {
                     let (w, _) = word_of(g, &found, 0);
-                    let code = marked(g, cx, found.base, w);
+                    let code = marked(g, found.base, w);
                     let go = g.b.create_block();
                     g.b.ins().brif(code, found.slow, &[], go, &[]);
                     g.b.switch_to_block(go);
@@ -207,7 +208,7 @@ impl Lower for PackedRam {
                     let (w, at) = aligned_word(g, &found);
                     let old = g.b.ins().load(types::I64, g.trusted, at, 0);
                     let held = has_epoch(g, old);
-                    let code = marked(g, cx, found.base, w);
+                    let code = marked(g, found.base, w);
                     let leave = g.b.ins().bor(held, code);
                     let go = g.b.create_block();
                     g.b.ins().brif(leave, found.slow, &[], go, &[]);
@@ -396,16 +397,16 @@ fn has_epoch(g: &mut Gen<'_>, w: Value) -> Value {
 
 /// Whether word `w` (an index) of the page at base may be decoded code,
 /// so that its store must go to the core: its mark is set and the
-/// page's marks were made at the count the call began with
-/// (`Ctx::code_writes`) or later. In rounds mode the count cannot move
-/// during a call and no page's `code_at` is ever above it, so this is
-/// the RAM's own test (`PackedRam::is_code`) exactly. Under threads
-/// another hart may move the count and decode the word again during
-/// the call; `>=` sends such a store to the core, whose test is exact,
-/// where `==` would store over the fresh mark uncounted.
-fn marked(g: &mut Gen<'_>, cx: Value, base: Value, w: Value) -> Value {
+/// page's marks were made at the page's count of code writes or later,
+/// the RAM's own test (`PackedRam::is_code`), with the same two loads
+/// in the same order. In rounds mode no page's `code_at` is ever above
+/// its count. Under threads another hart may write the page and decode
+/// the word again, and this hart read the count older than the tag;
+/// `>=` sends such a store to the core, whose test is exact, where
+/// `==` would store over the fresh mark uncounted.
+fn marked(g: &mut Gen<'_>, base: Value, w: Value) -> Value {
     let at = g.b.ins().load(types::I64, g.trusted, base, layout::CODE_AT);
-    let count = g.b.ins().load(types::I64, g.trusted, cx, CTX_CODE_WRITES);
+    let count = g.b.ins().load(types::I64, g.trusted, base, layout::WRITES);
     let current = g.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, count);
     let bits = g.b.ins().ushr_imm_s(w, 6);
     let bits = word_at(g, base, bits);

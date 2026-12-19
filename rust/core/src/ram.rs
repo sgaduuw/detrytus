@@ -193,8 +193,9 @@ pub struct TryteRam {
     /// Each hart's reserved word, by physical address.
     reservations: HashMap<i64, i64>,
     /// Words some hart has decoded and cached, by page: one bit per
-    /// word. A store to one of them bumps `code_writes`, and every hart
-    /// drops its decoded code before its next fetch.
+    /// word. A store to one of them bumps `code_writes` and the page's
+    /// count, forgets the page's words, and every hart drops its decoded
+    /// code before its next fetch, and compiled code built from the page.
     code: HashMap<i64, Box<[u64]>>,
     /// How many stores have hit a decoded word.
     code_writes: u64,
@@ -387,9 +388,9 @@ impl TryteRam {
         self.reservations.retain(|_, r| *r + 1 < lo || *r - 1 > hi);
     }
 
-    /// A store or copy is about to change trytes lo..=hi: if any is
-    /// part of a decoded word, count a code write and forget the words
-    /// (every hart drops all its decoded code on seeing the count move).
+    /// A store or copy is about to change trytes lo..=hi: for each page
+    /// where any is part of a decoded word, count a code write and forget
+    /// the page's words (`hit_code`).
     fn code_store(&mut self, lo: i64, hi: i64) {
         if self.code.is_empty() {
             return;
@@ -398,23 +399,23 @@ impl TryteRam {
         let mut centre = lo - (lo + 1).rem_euclid(3) + 1;
         while centre - 1 <= hi {
             let (page, i) = word_index(centre);
-            if let Some(bits) = self.code.get_mut(&page)
+            if let Some(bits) = self.code.get(&page)
                 && bits[i / 64] & 1 << (i % 64) != 0
             {
                 self.hit_code(page);
-                break;
             }
             centre += 3;
         }
     }
 
     /// A store hit decoded code on `page`: count a code write there and
-    /// forget the words (every hart drops all its decoded code on seeing
-    /// the count move).
+    /// forget the page's words. Every hart drops all its decoded code on
+    /// seeing the RAM's count move, and its compiled code built from
+    /// this page; other pages' words stay decoded (#203).
     fn hit_code(&mut self, page: i64) {
         self.code_writes += 1;
         *self.page_writes.entry(page).or_insert(0) += 1;
-        self.code.clear();
+        self.code.remove(&page);
     }
 
     /// The page holding addr, allocated if it was not yet, and addr's

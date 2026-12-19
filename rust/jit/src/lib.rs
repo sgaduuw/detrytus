@@ -304,14 +304,6 @@ struct Ctx<M> {
     /// Set by a system instruction, or a store that broke another hart's
     /// reservation: return to the machine.
     stop: i64,
-    /// The memory's code-write count (`Memory::code_writes`) as the call
-    /// began, for a lowering that checks its stores against the RAM's
-    /// code marks (`PackedRam`'s). In rounds mode it cannot move during
-    /// the call: each helper that may write memory ends the block when
-    /// it moved, and a system instruction ends the run. Under threads
-    /// another hart may move it; marks made at a newer count then send
-    /// the store to the core (lower/packed.rs, `marked`).
-    code_writes: u64,
     /// The view of memory `load_pages` and `store_pages` belong to: the
     /// one the call began in.
     view: MemoryView,
@@ -333,7 +325,6 @@ impl<M> Ctx<M> {
         pc: i64,
         budget: i64,
         before: i64,
-        code_writes: u64,
     ) -> Ctx<M> {
         let hart: *mut Hart = hart;
         Ctx {
@@ -348,7 +339,6 @@ impl<M> Ctx<M> {
             store_pages: pages.store.as_mut_ptr(),
             before,
             stop: 0,
-            code_writes,
             view,
         }
     }
@@ -359,7 +349,6 @@ const CTX_NEXT_PC: i32 = 32;
 const CTX_BUDGET: i32 = 40;
 const CTX_LOAD_PAGES: i32 = 48;
 const CTX_STORE_PAGES: i32 = 56;
-const CTX_CODE_WRITES: i32 = 80;
 
 /// A compiled block: returns how many of its instructions ran, having
 /// written the pc to go on from into `next_pc`.
@@ -1317,7 +1306,6 @@ where
                 pc,
                 (budget - total) as i64,
                 total as i64,
-                self.writes,
             );
             // SAFETY: the function was compiled for a Ctx like this one,
             // and hart and bus are not otherwise used during the call.
@@ -1348,7 +1336,6 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Ctx, budget), super::CTX_BUDGET as usize);
         assert_eq!(std::mem::offset_of!(Ctx, load_pages), super::CTX_LOAD_PAGES as usize);
         assert_eq!(std::mem::offset_of!(Ctx, store_pages), super::CTX_STORE_PAGES as usize);
-        assert_eq!(std::mem::offset_of!(Ctx, code_writes), super::CTX_CODE_WRITES as usize);
         assert_eq!(std::mem::size_of::<super::Slot>(), super::SLOT_BYTES as usize);
         assert_eq!(std::mem::offset_of!(super::Slot, host), super::SLOT_HOST as usize);
     }
@@ -1474,7 +1461,7 @@ mod pointers_under_miri {
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);
-        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
+        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
         // SAFETY: fake_block takes the Ctx `run` would pass.
         assert_eq!(unsafe { fake_block(&mut ctx) }, 1);
         assert_eq!(hart.regs()[14], 42);
@@ -1509,7 +1496,7 @@ mod pointers_under_miri {
             let hart = &mut hart;
             let view = hart.jit_view(bus);
             let pages = views.get(view);
-            let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
+            let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
             // SAFETY: load_at takes the Ctx `run` would pass.
             unsafe { load_at(&mut ctx) }
         };
@@ -1553,7 +1540,7 @@ mod pointers_under_miri {
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);
-        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0, 0);
+        let mut ctx = Ctx::new(hart, bus, &insns, pages, view, 0, 10, 0);
         // SAFETY: packed_block takes the Ctx `run` would pass.
         assert_eq!(unsafe { packed_block(&mut ctx) }, 1);
         let c = &mut detrytus_core::memory::Context::new(0);
@@ -1614,7 +1601,7 @@ mod marks_newer_than_the_call {
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);
-        let mut ctx = Ctx::new(hart, bus, &block.insns, pages, view, 0, 100, 0, began);
+        let mut ctx = Ctx::new(hart, bus, &block.insns, pages, view, 0, 100, 0);
         // SAFETY: the block was compiled for this Ctx's memory.
         let ran = unsafe { (block.f)(&mut ctx) };
         assert_eq!(ran, 4, "both stores ran compiled, the block ending at wfi");
