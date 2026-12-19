@@ -180,3 +180,30 @@ fn a_set_made_before_a_write_is_not_compiled_into_after_it() {
     assert_eq!(second.compiles(), 1);
     assert_eq!(two.reg("a0"), Some(300), "the new code, compiled");
 }
+
+/// A JIT new to a page that was written since another compiled it does
+/// not run the old code, though the page's old set is still in the
+/// store: it has seen the write's count, so it takes no set older than
+/// that (an exec into recycled frames, run by a hart that never ran
+/// them). The JIT that compiled the old code runs the new code next.
+#[test]
+fn a_jit_new_to_a_written_page_does_not_run_its_old_code() {
+    let (mut bus, at) = bus_with(STEP);
+    let (top, end) = (at("top"), at("end"));
+    let store = Arc::new(CodeStore::<Bus>::new(1));
+    let mut first = Jit::sharing(Arc::clone(&store));
+    let mut second = Jit::sharing(Arc::clone(&store));
+    let (mut one, mut two) = (Hart::new(0), Hart::new(0));
+
+    assert_eq!(drive(&mut first, &mut one, &mut bus, top, end), 1, "compiled");
+    assert_eq!(one.reg("a0"), Some(1));
+
+    let before = bus.code_writes();
+    write(&mut bus, top, word_of("addi a0, a0, 100"));
+    assert_eq!(bus.code_writes(), before + 1, "a write over decoded code");
+
+    drive(&mut second, &mut two, &mut bus, top, end);
+    assert_eq!(two.reg("a0"), Some(100), "the new code, not the old block");
+    drive(&mut first, &mut one, &mut bus, top, end);
+    assert_eq!(one.reg("a0"), Some(101), "the new code for the first JIT too");
+}

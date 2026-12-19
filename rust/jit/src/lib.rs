@@ -411,7 +411,8 @@ pub struct Jit<M = Bus> {
     local: FastMap<i64, Local<M>>,
     /// The RAM the blocks were made from, once there is one.
     ram: Option<RamId>,
-    /// Its `code_writes` when the pages were last looked at.
+    /// Its `code_writes` when the pages were last looked at: set only by
+    /// `refresh`, after its Acquire fence (`miss` relies on it).
     writes: u64,
     /// The hart's `code_drops` when they were made: a `fence.i` that
     /// dropped its decoded code retires them too (#114, stage 5, PR 4).
@@ -843,12 +844,38 @@ impl<M: JitMemory> Jit<M> {
         // gather, leaves the noted count short of the page's, and the
         // block is dropped at the next look. That look comes: the write
         // counts on the RAM before it settles.
-        let store = &self.store.sets;
-        let local = self.local.entry(page).or_insert_with(|| Local {
-            set: store.set(page, || bus.code_writes_settled_on(page)),
-            keys: Vec::new(),
-        });
-        let set = Arc::clone(&local.set);
+        let set = match self.local.get(&page) {
+            Some(local) => Arc::clone(&local.set),
+            None => {
+                let mut made = false;
+                let set = self.store.sets.set(page, || {
+                    made = true;
+                    bus.code_writes_settled_on(page)
+                });
+                // A set another hart made may be older than a write this
+                // hart has seen counted, that hart not having looked
+                // since (an exec into recycled frames, run by a hart new
+                // to them): take none. This page count includes every
+                // write whose RAM count this hart has acted on: `writes`
+                // is only set by `refresh`, after its Acquire fence, and
+                // `run` calls `refresh` before the lookup that leads
+                // here, in the same pass, whenever the count it loaded
+                // moved. Unlike, the set is stale, or a write is not yet
+                // settled; either way retire it and interpret this time,
+                // with no retry, which a write in flight would only
+                // repeat. A set made by this call is left to the claim's
+                // check and the next look, as before the store was
+                // shared: its count was read just now, and any block
+                // gathered into it is fetched after that fence.
+                if !made && bus.code_writes_on(page) != set.writes {
+                    self.store.sets.retire(&set);
+                    return false;
+                }
+                let local = Local { set: Arc::clone(&set), keys: Vec::new() };
+                self.local.insert(page, local);
+                set
+            }
+        };
         match set.visit(key) {
             Visit::Found(block) => {
                 if block.is_some() {
@@ -1419,8 +1446,8 @@ where
         let ram = bus.ram_id();
         if self.ram != Some(ram) {
             if self.ram.is_some() {
+                // `refresh` takes up the count, with its fence.
                 self.retire_all();
-                self.writes = bus.code_writes();
             }
             self.ram = Some(ram);
         }
@@ -1437,8 +1464,8 @@ where
             "the hart dropped its decoded code on a memory without STALE_CODE"
         );
         if M::STALE_CODE && hart.code_drops() != self.code_drops {
+            // `refresh` takes up the count, with its fence.
             self.retire_all();
-            self.writes = bus.code_writes();
             self.code_drops = hart.code_drops();
         }
         let mut total = 0;
