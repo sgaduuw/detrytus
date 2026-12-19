@@ -490,6 +490,46 @@ top:    addi  a0, a0, 1
     assert_eq!(jit_a.compiles(), 0, "A compiled nothing");
 }
 
+/// A hart new to a page does not adopt a set another hart made before a
+/// write counted on the page and not yet settled there: the adopt check
+/// on its own, as the claim check, reading the settled count, would let
+/// the claim through. Hart A makes the set, its first visit cold; hart
+/// B's visit would make the key hot. Without the check B compiles into
+/// the set: its words are current, so no old code runs, but the block
+/// is kept under a count the page has passed, a compile the next look
+/// throws away. With it B retires the set and interprets.
+#[test]
+fn a_set_another_hart_made_before_an_unsettled_write_is_not_adopted() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let source = r#"
+top:    addi  a0, a0, 1
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    let top = image.labels["top"] as i64;
+    let page = detrytus_core::bus::page_of(top);
+    let store = Arc::new(CodeStore::<PortLike>::new(2));
+    let mut jit_a = Jit::sharing(Arc::clone(&store));
+    let mut jit_b = Jit::sharing(Arc::clone(&store));
+
+    let mut a = Hart::new(0);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 0, "cold: hart a made the set");
+    assert_eq!(jit_a.compiles(), 0);
+    let settled = memory.code_writes_settled_on(page);
+    write_code(&mut memory, top, "addi a0, a0, 100");
+    assert_eq!(memory.code_writes_on(page), settled + 1, "counted on its page");
+    memory.in_flight = Some((page, memory.bus.code_writes(), settled));
+    assert_eq!(memory.code_writes_settled_on(page), settled, "not settled: a claim would pass");
+
+    let mut b = Hart::new(1);
+    b.pc = top;
+    assert_eq!(jit_b.run(&mut b, &mut memory, 100), 0, "not adopted: interpreted");
+    assert_eq!(jit_b.compiles(), 0, "nothing compiled into the older set");
+}
+
 /// `top`, then a `fence.i`: the source of
 /// `fence_i_drops_compiled_code_the_best_effort_missed`.
 const FENCED: &str = r#"

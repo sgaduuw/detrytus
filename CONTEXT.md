@@ -9777,15 +9777,27 @@ harness.
    kept as compiled.
 5. **Why it is exact** (REASONED). After a `fence.i` the hart's decoded
    code is empty, so each fetch decodes from RAM after the fence's
-   Acquire and reads what the interpreter would; a block whose words
-   all match is the code the hart would run, and the fetches mark the
-   words as code. Without a fence the hart's decoded code may be older
-   than RAM in the best-effort window, which is the code the
-   interpreter would run on that hart too. Rounds mode never sees
-   `code_drops` move (`STALE_CODE` is false there; TRACED).
-6. The check costs a decode an instruction on a miss, a key a hart a
-   set's life (REASONED: about 1,290 blocks at 6 harts in the #328
-   harness).
+   Acquire and reads what the interpreter would; a block whose words all
+   match is the code the hart would run. The fetches mark the words as
+   code; on a mismatch, words before the unlike one may be marked that
+   the new code no longer reaches, at worst one extra counted write each
+   (a cost, not a fault; `current` keeps address order). Without a fence
+   the hart's decoded code may be older than RAM in the best-effort
+   window, which is the code the interpreter would run on that hart too.
+   Rounds mode never sees `code_drops` move (`STALE_CODE` is false
+   there; TRACED).
+6. Without fences the check costs a decode an instruction on a miss,
+   a key a hart a set's life (REASONED: about 1,290 blocks at 6 harts
+   in the #328 harness). After each `fence.i` every key the hart
+   touches is found and checked again, so with a fence on every
+   dispatch the cost is per fence: a visit under the set's mutex, a
+   `current` decode from an empty decode cache and a
+   `sync_instructions`, a block (REASONED; the measurement decides).
+7. **Known and accepted, not revalidated.** A `None` from `current`
+   records no key, so each `run` that reaches the pc checks it again
+   while it stays unfetchable; and `Found(None)` (nothing compiles at
+   the key) is never checked again. Either needs a change the count
+   missed, which is rare.
 
 **Tests.** port_like.rs, scripted (all but the second seen failing at
 base; with `current` forced to `Some(true)`, four fail: the second, the
@@ -9809,6 +9821,20 @@ detrytus-jit --test port_like --test shared` still passed, exit 0).
 The new test has a counted write store the word that was already
 there, so the revalidation passes and only the page's count shows the
 write; with the check removed it fails (the run returns 1, not 0).
+Also port_like.rs
+`a_set_another_hart_made_before_an_unsettled_write_is_not_adopted`:
+final review found PR 2's adopt check (for a set this hart did not
+make, `code_writes_on(page) != set.writes`) unpinned too (MEASURED:
+with it made `false && ...` in a scratch copy, `cargo test -p
+detrytus-jit` and `cargo test -p detrytus-parallel --test jit` passed,
+exit 0). In
+the new test hart A makes the page's set, its visit cold, and a write
+is counted on the page but not settled there, so the claim check
+alone would pass; hart B, new to the page, makes the key hot. With the
+check B retires the set and interprets (`run` 0, no compile); without
+it B compiles into the older set and runs it (`run` 1). B's words are
+current either way, so no old code runs: the check saves a compile
+filed under a count the page has passed, which the next look drops.
 Threads, tests/jit.rs:
 `harts_that_fence_between_runs_of_a_loop_compile_it_once` (a loop with
 a `fence.i` on every pass: one hart compiles under twice what it does

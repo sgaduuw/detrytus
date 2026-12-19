@@ -512,22 +512,22 @@ from the store.
    of the module its function is in. A block is run only through the
    lookaside, so the lookaside's hold lasts for the call.
 2. **Retiring.** The first hart to find P's set stale (its page count
-   moved, or a `fence.i` that dropped its decoded code) retires it under
-   the shard's lock: the set is unlinked from the store, marked retired
-   under its own lock, and its blocks are released from the set. The
-   page's next set starts empty. Waiters on the set wake and find it
+   moved, or, from PR 3, a found block unlike the hart's code) retires
+   it under the shard's lock: the set is unlinked from the store, marked
+   retired under its own lock, and its blocks are released from the set.
+   The page's next set starts empty. Waiters on the set wake and find it
    retired. As built in PR 2, a `fence.i` that dropped the hart's
    decoded code retired every set in the store the same way
-   (`retire_all`) and cleared that hart's own lookaside. PR 3 changed
-   it (Decided, for PR 3): a `fence.i` clears only that hart's own
+   (`retire_all`) and cleared that hart's own lookaside. PR 3 changed it
+   (Decided, for PR 3): a `fence.i` clears only that hart's own
    lookaside (`forget_all`), keeps the store, and checks each block the
    hart then finds against its code; `retire_all` is left to a new RAM
    and `BLOCKS_MAX`. Neither moves the RAM's count, so the other harts
-   keep the blocks already in their lookasides. Another
-   hart lets go of P's retired blocks only on a miss on P
-   (`Visit::Retired`), on a code write to P, at its own `fence.i`, at a
-   new RAM, or when its lookaside, or the store at its miss, reaches
-   `BLOCKS_MAX` (TRACED, lib.rs `miss`, `refresh` and `run`).
+   keep the blocks already in their lookasides. Another hart lets go of
+   P's retired blocks only on a miss on P (`Visit::Retired`), on a code
+   write to P, at its own `fence.i`, at a new RAM, or when its
+   lookaside, or the store at its miss, reaches `BLOCKS_MAX` (TRACED,
+   lib.rs `miss`, `refresh` and `run`).
 3. **Freeing.** `Code`'s `Drop` runs `free_memory` on the module, and
    runs when the last `Arc<Code>` goes: the set (through its kit), the
    store's blocks, and every hart's lookaside entry that came from the
@@ -616,18 +616,25 @@ lib.rs `run`).
   - A word or advance unlike: `forget` the page, retire its set, and
     leave the pc to the interpreter. The page's next set starts empty
     and compiles from the hart's current code.
-- **Every found block is checked, not only after a fence.** A found
-  block is taken once a key a hart a set's life, so the check costs a
-  decode an instruction on the miss path (REASONED: about 1,290 blocks
-  at 6 harts in the #328 harness, each decoded once a hart). It also
-  covers a block another hart compiled from code it had decoded before
-  a write this hart has fetched past. A block this hart compiled itself
-  is kept as compiled (`Visit::Claim`), not checked.
+- **Every found block is checked, not only after a fence.** Without
+  fences a found block is taken once a key a hart a set's life, so the
+  check costs a decode an instruction on the miss path (REASONED: about
+  1,290 blocks at 6 harts in the #328 harness, each decoded once a
+  hart). After each `fence.i`, though, every key the hart touches is
+  found and checked again: with a fence on every dispatch the cost is
+  per fence, a visit under the set's mutex, a `current` decode from an
+  empty decode cache and a `sync_instructions`, a block (REASONED; the
+  measurement decides whether it matters). The check also covers a block
+  another hart compiled from code it had decoded before a write this
+  hart has fetched past. A block this hart compiled itself is kept as
+  compiled (`Visit::Claim`), not checked.
 - **Why it is exact for the contract** (REASONED). After `fence.i` the
   hart's decode cache is empty; `jit_fetch` decodes from RAM, after the
   fence's Acquire, so it reads what a re-decode would. A block whose
   words all match is the code the hart would decode now. Its fetches
-  mark the words as code, as the interpreter's would.
+  mark the words as code. On a mismatch, words before the unlike one
+  may be marked that the new code no longer reaches: at worst one
+  extra counted write each, a cost, not a fault.
 
 ## Compile cost
 

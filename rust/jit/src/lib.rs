@@ -966,12 +966,15 @@ impl<M: JitMemory> Jit<M> {
                     // so each fetch decodes from RAM, after the fence's
                     // Acquire, and reads what the interpreter would; a
                     // block whose words all match is the code the hart
-                    // would run, and the fetches mark the words as code
-                    // as the interpreter's would. Unlike: the page's set
-                    // is stale for this hart, so retire it, counting no
-                    // code write (the other harts have not fenced), and
-                    // the page's next set compiles from current code. A
-                    // pc that does not fetch is left to the interpreter,
+                    // would run. Unlike: the page's set is stale for
+                    // this hart, so retire it, counting no code write
+                    // (the other harts have not fenced), and the page's
+                    // next set compiles from current code. The fetches
+                    // mark their words as code; on a mismatch the words
+                    // before the unlike one are marked though the new
+                    // code may not reach them, at worst one more
+                    // counted write each, a cost and not a fault. A pc
+                    // that does not fetch is left to the interpreter,
                     // which raises what it raises; the set stays.
                     match Self::current(hart, bus, found) {
                         Some(true) => {}
