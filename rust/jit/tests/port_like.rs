@@ -143,6 +143,9 @@ unsafe impl JitMemory for PortLike {
     fn ram_view(&self, h: i64) -> RamView {
         self.bus.ram_view(h)
     }
+    fn code_writes_on(&self, page: i64) -> u64 {
+        if self.misses { 0 } else { self.bus.code_writes_on(page) }
+    }
     fn cleared(&mut self) {
         self.wakes += 1;
     }

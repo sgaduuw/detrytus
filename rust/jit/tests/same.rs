@@ -15,7 +15,8 @@ use detrytus_core::ram::Ram;
 use detrytus_core::{Machine, Outcome};
 use detrytus_jit::Jit;
 
-/// The JIT, counting the instructions it ran.
+/// The JIT, counting the instructions it ran, and keeping its counts of
+/// blocks compiled and dropped in BLOCKS.
 struct Counting<M = Bus>(Jit<M>, Rc<Cell<u64>>);
 
 impl<M: JitMemory> Accelerator<M> for Counting<M>
@@ -25,6 +26,7 @@ where
     fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64 {
         let ran = self.0.run(hart, bus, budget);
         self.1.set(self.1.get() + ran);
+        BLOCKS.with(|b| b.set((self.0.compiles(), self.0.drops())));
         ran
     }
 }
@@ -73,6 +75,9 @@ fn compiled_in<T>(f: impl FnOnce() -> T) -> (T, u64) {
 
 thread_local! {
     static COMPILED: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+    /// The last JIT's blocks compiled and blocks dropped, as of its last
+    /// run (`Counting`).
+    static BLOCKS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 const SELF_MODIFYING: &str = r#"
@@ -314,6 +319,153 @@ fn rewritten_code_runs_as_rewritten() {
         let ((outcome, _, _), ran) = compiled_in(|| run(SELF_MODIFYING, "", true, layout));
         assert_eq!(outcome, run(SELF_MODIFYING, "", false, layout).0, "{layout:?}");
         assert!(matches!(outcome, Outcome::Exit { code: 21, .. }), "{layout:?}: {outcome:?}");
+        assert!(ran > 100, "{layout:?}: ran compiled ({ran} instructions)");
+    }
+}
+
+/// Six rounds, each writing P's first instruction (one round `addi a0,
+/// r0, 1`, the next `addi a0, r0, 20`), then calling P and Q 30 times
+/// each, hot: P on RAM page 1, Q on page 2, this loop on page 0. From
+/// the second round on, the write is over decoded code, a code write on
+/// P's page alone. a0 sums what P returned, a1 counts Q's calls, s2 sums
+/// both, and the machine powers off with s2.
+const TWO_PAGES: &str = r#"
+        .equ  P, 19683
+        .equ  Q, 39366
+        li    s1, 6
+        li    s2, 0
+        li    s3, 1
+again:  la    t0, one
+        bgt   s3, r0, 1f
+        la    t0, twenty
+1:      lw    t1, 0(t0)
+        li    t2, P
+        sw    t1, 0(t2)          # P's code for this round
+        sub   s3, r0, s3
+        li    t3, 30
+warm:   li    t2, P
+        jalr  ra, 0(t2)
+        add   s2, s2, a0
+        li    t4, Q
+        jalr  ra, 0(t4)
+        add   s2, s2, a1
+        addi  t3, t3, -1
+        bne   t3, r0, warm
+        addi  s1, s1, -1
+        bne   s1, r0, again
+        li    t6, -39366
+        sw    s2, 0(t6)
+one:    addi  a0, r0, 1
+twenty: addi  a0, r0, 20
+        .org  P
+        addi  a0, r0, 1
+        jalr  r0, 0(ra)
+        .org  Q
+        addi  a1, a1, 1
+        jalr  r0, 0(ra)
+"#;
+
+/// TWO_PAGES, but Q is reached first and jumps on into P, which returns
+/// to the loop: a block on Q that leaves for P after P was rewritten.
+const INTO_THE_WRITTEN_PAGE: &str = r#"
+        .equ  P, 19683
+        .equ  Q, 39366
+        li    s1, 6
+        li    s2, 0
+        li    s3, 1
+again:  la    t0, one
+        bgt   s3, r0, 1f
+        la    t0, twenty
+1:      lw    t1, 0(t0)
+        li    t2, P
+        sw    t1, 0(t2)          # P's code for this round
+        sub   s3, r0, s3
+        li    t3, 30
+warm:   li    t4, Q
+        jalr  ra, 0(t4)
+        add   s2, s2, a0
+        add   s2, s2, a1
+        addi  t3, t3, -1
+        bne   t3, r0, warm
+        addi  s1, s1, -1
+        bne   s1, r0, again
+        li    t6, -39366
+        sw    s2, 0(t6)
+one:    addi  a0, r0, 1
+twenty: addi  a0, r0, 20
+        .org  P
+        addi  a0, r0, 1
+        jalr  r0, 0(ra)
+        .org  Q
+        addi  a1, a1, 1
+        li    t5, P
+        jalr  r0, 0(t5)
+"#;
+
+/// What either program powers off with: P gives 1 for three rounds of
+/// 30 calls and 20 for three, and Q's count goes 1 to 180.
+const TWO_PAGES_SUM: i64 = 3 * 30 + 3 * 30 * 20 + 180 * 181 / 2;
+
+/// A write over code on one page drops only the blocks compiled from
+/// that page (#203): each of the five rounds that rewrote P's decoded
+/// code dropped P's one block, and nothing else, so Q's block and the
+/// loop's were compiled once; and P ran its new code each round,
+/// compiled and interpreted agreeing, on both layouts. That covers a
+/// frame rewritten with other code at the same addresses, the same key,
+/// and a block on Q jumping into P once P was rewritten.
+#[test]
+fn a_code_write_drops_only_its_own_pages_blocks() {
+    for (name, source) in
+        [("two pages", TWO_PAGES), ("into the written page", INTO_THE_WRITTEN_PAGE)]
+    {
+        for layout in LAYOUTS {
+            let plain = run(source, "", false, layout);
+            let compiled = run(source, "", true, layout);
+            let (compiles, drops) = BLOCKS.with(Cell::get);
+            assert_eq!(plain, compiled, "{name} on {layout:?}");
+            let outcome = compiled.0;
+            assert!(
+                matches!(outcome, Outcome::Exit { code: TWO_PAGES_SUM, .. }),
+                "{name} on {layout:?}: {outcome:?}"
+            );
+            assert_eq!(drops, 5, "{name} on {layout:?}: P's block, once a round after the first");
+            assert!(compiles > drops + 2, "{name} on {layout:?}: {compiles} compiled");
+        }
+    }
+}
+
+/// A compiled loop on RAM page 1 (the boot page takes no stores) that
+/// stores over a later instruction on its own page (`patch`), with
+/// `addi s2, s2, 1` and `addi s2, s2, 5` by turns: each store drops the
+/// loop's own blocks, and it runs as the interpreter does, 20 of each.
+const PATCHES_ITSELF: &str = r#"
+        li    t0, 19683
+        jalr  r0, 0(t0)
+        .org  19683
+        li    s1, 40
+        li    s2, 0
+        li    s3, 1
+        la    t0, patch
+loop:   la    t1, add1
+        bgt   s3, r0, 1f
+        la    t1, add5
+1:      lw    t3, 0(t1)
+        sw    t3, 0(t0)
+        sub   s3, r0, s3
+patch:  addi  s2, s2, 1
+        addi  s1, s1, -1
+        bne   s1, r0, loop
+        li    t6, -39366
+        sw    s2, 0(t6)
+add1:   addi  s2, s2, 1
+add5:   addi  s2, s2, 5
+"#;
+
+#[test]
+fn a_compiled_loop_that_patches_its_own_page_runs_as_interpreted() {
+    for layout in LAYOUTS {
+        let (ran, (outcome, _, _)) = same_on("patches itself", PATCHES_ITSELF, None, "", layout);
+        assert!(matches!(outcome, Outcome::Exit { code: 120, .. }), "{layout:?}: {outcome:?}");
         assert!(ran > 100, "{layout:?}: ran compiled ({ran} instructions)");
     }
 }

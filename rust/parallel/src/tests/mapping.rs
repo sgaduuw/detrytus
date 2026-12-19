@@ -190,6 +190,10 @@ unsafe impl JitMemory for Recording {
         self.port.ram_view(hart)
     }
 
+    fn code_writes_on(&self, page: i64) -> u64 {
+        self.port.code_writes_on(page)
+    }
+
     fn cleared(&mut self) {
         self.port.cleared();
     }

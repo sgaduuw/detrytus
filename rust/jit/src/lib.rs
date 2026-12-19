@@ -6,8 +6,12 @@
 //! the first jump or branch, stopping short of anything compiled code
 //! leaves to the interpreter (atomics, system instructions, a fetch that
 //! would trap) and at the end of the page. Blocks are kept by virtual
-//! pc and the physical address it fetches from, and all are dropped
-//! when a store hits decoded code (`Bus::code_writes`).
+//! pc and the physical address it fetches from, so each is built from
+//! one physical page's words, and are grouped by that page, each page's
+//! compiled into a Cranelift module of its own. A store over decoded
+//! code drops the blocks of the page it hit, their visits and their
+//! module, and no other page's (`JitMemory::code_writes_on`, #203); a
+//! `fence.i` that drops the hart's decoded code drops them all.
 //!
 //! Compiled code does exactly what the interpreter would. Integer
 //! arithmetic, compares, selects and control flow are compiled inline;
@@ -137,12 +141,15 @@
 //! (`JitMemory::ram_id`), so a JIT run on another machine's bus runs as
 //! a new one would.
 
+use std::collections::hash_map::Entry;
 use std::marker::PhantomData;
+use std::sync::atomic::{Ordering::Acquire, fence};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Type, Value, types,
 };
+use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -362,10 +369,26 @@ struct Block<M> {
     _tables: Vec<TlutGroups>,
 }
 
-/// The JIT, for memory `M`: compiled blocks and the Cranelift module
-/// holding their code.
+/// What the JIT keeps of one physical page's code: every block is built
+/// from one page's words (`gather`), so a code write on the page makes
+/// exactly these stale.
+struct PageCode {
+    /// The page's count of code writes (`JitMemory::code_writes_on`)
+    /// when its first key was visited, which is before any of its blocks
+    /// was gathered: they are stale once the count has moved.
+    writes: u64,
+    /// The keys of its blocks and visits, each once.
+    keys: Vec<(i64, i64)>,
+    /// The module its blocks are compiled into, from the first of them:
+    /// freed with them, as a module is freed only whole.
+    module: Option<(JITModule, Helpers)>,
+}
+
+/// The JIT, for memory `M`: compiled blocks, and by physical page, the
+/// Cranelift modules holding their code.
 pub struct Jit<M = Bus> {
-    module: JITModule,
+    /// The host's instruction set, found once, for every page's module.
+    isa: OwnedTargetIsa,
     builder: FunctionBuilderContext,
     /// By (virtual pc, physical address); None where nothing compiles.
     blocks: FastMap<(i64, i64), Option<Block<M>>>,
@@ -373,9 +396,12 @@ pub struct Jit<M = Bus> {
     /// compiled once it is hot, so code run a few times costs no
     /// compile.
     visits: FastMap<(i64, i64), u32>,
+    /// By physical page, what is kept of its code: every key in `blocks`
+    /// and `visits` is in its page's `keys`.
+    code: FastMap<i64, PageCode>,
     /// The RAM the blocks were made from, once there is one.
     ram: Option<RamId>,
-    /// Its `code_writes` when they were made.
+    /// Its `code_writes` when the pages were last looked at.
     writes: u64,
     /// The hart's `code_drops` when they were made: a `fence.i` that
     /// dropped its decoded code drops them too (#114, stage 5, PR 4).
@@ -386,7 +412,6 @@ pub struct Jit<M = Bus> {
     /// `drops`).
     compiled: u64,
     dropped: u64,
-    helpers: Helpers,
     /// Visits before code at a pc is compiled.
     hot: u32,
     pages: Views,
@@ -407,8 +432,9 @@ struct Helpers {
     fence: FuncId,
 }
 
-/// A module whose compiled code calls the helpers for memory `M`.
-fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
+/// The host's instruction set, with the features this CPU has, and the
+/// flags every module is built with.
+fn host_isa() -> OwnedTargetIsa {
     let mut flags = settings::builder();
     // Not only for compile time: a lowering's plain loads and stores of
     // host words that other threads may store to at once (PackedRam's)
@@ -423,12 +449,17 @@ fn new_module<M: JitMemory>() -> (JITModule, Helpers) {
     flags.set("regalloc_algorithm", "single_pass").unwrap();
     flags.set("use_colocated_libcalls", "false").unwrap();
     flags.set("is_pic", "false").unwrap();
-    // The host's own instruction set, with the features this CPU has.
-    let isa = cranelift_native::builder()
+    cranelift_native::builder()
         .expect("Cranelift supports this host")
         .finish(settings::Flags::new(flags))
-        .expect("the host's flags are valid");
-    let mut jb = JITBuilder::with_isa(isa, default_libcall_names());
+        .expect("the host's flags are valid")
+}
+
+/// A module on `isa` whose compiled code calls the helpers for memory
+/// `M`. The instruction set is shared, not found again: a page's module
+/// is made each time the page's code is compiled after a write to it.
+fn new_module<M: JitMemory>(isa: &OwnedTargetIsa) -> (JITModule, Helpers) {
+    let mut jb = JITBuilder::with_isa(isa.clone(), default_libcall_names());
     jb.symbol("detrytus_load", helper_load::<M> as *const u8);
     jb.symbol("detrytus_store", helper_store::<M> as *const u8);
     jb.symbol("detrytus_compute", helper_compute::<M> as *const u8);
@@ -629,18 +660,17 @@ impl<M: JitMemory> Default for Jit<M> {
 
 impl<M: JitMemory> Jit<M> {
     pub fn new() -> Self {
-        let (module, helpers) = new_module::<M>();
         Jit {
-            module,
+            isa: host_isa(),
             builder: FunctionBuilderContext::new(),
             blocks: FastMap::default(),
             visits: FastMap::default(),
+            code: FastMap::default(),
             ram: None,
             writes: 0,
             code_drops: 0,
             compiled: 0,
             dropped: 0,
-            helpers,
             hot: HOT,
             pages: Views::new(),
             memory: PhantomData,
@@ -666,15 +696,75 @@ impl<M: JitMemory> Jit<M> {
         self.dropped
     }
 
+    /// Drop everything compiled, and every visit.
     fn flush(&mut self) {
-        self.dropped += self.blocks.values().filter(|b| b.is_some()).count() as u64;
-        self.blocks.clear();
-        self.visits.clear();
-        let (module, helpers) = new_module::<M>();
-        let old = std::mem::replace(&mut self.module, module);
-        // SAFETY: every block made from the old module was just dropped.
-        unsafe { old.free_memory() };
-        self.helpers = helpers;
+        for (_, page) in std::mem::take(&mut self.code) {
+            self.drop_page(page);
+        }
+        debug_assert!(self.blocks.is_empty() && self.visits.is_empty(), "every key is a page's");
+    }
+
+    /// Drop a page's blocks and visits, and free its module.
+    fn drop_page(&mut self, page: PageCode) {
+        for key in &page.keys {
+            self.visits.remove(key);
+            if let Some(Some(_)) = self.blocks.remove(key) {
+                self.dropped += 1;
+            }
+        }
+        if let Some((module, _)) = page.module {
+            // SAFETY: every block made from the module was just dropped,
+            // and none is running: compiled code runs only within `run`,
+            // which calls this only between blocks.
+            unsafe { module.free_memory() };
+        }
+    }
+
+    /// Before a block, where the RAM's count of code writes has moved to
+    /// `now` or the blocks have reached `BLOCKS_MAX`: drop the code of
+    /// every page written since its first key was visited, and all of it
+    /// past `BLOCKS_MAX`. Out of `run`'s line, as it is rare.
+    #[cold]
+    #[inline(never)]
+    fn refresh(&mut self, bus: &M, now: u64) {
+        if now != self.writes {
+            // `now` was read Relaxed. A code write counts on its page,
+            // then on the RAM with Release; if `now` is that write's (or
+            // a later one's: a release sequence of RMWs), this fence
+            // synchronises with it, so every page count read after is at
+            // least what it left. An older `now` leaves it for a later
+            // look: the best effort platform.md promises, no more.
+            fence(Acquire);
+            let written: Vec<i64> = (self.code.iter())
+                .filter(|&(&page, code)| bus.code_writes_on(page) != code.writes)
+                .map(|(&page, _)| page)
+                .collect();
+            for page in written {
+                let code = self.code.remove(&page).expect("just found");
+                self.drop_page(code);
+            }
+            self.writes = now;
+        }
+        if self.blocks.len() >= BLOCKS_MAX {
+            self.flush();
+        }
+    }
+
+    /// Note `key`'s first visit under its physical page, with the page's
+    /// count of code writes now if the page has none kept. Read before
+    /// any of the page's code is gathered, so a write racing a gather
+    /// leaves the block recorded older than the page, and dropped at the
+    /// next look.
+    #[cold]
+    #[inline(never)]
+    fn track(code: &mut FastMap<i64, PageCode>, bus: &M, key: (i64, i64)) {
+        let page = page_of(key.1);
+        let kept = code.entry(page).or_insert_with(|| PageCode {
+            writes: bus.code_writes_on(page),
+            keys: Vec::new(),
+            module: None,
+        });
+        kept.keys.push(key);
     }
 
     /// The code reachable from pc without leaving its page: through
@@ -735,20 +825,24 @@ impl<M: JitMemory> Jit<M> {
     {
         self.visits.remove(&key);
         let code = Self::gather(hart, bus, key.0);
-        let block = self.compile(code, key.0);
+        let block = self.compile(page_of(key.1), code, key.0);
         self.compiled += u64::from(block.is_some());
         self.blocks.insert(key, block);
     }
 
-    /// Compile the code found from pc into one function entered at pc.
-    /// Jumps within it are jumps in host code; leaving it returns.
-    fn compile(&mut self, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
+    /// Compile the code found from pc, on physical page `page`, into one
+    /// function entered at pc, in the page's module (made now if it has
+    /// none). Jumps within it are jumps in host code; leaving it returns.
+    fn compile(&mut self, page: i64, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
     where
         M::Layout: Lower,
     {
         if code.is_empty() {
             return None;
         }
+        let kept = self.code.get_mut(&page).expect("a key's page is kept from its first visit");
+        let (module, helpers) = kept.module.get_or_insert_with(|| new_module::<M>(&self.isa));
+        let helpers = *helpers;
         let index: FastMap<i64, usize> =
             code.iter().enumerate().map(|(i, (at, _))| (*at, i)).collect();
         // Leaders: where a run of instructions can be entered other than
@@ -789,9 +883,9 @@ impl<M: JitMemory> Jit<M> {
             run_len[i] = 1 + if falls { run_len[i + 1] } else { 0 };
         }
 
-        let target = self.module.target_config();
+        let target = module.target_config();
         let ptr = target.pointer_type();
-        let mut ctx = self.module.make_context();
+        let mut ctx = module.make_context();
         ctx.func.signature.params.push(AbiParam::new(ptr));
         ctx.func.signature.returns.push(AbiParam::new(types::I64));
         let insns: Vec<Insn> = code.iter().map(|(_, insn)| *insn).collect();
@@ -803,12 +897,12 @@ impl<M: JitMemory> Jit<M> {
             let blocks: Vec<_> = code.iter().map(|_| b.create_block()).collect();
             b.switch_to_block(start);
             let cx = b.block_params(start)[0];
-            let load = self.module.declare_func_in_func(self.helpers.load, b.func);
-            let store = self.module.declare_func_in_func(self.helpers.store, b.func);
-            let compute = self.module.declare_func_in_func(self.helpers.compute, b.func);
-            let tlut = self.module.declare_func_in_func(self.helpers.tlut, b.func);
-            let system = self.module.declare_func_in_func(self.helpers.system, b.func);
-            let memory = self.module.declare_func_in_func(self.helpers.memory, b.func);
+            let load = module.declare_func_in_func(helpers.load, b.func);
+            let store = module.declare_func_in_func(helpers.store, b.func);
+            let compute = module.declare_func_in_func(helpers.compute, b.func);
+            let tlut = module.declare_func_in_func(helpers.tlut, b.func);
+            let system = module.declare_func_in_func(helpers.system, b.func);
+            let memory = module.declare_func_in_func(helpers.memory, b.func);
             let trusted = MemFlagsData::trusted();
             let n = b.declare_var(types::I64);
             // Every way out: (count, pc).
@@ -817,8 +911,8 @@ impl<M: JitMemory> Jit<M> {
             b.append_block_param(exit, types::I64);
             let mut g = Gen {
                 b,
-                module: &mut self.module,
-                helpers: self.helpers,
+                module,
+                helpers,
                 cleared: None,
                 fence: None,
                 trusted,
@@ -1073,11 +1167,11 @@ impl<M: JitMemory> Jit<M> {
         }
         #[cfg(test)]
         clif::capture(&ctx.func);
-        let id = self.module.declare_anonymous_function(&ctx.func.signature).ok()?;
-        self.module.define_function(id, &mut ctx).ok()?;
-        self.module.clear_context(&mut ctx);
-        self.module.finalize_definitions().ok()?;
-        let code = self.module.get_finalized_function(id);
+        let id = module.declare_anonymous_function(&ctx.func.signature).ok()?;
+        module.define_function(id, &mut ctx).ok()?;
+        module.clear_context(&mut ctx);
+        module.finalize_definitions().ok()?;
+        let code = module.get_finalized_function(id);
         // SAFETY: the function was built with exactly BlockFn's signature.
         let f = unsafe { std::mem::transmute::<*const u8, BlockFn<M>>(code) };
         Some(Block { f, insns: insns.into_boxed_slice(), _tables: tables })
@@ -1277,9 +1371,11 @@ where
         }
         let mut total = 0;
         loop {
-            if bus.code_writes() != self.writes || self.blocks.len() >= BLOCKS_MAX {
-                self.flush();
-                self.writes = bus.code_writes();
+            // One load and one compare a block, as before pages kept their
+            // code apart: the walk is out of line, and only when it moved.
+            let now = bus.code_writes();
+            if now != self.writes || self.blocks.len() >= BLOCKS_MAX {
+                self.refresh(bus, now);
             }
             let pc = hart.pc;
             let Some(physical) = hart.code_address(bus, pc) else { break };
@@ -1287,7 +1383,13 @@ where
             // never counts a code write.
             let key = (pc, physical);
             if !self.blocks.contains_key(&key) {
-                let seen = self.visits.entry(key).or_insert(0);
+                let seen = match self.visits.entry(key) {
+                    Entry::Occupied(seen) => seen.into_mut(),
+                    Entry::Vacant(first) => {
+                        Self::track(&mut self.code, bus, key);
+                        first.insert(0)
+                    }
+                };
                 *seen += 1;
                 if *seen < self.hot {
                     break;
@@ -1597,7 +1699,8 @@ mod marks_newer_than_the_call {
         let (mut hart, mut views) = (Hart::new(0), Views::new());
         let mut jit = Jit::<Bus<PackedRam>>::new();
         let code = Jit::gather(&mut hart, &mut bus, 0);
-        let block = jit.compile(code, 0).expect("compiles");
+        Jit::track(&mut jit.code, &bus, (0, 0));
+        let block = jit.compile(0, code, 0).expect("compiles");
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);

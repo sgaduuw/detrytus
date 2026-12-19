@@ -249,6 +249,10 @@ unsafe impl JitMemory for Bus {
         RamView { code_pages: self.ram.code_pages(), reserved: self.ram.reserved_by_others(h) }
     }
 
+    fn code_writes_on(&self, page: i64) -> u64 {
+        Bus::code_writes_on(self, page)
+    }
+
     /// Never called: no page takes stores in place while another hart
     /// holds a reservation (`page_ptr`).
     fn cleared(&mut self) {}
@@ -290,6 +294,10 @@ unsafe impl JitMemory for Bus<PackedRam> {
         RamView::NONE
     }
 
+    fn code_writes_on(&self, page: i64) -> u64 {
+        Bus::code_writes_on(self, page)
+    }
+
     /// Nothing more: one thread runs the harts, and the machine ends
     /// the batch of rounds on the hart's count of breaks.
     fn cleared(&mut self) {}
@@ -322,6 +330,13 @@ impl<R: Ram> Bus<R> {
             latency: DeviceLatency::default(),
             time_base: TimeBase::default(),
         }
+    }
+
+    /// How many code writes have hit physical page `page`
+    /// (`Ram::code_writes_on`): none on a page outside the boot page and
+    /// RAM, which holds no decoded code.
+    pub fn code_writes_on(&self, page: i64) -> u64 {
+        if (0..=self.ram_pages).contains(&page) { self.ram.code_writes_on(page) } else { 0 }
     }
 
     /// The devices' interrupt lines, by source.
