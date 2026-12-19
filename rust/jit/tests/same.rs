@@ -729,3 +729,72 @@ fn the_wide_time_reads_the_same_compiled_across_plus_h27() {
         assert!((100..=400).contains(&code), "timeh read as 1 on {code} iterations");
     }
 }
+
+/// TWO_PAGES with both pages rewritten each round, P first, then Q, by
+/// compiled stores in the loop on page 0: P's code write must leave Q's
+/// marks current, so the store over Q's decoded word that follows counts
+/// a code write on Q too, and Q runs its new code. Were Q's marks stale
+/// RAM-wide while the JIT kept Q's block, Q's store would count nothing
+/// and Q's old block would run (the spec's "Why page marks must change
+/// with the JIT").
+const BOTH_PAGES: &str = r#"
+        .equ  P, 19683
+        .equ  Q, 39366
+        li    s1, 6
+        li    s2, 0
+        li    s3, 1
+again:  la    t0, one
+        la    t5, two
+        bgt   s3, r0, 1f
+        la    t0, twenty
+        la    t5, forty
+1:      lw    t1, 0(t0)
+        li    t2, P
+        sw    t1, 0(t2)          # P's code for this round
+        lw    t1, 0(t5)
+        li    t2, Q
+        sw    t1, 0(t2)          # then Q's: Q's marks still current
+        sub   s3, r0, s3
+        li    t3, 30
+warm:   li    t2, P
+        jalr  ra, 0(t2)
+        add   s2, s2, a0
+        li    t4, Q
+        jalr  ra, 0(t4)
+        add   s2, s2, a1
+        addi  t3, t3, -1
+        bne   t3, r0, warm
+        addi  s1, s1, -1
+        bne   s1, r0, again
+        li    t6, -39366
+        sw    s2, 0(t6)
+one:    addi  a0, r0, 1
+twenty: addi  a0, r0, 20
+two:    addi  a1, r0, 2
+forty:  addi  a1, r0, 40
+        .org  P
+        addi  a0, r0, 1
+        jalr  r0, 0(ra)
+        .org  Q
+        addi  a1, r0, 2
+        jalr  r0, 0(ra)
+"#;
+
+/// P and Q give 1 and 2 for three rounds of 30 calls, 20 and 40 for three.
+const BOTH_PAGES_SUM: i64 = 3 * 30 * (1 + 2) + 3 * 30 * (20 + 40);
+
+#[test]
+fn a_code_write_on_one_page_leaves_the_next_pages_store_counted() {
+    for layout in LAYOUTS {
+        let plain = run(BOTH_PAGES, "", false, layout);
+        let compiled = run(BOTH_PAGES, "", true, layout);
+        let (_, drops) = BLOCKS.with(Cell::get);
+        assert_eq!(plain, compiled, "{layout:?}");
+        let outcome = compiled.0;
+        assert!(
+            matches!(outcome, Outcome::Exit { code: BOTH_PAGES_SUM, .. }),
+            "{layout:?}: {outcome:?}"
+        );
+        assert_eq!(drops, 10, "{layout:?}: P's block and Q's, once a round after the first");
+    }
+}
