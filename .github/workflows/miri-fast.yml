@@ -63,11 +63,6 @@ jobs:
       # The pointers the JIT keeps into PackedRam, modelled likewise.
       - name: Packed JIT pointers, modelled
         run: cargo "+$NIGHTLY" miri test -p detrytus-core --test packed_jit_pointers
-      # A hart's fetch, after another hart's code write, ordered after
-      # the store it saw counted (#203): the real hart, its memory
-      # modelled so that a read out of order is a data race.
-      - name: Fetch after a code write, modelled
-        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test fetch_after_code_write
       # The same through the JIT's own helpers and Ctx::new. The crate's
       # other unit tests loop over hundreds of thousands of values and
       # take minutes under Miri, so only this module runs.
@@ -78,3 +73,8 @@ jobs:
       # other tests run in miri.yml, which takes minutes.
       - name: Port's page pointers, modelled
         run: cargo "+$NIGHTLY" miri test -p detrytus-parallel --lib page_pointers
+      # A hart's fetch, after another hart's code write, ordered after
+      # the store it saw counted (#203): the real hart, its memory
+      # modelled so that a read out of order is a data race.
+      - name: Fetch after a code write, modelled
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test fetch_after_code_write
