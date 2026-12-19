@@ -591,13 +591,17 @@ after it, so it decodes the stored word. A hart that was decoding the
 word as the store landed may decode the old instruction; it runs it,
 compiled or not, until it runs `fence.i`, or until a later code write
 to the same page: a hart that missed a write is no better off for the
-shared store. A hart first taking a page's compiled code from the store,
-though, does not take a set older than the page's count of code writes.
-A `fence.i` that drops the hart's decoded code, whatever the
-count said, retires every page's set in the store and clears that hart's
-own lookaside. It moves no count, so another hart keeps the blocks
-already in its lookaside until it misses on a retired set, a code write
-moves a page's count, or it runs its own `fence.i`. Software must not rely on the
+shared store. A hart that has seen a write, though, is not taken back
+past it: it takes no compiled code from the store older than the
+page's count of code writes as it reads it, neither a set another hart
+made, when it first takes the page's set, nor a block another hart
+compiled into any set, its own included, when it finds one. A `fence.i` that drops the hart's decoded code, whatever
+the count said, retires every page's set in the store and clears that
+hart's own lookaside. It moves no count, so another hart keeps a page's
+blocks already in its lookaside until it misses on the page's retired
+set, a code write to the page, its own `fence.i`, a run on another RAM,
+or until its lookaside, or the store at its miss, reaches the JIT's cap
+on compiled blocks (`BLOCKS_MAX`). Software must not rely on the
 invalidation. A kernel that writes code on one hart and runs it on
 another has the running hart run `fence.i` after the hand-over (isa.md
 5.6, Remote flushes). trylobite does not do so yet (trylobite#278).

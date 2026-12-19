@@ -9543,7 +9543,10 @@ ended) is fixed by this PR.
    when it was made, its blocks and visit counts by key, the keys being
    compiled and the page's module owner. Lock order: a shard's, then a
    set's; a set's is held to look up, count, claim, publish and retire,
-   never to compile (but see the first claim's module, below).
+   and to take or put in the page's module, never to compile or to make
+   the module (a first claim makes it outside the lock and puts it in
+   under it; a claim on another key that put one in first wins, and the
+   spare is dropped).
 2. **The module's owner** (`Code`, code.rs) holds the page's Cranelift
    module; `Drop` runs `free_memory`. Every block holds an `Arc<Code>`,
    the set holds one in its kit, so the last holder frees the module: the
@@ -9565,9 +9568,11 @@ ended) is fixed by this PR.
    (`retire_all`): the store's sets, all of them, are unlinked and
    marked retired, and the hart that ran it clears its own lookaside.
    It does not move the RAM's count, so other harts keep the blocks
-   already in their lookasides; they notice on a miss
-   (`Visit::Retired`), on a code write that moves a page's count, or at
-   their own `fence.i`, and not before (TRACED, lib.rs `retire_all`).
+   already in their lookasides. Another hart lets go of page P's
+   retired blocks only on a miss on P (`Visit::Retired`), on a code
+   write to P, at its own `fence.i`, at a new RAM, or when its
+   lookaside, or the store at its miss, reaches `BLOCKS_MAX` (TRACED,
+   lib.rs `miss`, `refresh` and `run`).
 7. **Instruction sync.** A hart takes a block from a set (found, not
    compiled by itself) and runs `sync_instructions` before its first
    call of it: `isb` on aarch64, `__cpuid` on x86-64, a compiler fence
@@ -9586,13 +9591,24 @@ ended) is fixed by this PR.
 
 **Rulings made during the build, by the controller, for the owner to
 see.**
-1. **The adopt check.** A hart new to a page checks the store's set
-   against the page's count of code writes when it first takes it, and
-   retires it on a mismatch (interpret this time, no retry). Without it,
-   a hart that never ran page P takes P's still-linked old set after a
-   write and runs old code: trylobite's exec onto another hart. It
-   applies to sets another hart made.
-   `a_jit_new_to_a_written_page_does_not_run_its_old_code`.
+1. **The adopt check and the found check.** A hart new to a page
+   checks the store's set against the page's count of code writes when
+   it first takes it, and retires it on a mismatch (interpret this
+   time, no retry). Without it, a hart that never ran page P takes P's
+   still-linked old set after a write and runs old code: trylobite's
+   exec onto another hart. It applies to sets another hart made.
+   `a_jit_new_to_a_written_page_does_not_run_its_old_code`. A hart that
+   finds a block in a set (`Visit::Found`) checks the same count against
+   the set's first, and on a mismatch drops the page's blocks, retires
+   the set and interprets. It applies to blocks another hart compiled
+   into any set, this hart's own included: a hart that made a set while
+   a write it had seen counted was not yet settled on the page, and
+   ran the new word, would otherwise take a block that a hart which had
+   not seen the write compiled from the old one, and run the old code
+   after the new (found in the final review; failed as `left: Some(101)
+   right: Some(200)` before the fix).
+   `a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`
+   (tests/port_like.rs).
 2. **The claim check.** The compiling hart reads the page's settled
    count itself, with Acquire, before it gathers, and declines if it
    differs from the set's: the hart that made the set read the count
@@ -9648,17 +9664,16 @@ retire unlinks only the set it was given; a retired set answers
 `Retired`; retire and `retire_all` free after the last holder. JIT:
 tests/shared.rs (two JITs on one store compile a loop once; the module
 freed only by its last holder; a JIT new to a written page runs none of
-its old code). Threads (rust/parallel/tests/jit.rs): harts running one
+its old code); tests/port_like.rs, on scripted counts (a claim on a set
+made before a settled write declines; a JIT takes no block older than a
+write it has seen from a set it made). Threads
+(rust/parallel/tests/jit.rs): harts running one
 loop compile it once; a hart started after another ran the code
 compiles none of it; a page rewritten again and again while others run
 it.
 
 **Left to measure, and known.**
 - Measurements: to follow (laptop and coruscant).
-- A first claim on a page makes the page's Cranelift module under the
-  set's lock (lib.rs `miss`, through `Claim::kit`), once a set; the
-  store's doc says no compile holds it, and only the module's making
-  does (TRACED; a deferred minor).
 - `Arc<Block>`'s strong count sits on the line of the block's `f` and
   `insns`: a block's refcount changes only on keep, drop and retire, but
   false sharing on a hot block's line is to look for in the benchmark

@@ -3,9 +3,9 @@
 Status: draft for the owner's approval, 2026-12-19. Written as design
 only: no code, builds or timing runs went into it. PR 1 and PR 2 have
 since been built; where PR 2's sections below say "as built", they
-describe the code at b727a33 (the code head: the docs commit that
-records PR 2 changes no code), and the departures from the design as
-first written are under Decided. Labels: **MEASURED** (a figure from
+describe the code as PR 2 delivers it (its last code commit; the docs
+commits after it change no code), and the departures from the design
+as first written are under Decided. Labels: **MEASURED** (a figure from
 a run, the issue's or CONTEXT.md's), **TRACED** (read in code or docs at
 eff9cb1), **REASONED** (inference, to check before relying on it).
 
@@ -173,12 +173,20 @@ Eelco decided, for PR 2 (2026-12-19):
 Rulings made during the build, by the controller, for the owner to see
 and overturn if wrong:
 
-1. **The adopt check.** A hart new to a page checks the store's set
-   against the page's count of code writes when it first takes it, and
-   retires the set on a mismatch. Without it, a hart that never ran
-   page P would take P's still-linked old set after a write and run old
-   code (trylobite's exec onto another hart). It applies to sets another
-   hart made.
+1. **The adopt check and the found check.** A hart new to a page
+   checks the store's set against the page's count of code writes when
+   it first takes it, and retires the set on a mismatch. Without it, a
+   hart that never ran page P would take P's still-linked old set after
+   a write and run old code (trylobite's exec onto another hart). It
+   applies to sets another hart made. A hart that finds a block in a
+   set (`Visit::Found`) checks the same count against the set's first,
+   and on a mismatch drops the page's blocks, retires the set and
+   interprets. It applies to blocks another hart compiled into any set,
+   one this hart made included: a hart that made a set while a write it
+   had seen counted was not yet settled on the page would otherwise
+   take a block another hart, which had not seen the write, compiled
+   from the old words (tests/port_like.rs,
+   `a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`).
 2. **The claim check.** The compiling hart reads the page's settled
    count itself before it gathers, and declines if it differs from the
    set's. Another hart read the set's count, with its own fence, which
@@ -382,9 +390,11 @@ As built (rust/jit/src/store.rs, code.rs, lib.rs; rust/parallel/src/lib.rs):
   (`Code`, shared with every block compiled in it). Lock order: a
   shard's lock, then a set's; a shard's is never taken while a set's is
   held, and no visit waits while it holds a shard's. A set's lock is
-  held to look up, count, claim, publish and retire, not to compile;
-  the one exception is making the module on a set's first claim, which
-  happens under the set's lock (TRACED, lib.rs `miss`).
+  held to look up, count, claim, publish and retire, and to take or put
+  in the set's module, not to compile or to make the module: a set's
+  first claim makes the module outside the lock and puts it in under
+  it, and a claim on another key that put one in first wins (TRACED,
+  lib.rs `miss`).
 - **Parallel mode** makes one `CodeStore` in `Parallel::use_jit`, held
   by `Shared`, so it outlives each hart's thread and hart life: a hart
   stopped and started again, or plugged in later, starts with the code
@@ -470,24 +480,24 @@ from the store.
    retired. A `fence.i` that dropped the hart's decoded code retires
    every set in the store the same way (`retire_all`), and clears only
    that hart's own lookaside. It does not move the RAM's count, so the
-   other harts keep the blocks already in their lookasides: they notice
-   a retired set on a miss (`Visit::Retired`), on a code write that
-   moves a page's count, or at their own `fence.i`, and not before.
+   other harts keep the blocks already in their lookasides. Another
+   hart lets go of P's retired blocks only on a miss on P
+   (`Visit::Retired`), on a code write to P, at its own `fence.i`, at a
+   new RAM, or when its lookaside, or the store at its miss, reaches
+   `BLOCKS_MAX` (TRACED, lib.rs `miss`, `refresh` and `run`).
 3. **Freeing.** `Code`'s `Drop` runs `free_memory` on the module, and
    runs when the last `Arc<Code>` goes: the set (through its kit), the
    store's blocks, and every hart's lookaside entry that came from the
    module each hold one. So the last holder frees, whichever hart it is
    and whenever it drops the entry. B, inside P's block, holds it, so
-   the module is not freed under B. B drops its entry when its
-   `refresh` finds the page written, when a miss finds the set retired
-   (`Visit::Retired`), or at its own `fence.i`, and only then can the
-   module go.
-4. **A parked hart.** A hart in `wfi` keeps the lookaside it had, and so
-   keeps retired code alive until it wakes and drops it by one of those
-   ways. That is memory held, never a use after free (REASONED). A hart whose
-   thread ends drops its lookaside with its JIT, and a module goes when
-   its last holder does: #206, a hart's compiled code leaked when its
-   thread ended, is fixed by this (tests/shared.rs
+   the module is not freed under B. B drops its entry by one of the
+   ways in 2, and only then can the module go.
+4. **A parked hart.** A hart in `wfi` keeps the lookaside it had, and
+   so keeps retired code alive until it wakes and drops it by one of
+   those ways. That is memory held, never a use after free (REASONED).
+   A hart whose thread ends drops its lookaside with its JIT, and a
+   module goes when its last holder does: #206, a hart's compiled code
+   leaked when its thread ended, is fixed by this (tests/shared.rs
    `code_is_freed_when_its_last_holder_lets_go`).
 5. **Publishing and instruction sync.** A published block becomes
    visible through its set's lock, after Cranelift's instruction cache
@@ -495,10 +505,12 @@ from the store.
    (a `Visit::Found` with code) runs `sync_instructions` before its first
    call of it: `isb` on aarch64, `__cpuid` on x86-64, a compiler fence
    elsewhere (fact 4; TRACED, code.rs).
-6. **A set from another hart.** Its count of settled code writes was read
-   by the hart that made it, with its own Acquire fence, which orders
-   nothing for this hart's decoded code. Two checks follow, both reading
-   the page's count after this hart's own fence (Decided, 1 and 2):
+6. **A set or a block from another hart.** A set's count of settled
+   code writes was read by the hart that made it, with its own Acquire
+   fence, which orders nothing for another hart's decoded code; a block
+   was compiled from the decoded code of the hart that claimed it. Three
+   checks follow, each reading the page's count after this hart's own
+   fence (Decided, 1 and 2):
    - the adopt check, when a hart first takes a page's set that another
      hart made: `code_writes_on(page)` against the set's count; unlike,
      retire the set and interpret this time, with no retry (a write in
@@ -510,7 +522,14 @@ from the store.
      the adopt. Where the set is another hart's the adopt check catches
      a stale one first, so a scripted memory pins the claim check on its
      own (`tests/port_like.rs`,
-     `a_claim_on_a_set_made_before_a_settled_write_declines`).
+     `a_claim_on_a_set_made_before_a_settled_write_declines`);
+   - the found check, when a hart finds a block in a set: the page's
+     count again, against the set's; unlike, drop the page's blocks,
+     retire the set and interpret. It covers what the adopt check
+     skips, a set this hart made itself, into which another hart that
+     had not yet seen a write this hart has compiled the old words
+     (`tests/port_like.rs`,
+     `a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`).
 7. **What the block-entry path costs.** Unchanged from PR 1: one Relaxed
    load of the RAM's count, one compare, and a lookaside lookup.
 
@@ -520,7 +539,8 @@ one thread holds a block and reads its payload while another retires
 its set, and a drop count says the payload is freed once, when the
 holder lets go, not at the retire. It was seen to fail when retire
 freed early (MEASURED, in Task 1's sabotage run of the retire path:
-`cargo miri test -p detrytus-jit --lib store::tests::`, exit 1). Miri
+`cargo miri test -p detrytus-jit --lib
+store::tests::retired_code_is_freed_after_the_last_holder`, exit 1). Miri
 reported a data race between the holder's read of the payload and the
 free; it reported the use after free (a dangling box) only with its race
 detector off (`-Zmiri-disable-data-race-detector`).
