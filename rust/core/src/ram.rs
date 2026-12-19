@@ -122,8 +122,14 @@ pub trait Ram {
     /// ([`Memory::mark_code`](crate::memory::Memory::mark_code)).
     fn mark_code(&mut self, addr: i64);
 
-    /// How many stores have hit decoded code.
+    /// How many code writes there have been: a store over decoded code
+    /// counts one for each page it hit (a binary store can reach two).
     fn code_writes(&self) -> u64;
+
+    /// How many of those hit page `page`, of RAM or the boot page:
+    /// code decoded from the page before this last moved may be stale,
+    /// and code decoded from any other page is not, for this write.
+    fn code_writes_on(&self, page: i64) -> u64;
 
     /// Step `hart` on a bus of this layout: `hart.step(bus)`, and every
     /// layout rounds mode runs on implements it as just that (a handle
@@ -192,6 +198,8 @@ pub struct TryteRam {
     code: HashMap<i64, Box<[u64]>>,
     /// How many stores have hit a decoded word.
     code_writes: u64,
+    /// How many of them hit each page, by page (`Ram::code_writes_on`).
+    page_writes: HashMap<i64, u64>,
     /// How many times a page first had a word decoded in it: compiled
     /// code that stores straight to pages without decoded code
     /// (`Hart::jit_page`) must look again when it moves.
@@ -387,22 +395,26 @@ impl TryteRam {
             return;
         }
         // Each tryte belongs to the aligned word centred within one of it.
-        let mut hit = false;
         let mut centre = lo - (lo + 1).rem_euclid(3) + 1;
         while centre - 1 <= hi {
             let (page, i) = word_index(centre);
             if let Some(bits) = self.code.get_mut(&page)
                 && bits[i / 64] & 1 << (i % 64) != 0
             {
-                hit = true;
+                self.hit_code(page);
                 break;
             }
             centre += 3;
         }
-        if hit {
-            self.code_writes += 1;
-            self.code.clear();
-        }
+    }
+
+    /// A store hit decoded code on `page`: count a code write there and
+    /// forget the words (every hart drops all its decoded code on seeing
+    /// the count move).
+    fn hit_code(&mut self, page: i64) {
+        self.code_writes += 1;
+        *self.page_writes.entry(page).or_insert(0) += 1;
+        self.code.clear();
     }
 
     /// The page holding addr, allocated if it was not yet, and addr's
@@ -572,8 +584,7 @@ impl Ram for TryteRam {
         self.page(page * PAGE).0.overwrite(trytes);
         // The whole page is overwritten, so any word decoded in it was.
         if self.code.contains_key(&page) {
-            self.code_writes += 1;
-            self.code.clear();
+            self.hit_code(page);
         }
         let lo = page * PAGE - HALF_PAGE;
         self.break_all(lo, lo + PAGE - 1);
@@ -606,6 +617,10 @@ impl Ram for TryteRam {
     #[inline]
     fn code_writes(&self) -> u64 {
         self.code_writes
+    }
+
+    fn code_writes_on(&self, page: i64) -> u64 {
+        self.page_writes.get(&page).copied().unwrap_or(0)
     }
 
     // Not #[inline]: the point is that it is compiled here (`Ram::step`).

@@ -1283,6 +1283,9 @@ mod tests {
         fn code_writes(&self) -> u64 {
             self.ram.code_writes()
         }
+        fn code_writes_on(&self, page: i64) -> u64 {
+            self.ram.code_writes_on(page)
+        }
         fn step(
             hart: &mut crate::hart::Hart,
             bus: &mut Bus<Self>,

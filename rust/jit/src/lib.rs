@@ -90,6 +90,7 @@
 //! #     fn dma_in(&mut self, a: i64, t: impl ExactSizeIterator<Item = i64>) { self.0.dma_in(a, t) }
 //! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
 //! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
+//! #     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
 //! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
 //! # }
 //! fn give(machine: &mut detrytus_core::Machine<Other>) {
@@ -124,6 +125,7 @@
 //! #     fn dma_in(&mut self, a: i64, t: impl ExactSizeIterator<Item = i64>) { self.0.dma_in(a, t) }
 //! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
 //! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
+//! #     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
 //! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
 //! # }
 //! let machine = detrytus_core::Machine::with_ram(1, 1, 1, Other(TryteRam::default()));

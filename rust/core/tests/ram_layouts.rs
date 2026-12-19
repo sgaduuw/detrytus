@@ -1,7 +1,8 @@
 //! The two RAM layouts side by side: seeded runs of accesses by several
 //! harts, each access made on `TryteRam` and on `PackedRam`, must read
 //! the same, reserve and store conditionally the same, and leave the
-//! same trytes and the same count of code writes.
+//! same trytes and the same counts of code writes, on the RAM and on
+//! each page.
 //!
 //! The runs keep to what isa.md 7.9 settles: a hart's `sc` goes to the
 //! word its `lr` reserved, and a hart drops its own reservation before
@@ -155,6 +156,10 @@ fn run(seed: u64, ops: usize) {
             );
         }
         assert_eq!(t.code_writes(), p.code_writes(), "{at}: code writes");
+        for page in 0..=5 {
+            let (a, b) = (t.code_writes_on(page), p.code_writes_on(page));
+            assert_eq!(a, b, "{at}: code writes on page {page}");
+        }
     }
     for a in (W - 25..W + 25).chain(TOP - 15..=TOP + 30) {
         assert_eq!(
@@ -175,3 +180,4 @@ fn seeded_runs_agree_on_both_layouts() {
         run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 2_000);
     }
 }
+
