@@ -440,6 +440,56 @@ top:    addi  a0, a0, 1
     assert_eq!(a.reg("a0"), Some(200), "A ran the new code again, not the old block D compiled");
 }
 
+/// A block in a set older than a write counted on its page is not
+/// taken, though the block's words are the words this hart fetches:
+/// the found check reads the page's count, not the words, and the
+/// revalidation (`current`) does not stand in for it. As in the test
+/// above, hart A makes the page's set while a write is not yet settled
+/// and hart D compiles into it; but the write stores the word that was
+/// there, so A's decoded word and D's block alike, `current` passes,
+/// and only the page's count, one more than the set's, shows the write.
+#[test]
+fn a_found_block_in_a_set_older_than_a_counted_write_is_not_taken_though_its_words_match() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let source = r#"
+top:    addi  a0, a0, 1
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    let top = image.labels["top"] as i64;
+    let page = detrytus_core::bus::page_of(top);
+    let mut d = Hart::new(0);
+    d.pc = top;
+    d.step(&mut memory).expect("addi");
+    let settled = memory.code_writes_settled_on(page);
+    write_code(&mut memory, top, "addi a0, a0, 1");
+    assert_eq!(memory.code_writes_on(page), settled + 1, "counted on its page");
+    memory.in_flight = Some((page, memory.bus.code_writes(), settled));
+
+    let store = Arc::new(CodeStore::<PortLike>::new(2));
+    let mut jit_a = Jit::sharing(Arc::clone(&store));
+    let mut jit_d = Jit::sharing(Arc::clone(&store));
+
+    let mut a = Hart::new(1);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 0, "cold");
+    a.step(&mut memory).expect("addi");
+
+    memory.misses = true;
+    d.pc = top;
+    run_top(&mut jit_d, &mut d, &mut memory, top);
+    assert_eq!(jit_d.compiles(), 1, "D compiled into A's set");
+
+    memory.misses = false;
+    memory.in_flight = None;
+    assert!(a.jit_fetch(&mut memory, top).is_some(), "A fetches the same word");
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 0, "a set older than the write: not taken");
+    assert_eq!(jit_a.compiles(), 0, "A compiled nothing");
+}
+
 /// `top`, then a `fence.i`: the source of
 /// `fence_i_drops_compiled_code_the_best_effort_missed`.
 const FENCED: &str = r#"

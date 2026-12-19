@@ -517,10 +517,14 @@ from the store.
    the shard's lock: the set is unlinked from the store, marked retired
    under its own lock, and its blocks are released from the set. The
    page's next set starts empty. Waiters on the set wake and find it
-   retired. A `fence.i` that dropped the hart's decoded code retires
-   every set in the store the same way (`retire_all`), and clears only
-   that hart's own lookaside. It does not move the RAM's count, so the
-   other harts keep the blocks already in their lookasides. Another
+   retired. As built in PR 2, a `fence.i` that dropped the hart's
+   decoded code retired every set in the store the same way
+   (`retire_all`) and cleared that hart's own lookaside. PR 3 changed
+   it (Decided, for PR 3): a `fence.i` clears only that hart's own
+   lookaside (`forget_all`), keeps the store, and checks each block the
+   hart then finds against its code; `retire_all` is left to a new RAM
+   and `BLOCKS_MAX`. Neither moves the RAM's count, so the other harts
+   keep the blocks already in their lookasides. Another
    hart lets go of P's retired blocks only on a miss on P
    (`Visit::Retired`), on a code write to P, at its own `fence.i`, at a
    new RAM, or when its lookaside, or the store at its miss, reaches
@@ -708,10 +712,14 @@ Each seen to fail for its reason before it is relied on.
   - a frame rewritten with other code at the same addresses (same key)
     runs the new code;
   - threads: `fence_i_after_another_harts_code_write_runs_the_new_code`
-    (tests/jit.rs) and port_like.rs
-    `fence_i_drops_compiled_code_the_best_effort_missed` pass unchanged
-    through all three PRs; in PR 3 the second must still fail with the
-    revalidation removed.
+    (tests/jit.rs) passes unchanged through all three PRs. So did
+    port_like.rs `fence_i_drops_compiled_code_the_best_effort_missed`
+    through PR 2; in PR 3 its run-count line changed (a mismatch
+    retires the set and interprets that pc this time, where the empty
+    store used to compile it at once, so the run after the `fence.i`
+    is interpreted if the JIT leaves it), its guard, that the new code
+    ran, did not, and it must still fail with the revalidation
+    removed.
 - **PR 2:** the Miri model of reclamation above; a threaded test where
   one hart rewrites a page again and again while others run its
   compiled loop, every hart's results checked
@@ -738,8 +746,16 @@ Each seen to fail for its reason before it is relied on.
     new code (port_like.rs, scripted);
   - a block another hart compiled from old words, found by a hart that
     has fetched the new ones, is not taken (port_like.rs or shared.rs);
+  - a block found in a set older than a write counted on its page is
+    not taken though its words match the hart's, so the revalidation
+    passes and only the page's count shows the write (port_like.rs
+    `a_found_block_in_a_set_older_than_a_counted_write_is_not_taken_though_its_words_match`):
+    it fails with PR 2's found check removed, which the named PR 2 test
+    (`a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`)
+    no longer does, the revalidation catching its case too;
   - threads: harts that each `fence.i` between runs of one loop compile
-    it once (tests/jit.rs), and
+    it once (`harts_that_fence_between_runs_of_a_loop_compile_it_once`,
+    tests/jit.rs), and
     `fence_i_after_another_harts_code_write_runs_the_new_code` passes.
 
 ## What changes elsewhere

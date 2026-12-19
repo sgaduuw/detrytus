@@ -9737,3 +9737,108 @@ rewritten again and again while others run it.
   page ahead of it on the module's lock (REASONED; the Task 5
   measurement will check the queue). At base it blocked for one compile,
   its own.
+
+### 2026-12-19 · `fence.i` keeps the store; found blocks are checked (#203, PR 3)
+
+PR 3 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, on PR
+2's shared store. Labels: **MEASURED**, **TRACED**, **REASONED**.
+
+**Eelco's calls (2026-12-19).** A `fence.i` keeps the shared store: it
+clears the hart's own lookaside, its pages' sets and its cold tallies,
+and retires nothing. That replaces PR 2's call 2 (a `fence.i` retires
+the whole store), right only while trylobite runs no `fence.i`.
+Revalidation runs on the miss path, not the hit path: a block found in
+the store is compared with what the hart now fetches before it is kept,
+and the block-entry path gains nothing. A mismatch retires the page's
+set and counts no code write, as the other harts have not fenced.
+Measured against the worst case: a scratch trylobite with
+trylobite#278's stopgap, a `fence.i` on every dispatch, on the #328
+harness.
+
+**The design as built.**
+1. **`forget_all`** (rust/jit/src/lib.rs) drops `look`, `local` and
+   `cold`, counting the dropped blocks, and leaves the store alone.
+   `run`'s `code_drops` branch calls it. `retire_all` is now the
+   store's `retire_all` then `forget_all`, and runs for a new RAM and
+   for `BLOCKS_MAX`.
+2. **`Block::pcs`**, the pc of each of `insns`, built in `compile` from
+   `gather`'s `(pc, Insn)` list.
+3. **`current(hart, bus, block)`** fetches each pc with
+   `Hart::jit_fetch` and compares `word` and `advance`: `Some(true)` if
+   all are alike, `Some(false)` at the first unlike pc, `None` at the
+   first pc that does not fetch.
+4. **`miss`, `Visit::Found(Some(block))`:** PR 2's found check runs
+   first, unchanged; then `current`, before `sync_instructions`.
+   Alike, the block is kept. Unlike, `forget(page)`, retire the set,
+   return false: the pc is interpreted this time and the page's next
+   set compiles from current code. `None`, return false and keep the
+   set: the interpreter raises what it raises. `Found(None)` is not
+   checked, and a block this hart compiled itself (`Visit::Claim`) is
+   kept as compiled.
+5. **Why it is exact** (REASONED). After a `fence.i` the hart's decoded
+   code is empty, so each fetch decodes from RAM after the fence's
+   Acquire and reads what the interpreter would; a block whose words
+   all match is the code the hart would run, and the fetches mark the
+   words as code. Without a fence the hart's decoded code may be older
+   than RAM in the best-effort window, which is the code the
+   interpreter would run on that hart too. Rounds mode never sees
+   `code_drops` move (`STALE_CODE` is false there; TRACED).
+6. The check costs a decode an instruction on a miss, a key a hart a
+   set's life (REASONED: about 1,290 blocks at 6 harts in the #328
+   harness).
+
+**Tests.** port_like.rs, scripted (all but the second seen failing at
+base, and every one failing with `current` forced to `Some(true)`):
+`a_fence_i_keeps_the_store`;
+`a_block_whose_words_changed_uncounted_is_not_taken_after_fence_i`
+(passes at base by another route, `retire_all` and a recompile; it
+guards the new route, as the `Some(true)` mutant shows);
+`a_block_another_hart_compiled_from_old_words_is_not_taken`;
+`a_found_block_whose_code_no_longer_fetches_is_left_to_the_interpreter`.
+Also port_like.rs
+`a_found_block_in_a_set_older_than_a_counted_write_is_not_taken_though_its_words_match`:
+review found that PR 2's found check
+(`code_writes_on(page) != set.writes`, before `current`) had no test of
+its own, since the revalidation catches the case of
+`a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`
+too (MEASURED: with the check replaced by `false`, `cargo test -p
+detrytus-jit --test port_like --test shared` still passed, exit 0).
+The new test has a counted write store the word that was already
+there, so the revalidation passes and only the page's count shows the
+write; with the check removed it fails (the run returns 1, not 0).
+Threads, tests/jit.rs:
+`harts_that_fence_between_runs_of_a_loop_compile_it_once` (a loop with
+a `fence.i` on every pass: one hart compiles under twice what it does
+without the fence, and three harts together under twice one's alone;
+at base the run does not end in time, a 60 s timeout, because every
+fence empties the store and every pass compiles the loop again).
+
+**Deviations Task 1 made, and their rulings.**
+- `fence_i_drops_compiled_code_the_best_effort_missed` changed a line.
+  The spec's "interpret this time" makes its old run-count assert
+  impossible (the first run after the fence is left to the interpreter,
+  where the empty store compiled it at once at base), so it runs `top`
+  with `run_top` (interpret if the JIT leaves it). Its guard, that the
+  new code ran after the `fence.i` (a0 == 102), is kept and fails under
+  the `Some(true)` mutant. Retrying the miss in the same call was
+  rejected, as the claim and adopt checks avoid retries on the same
+  principle.
+- Test 4 is built on a second word that no longer decodes, not on a
+  slot of -1 or an unmapped `top`: `run` calls `code_address` on the
+  entry pc before `miss`, so those fail before `current` and pin
+  nothing, and gather never puts a slot -1 pc in a block. A pc that
+  stops fetching while the entry still does is in practice a word that
+  no longer decodes.
+- `PortLike::fence_i` returns true always, as a `Port`'s does
+  (parallel/src/port.rs:279). Before, it returned true only with
+  `misses` set. No other port_like test steps a `fence.i` without
+  `misses`, so none changed meaning (TRACED).
+
+**Baseline, the reason for the PR** (MEASURED, controller, one run,
+laptop, smoke). At base eda4cae, 6 harts, trylobite with a `fence.i` on
+every dispatch (a scratch kernel, trylobite#278's stopgap), the #328
+harness gave 138 req/s and 1 compile, against 944 req/s and 1,266
+compiles on the unpatched kernel. Every fence emptied the store, so
+nothing stayed long enough to get hot.
+
+Measurements: to follow (laptop and coruscant).

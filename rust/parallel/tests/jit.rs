@@ -582,6 +582,18 @@ stop:   li    t1, LOCAL
 /// afresh), then a count of harts done; hart 0 waits for every hart and
 /// powers off. With more than one hart, hart 0 starts the others first.
 fn one_loop(harts: i64) -> String {
+    loop_program(harts, "")
+}
+
+/// `one_loop`, with `fence.i` before the count steps down: every pass
+/// of the loop fences.
+fn fencing_loop(harts: i64) -> String {
+    loop_program(harts, "fence.i")
+}
+
+/// The loop of `one_loop`, with `fence` (an instruction or nothing)
+/// before `addi s2, s2, -1`.
+fn loop_program(harts: i64, fence: &str) -> String {
     let start = if harts > 1 { START_TWO } else { "" };
     format!(
         r#"
@@ -593,6 +605,7 @@ work:   li    s2, 50000
         jal   ra, f2
         jal   ra, f3
         jal   ra, f4
+        {fence}
         addi  s2, s2, -1
         bnez  s2, 1b
         li    t4, DONE
@@ -635,6 +648,31 @@ fn harts_running_one_loop_compile_it_once() {
     assert_eq!(one.ended, Ended::Exit(0), "{one:?}");
     let alone: i64 = one.compiles.values().sum();
     let (report, _) = run(&one_loop(3), 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
+    for h in [-1, 0, 1] {
+        assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
+    }
+    let together: i64 = report.compiles.values().sum();
+    assert!(together < 2 * alone, "{together} compiles, one hart alone {alone}: {report:?}");
+}
+
+/// Harts that run `fence.i` on every pass of a loop still compile it
+/// once between them (#203, PR 3): a `fence.i` drops the fencing hart's
+/// own lookaside and keeps the store, and a block it finds there is
+/// checked against its code and kept. Before, each fence retired every
+/// set, so each pass compiled the loop again, on every hart. One hart
+/// fencing compiles under twice what it does without a fence; three
+/// harts together compile under twice what one does alone.
+#[test]
+fn harts_that_fence_between_runs_of_a_loop_compile_it_once() {
+    let (plain, _) = run(&one_loop(1), 1, true);
+    assert_eq!(plain.ended, Ended::Exit(0), "{plain:?}");
+    let plain: i64 = plain.compiles.values().sum();
+    let (one, _) = run(&fencing_loop(1), 1, true);
+    assert_eq!(one.ended, Ended::Exit(0), "{one:?}");
+    let alone: i64 = one.compiles.values().sum();
+    assert!(alone < 2 * plain, "{alone} compiles fencing, {plain} without: {one:?}");
+    let (report, _) = run(&fencing_loop(3), 3, true);
     assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
     for h in [-1, 0, 1] {
         assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
