@@ -13,9 +13,11 @@
 //! nothing (an unfinished block operation, a trap) and around each
 //! sleep. `wfi` and `wrs` park the thread.
 //!
-//! With the JIT ([`Parallel::use_jit`]) each hart's thread compiles its
-//! hot code with a JIT of its own (`detrytus_jit::Jit<Port>`), and runs
-//! it in runs of at most `RUN_STEPS` instructions, as many as no
+//! With the JIT ([`Parallel::use_jit`]) each hart's thread has a JIT of
+//! its own (`detrytus_jit::Jit<Port>`), a lookaside over one store of
+//! compiled code (`CodeStore`) that every hart and every hart life
+//! shares, so code one hart compiled the others run (#203). It runs
+//! hot code in runs of at most `RUN_STEPS` instructions, as many as no
 //! interrupt from the timer can come in ([`Hart::quiet_steps`]); the
 //! lines and the halt are loaded before each run, so the cap bounds how
 //! late they are, and compiled steps count toward `CLOCK_STEPS`
@@ -72,7 +74,7 @@ use detrytus_core::machine::{Hotplug, can_wake, hart_numbers, wake};
 use detrytus_core::memory::{Epochs, Memory};
 use detrytus_core::net::POLL_ROUNDS;
 use detrytus_core::packed::PackedRam;
-use detrytus_jit::Jit;
+use detrytus_jit::{CodeStore, Jit};
 use port::Port;
 use signals::{DOORBELL, EXTERNAL, HALT, Signals};
 
@@ -143,8 +145,8 @@ impl Ended {
 /// instructions each hart number retired, summed over its lives
 /// (CONTEXT.md, #114 stage 3), and how many of those ran compiled
 /// (#114 stage 5, PR 5): a check that the JIT ran. Then how many blocks
-/// its JIT compiled and how many of those it dropped (#203), which show
-/// what a code write cost each hart.
+/// its JIT compiled and how many compiled blocks it dropped, its own or
+/// another hart's (#203), which show what a code write cost each hart.
 #[derive(Clone, Debug)]
 pub struct Report {
     pub ended: Ended,
@@ -165,7 +167,7 @@ struct Life {
     instret: i64,
     /// Of `instret`, the instructions compiled code ran.
     compiled: i64,
-    /// Its JIT's blocks compiled, and of those, dropped.
+    /// Its JIT's blocks compiled, and compiled blocks dropped.
     compiles: i64,
     drops: i64,
 }
@@ -264,9 +266,9 @@ struct Shared {
     /// up (`Shared::listen`). Set by the link from any thread, without
     /// the lock; taken under it.
     link_ready: Arc<AtomicBool>,
-    /// With the JIT, the visits before code is compiled
+    /// With the JIT, the store of compiled code every hart's JIT shares
     /// (`Parallel::use_jit`).
-    jit: Option<u32>,
+    jit: Option<Arc<CodeStore<Port>>>,
 }
 
 /// Where hart number h's count of epochs is kept.
@@ -488,8 +490,9 @@ fn serve(shared: &Arc<Shared>) {
 fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     let h = hart.context().hart();
     let mut port = Port::new(Arc::clone(shared), fpu);
-    // Made on this thread: a JIT and its code are this hart's alone.
-    let mut jit = shared.jit.map(Jit::<Port>::with_threshold);
+    // Made on this thread: the lookaside is this life's alone, the code
+    // in the store every hart's.
+    let mut jit = shared.jit.as_ref().map(|store| Jit::sharing(Arc::clone(store)));
     // Steps since the clock was read, and steps to interpret before the
     // JIT is asked again.
     let (mut steps, mut declined): (u64, u32) = (0, 0);
@@ -674,12 +677,13 @@ impl Parallel {
     }
 
     /// Run hot code compiled: each hart's thread with a JIT of its own
-    /// (`detrytus_jit::Jit`), compiling code once it has been asked for
-    /// it `hot` times (`detrytus_jit::HOT` as the JIT has it, 1 for at
-    /// once in tests). Without this every instruction is interpreted.
-    /// Before the run.
+    /// (`detrytus_jit::Jit`), all of them on one store of compiled code,
+    /// compiling code once it has been asked for `hot` times
+    /// (`detrytus_jit::HOT` as the JIT has it, 1 for at once in tests).
+    /// Without this every instruction is interpreted. Before the run.
     pub fn use_jit(&mut self, hot: u32) {
-        Arc::get_mut(&mut self.shared).expect("no hart thread is running").jit = Some(hot);
+        let store = Arc::new(CodeStore::new(hot));
+        Arc::get_mut(&mut self.shared).expect("no hart thread is running").jit = Some(store);
     }
 
     /// Plug a hart in, or ask for one to go, when the clock reaches
