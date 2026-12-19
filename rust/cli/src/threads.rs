@@ -75,10 +75,12 @@ pub(crate) fn run(args: &RunArgs) -> Result<u8, Fail> {
             counts.iter().map(|(h, n)| format!("{h}:{n}")).collect::<Vec<_>>().join(" ")
         };
         eprintln!(
-            "\ndetrytus: {:.3} s, exit {code}, instret {}, compiled {}",
+            "\ndetrytus: {:.3} s, exit {code}, instret {}, compiled {}, compiles {}, drops {}",
             report.wall.as_secs_f64(),
             harts(&report.instret),
-            harts(&report.compiled)
+            harts(&report.compiled),
+            harts(&report.compiles),
+            harts(&report.drops)
         );
     }
     told(report.ended)

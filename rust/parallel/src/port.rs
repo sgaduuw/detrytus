@@ -339,6 +339,14 @@ unsafe impl JitMemory for Port {
         RamView::NONE
     }
 
+    fn code_writes_on(&self, page: i64) -> u64 {
+        self.local.code_writes_on(page)
+    }
+
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        self.local.code_writes_settled_on(page)
+    }
+
     /// A compiled store cleared an epoch: wake the harts in `wrs`, as
     /// `after_store` does after the core's.
     fn cleared(&mut self) {

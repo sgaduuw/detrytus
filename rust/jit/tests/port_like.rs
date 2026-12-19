@@ -28,6 +28,11 @@ struct PortLike {
     /// effort): its count of code writes never moves, and `fence.i`
     /// drops decoded code, as a Port's does.
     misses: bool,
+    /// Like a Port while another hart is part way through a code write
+    /// (`PackedRam::hit_code`): it has counted it on page `.0`, but not
+    /// yet on the RAM, whose count reads `.1` still, nor as settled on
+    /// the page, which reads `.2`.
+    in_flight: Option<(i64, u64, u64)>,
     /// The host's clock, as a read of `time` takes it (`Memory::time`);
     /// None for one that has not moved since the hart's copy was set.
     clock: Option<i64>,
@@ -40,7 +45,14 @@ impl PortLike {
         for (&addr, &tryte) in &image.trytes {
             bus.poke(addr, tryte);
         }
-        let memory = PortLike { bus, wakes: 0, fences: Vec::new(), misses: false, clock: None };
+        let memory = PortLike {
+            bus,
+            wakes: 0,
+            fences: Vec::new(),
+            misses: false,
+            in_flight: None,
+            clock: None,
+        };
         (memory, image)
     }
 
@@ -114,7 +126,11 @@ impl Memory for PortLike {
         self.bus.mark_code(a)
     }
     fn code_writes(&self) -> u64 {
-        if self.misses { 0 } else { self.bus.code_writes() }
+        match self.in_flight {
+            _ if self.misses => 0,
+            Some((_, before, _)) => before,
+            None => self.bus.code_writes(),
+        }
     }
     fn fence(&mut self, p: i64, s: i64) {
         self.fences.push((p, s));
@@ -142,6 +158,16 @@ unsafe impl JitMemory for PortLike {
     }
     fn ram_view(&self, h: i64) -> RamView {
         self.bus.ram_view(h)
+    }
+    fn code_writes_on(&self, page: i64) -> u64 {
+        if self.misses { 0 } else { self.bus.code_writes_on(page) }
+    }
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        match self.in_flight {
+            _ if self.misses => 0,
+            Some((on, _, settled)) if on == page => settled,
+            _ => self.bus.code_writes_settled_on(page),
+        }
     }
     fn cleared(&mut self) {
         self.wakes += 1;
@@ -255,6 +281,44 @@ top:    addi  a0, a0, 1
     hart.pc = top;
     assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
     assert_eq!(hart.reg("a0"), Some(102), "after fence.i the new code ran");
+}
+
+/// Another hart's code write, caught between counting on its page and
+/// on the RAM: this hart's decoded code is still current by the RAM's
+/// count, so a block gathered now is built from the old words. Once the
+/// write counts on the RAM the block must go, as everything did before
+/// pages kept their code apart: the new code runs, with no `fence.i`.
+#[test]
+fn a_block_gathered_while_a_code_write_is_half_counted_is_dropped_once_it_lands() {
+    let source = r#"
+top:    addi  a0, a0, 1
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    let top = image.labels["top"] as i64;
+    let mut hart = Hart::new(0);
+    // Decoded, so marked, and in the hart's decoded code.
+    hart.step(&mut memory).expect("addi");
+    assert_eq!(hart.reg("a0"), Some(1));
+    // Another hart's store over the decoded word, counted on its page
+    // and not yet on the RAM.
+    let page = detrytus_core::bus::page_of(top);
+    let before = (memory.code_writes(), memory.code_writes_settled_on(page));
+    let new = detrytus_asm::assembler::assemble("addi a0, a0, 100", None).expect("assembles");
+    for (&addr, &tryte) in &new.trytes {
+        memory.bus.poke(top + addr, tryte);
+    }
+    assert_eq!(memory.code_writes_on(page), before.1 + 1, "counted on its page");
+    memory.in_flight = Some((page, before.0, before.1));
+    let mut jit = Jit::<PortLike>::with_threshold(1);
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1, "compiled, up to the wfi");
+    assert_eq!(hart.reg("a0"), Some(2), "the old code: the write is not yet seen");
+    // The write lands on the RAM's count.
+    memory.in_flight = None;
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
+    assert_eq!(hart.reg("a0"), Some(102), "the new code, once the RAM counted the write");
 }
 
 /// On the host's clock a CSR access compiled code makes sees the clock

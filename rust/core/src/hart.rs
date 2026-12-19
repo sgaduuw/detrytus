@@ -16,6 +16,7 @@
 //! passes its own [`Context`] with every access.
 
 use crate::fastmap::FastMap as HashMap;
+use std::sync::atomic::{Ordering::Acquire, fence};
 
 mod block_ops;
 
@@ -807,9 +808,18 @@ impl Hart {
         slot: i64,
     ) -> Result<Fetched, Exception> {
         let code = &mut self.code;
-        if code.writes != bus.code_writes() || code.fetched.len() >= CODE_CACHE_MAX {
+        let writes = bus.code_writes();
+        if code.writes != writes {
             code.clear();
-            code.writes = bus.code_writes();
+            code.writes = writes;
+            // The count was read Relaxed. A code write stores its words,
+            // then moves the count with Release (`PackedRam::hit_code`);
+            // having read it moved, the hart reads the words after this,
+            // so it decodes that store's word, not the old one (#203).
+            // Only here: a count that has not moved needs no new order.
+            fence(Acquire);
+        } else if code.fetched.len() >= CODE_CACHE_MAX {
+            code.clear();
         }
         let vpn = page_of(pc);
         let offset = (pc - vpn * PAGE + PAGE / 2) as usize;

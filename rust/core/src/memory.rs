@@ -159,8 +159,9 @@ pub trait Memory {
     /// in RAM or the boot page), so that a store to it is seen.
     fn mark_code(&mut self, addr: i64);
 
-    /// How many stores have hit decoded code: code decoded before the
-    /// count last moved may be stale.
+    /// How many code writes there have been, one for each page a store
+    /// over decoded code hit: code decoded before the count last moved
+    /// may be stale.
     fn code_writes(&self) -> u64;
 
     // --- ordering and time (platform.md, Fences) -----------------------

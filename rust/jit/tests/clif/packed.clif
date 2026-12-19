@@ -1282,7 +1282,7 @@ block13:
     v71 = imul v66, v70  ; v70 = 8
     v72 = iadd.i64 v47, v71
     v73 = load.i64 notrap aligned v47+0xd040
-    v74 = load.i64 notrap aligned v0+80
+    v74 = load.i64 notrap aligned v47+0xd048
     v75 = icmp uge v73, v74
     v76 = iconst.i64 6
     v77 = ushr v66, v76  ; v76 = 6
@@ -1446,7 +1446,7 @@ block24:
     v197 = imul v192, v196  ; v196 = 8
     v198 = iadd.i64 v173, v197
     v199 = load.i64 notrap aligned v173+0xd040
-    v200 = load.i64 notrap aligned v0+80
+    v200 = load.i64 notrap aligned v173+0xd048
     v201 = icmp uge v199, v200
     v202 = iconst.i64 6
     v203 = ushr v192, v202  ; v202 = 6
@@ -1637,7 +1637,7 @@ block35:
     v352 = iconst.i64 0x1fff_ffff_ffff
     v353 = icmp ugt v351, v352  ; v352 = 0x1fff_ffff_ffff
     v354 = load.i64 notrap aligned v306+0xd040
-    v355 = load.i64 notrap aligned v0+80
+    v355 = load.i64 notrap aligned v306+0xd048
     v356 = icmp uge v354, v355
     v357 = iconst.i64 6
     v358 = ushr v347, v357  ; v357 = 6
@@ -1797,7 +1797,7 @@ block42:
     v486 = iconst.i64 0x1fff_ffff_ffff
     v487 = icmp ugt v485, v486  ; v486 = 0x1fff_ffff_ffff
     v488 = load.i64 notrap aligned v440+0xd040
-    v489 = load.i64 notrap aligned v0+80
+    v489 = load.i64 notrap aligned v440+0xd048
     v490 = icmp uge v488, v489
     v491 = iconst.i64 6
     v492 = ushr v481, v491  ; v491 = 6
@@ -1957,7 +1957,7 @@ block49:
     v620 = iconst.i64 0x1fff_ffff_ffff
     v621 = icmp ugt v619, v620  ; v620 = 0x1fff_ffff_ffff
     v622 = load.i64 notrap aligned v574+0xd040
-    v623 = load.i64 notrap aligned v0+80
+    v623 = load.i64 notrap aligned v574+0xd048
     v624 = icmp uge v622, v623
     v625 = iconst.i64 6
     v626 = ushr v615, v625  ; v625 = 6
@@ -2096,7 +2096,7 @@ block56:
     v728 = iadd.i64 v704, v727
     v729 = iconst.i8 0
     v730 = load.i64 notrap aligned v704+0xd040
-    v731 = load.i64 notrap aligned v0+80
+    v731 = load.i64 notrap aligned v704+0xd048
     v732 = icmp uge v730, v731
     v733 = iconst.i64 6
     v734 = ushr v710, v733  ; v733 = 6
@@ -2114,7 +2114,7 @@ block56:
     v746 = band v732, v745
     v747 = bor v729, v746  ; v729 = 0
     v748 = load.i64 notrap aligned v704+0xd040
-    v749 = load.i64 notrap aligned v0+80
+    v749 = load.i64 notrap aligned v704+0xd048
     v750 = icmp uge v748, v749
     v751 = iconst.i64 6
     v752 = ushr v722, v751  ; v751 = 6
@@ -2411,7 +2411,7 @@ block73:
     v987 = iadd.i64 v963, v986
     v988 = iconst.i8 0
     v989 = load.i64 notrap aligned v963+0xd040
-    v990 = load.i64 notrap aligned v0+80
+    v990 = load.i64 notrap aligned v963+0xd048
     v991 = icmp uge v989, v990
     v992 = iconst.i64 6
     v993 = ushr v969, v992  ; v992 = 6
@@ -2429,7 +2429,7 @@ block73:
     v1005 = band v991, v1004
     v1006 = bor v988, v1005  ; v988 = 0
     v1007 = load.i64 notrap aligned v963+0xd040
-    v1008 = load.i64 notrap aligned v0+80
+    v1008 = load.i64 notrap aligned v963+0xd048
     v1009 = icmp uge v1007, v1008
     v1010 = iconst.i64 6
     v1011 = ushr v981, v1010  ; v1010 = 6
@@ -2724,7 +2724,7 @@ block90:
     v1246 = iadd.i64 v1222, v1245
     v1247 = iconst.i8 0
     v1248 = load.i64 notrap aligned v1222+0xd040
-    v1249 = load.i64 notrap aligned v0+80
+    v1249 = load.i64 notrap aligned v1222+0xd048
     v1250 = icmp uge v1248, v1249
     v1251 = iconst.i64 6
     v1252 = ushr v1228, v1251  ; v1251 = 6
@@ -2742,7 +2742,7 @@ block90:
     v1264 = band v1250, v1263
     v1265 = bor v1247, v1264  ; v1247 = 0
     v1266 = load.i64 notrap aligned v1222+0xd040
-    v1267 = load.i64 notrap aligned v0+80
+    v1267 = load.i64 notrap aligned v1222+0xd048
     v1268 = icmp uge v1266, v1267
     v1269 = iconst.i64 6
     v1270 = ushr v1240, v1269  ; v1269 = 6
@@ -2980,7 +2980,7 @@ block103:
     v1461 = iconst.i64 0x1fff_ffff_ffff
     v1462 = icmp ugt v1460, v1461  ; v1461 = 0x1fff_ffff_ffff
     v1463 = load.i64 notrap aligned v1415+0xd040
-    v1464 = load.i64 notrap aligned v0+80
+    v1464 = load.i64 notrap aligned v1415+0xd048
     v1465 = icmp uge v1463, v1464
     v1466 = iconst.i64 6
     v1467 = ushr v1456, v1466  ; v1466 = 6
@@ -3794,7 +3794,7 @@ block6:
     v116 = iconst.i64 0x1fff_ffff_ffff
     v117 = icmp ugt v115, v116  ; v116 = 0x1fff_ffff_ffff
     v118 = load.i64 notrap aligned v70+0xd040
-    v119 = load.i64 notrap aligned v0+80
+    v119 = load.i64 notrap aligned v70+0xd048
     v120 = icmp uge v118, v119
     v121 = iconst.i64 6
     v122 = ushr v111, v121  ; v121 = 6

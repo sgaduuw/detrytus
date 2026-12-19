@@ -428,6 +428,78 @@ new:    addi  a0, zero, 2
     assert_eq!(report.ended, Ended::Exit(2), "the old code ran after fence.i");
 }
 
+/// Harts +1 and -1 call a routine on RAM page 2 until it is compiled,
+/// then run a loop on page 0, compiled; hart 0 rewrites the routine's
+/// first word, as an exec writes a program's frames, while they wait,
+/// then lets them go on. The write drops only the blocks compiled from
+/// page 2 (#203): each of harts +1 and -1 drops its one block of the
+/// routine and no other, and runs its loop compiled. Hart 0 compiled
+/// nothing from page 2 and drops nothing. Each hart's `fence r, r`
+/// after seeing the flag orders its later look at the RAM's count after
+/// hart 0's write, so no hart can finish before it sees the write.
+#[test]
+fn a_code_write_on_one_page_keeps_other_harts_code_from_other_pages() {
+    let program = format!(
+        r#"
+        .equ  SLOT, 39366          # RAM page 2: the routine
+        .equ  FLAG, DATA
+        .equ  READY, DATA + 3
+        .equ  DONE, DATA + 6
+{START_TWO}
+        li    t4, READY
+        li    t2, 2
+1:      lw    t1, 0(t4)
+        bne   t1, t2, 1b
+        la    t0, new
+        lw    t1, 0(t0)
+        li    t0, SLOT
+        sw    t1, 0(t0)
+        fence w, w
+        li    t4, FLAG
+        li    t1, 1
+        sw    t1, 0(t4)
+        li    t4, DONE
+2:      lw    t1, 0(t4)
+        bne   t1, t2, 2b
+        li    t6, POWER
+        sw    zero, 0(t6)
+
+work:   li    s3, 50
+3:      li    t0, SLOT
+        jalr  ra, 0(t0)
+        addi  s3, s3, -1
+        bnez  s3, 3b
+        li    t4, READY
+        li    t5, 1
+        amoadd t3, t5, (t4)
+        li    t4, FLAG
+4:      lw    t1, 0(t4)
+        beqz  t1, 4b
+        fence r, r
+        li    s3, 50000
+5:      addi  t0, t0, 1
+        addi  s3, s3, -1
+        bnez  s3, 5b
+        li    t4, DONE
+        amoadd t3, t5, (t4)
+        li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+new:    addi  a0, zero, 2
+        .org  SLOT
+        addi  a0, zero, 1
+        jalr  r0, 0(ra)
+"#
+    );
+    let (report, _) = run(&program, 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
+    for h in [-1, 1] {
+        assert_eq!(report.drops[&h], 1, "hart {h} dropped only the routine's block: {report:?}");
+        assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
+    }
+    assert_eq!(report.drops[&0], 0, "hart 0 compiled nothing from page 2: {report:?}");
+}
+
 /// The report counts, per hart number, the instructions compiled code
 /// ran, of those it retired: nearly all of a loop with the JIT, none
 /// without. The guest litmus tests rest on this to know their shapes

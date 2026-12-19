@@ -331,7 +331,7 @@ parts below say what to rely on instead.
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
-| `--stats` | a count of rounds and the exit status | wall time, the exit status, and each hart number's `instret` and how much of it ran compiled |
+| `--stats` | a count of rounds and the exit status | wall time, the exit status, and each hart number's `instret`, how much of it ran compiled, and its JIT's blocks compiled and dropped |
 | The JIT | on unless `--no-jit` | on unless `--no-jit`, a JIT on each hart's thread |
 | `debug`, the WebAssembly module | always | not available |
 
@@ -572,16 +572,20 @@ operations in global memory order, or a later store to the same
 trytes. That is the contract in both modes.
 
 detrytus also notes every word a hart has decoded, and a store over
-one makes every hart drop its decoded and compiled code before its next
-fetch. In rounds mode every hart therefore sees new code at once,
-`fence.i` or not. Parallel mode keeps that invalidation as a best
-effort only. The store counts a code write, and another hart drops its
-code at the first fetch that sees the new count, which is as soon as
-the count reaches its core: no barrier makes that prompt, but nothing
-holds it back either. A hart that was decoding the word as the store
-landed, or that sees the new count before the stored word itself
-(nothing orders the two), may decode the old instruction; it runs it
-until it runs `fence.i`, or until a later code write anywhere.
+one makes every hart drop its decoded code before its next fetch, and
+the code it compiled from the page the store hit; code compiled from
+other pages is kept. In rounds mode every hart therefore sees new code
+at once, `fence.i` or not. Parallel mode keeps that invalidation as a
+best effort only. The store counts a code write, and another hart drops
+its decoded code at the first fetch that sees the new count, and its
+compiled code from the page before the first block it runs after,
+which is as soon as the count reaches its core: no barrier makes that
+prompt, but nothing holds it back either. Code a hart compiles from its
+decoded code while the count is on its way is dropped with it, and a
+hart that sees the new count reads the code after it, so it decodes the
+stored word. A hart that was decoding the word as the store landed may
+decode the old instruction; it runs it, compiled or not, until it runs
+`fence.i`, or until a later code write to the same page.
 `fence.i` drops the hart's compiled code with its decoded code, whatever
 the count said. Software must not rely on the invalidation. A kernel that
 writes code on one hart and runs it on another has the running hart run
@@ -646,7 +650,8 @@ its condition comes to hold or the next one (Time, above).
   instruction in the order it ran. Parallel mode has neither rounds nor one order.
   Also refused: `--ram tryte`, as parallel mode runs on packed RAM.
 - **The JIT** is on unless `--no-jit`, as in rounds mode: each hart's
-  thread compiles its own hot code, with a code cache of its own.
+  thread compiles its own hot code, with a code cache of its own, from
+  which a code write drops only what was compiled from the page written.
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run
@@ -657,8 +662,10 @@ its condition comes to hold or the next one (Time, above).
   ran, summed across that number's starts (a hart stopped and started
   again begins at 0 each time), instead of a count of rounds; then, for
   the same hart numbers, how many of those instructions compiled code
-  ran, all 0 with `--no-jit`, which shows whether the JIT ran:
-  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7, compiled -1:0 0:0 1:0`.
+  ran, which shows whether the JIT ran, and how many blocks the hart's
+  JIT compiled and how many of those it dropped again, which shows what
+  code writes and `fence.i` cost it; all 0 with `--no-jit`:
+  `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7, compiled -1:0 0:0 1:0, compiles -1:0 0:0 1:0, drops -1:0 0:0 1:0`.
 - **Not live only.** `--live` is not needed. Without a terminal, or
   with `--input`, a `--threads` run closes the console once the input
   is read, as rounds mode does. At a terminal with no `--input` the
