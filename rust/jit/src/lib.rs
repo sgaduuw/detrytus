@@ -389,6 +389,9 @@ struct Block<M> {
     f: BlockFn<M>,
     /// The function's instructions, for helpers that run one.
     insns: Box<[Insn]>,
+    /// The pc of each of `insns`, to check the block against the code a
+    /// hart fetches there now (`Jit::current`).
+    pcs: Box<[i64]>,
     /// Truth tables its `tlut`s use, which compiled code points at.
     _tables: Vec<TlutGroups>,
     /// The module `f` is in, kept as long as the block is.
@@ -440,7 +443,9 @@ pub struct Jit<M = Bus> {
     /// `refresh`, after its Acquire fence (`miss` relies on it).
     writes: u64,
     /// The hart's `code_drops` when they were made: a `fence.i` that
-    /// dropped its decoded code retires them too (#114, stage 5, PR 4).
+    /// dropped its decoded code drops the lookaside too, and blocks then
+    /// found in the store are checked against the hart's code (#114,
+    /// stage 5, PR 4; #203 PR 3).
     /// Per hart: under threads each hart has a JIT of its own; in
     /// rounds mode, where one serves every hart, it never moves.
     code_drops: u64,
@@ -755,13 +760,20 @@ impl<M: JitMemory> Jit<M> {
         Some(local.set)
     }
 
-    /// Retire every page's set in the store, and drop the lookaside.
-    fn retire_all(&mut self) {
-        self.store.sets.retire_all();
+    /// Drop the lookaside, every page's keys and cold tallies with it.
+    /// The store is not touched: its sets and blocks stay, for this
+    /// JIT's next miss and for the other harts'.
+    fn forget_all(&mut self) {
         self.dropped += self.look.values().flatten().count() as u64;
         self.look.clear();
         self.local.clear();
         self.cold.clear();
+    }
+
+    /// Retire every page's set in the store, and drop the lookaside.
+    fn retire_all(&mut self) {
+        self.store.sets.retire_all();
+        self.forget_all();
     }
 
     /// Before a block, where the RAM's count of code writes has moved to
@@ -843,6 +855,19 @@ impl<M: JitMemory> Jit<M> {
         let mut code: Vec<(i64, Insn)> = found.into_iter().collect();
         code.sort_unstable_by_key(|(at, _)| *at);
         code
+    }
+
+    /// Whether `block` is the code `hart` fetches at its pcs now: Some(true)
+    /// if every instruction's word and advance are alike, Some(false) at
+    /// the first unlike, None at the first pc that does not fetch.
+    fn current(hart: &mut Hart, bus: &mut M, block: &Block<M>) -> Option<bool> {
+        for (&at, insn) in block.pcs.iter().zip(&block.insns) {
+            let now = hart.jit_fetch(bus, at)?;
+            if now.d.word != insn.d.word || now.advance != insn.advance {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     /// `key` is not in the lookaside: take this hart's `visits` to it to
@@ -928,7 +953,33 @@ impl<M: JitMemory> Jit<M> {
                     self.store.sets.retire(&set);
                     return false;
                 }
-                if block.is_some() {
+                if let Some(found) = &block {
+                    // The block may be from words this hart no longer
+                    // fetches: compiled before its own `fence.i`, or by
+                    // another hart from code it decoded before a write
+                    // this hart has fetched past, where the count missed
+                    // the write (the best effort). Checked against what
+                    // this hart fetches now, it is exact for isa.md 7.12:
+                    // after a `fence.i` the hart's decoded code is empty,
+                    // so each fetch decodes from RAM, after the fence's
+                    // Acquire, and reads what the interpreter would; a
+                    // block whose words all match is the code the hart
+                    // would run, and the fetches mark the words as code
+                    // as the interpreter's would. Unlike: the page's set
+                    // is stale for this hart, so retire it, counting no
+                    // code write (the other harts have not fenced), and
+                    // the page's next set compiles from current code. A
+                    // pc that does not fetch is left to the interpreter,
+                    // which raises what it raises; the set stays.
+                    match Self::current(hart, bus, found) {
+                        Some(true) => {}
+                        Some(false) => {
+                            self.forget(page);
+                            self.store.sets.retire(&set);
+                            return false;
+                        }
+                        None => return false,
+                    }
                     sync_instructions();
                 }
                 self.keep(page, key, block);
@@ -947,9 +998,10 @@ impl<M: JitMemory> Jit<M> {
                 false
             }
             Visit::Retired => {
-                // Another hart retired it: the page was written, or a
-                // `fence.i` retired every page. Its blocks here go too,
-                // as a later look would find them against the next set.
+                // Another hart retired it: the page was written, a block
+                // in it was unlike that hart's code, or the store was
+                // full. Its blocks here go too, as a later look would
+                // find them against the next set.
                 self.forget(page);
                 false
             }
@@ -1077,6 +1129,7 @@ impl<M: JitMemory> Jit<M> {
         ctx.func.signature.params.push(AbiParam::new(ptr));
         ctx.func.signature.returns.push(AbiParam::new(types::I64));
         let insns: Vec<Insn> = code.iter().map(|(_, insn)| *insn).collect();
+        let pcs: Vec<i64> = code.iter().map(|(at, _)| *at).collect();
         let mut tables: Vec<TlutGroups> = Vec::new();
         {
             let mut b = FunctionBuilder::new(&mut ctx.func, &mut self.builder);
@@ -1362,7 +1415,13 @@ impl<M: JitMemory> Jit<M> {
         let code = module.get_finalized_function(id);
         // SAFETY: the function was built with exactly BlockFn's signature.
         let f = unsafe { std::mem::transmute::<*const u8, BlockFn<M>>(code) };
-        Some(Block { f, insns: insns.into_boxed_slice(), _tables: tables, _code: Arc::clone(kit) })
+        Some(Block {
+            f,
+            insns: insns.into_boxed_slice(),
+            pcs: pcs.into_boxed_slice(),
+            _tables: tables,
+            _code: Arc::clone(kit),
+        })
     }
 }
 
@@ -1553,8 +1612,13 @@ where
             "the hart dropped its decoded code on a memory without STALE_CODE"
         );
         if M::STALE_CODE && hart.code_drops() != self.code_drops {
-            // `refresh` takes up the count, with its fence.
-            self.retire_all();
+            // The hart's `fence.i` dropped its decoded code: drop its
+            // lookaside, and every page is new to it. Its next miss on
+            // a page takes the page's set by the adopt check, and checks
+            // any block found there against the code it fetches now
+            // (`miss`, `Visit::Found`). The store keeps every set, for
+            // the other harts, which have not fenced.
+            self.forget_all();
             self.code_drops = hart.code_drops();
         }
         let mut total = 0;
@@ -1858,8 +1922,13 @@ mod pointers_under_miri {
         let at: *const [u8; 729] = groups.groups();
         let want = groups.apply(5, -7);
         let code = Code::new(None, &Arc::default());
-        let block =
-            Block { f: fake_block, insns: Box::new([]), _tables: vec![groups], _code: code };
+        let block = Block {
+            f: fake_block,
+            insns: Box::new([]),
+            pcs: Box::new([]),
+            _tables: vec![groups],
+            _code: code,
+        };
         let blocks = vec![block];
         assert_eq!(helper_tlut(at, 5, -7), want);
         drop(blocks);

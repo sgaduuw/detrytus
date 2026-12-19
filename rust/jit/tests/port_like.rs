@@ -25,8 +25,7 @@ struct PortLike {
     fences: Vec<(i64, i64)>,
     /// Like a Port that missed another hart's store over decoded code
     /// (platform.md, Code written at run time: the count is a best
-    /// effort): its count of code writes never moves, and `fence.i`
-    /// drops decoded code, as a Port's does.
+    /// effort): its count of code writes never moves.
     misses: bool,
     /// Like a Port while another hart is part way through a code write
     /// (`PackedRam::hit_code`): it has counted it on page `.0`, but not
@@ -136,8 +135,9 @@ impl Memory for PortLike {
         self.fences.push((p, s));
         self.bus.fence(p, s)
     }
+    /// Drops decoded code, as a Port's does: it may be stale here.
     fn fence_i(&mut self) -> bool {
-        self.misses || self.bus.fence_i()
+        true
     }
     fn time(&self, c: i64) -> i64 {
         self.clock.unwrap_or(c)
@@ -278,8 +278,9 @@ top:    addi  a0, a0, 1
     assert_eq!(hart.reg("a0"), Some(2), "the old code ran: the best effort missed the store");
     assert_eq!(hart.pc, fence);
     hart.step(&mut memory).expect("fence.i");
-    hart.pc = top;
-    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
+    // The old block, found unlike the code the hart now fetches, is left
+    // to the interpreter this time.
+    run_top(&mut jit, &mut hart, &mut memory, top);
     assert_eq!(hart.reg("a0"), Some(102), "after fence.i the new code ran");
 }
 
@@ -437,6 +438,163 @@ top:    addi  a0, a0, 1
         a.step(&mut memory).expect("addi");
     }
     assert_eq!(a.reg("a0"), Some(200), "A ran the new code again, not the old block D compiled");
+}
+
+/// `top`, then a `fence.i`: the source of
+/// `fence_i_drops_compiled_code_the_best_effort_missed`.
+const FENCED: &str = r#"
+top:    addi  a0, a0, 1
+        fence.i
+        wfi
+"#;
+
+/// Write `source`'s code at `at`, as another hart's store would.
+fn write_code(memory: &mut PortLike, at: i64, source: &str) {
+    let new = detrytus_asm::assembler::assemble(source, None).expect("assembles");
+    for (&addr, &tryte) in &new.trytes {
+        memory.bus.poke(at + addr, tryte);
+    }
+}
+
+/// Run `top` once, compiled or, where the JIT leaves it, interpreted.
+fn run_top(jit: &mut Jit<PortLike>, hart: &mut Hart, memory: &mut PortLike, top: i64) {
+    hart.pc = top;
+    if jit.run(hart, memory, 100) == 0 {
+        hart.step(memory).expect("addi");
+    }
+}
+
+/// A `fence.i` drops only the fencing hart's own lookaside: the store
+/// keeps every block, so the hart finds its block there again, checked
+/// against its code, and another hart finds it too. Nothing compiles
+/// twice.
+#[test]
+fn a_fence_i_keeps_the_store() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let (mut memory, image) = PortLike::new(FENCED);
+    let top = image.labels["top"] as i64;
+    let store = Arc::new(CodeStore::<PortLike>::new(1));
+    let mut jit_a = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut a = Hart::new(0);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 1, "compiled, up to the fence.i");
+    assert_eq!(jit_a.compiles(), 1);
+    let drops = a.code_drops();
+    a.step(&mut memory).expect("fence.i");
+    assert_eq!(a.code_drops(), drops + 1, "the fence.i dropped hart a's decoded code");
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 1, "compiled, again");
+    assert_eq!(a.reg("a0"), Some(2), "hart a's a0 went up by 1 a run");
+
+    let mut jit_b = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut b = Hart::new(1);
+    b.pc = top;
+    assert_eq!(jit_b.run(&mut b, &mut memory, 100), 1, "compiled");
+    assert_eq!(b.reg("a0"), Some(1), "hart b's a0 went up by 1");
+    assert_eq!(jit_a.compiles(), 1, "hart a found its block in the store after its fence.i");
+    assert_eq!(jit_b.compiles(), 0, "hart b found hart a's block");
+}
+
+/// A block whose words changed under a count that missed the store
+/// (the best-effort test's case) is not taken after the hart's
+/// `fence.i`: it no longer matches what the hart fetches, so its set
+/// goes, and the page's next set compiles the new code.
+#[test]
+fn a_block_whose_words_changed_uncounted_is_not_taken_after_fence_i() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let (mut memory, image) = PortLike::new(FENCED);
+    memory.misses = true;
+    let top = image.labels["top"] as i64;
+    let store = Arc::new(CodeStore::<PortLike>::new(1));
+    let mut jit = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut hart = Hart::new(0);
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1, "compiled, up to the fence.i");
+    write_code(&mut memory, top, "addi a0, a0, 100");
+    hart.pc = top;
+    assert_eq!(jit.run(&mut hart, &mut memory, 100), 1);
+    assert_eq!(hart.reg("a0"), Some(2), "the old code ran: the best effort missed the store");
+    hart.step(&mut memory).expect("fence.i");
+    run_top(&mut jit, &mut hart, &mut memory, top);
+    assert_eq!(hart.reg("a0"), Some(102), "after fence.i the new code ran");
+    run_top(&mut jit, &mut hart, &mut memory, top);
+    assert_eq!(hart.reg("a0"), Some(202), "and again");
+    assert_eq!(jit.compiles(), 2, "the new code was compiled");
+}
+
+/// A hart new to a page does not take a block another hart compiled
+/// from words since replaced, though the count missed the store: the
+/// block is checked against what this hart fetches.
+#[test]
+fn a_block_another_hart_compiled_from_old_words_is_not_taken() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let (mut memory, image) = PortLike::new(FENCED);
+    memory.misses = true;
+    let top = image.labels["top"] as i64;
+    let store = Arc::new(CodeStore::<PortLike>::new(1));
+    let mut jit_a = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut a = Hart::new(0);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 1, "compiled, up to the fence.i");
+    assert_eq!(jit_a.compiles(), 1);
+    write_code(&mut memory, top, "addi a0, a0, 100");
+
+    let mut jit_b = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut b = Hart::new(1);
+    run_top(&mut jit_b, &mut b, &mut memory, top);
+    assert_eq!(b.reg("a0"), Some(100), "hart b ran the new code, not hart a's block");
+}
+
+/// A block found in the store, one of whose pcs no longer fetches for
+/// this hart (its word, replaced under a count that missed the store,
+/// does not decode), is left to the interpreter, which raises what it
+/// raises; the set is kept, and the hart that compiled the block finds
+/// it there again once its words are back.
+#[test]
+fn a_found_block_whose_code_no_longer_fetches_is_left_to_the_interpreter() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let source = r#"
+top:    addi  a0, a0, 1
+        addi  a0, a0, 1
+        fence.i
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    memory.misses = true;
+    let top = image.labels["top"] as i64;
+    let store = Arc::new(CodeStore::<PortLike>::new(1));
+    let mut jit_a = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut a = Hart::new(0);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 2, "compiled, up to the fence.i");
+    assert_eq!(jit_a.compiles(), 1);
+
+    // The block's second word, made one that does not decode (a block
+    // operation needs three different registers; traps/illegal.toml).
+    let second = top + 3;
+    write_code(&mut memory, second, ".word -45 + 2*243 + 2*6561 + 4*177147");
+    let mut jit_b = Jit::<PortLike>::sharing(Arc::clone(&store));
+    let mut b = Hart::new(1);
+    b.pc = top;
+    assert!(b.jit_fetch(&mut memory, top).is_some(), "the entry fetches");
+    assert!(b.jit_fetch(&mut memory, second).is_none(), "the second pc does not");
+    assert_eq!(jit_b.run(&mut b, &mut memory, 100), 0, "left to the interpreter");
+    assert_eq!(jit_b.compiles(), 0);
+
+    // The words back, hart a fences and finds its block in the kept set.
+    write_code(&mut memory, second, "addi a0, a0, 1");
+    a.step(&mut memory).expect("fence.i");
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 2, "compiled");
+    assert_eq!(jit_a.compiles(), 1, "hart a's block, still in the store");
 }
 
 /// On the host's clock a CSR access compiled code makes sees the clock
