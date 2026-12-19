@@ -42,8 +42,7 @@ use detrytus_core::trits::TRYTE_MOD;
 
 use super::Lower;
 use crate::{
-    BINARY, BINARY_SIGNED, Gen, INV3, NETWORK, PAGE_SLOTS, REFUSED, SLOT_BYTES,
-    SLOT_HOST,
+    BINARY, BINARY_SIGNED, Gen, INV3, NETWORK, PAGE_SLOTS, REFUSED, SLOT_BYTES, SLOT_HOST,
 };
 
 /// A lane's bits.

@@ -348,25 +348,27 @@ impl Together {
 
 /// A hart that decodes a word marks it (`mark_code`), so that a store to
 /// it counts as a code write and every hart drops what it decoded. A code
-/// write makes every page's marks stale at once, and the first mark on a
-/// page after one clears them. Harts that mark one page together, right
-/// after a code write and while another moves the count again, must not
-/// clear each other's fresh marks: a lost mark lets a store over that
-/// word go unseen, and the hart runs the old code (platform.md, Code
-/// written at run time).
+/// write on a page makes that page's marks stale (#203), and the first
+/// mark on the page after one clears them. Harts that mark one page
+/// together, right after a code write on it and while another moves its
+/// count again, must not clear each other's fresh marks: a lost mark lets
+/// a store over that word go unseen, and the hart runs the old code
+/// (platform.md, Code written at run time).
 ///
-/// Each round, hart 0 makes a code write on another page while every hart
-/// notes the count, as a hart's code cache does, and marks its own word
-/// of page 2. Then hart 0 stores over one marked word whose hart noted
-/// the count as it still is, a different hart's each round where it can:
-/// that store must count. It is also the code write that makes the page's
-/// marks stale for the next round. Misses are counted and asserted after
-/// the rounds, so a failure cannot leave a hart waiting.
+/// Each round, hart 0 makes a code write on page 2, on a word of its own,
+/// while every hart notes the count, as a hart's code cache does, and
+/// marks its own word of page 2. Every code write here is on page 2, so
+/// the RAM's count moves with the page's. Then hart 0 stores over one
+/// marked word whose hart noted the count as it still is, a different
+/// hart's each round where it can: that store must count. It is also the
+/// code write that makes the page's marks stale for the next round.
+/// Misses are counted and asserted after the rounds, so a failure cannot
+/// leave a hart waiting.
 #[test]
 fn marks_made_together_after_a_code_write_are_all_kept() {
     const HARTS: i64 = 4;
     const ROUNDS: i64 = miri_or(10, 20_000);
-    let other = W + PAGE;
+    let other = W + 3 * HARTS;
     let ram = Arc::new(PackedRam::new(5));
     let noted: Vec<AtomicU64> = (0..HARTS).map(|_| AtomicU64::new(0)).collect();
     let together = Together::new(HARTS);
