@@ -368,15 +368,14 @@ diluted hotness. Three pull requests:
    rounds mode takes the same store and lookaside path, with a store of
    its own; see Decided.)
 3. **PR 3, `fence.i` by revalidation**, before trylobite#278 lands.
-   Today `fence.i` drops all the hart's compiled code (and with A it
-   would make that hart ignore the shared cache). Each block keeps the
-   words it was gathered from; after a `fence.i` the hart compares a
-   block's words with RAM on its first use of it, keeps it if they
-   match, and if not, counts a code write on that page, so every hart
-   drops it. That is exact for the contract: after the fence's Acquire,
-   those loads see what a re-decode would (REASONED). trylobite runs no
-   `fence.i` yet (trylobite#278 open, TRACED), so nothing pays for the
-   full drop today.
+   Before PR 3 a `fence.i` dropped all the hart's compiled code, and
+   after PR 2's first cut retired the whole store. As built, a
+   `fence.i` clears only the hart's own lookaside and keeps the store;
+   a block a hart finds there is checked against the code it fetches
+   now, kept if alike, and if not its page's set is retired with no
+   code write counted. See "Eelco decided, for PR 3" and "### PR 3:
+   `fence.i` by revalidation". trylobite runs no `fence.i` yet
+   (trylobite#278 open, TRACED).
 
 ### The decode cache
 
@@ -736,8 +735,8 @@ Each seen to fail for its reason before it is relied on.
   (Decided, 3).
 - **PR 3:**
   - a `fence.i` on one hart leaves the store: another JIT on the same
-    store, and the fencing one, run the loop afterwards with no new
-    compile (tests/shared.rs);
+    store, and the fencing one, find its block with no new compile
+    (port_like.rs `a_fence_i_keeps_the_store`);
   - port_like.rs `fence_i_drops_compiled_code_the_best_effort_missed`
     passes, and fails with the revalidation removed (the old block
     runs after the `fence.i`);

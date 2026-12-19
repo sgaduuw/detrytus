@@ -17,8 +17,9 @@
 //! (`JitMemory::code_writes_on`, #203); a `fence.i` that drops the
 //! hart's decoded code drops only that hart's lookaside, and a block it
 //! finds in the store afterwards is checked against the code it fetches
-//! before it runs. A module is freed with the last thing holding it: its set, and each block made from it, in the
-//! store or in a hart's lookaside (#206).
+//! before it runs. A module is freed with the last thing holding it:
+//! its set, and each block made from it, in the store or in a hart's
+//! lookaside (#206).
 //!
 //! Compiled code does exactly what the interpreter would. Integer
 //! arithmetic, compares, selects and control flow are compiled inline;

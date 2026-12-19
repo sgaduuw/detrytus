@@ -598,20 +598,21 @@ when it first takes the page's set, nor a block another hart compiled
 into any set, its own included, when it finds one. A `fence.i` that
 drops the hart's decoded code, whatever the count said, clears that
 hart's own lookaside and keeps the store: the other harts have not
-fenced, and a block they run is as good for them as before. A block the
-fencing hart then finds in the store is checked against the code it
-fetches now, at each of the block's pcs, before it runs; a match is
-kept, and a mismatch retires the page's set and leaves that pc to the
-interpreter this time, so the page's next set compiles from current
-code. It moves no count, so another hart keeps a page's blocks already
-in its lookaside until it misses on the page's retired set, a code
-write to the page, its own `fence.i`, a run on another RAM, or until
-its lookaside, or the store at its miss, reaches the JIT's cap on
+fenced, and a block they run is as good for them as before. Every
+block any hart finds in the store, after a fence or not, is checked
+against the code that hart fetches now, at each of the block's pcs,
+before it runs; a match is kept, and a mismatch retires the page's set
+and leaves that pc to the interpreter this time, so the page's next set
+compiles from current code. A pc that no longer fetches is left to the
+interpreter too, which raises what it raises, and the set is kept. A
+`fence.i` moves no count, so another hart keeps a page's blocks
+already in its lookaside until it misses on the page's retired set, a
+code write to the page, its own `fence.i`, a run on another RAM, or
+until its lookaside, or the store at its miss, reaches the JIT's cap on
 compiled blocks (`BLOCKS_MAX`). Software must not rely on the
-invalidation. A
-kernel that writes code on one hart and runs it on another has the
-running hart run `fence.i` after the hand-over (isa.md 5.6, Remote
-flushes). trylobite does not do so yet (trylobite#278).
+invalidation. A kernel that writes code on one hart and runs it on
+another has the running hart run `fence.i` after the hand-over (isa.md
+5.6, Remote flushes). trylobite does not do so yet (trylobite#278).
 
 ### Waiting
 

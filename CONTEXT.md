@@ -9788,7 +9788,10 @@ harness.
    harness).
 
 **Tests.** port_like.rs, scripted (all but the second seen failing at
-base, and every one failing with `current` forced to `Some(true)`):
+base; with `current` forced to `Some(true)`, four fail: the second, the
+third and the fourth below, and the best-effort test; the first,
+`a_fence_i_keeps_the_store`, passes under that mutant and is pinned by
+its failure at base, where a fence retired the store):
 `a_fence_i_keeps_the_store`;
 `a_block_whose_words_changed_uncounted_is_not_taken_after_fence_i`
 (passes at base by another route, `retire_all` and a recompile; it
