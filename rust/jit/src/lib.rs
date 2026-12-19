@@ -149,7 +149,9 @@
 //! (`JitMemory::ram_id`), so a JIT run on another machine's bus runs as
 //! a new one would.
 
+use std::collections::hash_map::Entry;
 use std::marker::PhantomData;
+use std::mem;
 use std::sync::atomic::{Ordering::Acquire, fence};
 use std::sync::{Arc, PoisonError};
 
@@ -189,6 +191,15 @@ pub const HOT: u32 = 1000;
 
 /// Drop everything compiled past this many blocks, to bound memory.
 const BLOCKS_MAX: usize = 1 << 16;
+
+/// The most visits to a cold key a hart counts on its own before it
+/// takes them to the key's set (`Jit::run`): the set's lock, its maps
+/// and the `Arc` of it cost a visit to cold code some hundred host
+/// instructions, against two lookups when each JIT counted its own,
+/// and cold visits are a third of the lookups in trylobite's benchmark
+/// (#203). A key another hart compiled meanwhile is found this many
+/// visits late at most.
+const VISIT_BATCH: u32 = 64;
 
 /// What a load helper returns when it refuses: no word is this small.
 const REFUSED: i64 = i64::MIN;
@@ -387,13 +398,21 @@ struct Block<M> {
 /// A block's key: (virtual pc, physical address).
 type Key = (i64, i64);
 
-/// The set a JIT took a page's blocks from, and the keys in its
-/// lookaside that came from it, each once: every block is built from
-/// one page's words (`gather`), so a code write on the page makes
-/// exactly these stale.
+/// The set a JIT took a page's blocks from, and the keys it visited in
+/// it, each once, in its lookaside or counted cold: every block is
+/// built from one page's words (`gather`), so a code write on the page
+/// makes exactly these stale.
 struct Local<M> {
     set: Arc<Set<M>>,
     keys: Vec<Key>,
+}
+
+/// A cold key's visits, as a hart counts them on its own.
+struct Tally {
+    /// Visits since the last one taken to the set.
+    held: u32,
+    /// The set's count of visits as of that one.
+    seen: u32,
 }
 
 /// The JIT, for memory `M`: a hart's lookaside of compiled blocks, found
@@ -409,6 +428,12 @@ pub struct Jit<M = Bus> {
     look: FastMap<Key, Option<Arc<Block<M>>>>,
     /// By physical page, the set its keys came from.
     local: FastMap<i64, Local<M>>,
+    /// Keys visited and still cold: visits not yet taken to the key's
+    /// set, and the set's count as last answered. Every key is in its
+    /// page's `local` keys, and not in `look`.
+    cold: FastMap<Key, Tally>,
+    /// The store's `hot`.
+    hot: u32,
     /// The RAM the blocks were made from, once there is one.
     ram: Option<RamId>,
     /// Its `code_writes` when the pages were last looked at: set only by
@@ -684,12 +709,15 @@ impl<M: JitMemory> Jit<M> {
     /// share: code one of them compiled, the others find there and run.
     /// Every JIT on a store runs on one RAM, its machine's.
     pub fn sharing(store: Arc<CodeStore<M>>) -> Self {
+        let hot = store.sets.hot();
         Jit {
             isa: host_isa(),
             builder: FunctionBuilderContext::new(),
             store,
             look: FastMap::default(),
             local: FastMap::default(),
+            cold: FastMap::default(),
+            hot,
             ram: None,
             writes: 0,
             code_drops: 0,
@@ -722,6 +750,7 @@ impl<M: JitMemory> Jit<M> {
             if let Some(Some(_)) = self.look.remove(key) {
                 self.dropped += 1;
             }
+            self.cold.remove(key);
         }
         Some(local.set)
     }
@@ -732,6 +761,7 @@ impl<M: JitMemory> Jit<M> {
         self.dropped += self.look.values().flatten().count() as u64;
         self.look.clear();
         self.local.clear();
+        self.cold.clear();
     }
 
     /// Before a block, where the RAM's count of code writes has moved to
@@ -815,14 +845,15 @@ impl<M: JitMemory> Jit<M> {
         code
     }
 
-    /// `key` is not in the lookaside: visit it in its page's set, and
-    /// keep its block if the set has one or this visit compiles it. True
+    /// `key` is not in the lookaside: take this hart's `visits` to it to
+    /// its page's set, and keep its block if the set has one or this
+    /// visit compiles it, or count it cold if neither. True
     /// if the lookaside has the key now; false to leave this pc to the
     /// interpreter. Out of `run`'s line: it is rare, and inlined there
     /// its setup cost every call `run` declines.
     #[cold]
     #[inline(never)]
-    fn miss(&mut self, hart: &mut Hart, bus: &mut M, key: Key) -> bool
+    fn miss(&mut self, hart: &mut Hart, bus: &mut M, key: Key, visits: u32) -> bool
     where
         M::Layout: Lower,
     {
@@ -882,7 +913,7 @@ impl<M: JitMemory> Jit<M> {
                 set
             }
         };
-        match set.visit(key) {
+        match set.visit(key, visits) {
             Visit::Found(block) => {
                 // Another hart may have compiled it, from its decoded
                 // code, when its look had not yet seen a write this
@@ -903,7 +934,18 @@ impl<M: JitMemory> Jit<M> {
                 self.keep(page, key, block);
                 true
             }
-            Visit::Cold => false,
+            Visit::Cold(seen) => {
+                match self.cold.entry(key) {
+                    Entry::Occupied(tally) => tally.into_mut().seen = seen,
+                    Entry::Vacant(first) => {
+                        first.insert(Tally { held: 0, seen });
+                        let local =
+                            self.local.get_mut(&page).expect("the page's set was just visited");
+                        local.keys.push(key);
+                    }
+                }
+                false
+            }
             Visit::Retired => {
                 // Another hart retired it: the page was written, or a
                 // `fence.i` retired every page. Its blocks here go too,
@@ -962,8 +1004,10 @@ impl<M: JitMemory> Jit<M> {
 
     /// Keep `key`'s block, from its page's set, in the lookaside.
     fn keep(&mut self, page: i64, key: Key, block: Option<Arc<Block<M>>>) {
-        let local = self.local.get_mut(&page).expect("the page's set was just visited");
-        local.keys.push(key);
+        if self.cold.remove(&key).is_none() {
+            let local = self.local.get_mut(&page).expect("the page's set was just visited");
+            local.keys.push(key);
+        }
         let old = self.look.insert(key, block);
         debug_assert!(old.is_none(), "a key is kept once");
     }
@@ -1530,7 +1574,25 @@ where
             // atomic read-modify-write, no `Arc` cloned, no visit counted.
             // The store is only for a miss.
             let Some(found) = self.look.get(&key) else {
-                if self.miss(hart, bus, key) {
+                // A key this hart found cold is counted here, one more
+                // lookup, as when each JIT counted its own visits; the
+                // set sees them in batches, and at once when they would
+                // make the key hot by this hart's count of the set's.
+                // So one hart alone makes a key hot on the same visit as
+                // if it took the set every one.
+                let visits = match self.cold.get_mut(&key) {
+                    Some(tally) => {
+                        tally.held += 1;
+                        if tally.held < VISIT_BATCH
+                            && tally.seen.saturating_add(tally.held) < self.hot
+                        {
+                            break;
+                        }
+                        mem::take(&mut tally.held)
+                    }
+                    None => 1,
+                };
+                if self.miss(hart, bus, key, visits) {
                     continue;
                 }
                 break;

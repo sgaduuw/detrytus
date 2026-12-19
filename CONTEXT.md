@@ -9555,7 +9555,8 @@ ended) is fixed by this PR.
 3. **A lookaside a hart** (`Jit`): key to `Arc<Block>`, and by page the
    set its keys came from. A hit reads one map of the hart's own: no
    lock, no RMW, no `Arc` cloned, no visit counted. A miss visits the
-   key in the page's set (`Jit::miss`).
+   key in the page's set (`Jit::miss`); a cold key's later visits the
+   hart counts itself and takes there in batches (ruling 5, below).
 4. **Parallel mode** makes one `CodeStore` in `Parallel::use_jit`, held
    by `Shared`, so it outlives each hart's thread: a hart started
    again or plugged in later starts warm. Rounds mode has its one JIT
@@ -9639,6 +9640,25 @@ see.**
    set only in `refresh`, after its Acquire fence. The adopt check
    rests on it: a page count read in `miss` includes every write whose
    RAM count this hart has acted on.
+5. **Visits to cold code are counted by each hart, and taken to the
+   set in batches.** A miss once took every visit to the set: the set's
+   `Arc`, its lock and three lookups in its maps, some hundred host
+   instructions a visit where each JIT had counted its own in two
+   lookups. Cold visits are a third of the lookaside's lookups in
+   trylobite's benchmark (3.21M of 8.39M, MEASURED: counted in an
+   instrumented build, rounds mode, packed), and rounds mode ran 1.0%
+   more host instructions than base on both layouts. Now a key's first
+   visit goes to the set, so a hart finds a block another hart compiled
+   at once; while the key stays cold the hart counts its visits itself
+   (`Jit::cold`), and takes them to the set every `VISIT_BATCH` (64)
+   visits, or at once when they would make the key hot by the set's
+   count as last answered. One hart alone makes a key hot on the same
+   visit as before; the claim, its wait and compile-once are unchanged,
+   as the set still decides. Under threads the set's count lags the
+   harts' visits by up to 63 a hart, and a hart that found a key cold
+   finds another hart's block for it at most 64 of its visits late
+   (tests/shared.rs,
+   `a_jit_that_found_a_key_cold_finds_its_block_within_a_batch`).
 
 **Ordering, as built** (REASONED). B is inside a block from P when A's
 write retires P's set. B holds the block through its lookaside's
@@ -9657,14 +9677,15 @@ free (a dangling box) only with its race detector off
 (`-Zmiri-disable-data-race-detector`).
 
 **Tests.** The store's, in store.rs: a set made once a page; one claim
-at `hot`; a visit to a key being compiled waits (and is seen waiting);
+at `hot`; visits brought together count as many; a visit to a key being compiled waits (and is seen waiting);
 other keys are not blocked; a claim dropped unpublished wakes its
 waiters; a retire during a compile wakes them and drops the publish;
 retire unlinks only the set it was given; a retired set answers
 `Retired`; retire and `retire_all` free after the last holder. JIT:
 tests/shared.rs (two JITs on one store compile a loop once; the module
 freed only by its last holder; a JIT new to a written page runs none of
-its old code); tests/port_like.rs, on scripted counts (a claim on a set
+its old code; a JIT that found a key cold finds its block within a
+batch); tests/port_like.rs, on scripted counts (a claim on a set
 made before a settled write declines; a JIT takes no block older than a
 write it has seen from a set it made). Threads
 (rust/parallel/tests/jit.rs): harts running one

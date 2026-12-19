@@ -215,3 +215,45 @@ fn a_jit_new_to_a_written_page_does_not_run_its_old_code() {
     drive(&mut first, &mut one, &mut bus, top, end);
     assert_eq!(one.reg("a0"), Some(101), "the new code for the first JIT too");
 }
+
+/// One visit of `hart` to `top`: compiled if the JIT has it, else
+/// interpreted. How many instructions ran compiled.
+fn visit(jit: &mut Jit, hart: &mut Hart, bus: &mut Bus, top: i64) -> u64 {
+    hart.pc = top;
+    let ran = jit.run(hart, bus, 1);
+    if ran == 0 {
+        hart.step(bus).expect("steps");
+    }
+    ran
+}
+
+/// A JIT counts its visits to cold code on its own and takes them to
+/// the key's set in batches (64 at most, `VISIT_BATCH`), and at once
+/// when they would make the key hot: the key is still hot on the
+/// store's `hot`th visit, and a JIT that found the key cold finds the
+/// block another JIT compiled since within a batch of its own visits,
+/// not only once its own count would have made the key hot (#203).
+#[test]
+fn a_jit_that_found_a_key_cold_finds_its_block_within_a_batch() {
+    let (mut bus, at) = bus_with(STEP);
+    let top = at("top");
+    let store = Arc::new(CodeStore::<Bus>::new(500));
+    let mut first = Jit::sharing(Arc::clone(&store));
+    let mut second = Jit::sharing(Arc::clone(&store));
+    let mut hart = Hart::new(0);
+    assert_eq!(visit(&mut second, &mut hart, &mut bus, top), 0, "cold");
+    let mut cold = 0;
+    while visit(&mut first, &mut hart, &mut bus, top) == 0 {
+        cold += 1;
+        assert!(cold < 1000, "never compiled");
+    }
+    assert_eq!(first.compiles(), 1);
+    assert_eq!(cold + 2, 500, "hot on the store's 500th visit, the second JIT's one included");
+    let mut late = 1;
+    while visit(&mut second, &mut hart, &mut bus, top) == 0 {
+        late += 1;
+        assert!(late < 1000, "never found");
+    }
+    assert!(late <= 64, "found {late} visits late");
+    assert_eq!(second.compiles(), 0, "found in the store");
+}

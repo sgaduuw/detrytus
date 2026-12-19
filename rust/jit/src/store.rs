@@ -87,8 +87,8 @@ struct Inner<B, K> {
 pub(crate) enum Visit<B, K> {
     /// The key's block, or `None`: nothing compiles there.
     Found(Option<Arc<B>>),
-    /// Not yet hot.
-    Cold,
+    /// Not yet hot: the key's count of visits, this one included.
+    Cold(u32),
     /// The set was retired: look the page's set up again.
     Retired,
     /// This visit made the key hot: compile it, then publish or decline.
@@ -181,10 +181,16 @@ impl<B, K: Default> Store<B, K> {
     pub(crate) fn blocks(&self) -> usize {
         self.blocks.load(Relaxed)
     }
+
+    /// Visits that make a key hot.
+    pub(crate) fn hot(&self) -> u32 {
+        self.hot
+    }
 }
 
 impl<B, K> PageSet<B, K> {
-    /// Count a visit to `key`, and find its block or claim it. A key
+    /// Count `visits` to `key`, a hart's since it last came here (at
+    /// least 1), and find its block or claim it. A key
     /// another hart is compiling is waited for, then looked at again:
     /// found once published, claimable again once declined, or retired.
     ///
@@ -193,7 +199,7 @@ impl<B, K> PageSet<B, K> {
     /// where it would have compiled the key itself. Interpreting on
     /// instead, as harts once did while a page's set was locked, left
     /// every hart on the page interpreted for the whole of the compile.
-    pub(crate) fn visit(self: &Arc<Self>, key: Key) -> Visit<B, K> {
+    pub(crate) fn visit(self: &Arc<Self>, key: Key, visits: u32) -> Visit<B, K> {
         let mut inner = lock(&self.inner);
         loop {
             if inner.retired {
@@ -210,9 +216,9 @@ impl<B, K> PageSet<B, K> {
             inner = self.done.wait(inner).unwrap_or_else(PoisonError::into_inner);
         }
         let seen = inner.visits.entry(key).or_default();
-        *seen += 1;
+        *seen = seen.saturating_add(visits);
         if *seen < self.hot {
-            return Visit::Cold;
+            return Visit::Cold(*seen);
         }
         inner.compiling.insert(key, ());
         Visit::Claim(Claim { set: Arc::clone(self), key, open: true })
@@ -316,7 +322,7 @@ mod tests {
         drops: &'a AtomicUsize,
     ) -> Arc<PageSet<Payload<'a>, ()>> {
         let set = store.set(page, || 0);
-        let Visit::Claim(claim) = set.visit((page, page)) else { panic!("hot is 1: claims") };
+        let Visit::Claim(claim) = set.visit((page, page), 1) else { panic!("hot is 1: claims") };
         assert!(claim.publish(Some(Payload::new(drops))).flatten().is_some());
         set
     }
@@ -356,12 +362,12 @@ mod tests {
         let claims = thread::scope(|s| {
             let visitors: Vec<_> = (0..3)
                 .map(|_| {
-                    s.spawn(|| match set.visit(key) {
+                    s.spawn(|| match set.visit(key, 1) {
                         Visit::Claim(claim) => {
                             assert_eq!(claim.publish(Some(9)).flatten().as_deref(), Some(&9));
                             1
                         }
-                        Visit::Cold => 0,
+                        Visit::Cold(_) => 0,
                         _ => panic!("neither cold nor a claim"),
                     })
                 })
@@ -369,17 +375,36 @@ mod tests {
             visitors.into_iter().map(|v| v.join().unwrap()).sum::<u32>()
         });
         assert_eq!(claims, 1);
-        assert!(matches!(set.visit(key), Visit::Found(Some(b)) if *b == 9));
+        assert!(matches!(set.visit(key, 1), Visit::Found(Some(b)) if *b == 9));
         assert_eq!(store.blocks(), 1);
+    }
+
+    /// A hart brings the visits it counted on its own in one visit: they
+    /// count toward `hot` as so many visits, the count is answered while
+    /// the key is cold, and the visit that brings the count to `hot`
+    /// claims it.
+    #[test]
+    fn visits_brought_together_count_as_many() {
+        let store: Store<u64, ()> = Store::new(100);
+        let set = store.set(5, || 0);
+        let key = (5, 6);
+        assert!(matches!(set.visit(key, 1), Visit::Cold(1)));
+        assert!(matches!(set.visit(key, 64), Visit::Cold(65)));
+        assert!(matches!(set.visit(key, 34), Visit::Cold(99)));
+        let Visit::Claim(claim) = set.visit(key, 1) else { panic!("the 100th visit claims") };
+        claim.decline();
+        let Visit::Claim(claim) = set.visit(key, u32::MAX) else { panic!("hot still: claims") };
+        claim.decline();
     }
 
     #[test]
     fn a_visit_to_a_key_being_compiled_waits_for_it() {
         let store: Store<u64, ()> = Store::new(1);
         let set = store.set(5, || 0);
-        let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        let Visit::Claim(claim) = set.visit((5, 6), 1) else { panic!("hot is 1: claims") };
         thread::scope(|s| {
-            let waiter = s.spawn(|| matches!(set.visit((5, 6)), Visit::Found(Some(b)) if *b == 9));
+            let waiter =
+                s.spawn(|| matches!(set.visit((5, 6), 1), Visit::Found(Some(b)) if *b == 9));
             until_waiting(&set, &waiter);
             assert_eq!(claim.publish(Some(9)).flatten().as_deref(), Some(&9));
             assert!(waiter.join().unwrap(), "the waiter finds the block published");
@@ -391,17 +416,17 @@ mod tests {
     fn other_keys_on_a_page_being_compiled_are_not_blocked() {
         let store: Store<u64, u32> = Store::new(1);
         let set = store.set(5, || 0);
-        let Visit::Claim(first) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        let Visit::Claim(first) = set.visit((5, 6), 1) else { panic!("hot is 1: claims") };
         first.kit(|kit| *kit += 1);
         // On another thread, so a visit that waited would hang the test
         // rather than pass it.
-        let second = thread::scope(|s| s.spawn(|| set.visit((5, 7))).join().unwrap());
+        let second = thread::scope(|s| s.spawn(|| set.visit((5, 7), 1)).join().unwrap());
         let Visit::Claim(second) = second else { panic!("another key: claimed at once") };
         assert_eq!(second.kit(|kit| *kit), 1, "one kit for the page's claims");
         assert!(second.publish(Some(7)).flatten().is_some());
         assert!(first.publish(Some(6)).flatten().is_some());
-        assert!(matches!(set.visit((5, 6)), Visit::Found(Some(b)) if *b == 6));
-        assert!(matches!(set.visit((5, 7)), Visit::Found(Some(b)) if *b == 7));
+        assert!(matches!(set.visit((5, 6), 1), Visit::Found(Some(b)) if *b == 6));
+        assert!(matches!(set.visit((5, 7), 1), Visit::Found(Some(b)) if *b == 7));
         assert_eq!(store.blocks(), 2);
     }
 
@@ -409,13 +434,13 @@ mod tests {
     fn a_claim_dropped_unpublished_wakes_its_waiters() {
         let store: Store<u64, u32> = Store::new(1);
         let set = store.set(5, || 0);
-        let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        let Visit::Claim(claim) = set.visit((5, 6), 1) else { panic!("hot is 1: claims") };
         claim.kit(|kit| *kit += 1);
         thread::scope(|s| {
             let waiter = s.spawn(|| {
                 // Woken, the key is not being compiled and has no block:
                 // the waiter's own visit claims it, with the kit kept.
-                let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("claims once woken") };
+                let Visit::Claim(claim) = set.visit((5, 6), 1) else { panic!("claims once woken") };
                 assert_eq!(claim.kit(|kit| *kit), 1);
                 assert!(claim.publish(None).is_some_and(|b| b.is_none()));
             });
@@ -424,7 +449,7 @@ mod tests {
             drop(claim);
             waiter.join().unwrap();
         });
-        assert!(matches!(set.visit((5, 6)), Visit::Found(None)));
+        assert!(matches!(set.visit((5, 6), 1), Visit::Found(None)));
         assert_eq!(store.blocks(), 0);
     }
 
@@ -433,9 +458,9 @@ mod tests {
         let drops = AtomicUsize::new(0);
         let store: Store<Payload<'_>, ()> = Store::new(1);
         let set = store.set(5, || 0);
-        let Visit::Claim(claim) = set.visit((5, 5)) else { panic!("hot is 1: claims") };
+        let Visit::Claim(claim) = set.visit((5, 5), 1) else { panic!("hot is 1: claims") };
         thread::scope(|s| {
-            let waiter = s.spawn(|| matches!(set.visit((5, 5)), Visit::Retired));
+            let waiter = s.spawn(|| matches!(set.visit((5, 5), 1), Visit::Retired));
             until_waiting(&set, &waiter);
             assert!(store.retire(&set));
             assert!(waiter.join().unwrap(), "the waiter finds the set retired");
@@ -443,20 +468,20 @@ mod tests {
         assert!(claim.publish(Some(Payload::new(&drops))).is_none(), "nothing kept");
         assert_eq!(drops.load(SeqCst), 1, "the block, unrun, dropped");
         assert_eq!(store.blocks(), 0);
-        assert!(matches!(set.visit((5, 5)), Visit::Retired));
+        assert!(matches!(set.visit((5, 5), 1), Visit::Retired));
     }
 
     #[test]
     fn a_retired_set_answers_retired() {
         let store: Store<u64, ()> = Store::new(3);
         let old = store.set(5, || 0);
-        assert!(matches!(old.visit((5, 6)), Visit::Cold));
+        assert!(matches!(old.visit((5, 6), 1), Visit::Cold(_)));
         assert!(store.retire(&old));
-        assert!(matches!(old.visit((5, 6)), Visit::Retired));
+        assert!(matches!(old.visit((5, 6), 1), Visit::Retired));
         let new = store.set(5, || 1);
         assert!(!Arc::ptr_eq(&old, &new));
         assert_eq!(new.writes, 1);
-        assert!(matches!(new.visit((5, 6)), Visit::Cold));
+        assert!(matches!(new.visit((5, 6), 1), Visit::Cold(_)));
     }
 
     #[test]
@@ -467,7 +492,7 @@ mod tests {
         let s2 = store.set(5, || 1);
         assert!(!store.retire(&s1));
         assert!(Arc::ptr_eq(&store.set(5, || 2), &s2));
-        assert!(matches!(s2.visit((5, 6)), Visit::Cold));
+        assert!(matches!(s2.visit((5, 6), 1), Visit::Cold(_)));
     }
 
     #[test]
@@ -479,7 +504,7 @@ mod tests {
         let retired = Barrier::new(2);
         thread::scope(|s| {
             s.spawn(|| {
-                let Visit::Found(Some(block)) = set.visit((5, 5)) else { panic!("published") };
+                let Visit::Found(Some(block)) = set.visit((5, 5), 1) else { panic!("published") };
                 holding.wait();
                 let mut sum = 0;
                 for _ in 0..8 {
@@ -513,7 +538,7 @@ mod tests {
         let retired = Barrier::new(2);
         thread::scope(|s| {
             s.spawn(|| {
-                let Visit::Found(Some(block)) = five.visit((5, 5)) else { panic!("published") };
+                let Visit::Found(Some(block)) = five.visit((5, 5), 1) else { panic!("published") };
                 holding.wait();
                 let mut sum = 0;
                 for _ in 0..8 {
@@ -533,8 +558,8 @@ mod tests {
             });
         });
         assert_eq!(free.load(SeqCst), 1, "no holder: freed at once");
-        assert!(matches!(five.visit((5, 5)), Visit::Retired));
-        assert!(matches!(six.visit((6, 6)), Visit::Retired));
+        assert!(matches!(five.visit((5, 5), 1), Visit::Retired));
+        assert!(matches!(six.visit((6, 6), 1), Visit::Retired));
         assert!(!Arc::ptr_eq(&store.set(5, || 0), &five));
         assert_eq!(store.blocks(), 0);
     }

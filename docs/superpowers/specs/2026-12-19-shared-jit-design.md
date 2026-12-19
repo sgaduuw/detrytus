@@ -213,6 +213,25 @@ and overturn if wrong:
    set only in `refresh`, after its Acquire fence. The adopt check
    relies on it: every page count a hart reads in `miss` includes each
    write whose RAM count that hart has acted on.
+5. **Visits to cold code are counted by each hart, and taken to the
+   set in batches.** A miss once took every visit to the set: the set's
+   `Arc`, its lock and three lookups in its maps, some hundred host
+   instructions a visit where each JIT had counted its own in two
+   lookups. Cold visits are a third of the lookaside's lookups in
+   trylobite's benchmark (3.21M of 8.39M, MEASURED: counted in an
+   instrumented build, rounds mode, packed), and rounds mode ran 1.0%
+   more host instructions than base on both layouts. Now a key's first
+   visit goes to the set, so a hart finds a block another hart compiled
+   at once; while the key stays cold the hart counts its visits itself
+   (`Jit::cold`), and takes them to the set every `VISIT_BATCH` (64)
+   visits, or at once when they would make the key hot by the set's
+   count as last answered. One hart alone makes a key hot on the same
+   visit as before; the claim, its wait and compile-once are unchanged,
+   as the set still decides. Under threads the set's count lags the
+   harts' visits by up to 63 a hart, and a hart that found a key cold
+   finds another hart's block for it at most 64 of its visits late
+   (tests/shared.rs,
+   `a_jit_that_found_a_key_cold_finds_its_block_within_a_batch`).
 
 ## Approaches
 
@@ -404,7 +423,8 @@ As built (rust/jit/src/store.rs, code.rs, lib.rs; rust/parallel/src/lib.rs):
   set each page's keys came from. A hit reads only that map: no lock,
   no atomic read-modify-write, no `Arc` cloned, no visit counted. A miss
   (`Jit::miss`) takes the page's set from the store, and visits the key
-  in it: counted until hot; the visit that makes it hot claims it, gathers
+  in it, taking the hart's visits since its last (Decided, 5): counted
+  until hot; the visit that makes it hot claims it, gathers
   and compiles outside the set's lock, and publishes. The set's other
   keys are visited, found and claimed meanwhile. A visit to the key being
   compiled waits on the set's condition variable for the claim to end.
