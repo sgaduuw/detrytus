@@ -496,8 +496,9 @@ top:    addi  a0, a0, 1
 /// the claim through. Hart A makes the set, its first visit cold; hart
 /// B's visit would make the key hot. Without the check B compiles into
 /// the set: its words are current, so no old code runs, but the block
-/// is kept under a count the page has passed, a compile the next look
-/// throws away. With it B retires the set and interprets.
+/// is kept under a count the page has passed, a compile a later look,
+/// or another hart's found check, throws away. With it B retires the
+/// set and interprets.
 #[test]
 fn a_set_another_hart_made_before_an_unsettled_write_is_not_adopted() {
     use detrytus_jit::CodeStore;

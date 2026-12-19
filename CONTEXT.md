@@ -9823,18 +9823,17 @@ there, so the revalidation passes and only the page's count shows the
 write; with the check removed it fails (the run returns 1, not 0).
 Also port_like.rs
 `a_set_another_hart_made_before_an_unsettled_write_is_not_adopted`:
-final review found PR 2's adopt check (for a set this hart did not
-make, `code_writes_on(page) != set.writes`) unpinned too (MEASURED:
-with it made `false && ...` in a scratch copy, `cargo test -p
-detrytus-jit` and `cargo test -p detrytus-parallel --test jit` passed,
-exit 0). In
-the new test hart A makes the page's set, its visit cold, and a write
-is counted on the page but not settled there, so the claim check
-alone would pass; hart B, new to the page, makes the key hot. With the
-check B retires the set and interprets (`run` 0, no compile); without
-it B compiles into the older set and runs it (`run` 1). B's words are
-current either way, so no old code runs: the check saves a compile
-filed under a count the page has passed, which the next look drops.
+final review found PR 2's adopt check (for a set this hart did not make,
+`code_writes_on(page) != set.writes`) unpinned too (MEASURED: with it
+made `false && ...` in a scratch copy, `cargo test -p detrytus-jit` and
+`cargo test -p detrytus-parallel --test jit` passed, exit 0). In the new
+test hart A makes the page's set, its visit cold, and a write is counted
+on the page but not settled there, so the claim check alone would pass;
+hart B, new to the page, makes the key hot. With the check B retires the
+set and interprets (`run` 0, no compile); without it B compiles into the
+older set and runs it (`run` 1). B's words are current either way, so no
+old code runs: the check saves a compile filed under a count the page
+has passed, which a later look, or another hart's found check, drops.
 Threads, tests/jit.rs:
 `harts_that_fence_between_runs_of_a_loop_compile_it_once` (a loop with
 a `fence.i` on every pass: one hart compiles under twice what it does
@@ -9870,4 +9869,40 @@ harness gave 138 req/s and 1 compile, against 944 req/s and 1,266
 compiles on the unpatched kernel. Every fence emptied the store, so
 nothing stayed long enough to get hot.
 
-Measurements: to follow (laptop and coruscant).
+**Measured, 2026-12-20** (MEASURED). Matched release builds: base
+eda4cae, a control copy of it, and PR 3 at 5b3bc69. The #328 harness
+(`small`, 8 clients, 30 s warm-up, 10 s window, medians of 3,
+interleaved), req/s at 1 / 6 harts, base / control / PR 3, on three
+scratch trylobite kernels (21ef596): as it is, with a `fence.i` beside
+the dispatch path's `fence.vm` (a hart running a slot's new tenant
+first: close to trylobite#278's epoch scheme), and with a `fence.i` on
+every dispatch (#278's stopgap).
+
+- Kernel as it is, no exec: laptop 997 / 931, 981 / 935, 1019 / 935;
+  coruscant 690 / 838, 695 / 845, 699 / 843. With an exec: laptop
+  1015 / 934, 995 / 950, 996 / 952; coruscant 703 / 848, 693 / 855,
+  692 / 846. Compiles unchanged (about 1,230 to 1,270 at 1 hart, 1,330
+  to 1,350 at 6).
+- `fence.i` on a new epoch, exec before the window: laptop 843 / 782,
+  829 / 802, 1012 / 960; coruscant 549 / 712, 556 / 698, 690 / 844.
+  No exec: laptop 1016 / 931, 1008 / 901, 980 / 962; coruscant
+  706 / 829, 703 / 834, 703 / 828. Compiles at 6 harts: base 2,545
+  (laptop) and 3,346 (coruscant) with no exec, 4,370 and 4,185 with
+  one; PR 3 1,277 to 1,292. PR 3 takes back what the fences cost.
+- `fence.i` on every dispatch, no exec: laptop 151 / 155, 153 / 152,
+  127 / 140; coruscant 122 / 144, 121 / 144, 94 / 111. PR 3 is 10% to
+  23% slower than base here. Base compiles 0 or 1 block (every fence
+  empties the store, so nothing gets hot) and interprets; PR 3 compiles
+  about 1,400, but after each dispatch every block the hart touches is
+  found and checked again (the set's lock, a decode from an empty
+  decode cache, `sync_instructions`), which costs more than
+  interpreting. Eelco accepted this (2026-12-20): the stopgap is not
+  what #278 should ship, and the epoch scheme it describes is where PR 3
+  pays off. Known cost, left as is.
+- trylobite's benchmark, laptop, rounds mode: the same 153,970,196
+  steps on both layouts; host instructions (`/usr/bin/time -l`, 3 runs)
+  packed 54.42 to 54.48 G at base, 54.42 to 54.50 G with PR 3; tryte
+  53.77 to 53.83 G against 53.78 to 53.81 G; `--threads` at 1 hart
+  48.39 to 48.83 G against 48.62 to 48.80 G. Within noise.
+- Coruscant (x86-64 Linux) at 5b3bc69: the workspace's tests and the
+  release parallel `--lib` tests (guest litmus, 26 passed), both exit 0.
