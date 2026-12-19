@@ -71,7 +71,7 @@ jobs:
       # The code harts share, with stand-in blocks (#203): a retired
       # set's code freed only once the last hart holding it lets go.
       - name: The shared code store, modelled
-        run: cargo "+$NIGHTLY" miri test -p detrytus-jit --lib store::
+        run: cargo "+$NIGHTLY" miri test -p detrytus-jit --lib store::tests::
       # The pointers a Port gives each hart's compiled code, modelled
       # while another hart stores (#114, stage 5, PR 4). The crate's
       # other tests run in miri.yml, which takes minutes.

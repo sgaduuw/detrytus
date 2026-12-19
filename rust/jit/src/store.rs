@@ -10,7 +10,7 @@
 //!
 //! Generic over the block and the per-set compile state, so Miri runs
 //! it with stand-ins and no Cranelift (`cargo miri test -p detrytus-jit
-//! --lib store::`).
+//! --lib store::tests::`).
 //!
 //! Lock order: a shard's lock, then a set's. A shard's lock is never
 //! taken while a set's is held.
@@ -26,6 +26,9 @@ use detrytus_core::fastmap::{FastHasher, FastMap};
 /// for each other.
 const SHARD_BITS: u32 = 6;
 const SHARDS: usize = 1 << SHARD_BITS;
+
+/// The hash's top bits a map's control tag takes (hashbrown's).
+const TAG_BITS: u32 = 7;
 
 /// A block's key: (virtual pc, physical address).
 type Key = (i64, i64);
@@ -86,6 +89,8 @@ pub(crate) enum Visit<'a, B, K> {
 pub(crate) struct Claim<'a, B, K> {
     inner: MutexGuard<'a, Inner<B, K>>,
     blocks: &'a AtomicUsize,
+    /// The key claimed.
+    key: Key,
 }
 
 impl<B, K: Default> Store<B, K> {
@@ -102,9 +107,14 @@ impl<B, K: Default> Store<B, K> {
     }
 
     fn shard(&self, page: i64) -> MutexGuard<'_, Sets<B, K>> {
-        // FxHash's high bits are its well mixed ones.
+        // FxHash's high bits are its well mixed ones, but the top 7 are
+        // the control tag the shard's own map probes by (hashbrown's,
+        // under `HashMap`): a shard picked by those would hold pages
+        // whose tags all but match, and every probe would compare keys.
+        // The bits just below the tag are as well mixed.
         let hash = BuildHasherDefault::<FastHasher>::default().hash_one(page);
-        lock(&self.shards[(hash >> (u64::BITS - SHARD_BITS)) as usize])
+        let below_tag = hash >> (u64::BITS - TAG_BITS - SHARD_BITS);
+        lock(&self.shards[below_tag as usize & (SHARDS - 1)])
     }
 
     /// The page's current set, or a new one made with `writes()`, read
@@ -179,7 +189,7 @@ impl<B, K> PageSet<B, K> {
         if *seen < self.hot {
             return Visit::Cold;
         }
-        Visit::Claim(Claim { inner, blocks: &self.blocks })
+        Visit::Claim(Claim { inner, blocks: &self.blocks, key })
     }
 
     /// Mark the set retired and uncount its blocks; their `Arc`s are
@@ -200,13 +210,14 @@ impl<B, K> Claim<'_, B, K> {
         &mut self.inner.kit
     }
 
-    /// Keep `block` at `key`, or that nothing compiles there, and
-    /// release the set.
-    pub(crate) fn publish(mut self, key: Key, block: Option<B>) -> Option<Arc<B>> {
+    /// Keep `block` at the key claimed, or that nothing compiles there,
+    /// and release the set.
+    pub(crate) fn publish(mut self, block: Option<B>) -> Option<Arc<B>> {
         let block = block.map(Arc::new);
         if block.is_some() {
             self.blocks.fetch_add(1, Relaxed);
         }
+        let key = self.key;
         self.inner.visits.remove(&key);
         let old = self.inner.blocks.insert(key, block.clone());
         debug_assert!(old.is_none(), "a claimed key has no block");
@@ -256,7 +267,7 @@ mod tests {
     ) -> Arc<PageSet<Payload<'a>, ()>> {
         let set = store.set(page, || 0);
         let Visit::Claim(claim) = set.visit((page, page)) else { panic!("hot is 1: claims") };
-        assert!(claim.publish((page, page), Some(Payload::new(drops))).is_some());
+        assert!(claim.publish(Some(Payload::new(drops))).is_some());
         set
     }
 
@@ -300,7 +311,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| match visit_once(&set, key) {
                         Visit::Claim(claim) => {
-                            assert_eq!(claim.publish(key, Some(9)).as_deref(), Some(&9));
+                            assert_eq!(claim.publish(Some(9)).as_deref(), Some(&9));
                             1
                         }
                         Visit::Cold => 0,
@@ -329,7 +340,7 @@ mod tests {
         // Declined, the key is claimed again, and the kit was kept.
         let Visit::Claim(mut claim) = set.visit((5, 6)) else { panic!("declined: claims again") };
         assert_eq!(*claim.kit(), 1);
-        assert!(claim.publish((5, 6), None).is_none());
+        assert!(claim.publish(None).is_none());
         assert!(matches!(set.visit((5, 6)), Visit::Found(None)));
         assert_eq!(store.blocks(), 0);
     }
