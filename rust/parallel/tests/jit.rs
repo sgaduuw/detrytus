@@ -438,12 +438,11 @@ new:    addi  a0, zero, 2
 /// r, r` after seeing the flag orders its later look at the RAM's count
 /// after hart 0's write, so no hart can finish before it sees the write.
 ///
-/// The harts share one store of compiled code, and a hart that visits a
-/// page while another compiles there interprets on and asks again
-/// part-way into a block, which would make the blocks each holds from
-/// page 2 a matter of timing. So hart -1 starts only once hart +1 has
-/// called the routine, and hart 0's code and the harts' wait are on
-/// pages of their own: hart -1 finds the routine's one block compiled.
+/// The harts share one store of compiled code, so which hart compiles
+/// each of page 2's blocks, and when, is a matter of timing. So hart -1
+/// starts only once hart +1 has called the routine, and hart 0's code
+/// and the harts' wait are on pages of their own: hart -1 finds the
+/// routine's one block compiled.
 #[test]
 fn a_code_write_on_one_page_keeps_other_harts_code_from_other_pages() {
     let program = r#"
@@ -522,7 +521,8 @@ wait:   li    t4, FLAG
     assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
     for h in [-1, 1] {
         assert_eq!(report.drops[&h], 1, "hart {h} dropped only the routine's block: {report:?}");
-        assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
+        let interpreted = report.instret[&h] - report.compiled[&h];
+        assert!(interpreted < 150_000, "hart {h} ran its 150,000-step loop compiled: {report:?}");
     }
     assert_eq!(report.drops[&0], 0, "hart 0 compiled nothing from page 2: {report:?}");
 }
@@ -530,42 +530,31 @@ wait:   li    t4, FLAG
 /// The report counts, per hart number, the instructions compiled code
 /// ran, of those it retired: nearly all of a loop with the JIT, none
 /// without. The guest litmus tests rest on this to know their shapes
-/// ran compiled (#114 stage 5, PR 5). Each hart's loop is on a page of
-/// its own: the harts share compiled code (#203), and a hart that visits
-/// a page while another compiles there interprets until it is done,
-/// which would make how much ran compiled a matter of timing.
+/// ran compiled (#114 stage 5, PR 5).
 #[test]
 fn the_report_counts_each_harts_compiled_instructions() {
     let program = r#"
-        .equ  OTHER, 39366         # RAM page 2: hart -1's loop
         .equ  DONE, DATA
-        la    t1, other
+        la    t1, work
         li    t2, 1
         li    s0, SLOTS - 27
         sw    t1, START_PC(s0)
         sw    t2, CONTROL(s0)
-        li    s2, 50000
+work:   li    s2, 50000
         li    t5, 1
 1:      addi  t0, t0, 1
         addi  s2, s2, -1
         bnez  s2, 1b
         li    t4, DONE
         amoadd t3, t5, (t4)
+        csrr  s1, hartid
+        bnez  s1, stop
         li    t0, 2
 2:      lw    t3, 0(t4)
         bne   t3, t0, 2b
         li    t6, POWER
         sw    zero, 0(t6)
-
-        .org  OTHER
-other:  li    s2, 50000
-        li    t5, 1
-3:      addi  t0, t0, 1
-        addi  s2, s2, -1
-        bnez  s2, 3b
-        li    t4, DONE
-        amoadd t3, t5, (t4)
-        li    t1, LOCAL
+stop:   li    t1, LOCAL
         li    t0, -1
         sw    t0, CONTROL(t1)
 "#;
@@ -629,10 +618,9 @@ f4:     addi  t0, t0, 4
 /// by whichever hart comes to each block first, and the others run it
 /// (#203). Their compiles, summed, are one hart's for the same program,
 /// plus the code where their paths part (hart 0's start of the others
-/// and its wait, the others' entry at `work` and their stop), plus an
-/// entry wherever a hart that found its page's set busy (another hart
-/// compiling there) interpreted on and asked again part-way into a
-/// block. How many of those there are is a matter of timing, so the
+/// and its wait, the others' entry at `work` and their stop). A hart
+/// that comes to a block another is compiling waits for it, so each is
+/// compiled once; which hart compiles it is a matter of timing, so the
 /// bound is under two harts' worth: a hart compiling a copy of its own,
 /// as each did before #203, makes about three (41 against one hart's 13
 /// when this was written; shared, 15 to 19).
@@ -655,10 +643,9 @@ fn harts_running_one_loop_compile_it_once() {
 /// hart and every life of one shares, and compiles none (#203).
 ///
 /// Hart +1 runs only code hart 0 ran first, and nothing compiles on its
-/// page while it does. A hart that visits a page while another compiles
-/// there interprets on and may compile where it stops, and hart 0 goes
-/// on compiling as hart +1 starts, so hart 0's own code is on a page of
-/// its own. So is `poke`, which makes every device store, hart +1's stop
+/// page while it does. Hart 0 goes on compiling as hart +1 starts, and
+/// a block it compiles on hart +1's page could be one hart +1 comes to,
+/// so hart 0's own code is on a page of its own. So is `poke`, which makes every device store, hart +1's stop
 /// too: compiled code leaves a device store to the interpreter, and the
 /// JIT is asked again past it.
 #[test]
@@ -822,5 +809,6 @@ two:    addi  a0, zero, 2
     );
     for h in [-1, 1] {
         assert!(report.compiled[&h] > 0, "hart {h} ran compiled: {report:?}");
+        assert!(report.drops[&h] > 0, "hart {h} dropped retired shared code: {report:?}");
     }
 }
