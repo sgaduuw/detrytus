@@ -1,24 +1,27 @@
 //! The compiled code that harts share (#203): by physical page, a set
 //! of blocks, their visit counts and what compiles them. A hart looks a
 //! page's set up, visits a key in it, and the visit that makes the key
-//! hot claims it: that hart compiles, under the set's lock, and
-//! publishes the block, while other harts find the set busy and
-//! interpret. A set whose page was written is retired: unlinked from the
-//! store, so the page's next set starts empty, and its blocks released.
-//! A block is freed with the last `Arc` to it, so a hart still running
-//! it keeps it alive.
+//! hot claims it: that hart compiles, outside the set's lock, and
+//! publishes the block. A visit to a key being compiled waits for it,
+//! and finds the block; visits to the page's other keys go on. A set
+//! whose page was written is retired: unlinked from the store, so the
+//! page's next set starts empty, and its blocks released. A block is
+//! freed with the last `Arc` to it, so a hart still running it keeps it
+//! alive.
 //!
 //! Generic over the block and the per-set compile state, so Miri runs
 //! it with stand-ins and no Cranelift (`cargo miri test -p detrytus-jit
 //! --lib store::tests::`).
 //!
 //! Lock order: a shard's lock, then a set's. A shard's lock is never
-//! taken while a set's is held.
+//! taken while a set's is held, and no visit waits while it holds a
+//! shard's. A set's lock is held only to look up, count, claim, publish
+//! and retire, never to compile.
 
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use detrytus_core::fastmap::{FastHasher, FastMap};
 
@@ -55,8 +58,14 @@ pub(crate) struct PageSet<B, K> {
     /// The store's `hot`.
     hot: u32,
     inner: Mutex<Inner<B, K>>,
+    /// Notified when a key's compile ends, published or not, and when
+    /// the set is retired: what a visit to a key being compiled waits on.
+    done: Condvar,
     /// The store's count of blocks.
     blocks: Arc<AtomicUsize>,
+    /// Visits that have waited, for tests to know a visit is waiting.
+    #[cfg(test)]
+    waited: AtomicUsize,
 }
 
 struct Inner<B, K> {
@@ -66,31 +75,34 @@ struct Inner<B, K> {
     blocks: FastMap<Key, Option<Arc<B>>>,
     /// Visits to each key not yet compiled.
     visits: FastMap<Key, u32>,
+    /// Keys claimed and being compiled: neither published nor declined.
+    compiling: FastMap<Key, ()>,
     /// What compiles the set's blocks: kept from claim to claim, and
     /// freed with the set, not when it is retired.
     kit: K,
 }
 
 /// What a visit to a key found.
-pub(crate) enum Visit<'a, B, K> {
+pub(crate) enum Visit<B, K> {
     /// The key's block, or `None`: nothing compiles there.
     Found(Option<Arc<B>>),
     /// Not yet hot.
     Cold,
-    /// Another hart holds the set: interpret this time.
-    Busy,
     /// The set was retired: look the page's set up again.
     Retired,
     /// This visit made the key hot: compile it, then publish or decline.
-    Claim(Claim<'a, B, K>),
+    Claim(Claim<B, K>),
 }
 
-/// A key claimed for compiling, holding its set's lock.
-pub(crate) struct Claim<'a, B, K> {
-    inner: MutexGuard<'a, Inner<B, K>>,
-    blocks: &'a AtomicUsize,
+/// A key claimed for compiling. It holds no lock: visits to the key wait
+/// until it is published, declined or dropped, which a panic mid-compile
+/// does too, so none is left waiting.
+pub(crate) struct Claim<B, K> {
+    set: Arc<PageSet<B, K>>,
     /// The key claimed.
     key: Key,
+    /// Not yet published: its `Drop` gives the key up.
+    open: bool,
 }
 
 impl<B, K: Default> Store<B, K> {
@@ -126,9 +138,13 @@ impl<B, K: Default> Store<B, K> {
                     retired: false,
                     blocks: FastMap::default(),
                     visits: FastMap::default(),
+                    compiling: FastMap::default(),
                     kit: K::default(),
                 }),
+                done: Condvar::new(),
                 blocks: Arc::clone(&self.blocks),
+                #[cfg(test)]
+                waited: AtomicUsize::new(0),
             })
         });
         Arc::clone(set)
@@ -167,62 +183,99 @@ impl<B, K: Default> Store<B, K> {
 }
 
 impl<B, K> PageSet<B, K> {
-    /// Count a visit to `key`, and find its block or claim it.
-    pub(crate) fn visit(&self, key: Key) -> Visit<'_, B, K> {
-        let mut inner = match self.inner.try_lock() {
-            Ok(inner) => inner,
-            Err(TryLockError::WouldBlock) => return Visit::Busy,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        };
-        if inner.retired {
-            return Visit::Retired;
-        }
-        if let Some(block) = inner.blocks.get(&key) {
-            return Visit::Found(block.clone());
+    /// Count a visit to `key`, and find its block or claim it. A key
+    /// another hart is compiling is waited for, then looked at again:
+    /// found once published, claimable again once declined, or retired.
+    ///
+    /// The trade-off: a hart that waits is blocked for at most one
+    /// compile of one key, never longer than with a store of its own,
+    /// where it would have compiled the key itself. Interpreting on
+    /// instead, as harts once did while a page's set was locked, left
+    /// every hart on the page interpreted for the whole of the compile.
+    pub(crate) fn visit(self: &Arc<Self>, key: Key) -> Visit<B, K> {
+        let mut inner = lock(&self.inner);
+        loop {
+            if inner.retired {
+                return Visit::Retired;
+            }
+            if let Some(block) = inner.blocks.get(&key) {
+                return Visit::Found(block.clone());
+            }
+            if !inner.compiling.contains_key(&key) {
+                break;
+            }
+            #[cfg(test)]
+            self.waited.fetch_add(1, Relaxed);
+            inner = self.done.wait(inner).unwrap_or_else(PoisonError::into_inner);
         }
         let seen = inner.visits.entry(key).or_default();
         *seen += 1;
         if *seen < self.hot {
             return Visit::Cold;
         }
-        Visit::Claim(Claim { inner, blocks: &self.blocks, key })
+        inner.compiling.insert(key, ());
+        Visit::Claim(Claim { set: Arc::clone(self), key, open: true })
     }
 
     /// Mark the set retired and uncount its blocks; their `Arc`s are
     /// returned, for the caller to drop once its locks are released.
+    /// Visits waiting on a key wake, to find it retired.
     fn close(&self) -> FastMap<Key, Option<Arc<B>>> {
         let mut inner = lock(&self.inner);
         inner.retired = true;
         inner.visits = FastMap::default();
         let blocks = mem::take(&mut inner.blocks);
         self.blocks.fetch_sub(blocks.values().flatten().count(), Relaxed);
+        drop(inner);
+        self.done.notify_all();
         blocks
     }
 }
 
-impl<B, K> Claim<'_, B, K> {
-    /// The set's compile state, kept from claim to claim.
-    pub(crate) fn kit(&mut self) -> &mut K {
-        &mut self.inner.kit
+impl<B, K> Claim<B, K> {
+    /// `take` given the set's compile state, kept from claim to claim,
+    /// under the set's lock: take what compiling needs, and compile
+    /// after.
+    pub(crate) fn kit<T>(&self, take: impl FnOnce(&mut K) -> T) -> T {
+        take(&mut lock(&self.set.inner).kit)
     }
 
     /// Keep `block` at the key claimed, or that nothing compiles there,
-    /// and release the set.
-    pub(crate) fn publish(mut self, block: Option<B>) -> Option<Arc<B>> {
+    /// and wake the visits waiting on it. `None` if the set was retired
+    /// meanwhile: nothing is kept, and the block is not to be run.
+    pub(crate) fn publish(mut self, block: Option<B>) -> Option<Option<Arc<B>>> {
+        self.open = false;
+        let mut inner = lock(&self.set.inner);
+        inner.compiling.remove(&self.key);
+        if inner.retired {
+            drop(inner);
+            self.set.done.notify_all();
+            // The block, unrun, is dropped here, outside the lock.
+            return None;
+        }
         let block = block.map(Arc::new);
         if block.is_some() {
-            self.blocks.fetch_add(1, Relaxed);
+            self.set.blocks.fetch_add(1, Relaxed);
         }
-        let key = self.key;
-        self.inner.visits.remove(&key);
-        let old = self.inner.blocks.insert(key, block.clone());
+        inner.visits.remove(&self.key);
+        let old = inner.blocks.insert(self.key, block.clone());
         debug_assert!(old.is_none(), "a claimed key has no block");
-        block
+        drop(inner);
+        self.set.done.notify_all();
+        Some(block)
     }
 
-    /// Release the set without publishing: the key's next visit claims
-    /// it again.
+    /// Give the key up unpublished: its next visit claims it again.
     pub(crate) fn decline(self) {}
+}
+
+impl<B, K> Drop for Claim<B, K> {
+    fn drop(&mut self) {
+        if self.open {
+            lock(&self.set.inner).compiling.remove(&self.key);
+            self.set.done.notify_all();
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,18 +316,16 @@ mod tests {
     ) -> Arc<PageSet<Payload<'a>, ()>> {
         let set = store.set(page, || 0);
         let Visit::Claim(claim) = set.visit((page, page)) else { panic!("hot is 1: claims") };
-        assert!(claim.publish(Some(Payload::new(drops))).is_some());
+        assert!(claim.publish(Some(Payload::new(drops))).flatten().is_some());
         set
     }
 
-    /// Visit until the set's lock is free: a test's own visits race only
-    /// each other, and each must count once.
-    fn visit_once<B, K>(set: &PageSet<B, K>, key: (i64, i64)) -> Visit<'_, B, K> {
-        loop {
-            match set.visit(key) {
-                Visit::Busy => thread::yield_now(),
-                seen => return seen,
-            }
+    /// Wait until `visitor`'s visit to `set` waits on a key being
+    /// compiled, so the test knows it is waiting, not yet to come; or
+    /// until it has returned without waiting, for its result to fail.
+    fn until_waiting<B, K, T>(set: &PageSet<B, K>, visitor: &thread::ScopedJoinHandle<'_, T>) {
+        while set.waited.load(SeqCst) == 0 && !visitor.is_finished() {
+            thread::yield_now();
         }
     }
 
@@ -304,9 +355,9 @@ mod tests {
         let claims = thread::scope(|s| {
             let visitors: Vec<_> = (0..3)
                 .map(|_| {
-                    s.spawn(|| match visit_once(&set, key) {
+                    s.spawn(|| match set.visit(key) {
                         Visit::Claim(claim) => {
-                            assert_eq!(claim.publish(Some(9)).as_deref(), Some(&9));
+                            assert_eq!(claim.publish(Some(9)).flatten().as_deref(), Some(&9));
                             1
                         }
                         Visit::Cold => 0,
@@ -322,22 +373,76 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_set_declines() {
+    fn a_visit_to_a_key_being_compiled_waits_for_it() {
+        let store: Store<u64, ()> = Store::new(1);
+        let set = store.set(5, || 0);
+        let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        thread::scope(|s| {
+            let waiter = s.spawn(|| matches!(set.visit((5, 6)), Visit::Found(Some(b)) if *b == 9));
+            until_waiting(&set, &waiter);
+            assert_eq!(claim.publish(Some(9)).flatten().as_deref(), Some(&9));
+            assert!(waiter.join().unwrap(), "the waiter finds the block published");
+        });
+        assert_eq!(store.blocks(), 1);
+    }
+
+    #[test]
+    fn other_keys_on_a_page_being_compiled_are_not_blocked() {
         let store: Store<u64, u32> = Store::new(1);
         let set = store.set(5, || 0);
-        let Visit::Claim(mut claim) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
-        *claim.kit() += 1;
+        let Visit::Claim(first) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        first.kit(|kit| *kit += 1);
+        // On another thread, so a visit that waited would hang the test
+        // rather than pass it.
+        let second = thread::scope(|s| s.spawn(|| set.visit((5, 7))).join().unwrap());
+        let Visit::Claim(second) = second else { panic!("another key: claimed at once") };
+        assert_eq!(second.kit(|kit| *kit), 1, "one kit for the page's claims");
+        assert!(second.publish(Some(7)).flatten().is_some());
+        assert!(first.publish(Some(6)).flatten().is_some());
+        assert!(matches!(set.visit((5, 6)), Visit::Found(Some(b)) if *b == 6));
+        assert!(matches!(set.visit((5, 7)), Visit::Found(Some(b)) if *b == 7));
+        assert_eq!(store.blocks(), 2);
+    }
+
+    #[test]
+    fn a_claim_dropped_unpublished_wakes_its_waiters() {
+        let store: Store<u64, u32> = Store::new(1);
+        let set = store.set(5, || 0);
+        let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("hot is 1: claims") };
+        claim.kit(|kit| *kit += 1);
         thread::scope(|s| {
-            let other = s.spawn(|| matches!(set.visit((5, 7)), Visit::Busy));
-            assert!(other.join().unwrap(), "a claimed set is busy");
+            let waiter = s.spawn(|| {
+                // Woken, the key is not being compiled and has no block:
+                // the waiter's own visit claims it, with the kit kept.
+                let Visit::Claim(claim) = set.visit((5, 6)) else { panic!("claims once woken") };
+                assert_eq!(claim.kit(|kit| *kit), 1);
+                assert!(claim.publish(None).is_some_and(|b| b.is_none()));
+            });
+            until_waiting(&set, &waiter);
+            // As a compile that panicked leaves it: dropped, unpublished.
+            drop(claim);
+            waiter.join().unwrap();
         });
-        claim.decline();
-        // Declined, the key is claimed again, and the kit was kept.
-        let Visit::Claim(mut claim) = set.visit((5, 6)) else { panic!("declined: claims again") };
-        assert_eq!(*claim.kit(), 1);
-        assert!(claim.publish(None).is_none());
         assert!(matches!(set.visit((5, 6)), Visit::Found(None)));
         assert_eq!(store.blocks(), 0);
+    }
+
+    #[test]
+    fn a_retire_during_a_compile_wakes_waiters_and_drops_the_publish() {
+        let drops = AtomicUsize::new(0);
+        let store: Store<Payload<'_>, ()> = Store::new(1);
+        let set = store.set(5, || 0);
+        let Visit::Claim(claim) = set.visit((5, 5)) else { panic!("hot is 1: claims") };
+        thread::scope(|s| {
+            let waiter = s.spawn(|| matches!(set.visit((5, 5)), Visit::Retired));
+            until_waiting(&set, &waiter);
+            assert!(store.retire(&set));
+            assert!(waiter.join().unwrap(), "the waiter finds the set retired");
+        });
+        assert!(claim.publish(Some(Payload::new(&drops))).is_none(), "nothing kept");
+        assert_eq!(drops.load(SeqCst), 1, "the block, unrun, dropped");
+        assert_eq!(store.blocks(), 0);
+        assert!(matches!(set.visit((5, 5)), Visit::Retired));
     }
 
     #[test]

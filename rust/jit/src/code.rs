@@ -14,8 +14,8 @@ use crate::{Block, Helpers};
 
 /// One page's module, shared by its set and every block made from it.
 pub(crate) struct Code {
-    /// Locked only to compile, by a claim, which holds its set's lock:
-    /// after the store's locks in their order, and never contended.
+    /// Locked only to compile, by a claim, which holds no other lock
+    /// meanwhile: two keys of one page compiled at once take turns here.
     /// `None` only for tests' stand-ins, which have no Cranelift.
     pub(crate) module: Mutex<Option<(JITModule, Helpers)>>,
     /// The store's count of `Code` not yet freed.

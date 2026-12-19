@@ -176,7 +176,7 @@ mod code;
 mod lower;
 mod store;
 pub use code::CodeStore;
-use code::{Code, Kit, Set, sync_instructions};
+use code::{Code, Set, sync_instructions};
 use lower::Lower;
 use store::Visit;
 
@@ -889,7 +889,7 @@ impl<M: JitMemory> Jit<M> {
                 self.keep(page, key, block);
                 true
             }
-            Visit::Cold | Visit::Busy => false,
+            Visit::Cold => false,
             Visit::Retired => {
                 // Another hart retired it: the page was written, or a
                 // `fence.i` retired every page. Its blocks here go too,
@@ -897,7 +897,7 @@ impl<M: JitMemory> Jit<M> {
                 self.forget(page);
                 false
             }
-            Visit::Claim(mut claim) => {
+            Visit::Claim(claim) => {
                 // The set's count may have been read by another hart,
                 // whose Acquire ordered its own reads, not this hart's:
                 // this hart's decoded code may still hold words a write
@@ -915,9 +915,22 @@ impl<M: JitMemory> Jit<M> {
                     return false;
                 }
                 let code = Self::gather(hart, bus, key.0);
-                let block = self.compile(claim.kit(), code, key.0);
-                let block = claim.publish(block);
+                // Outside the set's lock, so the page's other keys are
+                // found, counted and claimed meanwhile; compiles into the
+                // page's module take turns on its own lock (`compile`).
+                let block = if code.is_empty() {
+                    None
+                } else {
+                    let kit = claim.kit(|kit| Arc::clone(kit.get_or_insert_with(|| self.code())));
+                    self.compile(&kit, code, key.0)
+                };
                 self.compiled += u64::from(block.is_some());
+                let Some(block) = claim.publish(block) else {
+                    // Retired while it compiled: the block is not run,
+                    // and the page is looked up again next time.
+                    self.forget(page);
+                    return false;
+                };
                 self.keep(page, key, block);
                 true
             }
@@ -932,18 +945,22 @@ impl<M: JitMemory> Jit<M> {
         debug_assert!(old.is_none(), "a key is kept once");
     }
 
+    /// A page's module, new, for its set's kit.
+    fn code(&self) -> Arc<Code> {
+        Code::new(Some(new_module::<M>(&self.isa)), self.store.live())
+    }
+
     /// Compile the code found from pc into one function entered at pc,
-    /// in its page's module, `kit` (made now if the page has none).
-    /// Jumps within it are jumps in host code; leaving it returns.
-    fn compile(&mut self, kit: &mut Kit, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
+    /// in its page's module, `kit`, whose lock it holds meanwhile: one
+    /// compile at a time into a module, without the set's lock. Jumps
+    /// within it are jumps in host code; leaving it returns.
+    fn compile(&mut self, kit: &Arc<Code>, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
     where
         M::Layout: Lower,
     {
         if code.is_empty() {
             return None;
         }
-        let kit = kit
-            .get_or_insert_with(|| Code::new(Some(new_module::<M>(&self.isa)), self.store.live()));
         let mut module = kit.module.lock().unwrap_or_else(PoisonError::into_inner);
         let (module, helpers) = module.as_mut().expect("a kit's module, until it is freed");
         let helpers = *helpers;
@@ -1800,7 +1817,7 @@ mod marks_newer_than_the_call {
         let (mut hart, mut views) = (Hart::new(0), Views::new());
         let mut jit = Jit::<Bus<PackedRam>>::new();
         let code = Jit::gather(&mut hart, &mut bus, 0);
-        let block = jit.compile(&mut None, code, 0).expect("compiles");
+        let block = jit.compile(&jit.code(), code, 0).expect("compiles");
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);
