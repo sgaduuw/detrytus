@@ -574,15 +574,18 @@ trytes. That is the contract in both modes.
 detrytus also notes every word a hart has decoded, and a store over
 one makes every hart drop its decoded code before its next fetch, and
 the code it compiled from the page the store hit; code compiled from
-other pages is kept. In rounds mode every hart therefore sees new code at once,
-`fence.i` or not. Parallel mode keeps that invalidation as a best
-effort only. The store counts a code write, and another hart drops its
-code at the first fetch that sees the new count, which is as soon as
-the count reaches its core: no barrier makes that prompt, but nothing
-holds it back either. A hart that was decoding the word as the store
-landed, or that sees the new count before the stored word itself
-(nothing orders the two), may decode the old instruction; it runs it
-until it runs `fence.i`, or until a later code write to the same page.
+other pages is kept. In rounds mode every hart therefore sees new code
+at once, `fence.i` or not. Parallel mode keeps that invalidation as a
+best effort only. The store counts a code write, and another hart drops
+its decoded code at the first fetch that sees the new count, and its
+compiled code from the page before the first block it runs after,
+which is as soon as the count reaches its core: no barrier makes that
+prompt, but nothing holds it back either. Code a hart compiles from its
+decoded code while the count is on its way is dropped with it. A hart
+that was decoding the word as the store landed, or that sees the new
+count before the stored word itself (nothing orders the two), may
+decode the old instruction; it runs it, compiled or not, until it runs
+`fence.i`, or until a later code write to the same page.
 `fence.i` drops the hart's compiled code with its decoded code, whatever
 the count said. Software must not rely on the invalidation. A kernel that
 writes code on one hart and runs it on another has the running hart run

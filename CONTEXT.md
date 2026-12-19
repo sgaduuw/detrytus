@@ -9453,24 +9453,36 @@ coruscant.
    file records that line (its wall time varies); threads.rs parses it.
 
 **Ordering, as built** (REASONED). Hart A's store hits a current mark
-on page P: `P.writes.fetch_add(1, Relaxed)`, then
-`code_writes.fetch_add(1, Release)`. Hart B loads `code_writes`
-Relaxed before each block; if it differs from what B last saw, B runs
-`fence(Acquire)` and loads each kept page's count Relaxed. If B's load
-read A's increment or a later one (RMWs continue its release sequence),
-the fence synchronises with A's Release and B sees P's new count; an
-older read leaves it for a later block. Only B's thread frees B's
-modules, between blocks. A gathering hart notes the page's count before
-it gathers, so a write racing the gather leaves the block older than
-the page. What is not closed: the note is a Relaxed load, and the
-page's count is bumped Relaxed, so nothing orders another hart's store
-before it against the gather's reads after it. A hart can note a page's
-new count yet read the old word, from RAM or from its decode cache
-(keyed on the RAM's count), and compile that. The block then lasts
-until `fence.i` or the page's next code write, which platform.md now
-says in place of "a later code write anywhere"; rounds mode, one
-thread, cannot see it. Native runs cannot show these orderings (the litmus
-table's experience); no Miri model covers the walk.
+on page P, its words already stored: `P.writes.fetch_add(1, Relaxed)`,
+then `code_writes.fetch_add(1, Release)`, then
+`P.settled.fetch_add(1, Release)`.
+- **The walk.** Hart B loads `code_writes` Relaxed before each block;
+  if it differs from what B last saw, B runs `fence(Acquire)` and loads
+  each kept page's `writes` Relaxed. If B's load read A's increment or a
+  later one (RMWs continue its release sequence), the fence synchronises
+  with A's Release and B sees P's new `writes`; an older read leaves it
+  for a later block. Only B's thread frees B's modules, between blocks.
+- **The note** (review M1, fixed in round 1). A page B first visits is
+  noted with its `settled` count, loaded with Acquire, before any of its
+  code is gathered. A write it counts was counted on the RAM first, so
+  B's later fetches see the RAM's count moved, drop B's decoded code,
+  and read the new words. A write still between its counts is in
+  `writes` but not in the note, so the walk its RAM count brings drops
+  the page. As first built the note read `writes`: a hart could note a
+  write whose RAM count had not landed, gather the old words from its
+  decode cache (kept by the RAM's count), and keep that block past the
+  walk, where the RAM-wide flush before #203 dropped it. A snapshot of
+  page counts taken at the walk, the review's suggestion, would not
+  have closed it: the walk's own read of `writes` can see a write in
+  flight, and a page first seen since the walk has no snapshot.
+- **What is left, as before #203.** A hart that sees the RAM's count
+  moved before the stored word itself (its fetch loads the count
+  Relaxed, with no fence) may decode the old word, and compile it from
+  its cache; that code lasts until `fence.i` or the page's next code
+  write, where before #203 it lasted until a code write anywhere.
+  platform.md says so. Rounds mode, one thread, cannot see either case.
+  Native runs cannot show these orderings (the litmus table's
+  experience); no Miri model covers the walk.
 
 **Tests.** Each failed first for its reason. Per-page counts on every
 path (packed.rs) against a stub; marks per page on both layouts and a
@@ -9482,7 +9494,14 @@ pages P and Q, P rewritten five times, also Q jumping into P) dropped
 not 1, 0, 1 (MEASURED). `a_compiled_loop_that_patches_its_own_page_runs_as_interpreted`
 passes on the old JIT, and fails, with the rounds test, when the walk
 keeps written pages (40 for 120). The self-modifying-code and `fence.i`
-tests pass unchanged.
+tests pass unchanged. Review round 1 added
+`a_block_gathered_while_a_code_write_is_half_counted_is_dropped_once_it_lands`
+(port_like.rs, PortLike held between a write's page count and its RAM
+count): the old code ran after the write landed (a0 3, not 102) until
+the note read `settled`, and fails again with it reading `writes`. And
+Granny's `a_code_write_on_one_page_leaves_the_next_pages_store_counted`
+(same.rs): P's write must leave Q's marks current; it fails on a layout
+whose marks go stale RAM-wide (2250 for 5670).
 
 **Left to measure** (the spec's Measurement section): with-exec
 against no-exec throughput at 1 and 6 harts; module setup per page,
