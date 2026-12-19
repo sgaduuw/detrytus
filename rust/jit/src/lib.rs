@@ -390,7 +390,11 @@ pub struct Jit<M = Bus> {
     /// dropped its decoded code drops them too (#114, stage 5, PR 4).
     /// Per hart: under threads each hart has a JIT of its own; in
     /// rounds mode, where one serves every hart, it never moves.
-    drops: u64,
+    code_drops: u64,
+    /// Blocks compiled, and of those, blocks dropped since (`compiles`,
+    /// `drops`).
+    compiled: u64,
+    dropped: u64,
     helpers: Helpers,
     /// Visits before code at a pc is compiled.
     hot: u32,
@@ -642,7 +646,9 @@ impl<M: JitMemory> Jit<M> {
             visits: FastMap::default(),
             ram: None,
             writes: 0,
-            drops: 0,
+            code_drops: 0,
+            compiled: 0,
+            dropped: 0,
             helpers,
             hot: HOT,
             pages: Views::new(),
@@ -656,7 +662,21 @@ impl<M: JitMemory> Jit<M> {
         Jit { hot: hot.max(1), ..Self::new() }
     }
 
+    /// How many blocks it has compiled: each a function made, so a block
+    /// dropped and compiled again counts twice. A key where nothing
+    /// compiles counts none.
+    pub fn compiles(&self) -> u64 {
+        self.compiled
+    }
+
+    /// How many of the blocks it compiled it has since dropped: those
+    /// still kept are `compiles() - drops()`.
+    pub fn drops(&self) -> u64 {
+        self.dropped
+    }
+
     fn flush(&mut self) {
+        self.dropped += self.blocks.values().filter(|b| b.is_some()).count() as u64;
         self.blocks.clear();
         self.visits.clear();
         let (module, helpers) = new_module::<M>();
@@ -725,6 +745,7 @@ impl<M: JitMemory> Jit<M> {
         self.visits.remove(&key);
         let code = Self::gather(hart, bus, key.0);
         let block = self.compile(code, key.0);
+        self.compiled += u64::from(block.is_some());
         self.blocks.insert(key, block);
     }
 
@@ -1255,13 +1276,13 @@ where
         // A memory whose `fence_i` can answer true must say so
         // (`JitMemory::STALE_CODE`), or this never looks.
         debug_assert!(
-            M::STALE_CODE || hart.code_drops() == self.drops,
+            M::STALE_CODE || hart.code_drops() == self.code_drops,
             "the hart dropped its decoded code on a memory without STALE_CODE"
         );
-        if M::STALE_CODE && hart.code_drops() != self.drops {
+        if M::STALE_CODE && hart.code_drops() != self.code_drops {
             self.flush();
             self.writes = bus.code_writes();
-            self.drops = hart.code_drops();
+            self.code_drops = hart.code_drops();
         }
         let mut total = 0;
         loop {
