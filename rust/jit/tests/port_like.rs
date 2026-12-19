@@ -378,6 +378,67 @@ top:    addi  a0, a0, 1
     assert_eq!(hart.reg("a0"), Some(201), "the new code, interpreted once, then compiled");
 }
 
+/// A JIT that has seen a code write counted on the RAM, and so runs the
+/// new code, does not afterwards take an older block from a set it made
+/// itself while the write was not yet settled on its page. Here JIT A
+/// has seen the RAM's count move, interprets the new word, and makes
+/// the page's set while the page's settled count is still the old one.
+/// JIT D, like a hart that has not yet seen the write (its counts still
+/// the old ones, its decoded code the old word), takes that set, makes
+/// the key hot and compiles its old word into it. A's next visit must
+/// not find D's block: A ran the new instruction already, and nothing
+/// since (no `fence.i`, no later write) lets it go back to the old one.
+#[test]
+fn a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made() {
+    use detrytus_jit::CodeStore;
+    use std::sync::Arc;
+
+    let source = r#"
+top:    addi  a0, a0, 1
+        wfi
+"#;
+    let (mut memory, image) = PortLike::new(source);
+    let top = image.labels["top"] as i64;
+    let page = detrytus_core::bus::page_of(top);
+    let mut d = Hart::new(0);
+    d.pc = top;
+    d.step(&mut memory).expect("addi");
+    assert_eq!(d.reg("a0"), Some(1));
+    let settled = memory.code_writes_settled_on(page);
+    let new = detrytus_asm::assembler::assemble("addi a0, a0, 100", None).expect("assembles");
+    for (&addr, &tryte) in &new.trytes {
+        memory.bus.poke(top + addr, tryte);
+    }
+    assert_eq!(memory.code_writes_on(page), settled + 1, "counted on its page");
+    memory.in_flight = Some((page, memory.bus.code_writes(), settled));
+
+    let store = Arc::new(CodeStore::<PortLike>::new(2));
+    let mut jit_a = Jit::sharing(Arc::clone(&store));
+    let mut jit_d = Jit::sharing(Arc::clone(&store));
+
+    let mut a = Hart::new(1);
+    a.pc = top;
+    assert_eq!(jit_a.run(&mut a, &mut memory, 100), 0, "cold");
+    a.step(&mut memory).expect("addi");
+    assert_eq!(a.reg("a0"), Some(100), "A ran the new code");
+
+    memory.misses = true;
+    d.pc = top;
+    let ran = jit_d.run(&mut d, &mut memory, 100);
+    if ran == 0 {
+        d.step(&mut memory).expect("addi");
+    }
+    assert_eq!(jit_d.compiles(), 1, "D compiled its old word into A's set");
+
+    memory.misses = false;
+    memory.in_flight = None;
+    a.pc = top;
+    if jit_a.run(&mut a, &mut memory, 100) == 0 {
+        a.step(&mut memory).expect("addi");
+    }
+    assert_eq!(a.reg("a0"), Some(200), "A ran the new code again, not the old block D compiled");
+}
+
 /// On the host's clock a CSR access compiled code makes sees the clock
 /// as the hart's thread keeps it: not moved a tick a step, as rounds
 /// mode's is, and, after a read of `time` took it from the host, that

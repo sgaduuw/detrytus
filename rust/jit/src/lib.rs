@@ -870,8 +870,9 @@ impl<M: JitMemory> Jit<M> {
                 // write in flight would only repeat. A set made by this
                 // call is left to the claim's check and the next look, as
                 // before the store was shared: its count was read just
-                // now, and any block gathered into it is fetched after
-                // that fence.
+                // now, and any block this hart gathers into it is fetched
+                // after that fence. A block another hart compiles into it
+                // is checked when found (`Visit::Found`, below).
                 if !made && bus.code_writes_on(page) != set.writes {
                     self.store.sets.retire(&set);
                     return false;
@@ -883,6 +884,19 @@ impl<M: JitMemory> Jit<M> {
         };
         match set.visit(key) {
             Visit::Found(block) => {
+                // Another hart may have compiled it, from its decoded
+                // code, when its look had not yet seen a write this
+                // hart has (one not yet settled when this hart made the
+                // set): take no block from a set older than the page's
+                // count as this hart reads it, after its fence. The
+                // adopt check, above, covers a set another hart made;
+                // this covers a block another hart compiled into any
+                // set, this hart's own included.
+                if bus.code_writes_on(page) != set.writes {
+                    self.forget(page);
+                    self.store.sets.retire(&set);
+                    return false;
+                }
                 if block.is_some() {
                     sync_instructions();
                 }
@@ -918,10 +932,19 @@ impl<M: JitMemory> Jit<M> {
                 // Outside the set's lock, so the page's other keys are
                 // found, counted and claimed meanwhile; compiles into the
                 // page's module take turns on its own lock (`compile`).
+                // The page's first module is made outside it too, and
+                // only put in under it: a claim on another key that put
+                // one in first wins, and this spare is dropped.
                 let block = if code.is_empty() {
                     None
                 } else {
-                    let kit = claim.kit(|kit| Arc::clone(kit.get_or_insert_with(|| self.code())));
+                    let kit = match claim.kit(|kit| kit.clone()) {
+                        Some(kit) => kit,
+                        None => {
+                            let fresh = self.code();
+                            claim.kit(|kit| Arc::clone(kit.get_or_insert(fresh)))
+                        }
+                    };
                     self.compile(&kit, code, key.0)
                 };
                 self.compiled += u64::from(block.is_some());

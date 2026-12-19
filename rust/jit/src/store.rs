@@ -16,7 +16,8 @@
 //! Lock order: a shard's lock, then a set's. A shard's lock is never
 //! taken while a set's is held, and no visit waits while it holds a
 //! shard's. A set's lock is held only to look up, count, claim, publish
-//! and retire, never to compile.
+//! and retire, and to take or put in its compile state, never to
+//! compile or to make that state.
 
 use std::hash::{BuildHasher, BuildHasherDefault};
 use std::mem;
@@ -234,8 +235,8 @@ impl<B, K> PageSet<B, K> {
 
 impl<B, K> Claim<B, K> {
     /// `take` given the set's compile state, kept from claim to claim,
-    /// under the set's lock: take what compiling needs, and compile
-    /// after.
+    /// under the set's lock: take what compiling needs, or put in what
+    /// was made outside it, and compile after.
     pub(crate) fn kit<T>(&self, take: impl FnOnce(&mut K) -> T) -> T {
         take(&mut lock(&self.set.inner).kit)
     }

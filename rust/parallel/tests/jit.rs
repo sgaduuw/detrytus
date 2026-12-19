@@ -443,6 +443,11 @@ new:    addi  a0, zero, 2
 /// starts only once hart +1 has called the routine, and hart 0's code
 /// and the harts' wait are on pages of their own: hart -1 finds the
 /// routine's one block compiled.
+///
+/// A hart's wait spins count toward its `instret` too, so the test
+/// bounds every instruction the hart interpreted, spins included, not
+/// the loop's alone: under the loop's 150,000 steps, the loop cannot
+/// have run interpreted.
 #[test]
 fn a_code_write_on_one_page_keeps_other_harts_code_from_other_pages() {
     let program = r#"
@@ -645,9 +650,9 @@ fn harts_running_one_loop_compile_it_once() {
 /// Hart +1 runs only code hart 0 ran first, and nothing compiles on its
 /// page while it does. Hart 0 goes on compiling as hart +1 starts, and
 /// a block it compiles on hart +1's page could be one hart +1 comes to,
-/// so hart 0's own code is on a page of its own. So is `poke`, which makes every device store, hart +1's stop
-/// too: compiled code leaves a device store to the interpreter, and the
-/// JIT is asked again past it.
+/// so hart 0's own code is on a page of its own. So is `poke`, which
+/// makes every device store, hart +1's stop too: compiled code leaves a
+/// device store to the interpreter, and the JIT is asked again past it.
 #[test]
 fn a_hart_started_after_another_ran_its_code_compiles_none_of_it() {
     let program = r#"
@@ -805,7 +810,8 @@ two:    addi  a0, zero, 2
     assert_eq!(
         report.ended,
         Ended::Exit(0),
-        "1000 a hart that ran old code after fence.i, 1 a call that returned neither version: {report:?}"
+        "1000 a hart that ran old code after fence.i, \
+         1 a call that returned neither version: {report:?}"
     );
     for h in [-1, 1] {
         assert!(report.compiled[&h] > 0, "hart {h} ran compiled: {report:?}");
