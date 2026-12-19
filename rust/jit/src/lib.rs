@@ -168,6 +168,8 @@ use detrytus_core::trits::{WORD_MAX, WORD_MOD, low, pow3, wrap};
 
 mod lower;
 use lower::Lower;
+#[cfg_attr(not(test), expect(dead_code, reason = "the JIT takes it up in the next step of #203"))]
+mod store;
 
 /// The most instructions in one compiled function.
 const REGION_MAX: usize = 256;
