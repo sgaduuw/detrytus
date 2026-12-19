@@ -14,6 +14,8 @@
 3. Rounds mode uses the same store and lookaside path, with a private store.
 4. #206 folds into this PR.
 
+**Note, 2026-12-19, after Tasks 1 to 3:** two parts of this plan were superseded during the build, and the tasks below are left as written. (1) Task 1's `try_lock` and `Busy` decline of a set whose lock is held, and its test `a_busy_set_declines`, gave way to a per-key claim with the compile outside the set's lock, where a visit to the key being compiled waits (Review Focus 2 as it was written no longer holds). Harts that declined interpreted for the whole of a compile and broke the release guest-litmus guard. (2) The adopt check was added: a hart new to a page checks a set another hart made against the page's count of code writes, and retires it on a mismatch. The spec's Decided section records both.
+
 ## Global Constraints
 
 - Rust only. detrytus-core gains no dependencies; detrytus-jit gains no new crates (std sync, the existing `FastMap`).

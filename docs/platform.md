@@ -332,7 +332,7 @@ parts below say what to rely on instead.
 | The same run every time | yes | no |
 | `--max-steps`, `--trace`, `--mix`, `--profile` | yes | refused |
 | `--stats` | a count of rounds and the exit status | wall time, the exit status, and each hart number's `instret`, how much of it ran compiled, and its JIT's blocks compiled and dropped |
-| The JIT | on unless `--no-jit` | on unless `--no-jit`, a JIT on each hart's thread |
+| The JIT | on unless `--no-jit` | on unless `--no-jit`, a lookaside on each hart's thread over one store of compiled code |
 | `debug`, the WebAssembly module | always | not available |
 
 ### Atomicity
@@ -573,24 +573,32 @@ trytes. That is the contract in both modes.
 
 detrytus also notes every word a hart has decoded, and a store over
 one makes every hart drop its decoded code before its next fetch, and
-the code it compiled from the page the store hit; code compiled from
-other pages is kept. In rounds mode every hart therefore sees new code
-at once, `fence.i` or not. Parallel mode keeps that invalidation as a
-best effort only. The store counts a code write, and another hart drops
-its decoded code at the first fetch that sees the new count, and its
-compiled code from the page before the first block it runs after,
-which is as soon as the count reaches its core: no barrier makes that
-prompt, but nothing holds it back either. Code a hart compiles from its
-decoded code while the count is on its way is dropped with it, and a
-hart that sees the new count reads the code after it, so it decodes the
-stored word. A hart that was decoding the word as the store landed may
-decode the old instruction; it runs it, compiled or not, until it runs
-`fence.i`, or until a later code write to the same page.
-`fence.i` drops the hart's compiled code with its decoded code, whatever
-the count said. Software must not rely on the invalidation. A kernel that
-writes code on one hart and runs it on another has the running hart run
-`fence.i` after the hand-over (isa.md 5.6, Remote flushes). trylobite
-does not do so yet (trylobite#278).
+the compiled code of the page the store hit; code compiled from other
+pages is kept. The machine has one store of compiled code, by physical
+page (rounds mode's one JIT has a store of its own), and under threads
+each hart a lookaside onto it: code one hart compiled the others run,
+a page's compiled code is dropped for all of them, and its memory is
+freed once the last hart running it lets go. In rounds mode every hart
+therefore sees new code at once, `fence.i` or not. Parallel mode keeps
+that invalidation as a best effort only. The store counts a code write,
+and another hart drops its decoded code at the first fetch that sees
+the new count, and its compiled code from the page before the first
+block it runs after, which is as soon as the count reaches its core: no
+barrier makes that prompt, but nothing holds it back either. Code a
+hart compiles from its decoded code while the count is on its way is
+dropped with it, and a hart that sees the new count reads the code
+after it, so it decodes the stored word. A hart that was decoding the
+word as the store landed may decode the old instruction; it runs it,
+compiled or not, until it runs `fence.i`, or until a later code write
+to the same page: a hart that missed a write is no better off for the
+shared store. A hart first taking a page's compiled code from the store,
+though, does not take a set older than the page's count of code writes.
+A `fence.i` that drops the hart's decoded code, whatever the
+count said, retires every page's compiled code in the store, so every
+hart looks its code up again. Software must not rely on the
+invalidation. A kernel that writes code on one hart and runs it on
+another has the running hart run `fence.i` after the hand-over (isa.md
+5.6, Remote flushes). trylobite does not do so yet (trylobite#278).
 
 ### Waiting
 
@@ -649,9 +657,13 @@ its condition comes to hold or the next one (Time, above).
   `--mix` and `--profile`, which read one recorded stream of every
   instruction in the order it ran. Parallel mode has neither rounds nor one order.
   Also refused: `--ram tryte`, as parallel mode runs on packed RAM.
-- **The JIT** is on unless `--no-jit`, as in rounds mode: each hart's
-  thread compiles its own hot code, with a code cache of its own, from
-  which a code write drops only what was compiled from the page written.
+- **The JIT** is on unless `--no-jit`, as in rounds mode, with one store
+  of compiled code for the machine and a lookaside on it for each
+  hart's thread: a block is compiled once, by the hart whose visit makes
+  it hot, and every hart runs it, a hart started later included. A code
+  write drops only what was compiled from the page written, for every
+  hart; a `fence.i` retires every page's code (Code written at run
+  time).
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run
@@ -663,8 +675,10 @@ its condition comes to hold or the next one (Time, above).
   again begins at 0 each time), instead of a count of rounds; then, for
   the same hart numbers, how many of those instructions compiled code
   ran, which shows whether the JIT ran, and how many blocks the hart's
-  JIT compiled and how many of those it dropped again, which shows what
-  code writes and `fence.i` cost it; all 0 with `--no-jit`:
+  JIT compiled (a block another hart's JIT compiled counts for none) and
+  how many compiled blocks it dropped from its lookaside, its own or
+  found in the store, which shows what code writes and `fence.i` cost
+  it; all 0 with `--no-jit`:
   `detrytus: 0.512 s, exit 0, instret -1:7 0:245 1:7, compiled -1:0 0:0 1:0, compiles -1:0 0:0 1:0, drops -1:0 0:0 1:0`.
 - **Not live only.** `--live` is not needed. Without a terminal, or
   with `--input`, a `--threads` run closes the console once the input
