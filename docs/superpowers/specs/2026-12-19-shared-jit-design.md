@@ -232,6 +232,9 @@ and overturn if wrong:
    finds another hart's block for it at most 64 of its visits late
    (tests/shared.rs,
    `a_jit_that_found_a_key_cold_finds_its_block_within_a_batch`).
+   Visits a hart holds go with its page's set (a retire, `forget`) and
+   with the hart's life; at `BLOCKS_MAX` those taken just before the
+   store empties count on the page's next set.
 
 ## Approaches
 

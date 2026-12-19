@@ -9528,7 +9528,7 @@ write elsewhere, which keep sending compiled stores to the core.
 
 PR 2 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, built on
 PR 1's per-page invalidation. Labels: **MEASURED**, **TRACED**,
-**REASONED**. Measurements: to follow (laptop and coruscant).
+**REASONED**. Measured on the laptop and on coruscant (below).
 
 **Eelco's calls (2026-12-19).** Reclamation by `Arc` count, not epoch
 slots. A `fence.i` that dropped the hart's decoded code retires the
@@ -9578,8 +9578,10 @@ ended) is fixed by this PR.
    compiled by itself) and runs `sync_instructions` before its first
    call of it: `isb` on aarch64, `__cpuid` on x86-64, a compiler fence
    elsewhere. Cranelift cleans the instruction cache on the compiling
-   thread only (spec, fact 4). The x86-64 branch is not built or run
-   on this laptop; CI's x86-64 hosts will be its first check (REASONED).
+   thread only (spec, fact 4). The x86-64 branch was built and run on
+   coruscant (x86-64 Linux), in its release build, the workspace's
+   tests and the guest litmus (MEASURED); at the MSRV, CI is its first
+   check.
 8. **`--stats`**: `drops` now counts compiled blocks the hart dropped
    from its lookaside, its own or found in the store; `compiles` counts
    blocks this hart compiled.
@@ -9659,6 +9661,9 @@ see.**
    finds another hart's block for it at most 64 of its visits late
    (tests/shared.rs,
    `a_jit_that_found_a_key_cold_finds_its_block_within_a_batch`).
+   Visits a hart holds go with its page's set (a retire, `forget`) and
+   with the hart's life; at `BLOCKS_MAX` those taken just before the
+   store empties count on the page's next set.
 
 **Ordering, as built** (REASONED). B is inside a block from P when A's
 write retires P's set. B holds the block through its lookaside's
@@ -9669,32 +9674,59 @@ in the last holder. A hart parked in `wfi` keeps retired code alive
 until it wakes (memory, never a use after free). The block-entry path is
 PR 1's: one Relaxed load of the RAM's count and a lookaside lookup. The
 Miri model (store.rs `retired_code_is_freed_after_the_last_holder`; run
-as `cargo miri test -p detrytus-jit --lib store::tests::`, and in
-miri-fast.yml) failed under Miri with retire freeing early (MEASURED,
-Task 1's sabotage run of the retire path): Miri reported a data race
-between the holder's read of the payload and the free, and the use after
-free (a dangling box) only with its race detector off
-(`-Zmiri-disable-data-race-detector`).
+as `cargo miri test -p detrytus-jit --lib
+store::tests::retired_code_is_freed_after_the_last_holder`;
+miri-fast.yml runs `store::tests::`) failed under Miri with retire
+freeing early (MEASURED, Task 1's sabotage run of the retire path): Miri
+reported a data race between the holder's read of the payload and the
+free, and the use after free (a dangling box) only with its race
+detector off (`-Zmiri-disable-data-race-detector`).
 
 **Tests.** The store's, in store.rs: a set made once a page; one claim
-at `hot`; visits brought together count as many; a visit to a key being compiled waits (and is seen waiting);
-other keys are not blocked; a claim dropped unpublished wakes its
-waiters; a retire during a compile wakes them and drops the publish;
-retire unlinks only the set it was given; a retired set answers
-`Retired`; retire and `retire_all` free after the last holder. JIT:
-tests/shared.rs (two JITs on one store compile a loop once; the module
-freed only by its last holder; a JIT new to a written page runs none of
-its old code; a JIT that found a key cold finds its block within a
-batch); tests/port_like.rs, on scripted counts (a claim on a set
-made before a settled write declines; a JIT takes no block older than a
-write it has seen from a set it made). Threads
-(rust/parallel/tests/jit.rs): harts running one
-loop compile it once; a hart started after another ran the code
-compiles none of it; a page rewritten again and again while others run
-it.
+at `hot`; visits brought together count as many; a visit to a key being
+compiled waits (and is seen waiting); other keys are not blocked; a
+claim dropped unpublished wakes its waiters; a retire during a compile
+wakes them and drops the publish; retire unlinks only the set it was
+given; a retired set answers `Retired`; retire and `retire_all` free
+after the last holder. JIT: tests/shared.rs (two JITs on one store
+compile a loop once; the module freed only by its last holder; a JIT new
+to a written page runs none of its old code; a JIT that found a key cold
+finds its block within a batch); tests/port_like.rs, on scripted counts
+(a claim on a set made before a settled write declines; a JIT takes no
+block older than a write it has seen from a set it made). Threads
+(rust/parallel/tests/jit.rs): harts running one loop compile it once; a
+hart started after another ran the code compiles none of it; a page
+rewritten again and again while others run it.
 
 **Left to measure, and known.**
-- Measurements: to follow (laptop and coruscant).
+- Measured, 2026-12-19 (MEASURED). Matched release builds: base
+  1aa3b18, a control copy of it, and PR 2 at d6fb70d (the #328 harness
+  on coruscant; the laptop's at 7b4b2eb for the harness, d6fb70d for
+  instruction counts and the benchmark's 1 hart). Interleaved, medians.
+  - #328 harness (`small`, 8 clients, 30 s warm-up, 10 s window,
+    medians of 3), req/s, base / control / PR 2:
+    - coruscant, no exec: 1 hart 696 / 711 / 697; 6 harts 753 / 772 /
+      839 (6/1 1.08 to 1.20). With an exec before the window: 1 hart
+      723 / 724 / 716; 6 harts 782 / 772 / 841.
+    - laptop (7b4b2eb), no exec: 6 harts 836 / 832 / 940 (6/1 0.84 to
+      1.01); with an exec: 6 harts 793 / 801 / 931. The laptop's 1-hart
+      figures move with its P/E cores (930 to 1,041 in one cell).
+  - Compiles in a whole run at 6 harts, no exec: about 4,500 to 4,900
+    at base, 1,271 to 1,313 with PR 2, where 1 hart makes 1,196 to
+    1,269. Each hot block is compiled about once for the machine.
+  - trylobite's benchmark, laptop: rounds mode runs the same 154,226,751
+    steps on every build, tryte and packed, JIT and `--no-jit`. Host
+    instructions (`/usr/bin/time -l`, 3 runs): packed 53.52 to 53.55 G
+    at base, 53.35 to 53.39 G with PR 2 (-0.3%); tryte 52.87 to 52.88 G
+    against 52.61 to 52.62 G (-0.5%). `--threads` wall, detrytus' own,
+    medians: 1 hart 2.383 s base, 2.390 s PR 2 (5 runs); 3 harts 2.480
+    against 2.107 s; 6 harts 3.054 against 2.091 s (3 runs, 7b4b2eb).
+  - Before ruling 5 (7b4b2eb) rounds mode ran +1.0% host instructions
+    on both layouts and coruscant's 1 hart lost 1.5% to 3.6%; ruling 5
+    took that back.
+  - Coruscant (x86-64 Linux) ran the workspace's tests and the release
+    parallel `--lib` tests (guest litmus, 26 passed) at d6fb70d: both
+    exit 0.
 - `Arc<Block>`'s strong count sits on the line of the block's `f` and
   `insns`: a block's refcount changes only on keep, drop and retire, but
   false sharing on a hot block's line is to look for in the benchmark

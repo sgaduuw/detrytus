@@ -571,13 +571,13 @@ any store, by any hart or device, that precedes one of those
 operations in global memory order, or a later store to the same
 trytes. That is the contract in both modes.
 
-detrytus also notes every word a hart has decoded, and a store over
-one makes every hart drop its decoded code before its next fetch, and
-the compiled code of the page the store hit; code compiled from other
-pages is kept. The machine has one store of compiled code, by physical
-page (rounds mode's one JIT has a store of its own), and under threads
-each hart a lookaside onto it: code one hart compiled the others run,
-a page's compiled code is dropped for all of them, and its memory is
+detrytus also notes every word a hart has decoded, and a store over one
+makes every hart drop its decoded code before its next fetch, and the
+compiled code of the page the store hit; code compiled from other pages
+is kept. The machine has one store of compiled code, by physical page
+(rounds mode's one JIT has a store of its own), and under threads each
+hart a lookaside onto it: code one hart compiled the others run, a
+page's compiled code is dropped for all of them, and its memory is
 freed once the last hart running it lets go. In rounds mode every hart
 therefore sees new code at once, `fence.i` or not. Parallel mode keeps
 that invalidation as a best effort only. The store counts a code write,
@@ -592,19 +592,20 @@ word as the store landed may decode the old instruction; it runs it,
 compiled or not, until it runs `fence.i`, or until a later code write
 to the same page: a hart that missed a write is no better off for the
 shared store. A hart that has seen a write, though, is not taken back
-past it: it takes no compiled code from the store older than the
-page's count of code writes as it reads it, neither a set another hart
-made, when it first takes the page's set, nor a block another hart
-compiled into any set, its own included, when it finds one. A `fence.i` that drops the hart's decoded code, whatever
-the count said, retires every page's set in the store and clears that
-hart's own lookaside. It moves no count, so another hart keeps a page's
-blocks already in its lookaside until it misses on the page's retired
-set, a code write to the page, its own `fence.i`, a run on another RAM,
-or until its lookaside, or the store at its miss, reaches the JIT's cap
-on compiled blocks (`BLOCKS_MAX`). Software must not rely on the
-invalidation. A kernel that writes code on one hart and runs it on
-another has the running hart run `fence.i` after the hand-over (isa.md
-5.6, Remote flushes). trylobite does not do so yet (trylobite#278).
+past it: it takes no compiled code from the store older than the page's
+count of code writes as it reads it, neither a set another hart made,
+when it first takes the page's set, nor a block another hart compiled
+into any set, its own included, when it finds one. A `fence.i` that
+drops the hart's decoded code, whatever the count said, retires every
+page's set in the store and clears that hart's own lookaside. It moves
+no count, so another hart keeps a page's blocks already in its
+lookaside until it misses on the page's retired set, a code write to
+the page, its own `fence.i`, a run on another RAM, or until its
+lookaside, or the store at its miss, reaches the JIT's cap on compiled
+blocks (`BLOCKS_MAX`). Software must not rely on the invalidation. A
+kernel that writes code on one hart and runs it on another has the
+running hart run `fence.i` after the hand-over (isa.md 5.6, Remote
+flushes). trylobite does not do so yet (trylobite#278).
 
 ### Waiting
 
