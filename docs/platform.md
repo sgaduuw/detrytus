@@ -594,8 +594,10 @@ to the same page: a hart that missed a write is no better off for the
 shared store. A hart first taking a page's compiled code from the store,
 though, does not take a set older than the page's count of code writes.
 A `fence.i` that drops the hart's decoded code, whatever the
-count said, retires every page's compiled code in the store, so every
-hart looks its code up again. Software must not rely on the
+count said, retires every page's set in the store and clears that hart's
+own lookaside. It moves no count, so another hart keeps the blocks
+already in its lookaside until it misses on a retired set, a code write
+moves a page's count, or it runs its own `fence.i`. Software must not rely on the
 invalidation. A kernel that writes code on one hart and runs it on
 another has the running hart run `fence.i` after the hand-over (isa.md
 5.6, Remote flushes). trylobite does not do so yet (trylobite#278).
@@ -662,8 +664,8 @@ its condition comes to hold or the next one (Time, above).
   hart's thread: a block is compiled once, by the hart whose visit makes
   it hot, and every hart runs it, a hart started later included. A code
   write drops only what was compiled from the page written, for every
-  hart; a `fence.i` retires every page's code (Code written at run
-  time).
+  hart; a `fence.i` retires every page's set in the store and clears the
+  running hart's lookaside (Code written at run time).
 - **`--input`** is there from the start, and the console is then
   closed, as in rounds mode.
 - **When every hart has stopped** and nothing has powered off, the run

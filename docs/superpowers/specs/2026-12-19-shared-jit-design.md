@@ -3,7 +3,8 @@
 Status: draft for the owner's approval, 2026-12-19. Written as design
 only: no code, builds or timing runs went into it. PR 1 and PR 2 have
 since been built; where PR 2's sections below say "as built", they
-describe the code at b727a33, and the departures from the design as
+describe the code at b727a33 (the code head: the docs commit that
+records PR 2 changes no code), and the departures from the design as
 first written are under Decided. Labels: **MEASURED** (a figure from
 a run, the issue's or CONTEXT.md's), **TRACED** (read in code or docs at
 eff9cb1), **REASONED** (inference, to check before relying on it).
@@ -188,11 +189,18 @@ and overturn if wrong:
    design's "the others interpret meanwhile" and from the plan's
    `try_lock` and `Busy` decline. As first built, a hart that found the
    set busy interpreted for the whole of the compile, and the release
-   guest-litmus guard (at most 1% of instructions interpreted) failed:
-   40k to 155k instructions interpreted per stall, against 8 at base
-   (MEASURED, review of Task 3). A waiter waits at most one compile of
-   one key, never longer than at base, where it compiled the key itself
-   (REASONED).
+   guest-litmus guard (at most one interpreted instruction per 100
+   tries for each hart, `INTERPRETED_PER_100_TRIES` in
+   rust/parallel/src/tests/litmus/guest.rs) failed: 40k to 155k
+   interpreted instructions per hart per case, against 8 at base
+   (MEASURED in review: release build of detrytus-parallel, the guest
+   litmus test, 3 of 3 runs failing at the head under review). A waiter
+   waits for the compile of its key, and that compile may itself queue
+   on the page's module lock (`Code::module`, code.rs) behind compiles
+   of other keys of the same page: the wait is one compile of the key
+   plus any compiles of the same page ahead of it on that lock
+   (REASONED; the Task 5 measurement will check it). At base a hart
+   compiled the key itself, with no other hart's compile ahead of it.
 4. **`writes`**, the JIT's last-seen count of the RAM's code writes, is
    set only in `refresh`, after its Acquire fence. The adopt check
    relies on it: every page count a hart reads in `miss` includes each
@@ -309,7 +317,9 @@ diluted hotness. Three pull requests:
    full drops.
 2. **PR 2, the shared code cache (A)**, parallel mode only. Rounds mode
    already has one JIT for every hart (`Machine::set_accelerator`,
-   machine.rs:236) (TRACED).
+   machine.rs:236) (TRACED). (As built, Eelco's call of 2026-12-19:
+   rounds mode takes the same store and lookaside path, with a store of
+   its own; see Decided.)
 3. **PR 3, `fence.i` by revalidation**, before trylobite#278 lands.
    Today `fence.i` drops all the hart's compiled code (and with A it
    would make that hart ignore the shared cache). Each block keeps the
@@ -457,17 +467,24 @@ from the store.
    the shard's lock: the set is unlinked from the store, marked retired
    under its own lock, and its blocks are released from the set. The
    page's next set starts empty. Waiters on the set wake and find it
-   retired.
+   retired. A `fence.i` that dropped the hart's decoded code retires
+   every set in the store the same way (`retire_all`), and clears only
+   that hart's own lookaside. It does not move the RAM's count, so the
+   other harts keep the blocks already in their lookasides: they notice
+   a retired set on a miss (`Visit::Retired`), on a code write that
+   moves a page's count, or at their own `fence.i`, and not before.
 3. **Freeing.** `Code`'s `Drop` runs `free_memory` on the module, and
    runs when the last `Arc<Code>` goes: the set (through its kit), the
    store's blocks, and every hart's lookaside entry that came from the
    module each hold one. So the last holder frees, whichever hart it is
    and whenever it drops the entry. B, inside P's block, holds it, so
-   the module is not freed under B. B drops its entry at its next
-   `refresh` or at a `fence.i`, and only then can the module go.
+   the module is not freed under B. B drops its entry when its
+   `refresh` finds the page written, when a miss finds the set retired
+   (`Visit::Retired`), or at its own `fence.i`, and only then can the
+   module go.
 4. **A parked hart.** A hart in `wfi` keeps the lookaside it had, and so
-   keeps retired code alive until it wakes and its next look drops it.
-   That is memory held, never a use after free (REASONED). A hart whose
+   keeps retired code alive until it wakes and drops it by one of those
+   ways. That is memory held, never a use after free (REASONED). A hart whose
    thread ends drops its lookaside with its JIT, and a module goes when
    its last holder does: #206, a hart's compiled code leaked when its
    thread ended, is fixed by this (tests/shared.rs
@@ -502,7 +519,11 @@ run by the `store::tests::` step of miri-fast.yml) uses stand-in blocks:
 one thread holds a block and reads its payload while another retires
 its set, and a drop count says the payload is freed once, when the
 holder lets go, not at the retire. It was seen to fail when retire
-freed early: Miri reported the use after free and exited 1 (MEASURED).
+freed early (MEASURED, in Task 1's sabotage run of the retire path:
+`cargo miri test -p detrytus-jit --lib store::tests::`, exit 1). Miri
+reported a data race between the holder's read of the payload and the
+free; it reported the use after free (a dangling box) only with its race
+detector off (`-Zmiri-disable-data-race-detector`).
 
 ## Compile cost
 
@@ -601,13 +622,14 @@ Each seen to fail for its reason before it is relied on.
   after its last holder lets go (#206) (tests/shared.rs); a set made
   before a write is neither compiled into nor run from by a JIT new to
   its page (tests/shared.rs, tests/port_like.rs); the release
-  guest-litmus guard, at most 1% interpreted, which found the
-  decline-on-busy design's cost (Decided, 3).
+  guest-litmus guard, at most one interpreted instruction per 100 tries
+  for each hart, which found the decline-on-busy design's cost
+  (Decided, 3).
 
 ## What changes elsewhere
 
 - platform.md, "Code written at run time" and the JIT bullet under
-  `run --threads` (a code cache of its own, today).
+  `run --threads` (a code cache of its own, today): done in PR 2.
 - jit/src/lib.rs's crate doc ("all are dropped when a store hits
   decoded code").
 - CONTEXT.md, an entry per PR; AGENTS.md's table if test files are
@@ -628,9 +650,11 @@ Each seen to fail for its reason before it is relied on.
   `unsafe` is `free_memory`, reached only by the last `Arc<Code>`'s drop,
   and the Miri model checks the free.
 - **A hart waiting on a compile.** A visit to a key being compiled
-  blocks the hart for up to one compile (about 0.5 to 1 ms, as at base)
-  without looking at its interrupt lines or the halt, as at base
-  (REASONED).
+  blocks the hart for that compile (about 0.5 to 1 ms each) and any
+  compiles of the same page ahead of it on the module's lock, without
+  looking at its interrupt lines or the halt (REASONED; at base the hart
+  compiled the key itself, blocked the same way for one compile; the
+  Task 5 measurement will check the queue).
 - **Measurements on this host** follow how many threads are busy (the
   issue's 2P+4E finding); ratios between builds are fair, absolute
   6-hart figures are not portable.

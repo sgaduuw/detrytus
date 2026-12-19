@@ -9524,7 +9524,6 @@ which a page pays each time it compiles after a write; and the risk
 the spec names, `TryteRam` pages whose marks no longer go stale with a
 write elsewhere, which keep sending compiled stores to the core.
 
-
 ### 2026-12-19 · One store of compiled code for the machine (#203, PR 2)
 
 PR 2 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, built on
@@ -9563,8 +9562,12 @@ ended) is fixed by this PR.
    found and claimed meanwhile. A claim ended without a publish (a
    decline, a panic mid-compile, the set retired) wakes its waiters.
 6. **`fence.i`**, a new RAM and `BLOCKS_MAX` retire every set
-   (`retire_all`), the store's included, so every hart looks its code
-   up again.
+   (`retire_all`): the store's sets, all of them, are unlinked and
+   marked retired, and the hart that ran it clears its own lookaside.
+   It does not move the RAM's count, so other harts keep the blocks
+   already in their lookasides; they notice on a miss
+   (`Visit::Retired`), on a code write that moves a page's count, or at
+   their own `fence.i`, and not before (TRACED, lib.rs `retire_all`).
 7. **Instruction sync.** A hart takes a block from a set (found, not
    compiled by itself) and runs `sync_instructions` before its first
    call of it: `isb` on aarch64, `__cpuid` on x86-64, a compiler fence
@@ -9577,8 +9580,9 @@ ended) is fixed by this PR.
 9. **No `unsafe impl`.** `Send` and `Sync` for blocks and the store hold
    by their fields (a block's code and tables are not written once it
    is published; its `tlut` tables are its own, #173); a const assert in
-   code.rs fails the build if a field stops it. The one new `unsafe` is
-   `free_memory`.
+   code.rs fails the build if a field stops it. `free_memory`'s `unsafe`
+   moved into `Code::drop`; the one new `unsafe` is the `isb` in
+   `sync_instructions`.
 
 **Rulings made during the build, by the controller, for the owner to
 see.**
@@ -9599,13 +9603,22 @@ see.**
 3. **Compiling outside the set's lock, a visit to the key being
    compiled waits.** The plan's `try_lock` and `Busy` decline, and the
    spec's "the others interpret meanwhile", made every hart on the page
-   interpret for a whole compile, and the release guest litmus (at most
-   1% interpreted, `cargo test --release -p detrytus-parallel --lib`)
-   failed 3 of 3: 40k to 155k instructions interpreted per stall,
-   against 8 at base (MEASURED, review of Task 3). With the claim a
-   waiter waits at most one compile of one key, never longer than at
-   base, where it compiled the key itself (REASONED); the litmus passes
-   3 of 3, as base does (MEASURED). `a_busy_set_declines` went with it.
+   interpret for a whole compile, and the release guest litmus (each
+   hart at most one interpreted instruction per 100 tries,
+   `INTERPRETED_PER_100_TRIES` in
+   rust/parallel/src/tests/litmus/guest.rs; run as `cargo test
+   --release -p detrytus-parallel --lib`) failed 3 of 3: 40k to 155k
+   interpreted instructions per hart per case, against 8 at base
+   (MEASURED in review: release build, the guest litmus test). With the
+   claim a waiter waits for the compile of its key, which may itself
+   queue on the page's module lock (`Code::module`) behind compiles of
+   other keys of the same page: one compile of the key plus any compiles
+   of the page ahead of it (REASONED; the Task 5 measurement will check
+   it), where at base a hart compiled the key itself. After the fix the
+   litmus passes as base does, as the implementer reported: 24 cases at
+   8 interpreted and IRIW at 16, the same as base 7176236 (reported by
+   the implementer, not rerun here). `a_busy_set_declines` went with
+   it.
 4. **`writes`** (the JIT's last-seen count of the RAM's code writes) is
    set only in `refresh`, after its Acquire fence. The adopt check
    rests on it: a page count read in `miss` includes every write whose
@@ -9621,8 +9634,11 @@ until it wakes (memory, never a use after free). The block-entry path is
 PR 1's: one Relaxed load of the RAM's count and a lookaside lookup. The
 Miri model (store.rs `retired_code_is_freed_after_the_last_holder`; run
 as `cargo miri test -p detrytus-jit --lib store::tests::`, and in
-miri-fast.yml) failed under Miri, reporting the use after free, with
-retire freeing early (MEASURED, Task 1).
+miri-fast.yml) failed under Miri with retire freeing early (MEASURED,
+Task 1's sabotage run of the retire path): Miri reported a data race
+between the holder's read of the payload and the free, and the use after
+free (a dangling box) only with its race detector off
+(`-Zmiri-disable-data-race-detector`).
 
 **Tests.** The store's, in store.rs: a set made once a page; one claim
 at `hot`; a visit to a key being compiled waits (and is seen waiting);
@@ -9649,4 +9665,7 @@ it.
   (REASONED).
 - One RAM a store is held by doc, not by type.
 - A hart waiting on a compile does not look at its interrupt lines or
-  the halt for up to one compile (0.5 to 1 ms), as at base (REASONED).
+  the halt for that compile (0.5 to 1 ms) and any compiles of the same
+  page ahead of it on the module's lock (REASONED; the Task 5
+  measurement will check the queue). At base it blocked for one compile,
+  its own.
