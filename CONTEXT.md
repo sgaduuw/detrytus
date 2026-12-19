@@ -9737,3 +9737,172 @@ rewritten again and again while others run it.
   page ahead of it on the module's lock (REASONED; the Task 5
   measurement will check the queue). At base it blocked for one compile,
   its own.
+
+### 2026-12-19 · `fence.i` keeps the store; found blocks are checked (#203, PR 3)
+
+PR 3 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, on PR
+2's shared store. Labels: **MEASURED**, **TRACED**, **REASONED**.
+
+**Eelco's calls (2026-12-19).** A `fence.i` keeps the shared store: it
+clears the hart's own lookaside, its pages' sets and its cold tallies,
+and retires nothing. That replaces PR 2's call 2 (a `fence.i` retires
+the whole store), right only while trylobite runs no `fence.i`.
+Revalidation runs on the miss path, not the hit path: a block found in
+the store is compared with what the hart now fetches before it is kept,
+and the block-entry path gains nothing. A mismatch retires the page's
+set and counts no code write, as the other harts have not fenced.
+Measured against the worst case: a scratch trylobite with
+trylobite#278's stopgap, a `fence.i` on every dispatch, on the #328
+harness.
+
+**The design as built.**
+1. **`forget_all`** (rust/jit/src/lib.rs) drops `look`, `local` and
+   `cold`, counting the dropped blocks, and leaves the store alone.
+   `run`'s `code_drops` branch calls it. `retire_all` is now the
+   store's `retire_all` then `forget_all`, and runs for a new RAM and
+   for `BLOCKS_MAX`.
+2. **`Block::pcs`**, the pc of each of `insns`, built in `compile` from
+   `gather`'s `(pc, Insn)` list.
+3. **`current(hart, bus, block)`** fetches each pc with
+   `Hart::jit_fetch` and compares `word` and `advance`: `Some(true)` if
+   all are alike, `Some(false)` at the first unlike pc, `None` at the
+   first pc that does not fetch.
+4. **`miss`, `Visit::Found(Some(block))`:** PR 2's found check runs
+   first, unchanged; then `current`, before `sync_instructions`.
+   Alike, the block is kept. Unlike, `forget(page)`, retire the set,
+   return false: the pc is interpreted this time and the page's next
+   set compiles from current code. `None`, return false and keep the
+   set: the interpreter raises what it raises. `Found(None)` is not
+   checked, and a block this hart compiled itself (`Visit::Claim`) is
+   kept as compiled.
+5. **Why it is exact** (REASONED). After a `fence.i` the hart's decoded
+   code is empty, so each fetch decodes from RAM after the fence's
+   Acquire and reads what the interpreter would; a block whose words all
+   match is the code the hart would run. The fetches mark the words as
+   code; on a mismatch, words before the unlike one may be marked that
+   the new code no longer reaches, at worst one extra counted write each
+   (a cost, not a fault; `current` keeps address order). Without a fence
+   the hart's decoded code may be older than RAM in the best-effort
+   window, which is the code the interpreter would run on that hart too.
+   Rounds mode never sees `code_drops` move (`STALE_CODE` is false
+   there; TRACED).
+6. Without fences the check costs a decode an instruction on a miss,
+   a key a hart a set's life (REASONED: about 1,290 blocks at 6 harts
+   in the #328 harness). After each `fence.i` every key the hart
+   touches is found and checked again, so with a fence on every
+   dispatch the cost is per fence: a visit under the set's mutex, a
+   `current` decode from an empty decode cache and a
+   `sync_instructions`, a block (REASONED; the measurement decides).
+7. **Known and accepted, not revalidated.** A `None` from `current`
+   records no key, so each `run` that reaches the pc checks it again
+   while it stays unfetchable; and `Found(None)` (nothing compiles at
+   the key) is never checked again. Either needs a change the count
+   missed, which is rare.
+
+**Tests.** port_like.rs, scripted (all but the second seen failing at
+base; with `current` forced to `Some(true)`, four fail: the second, the
+third and the fourth below, and the best-effort test; the first,
+`a_fence_i_keeps_the_store`, passes under that mutant and is pinned by
+its failure at base, where a fence retired the store):
+`a_fence_i_keeps_the_store`;
+`a_block_whose_words_changed_uncounted_is_not_taken_after_fence_i`
+(passes at base by another route, `retire_all` and a recompile; it
+guards the new route, as the `Some(true)` mutant shows);
+`a_block_another_hart_compiled_from_old_words_is_not_taken`;
+`a_found_block_whose_code_no_longer_fetches_is_left_to_the_interpreter`.
+Also port_like.rs
+`a_found_block_in_a_set_older_than_a_counted_write_is_not_taken_though_its_words_match`:
+review found that PR 2's found check
+(`code_writes_on(page) != set.writes`, before `current`) had no test of
+its own, since the revalidation catches the case of
+`a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`
+too (MEASURED: with the check replaced by `false`, `cargo test -p
+detrytus-jit --test port_like --test shared` still passed, exit 0).
+The new test has a counted write store the word that was already
+there, so the revalidation passes and only the page's count shows the
+write; with the check removed it fails (the run returns 1, not 0).
+Also port_like.rs
+`a_set_another_hart_made_before_an_unsettled_write_is_not_adopted`:
+final review found PR 2's adopt check (for a set this hart did not make,
+`code_writes_on(page) != set.writes`) unpinned too (MEASURED: with it
+made `false && ...` in a scratch copy, `cargo test -p detrytus-jit` and
+`cargo test -p detrytus-parallel --test jit` passed, exit 0). In the new
+test hart A makes the page's set, its visit cold, and a write is counted
+on the page but not settled there, so the claim check alone would pass;
+hart B, new to the page, makes the key hot. With the check B retires the
+set and interprets (`run` 0, no compile); without it B compiles into the
+older set and runs it (`run` 1). B's words are current either way, so no
+old code runs: the check saves a compile filed under a count the page
+has passed, which a later look, or another hart's found check, drops.
+Threads, tests/jit.rs:
+`harts_that_fence_between_runs_of_a_loop_compile_it_once` (a loop with
+a `fence.i` on every pass: one hart compiles under twice what it does
+without the fence, and three harts together under twice one's alone;
+at base the run does not end in time, a 60 s timeout, because every
+fence empties the store and every pass compiles the loop again).
+
+**Deviations Task 1 made, and their rulings.**
+- `fence_i_drops_compiled_code_the_best_effort_missed` changed a line.
+  The spec's "interpret this time" makes its old run-count assert
+  impossible (the first run after the fence is left to the interpreter,
+  where the empty store compiled it at once at base), so it runs `top`
+  with `run_top` (interpret if the JIT leaves it). Its guard, that the
+  new code ran after the `fence.i` (a0 == 102), is kept and fails under
+  the `Some(true)` mutant. Retrying the miss in the same call was
+  rejected, as the claim and adopt checks avoid retries on the same
+  principle.
+- Test 4 is built on a second word that no longer decodes, not on a
+  slot of -1 or an unmapped `top`: `run` calls `code_address` on the
+  entry pc before `miss`, so those fail before `current` and pin
+  nothing, and gather never puts a slot -1 pc in a block. A pc that
+  stops fetching while the entry still does is in practice a word that
+  no longer decodes.
+- `PortLike::fence_i` returns true always, as a `Port`'s does
+  (parallel/src/port.rs:279). Before, it returned true only with
+  `misses` set. No other port_like test steps a `fence.i` without
+  `misses`, so none changed meaning (TRACED).
+
+**Baseline, the reason for the PR** (MEASURED, controller, one run,
+laptop, smoke). At base eda4cae, 6 harts, trylobite with a `fence.i` on
+every dispatch (a scratch kernel, trylobite#278's stopgap), the #328
+harness gave 138 req/s and 1 compile, against 944 req/s and 1,266
+compiles on the unpatched kernel. Every fence emptied the store, so
+nothing stayed long enough to get hot.
+
+**Measured, 2026-12-20** (MEASURED). Matched release builds: base
+eda4cae, a control copy of it, and PR 3 at 5b3bc69. The #328 harness
+(`small`, 8 clients, 30 s warm-up, 10 s window, medians of 3,
+interleaved), req/s at 1 / 6 harts, base / control / PR 3, on three
+scratch trylobite kernels (21ef596): as it is, with a `fence.i` beside
+the dispatch path's `fence.vm` (a hart running a slot's new tenant
+first: close to trylobite#278's epoch scheme), and with a `fence.i` on
+every dispatch (#278's stopgap).
+
+- Kernel as it is, no exec: laptop 997 / 931, 981 / 935, 1019 / 935;
+  coruscant 690 / 838, 695 / 845, 699 / 843. With an exec: laptop
+  1015 / 934, 995 / 950, 996 / 952; coruscant 703 / 848, 693 / 855,
+  692 / 846. Compiles unchanged (about 1,230 to 1,270 at 1 hart, 1,330
+  to 1,350 at 6).
+- `fence.i` on a new epoch, exec before the window: laptop 843 / 782,
+  829 / 802, 1012 / 960; coruscant 549 / 712, 556 / 698, 690 / 844.
+  No exec: laptop 1016 / 931, 1008 / 901, 980 / 962; coruscant
+  706 / 829, 703 / 834, 703 / 828. Compiles at 6 harts: base 2,545
+  (laptop) and 3,346 (coruscant) with no exec, 4,370 and 4,185 with
+  one; PR 3 1,277 to 1,292. PR 3 takes back what the fences cost.
+- `fence.i` on every dispatch, no exec: laptop 151 / 155, 153 / 152,
+  127 / 140; coruscant 122 / 144, 121 / 144, 94 / 111. PR 3 is 10% to
+  23% slower than base here. Base compiles 0 or 1 block (every fence
+  empties the store, so nothing gets hot) and interprets; PR 3 compiles
+  about 1,400, but after each dispatch every block the hart touches is
+  found and checked again (the set's lock, a decode from an empty
+  decode cache, `sync_instructions`), which costs more than
+  interpreting. Eelco accepted this (2026-12-20): the stopgap is not
+  what #278 should ship, and the epoch scheme it describes is where PR 3
+  pays off. Known cost, left as is.
+- trylobite's benchmark, laptop, rounds mode: the same 153,970,196
+  steps on both layouts; host instructions (`/usr/bin/time -l`, 3 runs)
+  packed 54.42 to 54.48 G at base, 54.42 to 54.50 G with PR 3; tryte
+  53.77 to 53.83 G against 53.78 to 53.81 G; `--threads` at 1 hart
+  48.39 to 48.83 G against 48.62 to 48.80 G. Within noise.
+- Coruscant (x86-64 Linux) at 5b3bc69: the workspace's tests and the
+  release parallel `--lib` tests (guest litmus, 26 passed), both exit 0.

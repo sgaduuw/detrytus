@@ -167,7 +167,8 @@ impl<B, K: Default> Store<B, K> {
         true
     }
 
-    /// Retire every set, as a `fence.i` drops all code.
+    /// Retire every set, as a new RAM or `BLOCKS_MAX` does (a `fence.i`
+    /// does not: it drops only its hart's lookaside).
     pub(crate) fn retire_all(&self) {
         for shard in &self.shards {
             let sets = mem::take(&mut *lock(shard));
