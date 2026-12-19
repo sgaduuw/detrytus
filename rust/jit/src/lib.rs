@@ -860,13 +860,18 @@ impl<M: JitMemory> Jit<M> {
                 // is only set by `refresh`, after its Acquire fence, and
                 // `run` calls `refresh` before the lookup that leads
                 // here, in the same pass, whenever the count it loaded
-                // moved. Unlike, the set is stale, or a write is not yet
-                // settled; either way retire it and interpret this time,
-                // with no retry, which a write in flight would only
-                // repeat. A set made by this call is left to the claim's
-                // check and the next look, as before the store was
-                // shared: its count was read just now, and any block
-                // gathered into it is fetched after that fence.
+                // moved. A new RAM whose count equals the old one's skips
+                // that fence but misses nothing: a store serves one RAM
+                // (`Jit::sharing`), so a JIT that changes RAM has its
+                // store to itself, emptied by `retire_all`, and every set
+                // in it since is one this JIT made. Unlike, the set is
+                // stale, or a write is not yet settled; either way retire
+                // it and interpret this time, with no retry, which a
+                // write in flight would only repeat. A set made by this
+                // call is left to the claim's check and the next look, as
+                // before the store was shared: its count was read just
+                // now, and any block gathered into it is fetched after
+                // that fence.
                 if !made && bus.code_writes_on(page) != set.writes {
                     self.store.sets.retire(&set);
                     return false;

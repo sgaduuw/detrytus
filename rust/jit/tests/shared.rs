@@ -1,10 +1,14 @@
 //! Harts sharing one store of compiled code (#203): a block one JIT
 //! compiled runs for another without being compiled again; a module is
 //! freed once nothing holds it, a JIT's lookaside included (#206); and a
-//! set made before a write to its page is not compiled into after it.
+//! set made before a write to its page is neither compiled into nor run
+//! from after it, by a JIT that has seen the write counted.
 //!
 //! Each JIT runs on rounds mode's bus, one after another, on one thread:
-//! what is checked is what the harts share, not how they race.
+//! what is checked is what the harts share, not how they race. There a
+//! set older than a write is always caught when a JIT takes it from the
+//! store, so a claim's own check of the page's count is never what
+//! declines; port_like.rs covers that, with counts it scripts.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -135,9 +139,13 @@ fn code_is_freed_when_its_last_holder_lets_go() {
 }
 
 /// A set made before a write to its page, its count the page's then, is
-/// not compiled into after the write: the claiming JIT reads the page's
-/// count itself, finds it moved, declines and retires the set. The next
-/// set is made after the write, and its code compiled is the new code.
+/// not compiled into after the write. Here the JIT whose visit makes the
+/// key hot is new to the page, so it finds the set stale on taking it
+/// from the store, retires it and declines; were the set its own, the
+/// claim's check of the page's count would (port_like.rs,
+/// `a_claim_on_a_set_made_before_a_settled_write_declines`). Either way
+/// the next set is made after the write, and its code compiled is the
+/// new code.
 #[test]
 fn a_set_made_before_a_write_is_not_compiled_into_after_it() {
     let (mut bus, at) = bus_with(STEP);
@@ -158,8 +166,8 @@ fn a_set_made_before_a_write_is_not_compiled_into_after_it() {
     write(&mut bus, top, word_of("addi a0, a0, 100"));
     assert_eq!(bus.code_writes(), before + 1, "a write over decoded code");
 
-    // The second visit makes the key hot, in the set made before the
-    // write: declined, so interpreted.
+    // The second visit, by a JIT new to the page, finds the set made
+    // before the write: declined, so interpreted.
     two.pc = top;
     assert_eq!(second.run(&mut two, &mut bus, 100), 0, "declined, not compiled");
     assert_eq!(second.compiles(), 0);
