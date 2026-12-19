@@ -9475,14 +9475,24 @@ then `code_writes.fetch_add(1, Release)`, then
   page counts taken at the walk, the review's suggestion, would not
   have closed it: the walk's own read of `writes` can see a write in
   flight, and a page first seen since the walk has no snapshot.
-- **What is left, as before #203.** A hart that sees the RAM's count
-  moved before the stored word itself (its fetch loads the count
-  Relaxed, with no fence) may decode the old word, and compile it from
-  its cache; that code lasts until `fence.i` or the page's next code
-  write, where before #203 it lasted until a code write anywhere.
-  platform.md says so. Rounds mode, one thread, cannot see either case.
-  Native runs cannot show these orderings (the litmus table's
-  experience); no Miri model covers the walk.
+- **The fetch** (review round 2). A hart's fetch loads the RAM's count
+  Relaxed; seen moved, `Hart::fetch_miss` drops the hart's decoded code,
+  stamps the count it loaded (once, into a local) and runs
+  `fence(Acquire)` before it reads a word. That synchronises with the
+  Release of the count it read, so it decodes the stored word. Before,
+  a hart could see the count moved before the stored word and decode
+  the old one; with the JIT noting per page that code lasted until the
+  page's next code write, longer than the RAM-wide flush let it. The
+  fence is only on a moved count: not on a hit, an ordinary miss or a
+  full cache.
+- **What is left.** A hart that was decoding the word as the store
+  landed, so read the old word before the store counted, keeps the old
+  instruction until `fence.i` or the page's next code write (before
+  #203, until a code write anywhere). platform.md says so. Rounds mode,
+  one thread, cannot see any of these cases. Native runs cannot show
+  these orderings (the litmus table's experience).
+  `fetch_after_code_write.rs` models the fetch for Miri (miri-fast.yml);
+  no Miri model covers the walk.
 
 **Tests.** Each failed first for its reason. Per-page counts on every
 path (packed.rs) against a stub; marks per page on both layouts and a
@@ -9501,7 +9511,12 @@ count): the old code ran after the write landed (a0 3, not 102) until
 the note read `settled`, and fails again with it reading `writes`. And
 Granny's `a_code_write_on_one_page_leaves_the_next_pages_store_counted`
 (same.rs): P's write must leave Q's marks current; it fails on a layout
-whose marks go stale RAM-wide (2250 for 5670).
+whose marks go stale RAM-wide (2250 for 5670). Round 2 added
+`fetch_after_code_write.rs`: the real hart, over a memory whose
+instruction word is a plain cell, decodes, then waits (Relaxed) for
+another thread's store and Release count; under Miri it is a data race
+without the fence in `fetch_miss` (seeds 1 to 3, and the default), and
+clean with it.
 
 **Left to measure** (the spec's Measurement section): with-exec
 against no-exec throughput at 1 and 6 harts; module setup per page,

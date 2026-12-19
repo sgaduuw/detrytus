@@ -4,7 +4,8 @@ name: Miri (pointers)
 # the pointers the JIT keeps into TryteRam's pages, the hart's registers
 # and each tlut's table (#173), and into PackedRam's pages (#114,
 # stage 5), also as a Port gives them to each hart's thread. Only Miri
-# sees their aliasing.
+# sees their aliasing. Also the order a hart's fetch reads code in after
+# another hart's code write (#203), which only Miri sees too.
 # These checks take seconds, so they run on every pull request that
 # touches the code they cover, hart.rs and the JIT included; the slow
 # parallel checks are in miri.yml.
@@ -27,6 +28,7 @@ on:
       - "rust/core/tests/tryte_ram_copy.rs"
       - "rust/core/tests/jit_pointers.rs"
       - "rust/core/tests/packed_jit_pointers.rs"
+      - "rust/core/tests/fetch_after_code_write.rs"
       - "rust/parallel/src/port.rs"
       - "rust/parallel/src/tests.rs"
       - ".github/workflows/miri-fast.yml"
@@ -61,6 +63,11 @@ jobs:
       # The pointers the JIT keeps into PackedRam, modelled likewise.
       - name: Packed JIT pointers, modelled
         run: cargo "+$NIGHTLY" miri test -p detrytus-core --test packed_jit_pointers
+      # A hart's fetch, after another hart's code write, ordered after
+      # the store it saw counted (#203): the real hart, its memory
+      # modelled so that a read out of order is a data race.
+      - name: Fetch after a code write, modelled
+        run: cargo "+$NIGHTLY" miri test -p detrytus-core --test fetch_after_code_write
       # The same through the JIT's own helpers and Ctx::new. The crate's
       # other unit tests loop over hundreds of thousands of values and
       # take minutes under Miri, so only this module runs.
