@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use cranelift_codegen::ir::Function;
 
 use detrytus_core::accel::JitMemory;
-use detrytus_core::bus::{Bus, page_of};
+use detrytus_core::bus::Bus;
 use detrytus_core::hart::Hart;
 use detrytus_core::packed::PackedRam;
 use detrytus_core::ram::Ram;
@@ -134,9 +134,7 @@ where
     let mut jit = Jit::<Bus<R>>::new();
     let code = Jit::gather(&mut hart, &mut bus, entry);
     BUILT.with(|b| b.borrow_mut().clear());
-    // No paging: the entry is its own physical address.
-    Jit::track(&mut jit.code, &bus, (entry, entry));
-    let block = jit.compile(page_of(entry), code, entry).expect("compiles");
+    let block = jit.compile(&jit.code(), code, entry).expect("compiles");
     let mut text = BUILT.with(|b| b.borrow_mut().pop()).expect("one function");
     let conv = jit.isa.default_call_conv().to_string();
     text = text.replace(&format!(" {conv}"), " host");

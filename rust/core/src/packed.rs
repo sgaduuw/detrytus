@@ -317,7 +317,7 @@ impl PackedRam {
     ///   fences with Acquire reads `writes` moved too (`Jit::refresh`);
     /// - the page's `settled`, with Release: a hart that reads it with
     ///   Acquire then reads the RAM's count moved, so drops its decoded
-    ///   code, and the new words (`Jit::track`).
+    ///   code, and the new words (`Jit::miss`).
     ///
     /// Between the first and the last a hart can see the page's `writes`
     /// moved while its decoded code is still current by the RAM's count;

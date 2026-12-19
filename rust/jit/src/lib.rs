@@ -7,11 +7,17 @@
 //! leaves to the interpreter (atomics, system instructions, a fetch that
 //! would trap) and at the end of the page. Blocks are kept by virtual
 //! pc and the physical address it fetches from, so each is built from
-//! one physical page's words, and are grouped by that page, each page's
-//! compiled into a Cranelift module of its own. A store over decoded
-//! code drops the blocks of the page it hit, their visits and their
-//! module, and no other page's (`JitMemory::code_writes_on`, #203); a
-//! `fence.i` that drops the hart's decoded code drops them all.
+//! one physical page's words, and are grouped by that page into sets,
+//! each page's compiled into a Cranelift module of its own. The sets
+//! are kept in a store (`CodeStore`), one per machine, which every
+//! hart's JIT may share (`Jit::sharing`): code one hart compiled
+//! another runs, and each hart keeps a lookaside of the blocks it found
+//! there. A store over decoded code retires the set of the page it hit,
+//! its blocks, visits and module, and no other page's
+//! (`JitMemory::code_writes_on`, #203); a `fence.i` that drops the
+//! hart's decoded code retires every page's. A module is freed with the
+//! last thing holding it: its set, and each block made from it, in the
+//! store or in a hart's lookaside (#206).
 //!
 //! Compiled code does exactly what the interpreter would. Integer
 //! arithmetic, compares, selects and control flow are compiled inline;
@@ -145,7 +151,9 @@
 
 use std::collections::hash_map::Entry;
 use std::marker::PhantomData;
+use std::mem;
 use std::sync::atomic::{Ordering::Acquire, fence};
+use std::sync::{Arc, PoisonError};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -166,8 +174,13 @@ use detrytus_core::isa::{self, Kind};
 use detrytus_core::ram::RamId;
 use detrytus_core::trits::{WORD_MAX, WORD_MOD, low, pow3, wrap};
 
+mod code;
 mod lower;
+mod store;
+pub use code::CodeStore;
+use code::{Code, Set, sync_instructions};
 use lower::Lower;
+use store::Visit;
 
 /// The most instructions in one compiled function.
 const REGION_MAX: usize = 256;
@@ -178,6 +191,15 @@ pub const HOT: u32 = 1000;
 
 /// Drop everything compiled past this many blocks, to bound memory.
 const BLOCKS_MAX: usize = 1 << 16;
+
+/// The most visits to a cold key a hart counts on its own before it
+/// takes them to the key's set (`Jit::run`): the set's lock, its maps
+/// and the `Arc` of it cost a visit to cold code some hundred host
+/// instructions, against two lookups when each JIT counted its own,
+/// and cold visits are a third of the lookups in trylobite's benchmark
+/// (#203). A key another hart compiled meanwhile is found this many
+/// visits late at most.
+const VISIT_BATCH: u32 = 64;
 
 /// What a load helper returns when it refuses: no word is this small.
 const REFUSED: i64 = i64::MIN;
@@ -369,55 +391,63 @@ struct Block<M> {
     insns: Box<[Insn]>,
     /// Truth tables its `tlut`s use, which compiled code points at.
     _tables: Vec<TlutGroups>,
+    /// The module `f` is in, kept as long as the block is.
+    _code: Arc<Code>,
 }
 
-/// What the JIT keeps of one physical page's code: every block is built
-/// from one page's words (`gather`), so a code write on the page makes
-/// exactly these stale.
-struct PageCode {
-    /// The page's count of settled code writes
-    /// (`JitMemory::code_writes_settled_on`) when its first key was
-    /// visited, which is before any of its blocks was gathered: they are
-    /// stale once its count of code writes (`code_writes_on`) is not
-    /// this. Every write this counts is in the words gathered.
-    writes: u64,
-    /// The keys of its blocks and visits, each once.
-    keys: Vec<(i64, i64)>,
-    /// The module its blocks are compiled into, from the first of them:
-    /// freed with them, as a module is freed only whole.
-    module: Option<(JITModule, Helpers)>,
+/// A block's key: (virtual pc, physical address).
+type Key = (i64, i64);
+
+/// The set a JIT took a page's blocks from, and the keys it visited in
+/// it, each once, in its lookaside or counted cold: every block is
+/// built from one page's words (`gather`), so a code write on the page
+/// makes exactly these stale.
+struct Local<M> {
+    set: Arc<Set<M>>,
+    keys: Vec<Key>,
 }
 
-/// The JIT, for memory `M`: compiled blocks, and by physical page, the
-/// Cranelift modules holding their code.
+/// A cold key's visits, as a hart counts them on its own.
+struct Tally {
+    /// Visits since the last one taken to the set.
+    held: u32,
+    /// The set's count of visits as of that one.
+    seen: u32,
+}
+
+/// The JIT, for memory `M`: a hart's lookaside of compiled blocks, found
+/// or compiled in its store.
 pub struct Jit<M = Bus> {
     /// The host's instruction set, found once, for every page's module.
     isa: OwnedTargetIsa,
     builder: FunctionBuilderContext,
-    /// By (virtual pc, physical address); None where nothing compiles.
-    blocks: FastMap<(i64, i64), Option<Block<M>>>,
-    /// How often each pc not yet compiled was asked for: code is
-    /// compiled once it is hot, so code run a few times costs no
-    /// compile.
-    visits: FastMap<(i64, i64), u32>,
-    /// By physical page, what is kept of its code: every key in `blocks`
-    /// and `visits` is in its page's `keys`.
-    code: FastMap<i64, PageCode>,
+    /// Compiled code by physical page, this JIT's own or shared.
+    store: Arc<CodeStore<M>>,
+    /// The blocks found or compiled, by key; None where nothing
+    /// compiles. Every key is in its page's `local` keys.
+    look: FastMap<Key, Option<Arc<Block<M>>>>,
+    /// By physical page, the set its keys came from.
+    local: FastMap<i64, Local<M>>,
+    /// Keys visited and still cold: visits not yet taken to the key's
+    /// set, and the set's count as last answered. Every key is in its
+    /// page's `local` keys, and not in `look`.
+    cold: FastMap<Key, Tally>,
+    /// The store's `hot`.
+    hot: u32,
     /// The RAM the blocks were made from, once there is one.
     ram: Option<RamId>,
-    /// Its `code_writes` when the pages were last looked at.
+    /// Its `code_writes` when the pages were last looked at: set only by
+    /// `refresh`, after its Acquire fence (`miss` relies on it).
     writes: u64,
     /// The hart's `code_drops` when they were made: a `fence.i` that
-    /// dropped its decoded code drops them too (#114, stage 5, PR 4).
+    /// dropped its decoded code retires them too (#114, stage 5, PR 4).
     /// Per hart: under threads each hart has a JIT of its own; in
     /// rounds mode, where one serves every hart, it never moves.
     code_drops: u64,
-    /// Blocks compiled, and of those, blocks dropped since (`compiles`,
-    /// `drops`).
+    /// Blocks this JIT compiled, and blocks compiled by it or another
+    /// that it dropped from its lookaside since (`compiles`, `drops`).
     compiled: u64,
     dropped: u64,
-    /// Visits before code at a pc is compiled.
-    hot: u32,
     pages: Views,
     /// Compiled code and the helpers it calls take an `M`.
     memory: PhantomData<fn(&mut M)>,
@@ -663,71 +693,82 @@ impl<M: JitMemory> Default for Jit<M> {
 }
 
 impl<M: JitMemory> Jit<M> {
+    /// A JIT with a store of its own.
     pub fn new() -> Self {
+        Self::with_threshold(HOT)
+    }
+
+    /// A JIT with a store of its own that compiles code once it has been
+    /// asked for it `hot` times (1: at once), rather than the default,
+    /// for tests.
+    pub fn with_threshold(hot: u32) -> Self {
+        Self::sharing(Arc::new(CodeStore::new(hot)))
+    }
+
+    /// A JIT on `store`, which the JITs of the machine's other harts may
+    /// share: code one of them compiled, the others find there and run.
+    /// Every JIT on a store runs on one RAM, its machine's.
+    pub fn sharing(store: Arc<CodeStore<M>>) -> Self {
+        let hot = store.sets.hot();
         Jit {
             isa: host_isa(),
             builder: FunctionBuilderContext::new(),
-            blocks: FastMap::default(),
-            visits: FastMap::default(),
-            code: FastMap::default(),
+            store,
+            look: FastMap::default(),
+            local: FastMap::default(),
+            cold: FastMap::default(),
+            hot,
             ram: None,
             writes: 0,
             code_drops: 0,
             compiled: 0,
             dropped: 0,
-            hot: HOT,
             pages: Views::new(),
             memory: PhantomData,
         }
     }
 
-    /// A JIT that compiles code once it has been asked for it `hot`
-    /// times (1: at once), rather than the default, for tests.
-    pub fn with_threshold(hot: u32) -> Self {
-        Jit { hot: hot.max(1), ..Self::new() }
-    }
-
     /// How many blocks it has compiled: each a function made, so a block
     /// dropped and compiled again counts twice. A key where nothing
-    /// compiles counts none.
+    /// compiles counts none, as does a block another JIT on its store
+    /// compiled.
     pub fn compiles(&self) -> u64 {
         self.compiled
     }
 
-    /// How many of the blocks it compiled it has since dropped: those
-    /// still kept are `compiles() - drops()`.
+    /// How many compiled blocks it has since dropped from its lookaside,
+    /// its own and those it found in its store.
     pub fn drops(&self) -> u64 {
         self.dropped
     }
 
-    /// Drop everything compiled, and every visit.
-    fn flush(&mut self) {
-        for (_, page) in std::mem::take(&mut self.code) {
-            self.drop_page(page);
-        }
-        debug_assert!(self.blocks.is_empty() && self.visits.is_empty(), "every key is a page's");
-    }
-
-    /// Drop a page's blocks and visits, and free its module.
-    fn drop_page(&mut self, page: PageCode) {
-        for key in &page.keys {
-            self.visits.remove(key);
-            if let Some(Some(_)) = self.blocks.remove(key) {
+    /// Drop the page's keys from the lookaside, and the set they came
+    /// from, which is returned.
+    fn forget(&mut self, page: i64) -> Option<Arc<Set<M>>> {
+        let local = self.local.remove(&page)?;
+        for key in &local.keys {
+            if let Some(Some(_)) = self.look.remove(key) {
                 self.dropped += 1;
             }
+            self.cold.remove(key);
         }
-        if let Some((module, _)) = page.module {
-            // SAFETY: every block made from the module was just dropped,
-            // and none is running: compiled code runs only within `run`,
-            // which calls this only between blocks.
-            unsafe { module.free_memory() };
-        }
+        Some(local.set)
+    }
+
+    /// Retire every page's set in the store, and drop the lookaside.
+    fn retire_all(&mut self) {
+        self.store.sets.retire_all();
+        self.dropped += self.look.values().flatten().count() as u64;
+        self.look.clear();
+        self.local.clear();
+        self.cold.clear();
     }
 
     /// Before a block, where the RAM's count of code writes has moved to
-    /// `now` or the blocks have reached `BLOCKS_MAX`: drop the code of
-    /// every page written since its first key was visited, and all of it
-    /// past `BLOCKS_MAX`. Out of `run`'s line, as it is rare.
+    /// `now` or the lookaside has reached `BLOCKS_MAX`: drop the blocks
+    /// of every page written since its set was made, and retire the set,
+    /// and past `BLOCKS_MAX` retire them all. Out of `run`'s line, as it
+    /// is rare.
     #[cold]
     #[inline(never)]
     fn refresh(&mut self, bus: &M, now: u64) {
@@ -737,46 +778,24 @@ impl<M: JitMemory> Jit<M> {
             // a later one's: a release sequence of RMWs), this fence
             // synchronises with it, so every page count read after is at
             // least what it left. An older `now` leaves it for a later
-            // look: the best effort platform.md promises, no more.
+            // look: the best effort platform.md promises, no more. A set
+            // may have been made by another hart's JIT; its count is the
+            // page's when it was made all the same (`miss`), so a page
+            // count unlike it is a write since.
             fence(Acquire);
-            let written: Vec<i64> = (self.code.iter())
-                .filter(|&(&page, code)| bus.code_writes_on(page) != code.writes)
+            let written: Vec<i64> = (self.local.iter())
+                .filter(|&(&page, local)| bus.code_writes_on(page) != local.set.writes)
                 .map(|(&page, _)| page)
                 .collect();
             for page in written {
-                let code = self.code.remove(&page).expect("just found");
-                self.drop_page(code);
+                let set = self.forget(page).expect("just found");
+                self.store.sets.retire(&set);
             }
             self.writes = now;
         }
-        if self.blocks.len() >= BLOCKS_MAX {
-            self.flush();
+        if self.look.len() >= BLOCKS_MAX {
+            self.retire_all();
         }
-    }
-
-    /// Note `key`'s first visit under its physical page, with the page's
-    /// count of settled code writes now if the page has none kept, read
-    /// before any of the page's code is gathered.
-    ///
-    /// Settled, not the page's count of code writes: a write counts on
-    /// its page before the RAM, and the hart keeps its decoded code by
-    /// the RAM's count, so a page's count can include a write whose old
-    /// words the gather still decodes from the hart's cache; noted, that
-    /// block would outlive the write. A settled write was counted on the
-    /// RAM before this read (Acquire), so the gather finds its words; one
-    /// not yet settled, here or racing the gather, leaves the noted count
-    /// short of the page's, and the block is dropped at the next look.
-    /// That look comes: the write counts on the RAM before it settles.
-    #[cold]
-    #[inline(never)]
-    fn track(code: &mut FastMap<i64, PageCode>, bus: &M, key: (i64, i64)) {
-        let page = page_of(key.1);
-        let kept = code.entry(page).or_insert_with(|| PageCode {
-            writes: bus.code_writes_settled_on(page),
-            keys: Vec::new(),
-            module: None,
-        });
-        kept.keys.push(key);
     }
 
     /// The code reachable from pc without leaving its page: through
@@ -826,34 +845,191 @@ impl<M: JitMemory> Jit<M> {
         code
     }
 
-    /// Compile the code at `key`'s pc, now hot, and keep it (or that
-    /// nothing compiles there). Out of `run`'s line: it is rare, and
-    /// inlined there its setup cost every call `run` declines.
+    /// `key` is not in the lookaside: take this hart's `visits` to it to
+    /// its page's set, and keep its block if the set has one or this
+    /// visit compiles it, or count it cold if neither. True
+    /// if the lookaside has the key now; false to leave this pc to the
+    /// interpreter. Out of `run`'s line: it is rare, and inlined there
+    /// its setup cost every call `run` declines.
     #[cold]
     #[inline(never)]
-    fn add(&mut self, hart: &mut Hart, bus: &mut M, key: (i64, i64))
+    fn miss(&mut self, hart: &mut Hart, bus: &mut M, key: Key, visits: u32) -> bool
     where
         M::Layout: Lower,
     {
-        self.visits.remove(&key);
-        let code = Self::gather(hart, bus, key.0);
-        let block = self.compile(page_of(key.1), code, key.0);
-        self.compiled += u64::from(block.is_some());
-        self.blocks.insert(key, block);
+        if self.store.sets.blocks() >= BLOCKS_MAX {
+            self.retire_all();
+        }
+        let page = page_of(key.1);
+        // A new set notes the page's count of settled code writes, read
+        // under the store's lock before any of its code is gathered.
+        //
+        // Settled, not the page's count of code writes: a write counts
+        // on its page before the RAM, and a hart keeps its decoded code
+        // by the RAM's count, so a page's count can include a write whose
+        // old words a gather still decodes from its hart's cache; noted,
+        // that block would outlive the write. A settled write was counted
+        // on the RAM before the read, so a hart that reads the same count
+        // with Acquire before it gathers finds its words (the claim's
+        // check, below). A write not yet settled, here or racing a
+        // gather, leaves the noted count short of the page's, and the
+        // block is dropped at the next look. That look comes: the write
+        // counts on the RAM before it settles.
+        let set = match self.local.get(&page) {
+            Some(local) => Arc::clone(&local.set),
+            None => {
+                let mut made = false;
+                let set = self.store.sets.set(page, || {
+                    made = true;
+                    bus.code_writes_settled_on(page)
+                });
+                // A set another hart made may be older than a write this
+                // hart has seen counted, that hart not having looked
+                // since (an exec into recycled frames, run by a hart new
+                // to them): take none. This page count includes every
+                // write whose RAM count this hart has acted on: `writes`
+                // is only set by `refresh`, after its Acquire fence, and
+                // `run` calls `refresh` before the lookup that leads
+                // here, in the same pass, whenever the count it loaded
+                // moved. A new RAM whose count equals the old one's skips
+                // that fence but misses nothing: a store serves one RAM
+                // (`Jit::sharing`), so a JIT that changes RAM has its
+                // store to itself, emptied by `retire_all`, and every set
+                // in it since is one this JIT made. Unlike, the set is
+                // stale, or a write is not yet settled; either way retire
+                // it and interpret this time, with no retry, which a
+                // write in flight would only repeat. A set made by this
+                // call is left to the claim's check and the next look, as
+                // before the store was shared: its count was read just
+                // now, and any block this hart gathers into it is fetched
+                // after that fence. A block another hart compiles into it
+                // is checked when found (`Visit::Found`, below).
+                if !made && bus.code_writes_on(page) != set.writes {
+                    self.store.sets.retire(&set);
+                    return false;
+                }
+                let local = Local { set: Arc::clone(&set), keys: Vec::new() };
+                self.local.insert(page, local);
+                set
+            }
+        };
+        match set.visit(key, visits) {
+            Visit::Found(block) => {
+                // Another hart may have compiled it, from its decoded
+                // code, when its look had not yet seen a write this
+                // hart has (one not yet settled when this hart made the
+                // set): take no block from a set older than the page's
+                // count as this hart reads it, after its fence. The
+                // adopt check, above, covers a set another hart made;
+                // this covers a block another hart compiled into any
+                // set, this hart's own included.
+                if bus.code_writes_on(page) != set.writes {
+                    self.forget(page);
+                    self.store.sets.retire(&set);
+                    return false;
+                }
+                if block.is_some() {
+                    sync_instructions();
+                }
+                self.keep(page, key, block);
+                true
+            }
+            Visit::Cold(seen) => {
+                match self.cold.entry(key) {
+                    Entry::Occupied(tally) => tally.into_mut().seen = seen,
+                    Entry::Vacant(first) => {
+                        first.insert(Tally { held: 0, seen });
+                        let local =
+                            self.local.get_mut(&page).expect("the page's set was just visited");
+                        local.keys.push(key);
+                    }
+                }
+                false
+            }
+            Visit::Retired => {
+                // Another hart retired it: the page was written, or a
+                // `fence.i` retired every page. Its blocks here go too,
+                // as a later look would find them against the next set.
+                self.forget(page);
+                false
+            }
+            Visit::Claim(claim) => {
+                // The set's count may have been read by another hart,
+                // whose Acquire ordered its own reads, not this hart's:
+                // this hart's decoded code may still hold words a write
+                // that count includes replaced, and a block gathered from
+                // them would carry a count no look finds stale. Read here,
+                // with Acquire, the same count orders this hart's gather
+                // after every write it includes. A count that moved since
+                // the set was made means a write the set predates: compile
+                // nothing into it; retire it, and the page's next set is
+                // made after the write.
+                if bus.code_writes_settled_on(page) != set.writes {
+                    claim.decline();
+                    self.forget(page);
+                    self.store.sets.retire(&set);
+                    return false;
+                }
+                let code = Self::gather(hart, bus, key.0);
+                // Outside the set's lock, so the page's other keys are
+                // found, counted and claimed meanwhile; compiles into the
+                // page's module take turns on its own lock (`compile`).
+                // The page's first module is made outside it too, and
+                // only put in under it: a claim on another key that put
+                // one in first wins, and this spare is dropped.
+                let block = if code.is_empty() {
+                    None
+                } else {
+                    let kit = match claim.kit(|kit| kit.clone()) {
+                        Some(kit) => kit,
+                        None => {
+                            let fresh = self.code();
+                            claim.kit(|kit| Arc::clone(kit.get_or_insert(fresh)))
+                        }
+                    };
+                    self.compile(&kit, code, key.0)
+                };
+                self.compiled += u64::from(block.is_some());
+                let Some(block) = claim.publish(block) else {
+                    // Retired while it compiled: the block is not run,
+                    // and the page is looked up again next time.
+                    self.forget(page);
+                    return false;
+                };
+                self.keep(page, key, block);
+                true
+            }
+        }
     }
 
-    /// Compile the code found from pc, on physical page `page`, into one
-    /// function entered at pc, in the page's module (made now if it has
-    /// none). Jumps within it are jumps in host code; leaving it returns.
-    fn compile(&mut self, page: i64, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
+    /// Keep `key`'s block, from its page's set, in the lookaside.
+    fn keep(&mut self, page: i64, key: Key, block: Option<Arc<Block<M>>>) {
+        if self.cold.remove(&key).is_none() {
+            let local = self.local.get_mut(&page).expect("the page's set was just visited");
+            local.keys.push(key);
+        }
+        let old = self.look.insert(key, block);
+        debug_assert!(old.is_none(), "a key is kept once");
+    }
+
+    /// A page's module, new, for its set's kit.
+    fn code(&self) -> Arc<Code> {
+        Code::new(Some(new_module::<M>(&self.isa)), self.store.live())
+    }
+
+    /// Compile the code found from pc into one function entered at pc,
+    /// in its page's module, `kit`, whose lock it holds meanwhile: one
+    /// compile at a time into a module, without the set's lock. Jumps
+    /// within it are jumps in host code; leaving it returns.
+    fn compile(&mut self, kit: &Arc<Code>, code: Vec<(i64, Insn)>, entry: i64) -> Option<Block<M>>
     where
         M::Layout: Lower,
     {
         if code.is_empty() {
             return None;
         }
-        let kept = self.code.get_mut(&page).expect("a key's page is kept from its first visit");
-        let (module, helpers) = kept.module.get_or_insert_with(|| new_module::<M>(&self.isa));
+        let mut module = kit.module.lock().unwrap_or_else(PoisonError::into_inner);
+        let (module, helpers) = module.as_mut().expect("a kit's module, until it is freed");
         let helpers = *helpers;
         let index: FastMap<i64, usize> =
             code.iter().enumerate().map(|(i, (at, _))| (*at, i)).collect();
@@ -1186,7 +1362,7 @@ impl<M: JitMemory> Jit<M> {
         let code = module.get_finalized_function(id);
         // SAFETY: the function was built with exactly BlockFn's signature.
         let f = unsafe { std::mem::transmute::<*const u8, BlockFn<M>>(code) };
-        Some(Block { f, insns: insns.into_boxed_slice(), _tables: tables })
+        Some(Block { f, insns: insns.into_boxed_slice(), _tables: tables, _code: Arc::clone(kit) })
     }
 }
 
@@ -1359,8 +1535,8 @@ where
         let ram = bus.ram_id();
         if self.ram != Some(ram) {
             if self.ram.is_some() {
-                self.flush();
-                self.writes = bus.code_writes();
+                // `refresh` takes up the count, with its fence.
+                self.retire_all();
             }
             self.ram = Some(ram);
         }
@@ -1377,8 +1553,8 @@ where
             "the hart dropped its decoded code on a memory without STALE_CODE"
         );
         if M::STALE_CODE && hart.code_drops() != self.code_drops {
-            self.flush();
-            self.writes = bus.code_writes();
+            // `refresh` takes up the count, with its fence.
+            self.retire_all();
             self.code_drops = hart.code_drops();
         }
         let mut total = 0;
@@ -1386,7 +1562,7 @@ where
             // One load and one compare a block, as before pages kept their
             // code apart: the walk is out of line, and only when it moved.
             let now = bus.code_writes();
-            if now != self.writes || self.blocks.len() >= BLOCKS_MAX {
+            if now != self.writes || self.look.len() >= BLOCKS_MAX {
                 self.refresh(bus, now);
             }
             let pc = hart.pc;
@@ -1394,21 +1570,34 @@ where
             // Looking the code up may decode it, which marks it, but
             // never counts a code write.
             let key = (pc, physical);
-            if !self.blocks.contains_key(&key) {
-                let seen = match self.visits.entry(key) {
-                    Entry::Occupied(seen) => seen.into_mut(),
-                    Entry::Vacant(first) => {
-                        Self::track(&mut self.code, bus, key);
-                        first.insert(0)
+            // A hit is one lookup in this hart's own map: no lock, no
+            // atomic read-modify-write, no `Arc` cloned, no visit counted.
+            // The store is only for a miss.
+            let Some(found) = self.look.get(&key) else {
+                // A key this hart found cold is counted here, one more
+                // lookup, as when each JIT counted its own visits; the
+                // set sees them in batches, and at once when they would
+                // make the key hot by this hart's count of the set's.
+                // So one hart alone makes a key hot on the same visit as
+                // if it took the set every one.
+                let visits = match self.cold.get_mut(&key) {
+                    Some(tally) => {
+                        tally.held += 1;
+                        if tally.held < VISIT_BATCH
+                            && tally.seen.saturating_add(tally.held) < self.hot
+                        {
+                            break;
+                        }
+                        mem::take(&mut tally.held)
                     }
+                    None => 1,
                 };
-                *seen += 1;
-                if *seen < self.hot {
-                    break;
+                if self.miss(hart, bus, key, visits) {
+                    continue;
                 }
-                self.add(hart, bus, key);
-            }
-            let Some(Some(block)) = self.blocks.get(&key) else { break };
+                break;
+            };
+            let Some(block) = found else { break };
             let view = hart.jit_view(bus);
             let pages = self.pages.get(view);
             let mut ctx = Ctx::new(
@@ -1668,7 +1857,9 @@ mod pointers_under_miri {
         let groups = TlutGroups::new(1234);
         let at: *const [u8; 729] = groups.groups();
         let want = groups.apply(5, -7);
-        let block = Block { f: fake_block, insns: Box::new([]), _tables: vec![groups] };
+        let code = Code::new(None, &Arc::default());
+        let block =
+            Block { f: fake_block, insns: Box::new([]), _tables: vec![groups], _code: code };
         let blocks = vec![block];
         assert_eq!(helper_tlut(at, 5, -7), want);
         drop(blocks);
@@ -1711,8 +1902,7 @@ mod marks_newer_than_the_call {
         let (mut hart, mut views) = (Hart::new(0), Views::new());
         let mut jit = Jit::<Bus<PackedRam>>::new();
         let code = Jit::gather(&mut hart, &mut bus, 0);
-        Jit::track(&mut jit.code, &bus, (0, 0));
-        let block = jit.compile(0, code, 0).expect("compiles");
+        let block = jit.compile(&jit.code(), code, 0).expect("compiles");
         let (hart, bus) = (&mut hart, &mut bus);
         let view = hart.jit_view(bus);
         let pages = views.get(view);

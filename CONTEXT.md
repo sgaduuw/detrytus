@@ -9524,3 +9524,216 @@ which a page pays each time it compiles after a write; and the risk
 the spec names, `TryteRam` pages whose marks no longer go stale with a
 write elsewhere, which keep sending compiled stores to the core.
 
+### 2026-12-19 · One store of compiled code for the machine (#203, PR 2)
+
+PR 2 of docs/superpowers/specs/2026-12-19-shared-jit-design.md, built on
+PR 1's per-page invalidation. Labels: **MEASURED**, **TRACED**,
+**REASONED**. Measured on the laptop and on coruscant (below).
+
+**Eelco's calls (2026-12-19).** Reclamation by `Arc` count, not epoch
+slots. A `fence.i` that dropped the hart's decoded code retires the
+whole store. Rounds mode runs the same store and lookaside path, with a
+store of its own. #206 (a hart's compiled code leaked when its thread
+ended) is fixed by this PR.
+
+**What changed.**
+1. **The store** (rust/jit/src/store.rs, generic so Miri runs it with
+   stand-in blocks): one `PageSet` a physical page, in a map sharded 64
+   ways by page. A set holds the page's settled count of code writes
+   when it was made, its blocks and visit counts by key, the keys being
+   compiled and the page's module owner. Lock order: a shard's, then a
+   set's; a set's is held to look up, count, claim, publish and retire,
+   and to take or put in the page's module, never to compile or to make
+   the module (a first claim makes it outside the lock and puts it in
+   under it; a claim on another key that put one in first wins, and the
+   spare is dropped).
+2. **The module's owner** (`Code`, code.rs) holds the page's Cranelift
+   module; `Drop` runs `free_memory`. Every block holds an `Arc<Code>`,
+   the set holds one in its kit, so the last holder frees the module: the
+   set, a hart's lookaside, or a block running. That is #206 fixed
+   (`code_is_freed_when_its_last_holder_lets_go`, tests/shared.rs).
+3. **A lookaside a hart** (`Jit`): key to `Arc<Block>`, and by page the
+   set its keys came from. A hit reads one map of the hart's own: no
+   lock, no RMW, no `Arc` cloned, no visit counted. A miss visits the
+   key in the page's set (`Jit::miss`); a cold key's later visits the
+   hart counts itself and takes there in batches (ruling 5, below).
+4. **Parallel mode** makes one `CodeStore` in `Parallel::use_jit`, held
+   by `Shared`, so it outlives each hart's thread: a hart started
+   again or plugged in later starts warm. Rounds mode has its one JIT
+   on a store of its own.
+5. **A claim a key.** The visit that makes a key hot claims it and
+   compiles outside the set's lock; the page's other keys are visited,
+   found and claimed meanwhile. A claim ended without a publish (a
+   decline, a panic mid-compile, the set retired) wakes its waiters.
+6. **`fence.i`**, a new RAM and `BLOCKS_MAX` retire every set
+   (`retire_all`): the store's sets, all of them, are unlinked and
+   marked retired, and the hart that ran it clears its own lookaside.
+   It does not move the RAM's count, so other harts keep the blocks
+   already in their lookasides. Another hart lets go of page P's
+   retired blocks only on a miss on P (`Visit::Retired`), on a code
+   write to P, at its own `fence.i`, at a new RAM, or when its
+   lookaside, or the store at its miss, reaches `BLOCKS_MAX` (TRACED,
+   lib.rs `miss`, `refresh` and `run`).
+7. **Instruction sync.** A hart takes a block from a set (found, not
+   compiled by itself) and runs `sync_instructions` before its first
+   call of it: `isb` on aarch64, `__cpuid` on x86-64, a compiler fence
+   elsewhere. Cranelift cleans the instruction cache on the compiling
+   thread only (spec, fact 4). The x86-64 branch was built and run on
+   coruscant (x86-64 Linux), in its release build, the workspace's
+   tests and the guest litmus (MEASURED); at the MSRV, CI is its first
+   check.
+8. **`--stats`**: `drops` now counts compiled blocks the hart dropped
+   from its lookaside, its own or found in the store; `compiles` counts
+   blocks this hart compiled.
+9. **No `unsafe impl`.** `Send` and `Sync` for blocks and the store hold
+   by their fields (a block's code and tables are not written once it
+   is published; its `tlut` tables are its own, #173); a const assert in
+   code.rs fails the build if a field stops it. `free_memory`'s `unsafe`
+   moved into `Code::drop`; the one new `unsafe` is the `isb` in
+   `sync_instructions`.
+
+**Rulings made during the build, by the controller, for the owner to
+see.**
+1. **The adopt check and the found check.** A hart new to a page
+   checks the store's set against the page's count of code writes when
+   it first takes it, and retires it on a mismatch (interpret this
+   time, no retry). Without it, a hart that never ran page P takes P's
+   still-linked old set after a write and runs old code: trylobite's
+   exec onto another hart. It applies to sets another hart made.
+   `a_jit_new_to_a_written_page_does_not_run_its_old_code`. A hart that
+   finds a block in a set (`Visit::Found`) checks the same count against
+   the set's first, and on a mismatch drops the page's blocks, retires
+   the set and interprets. It applies to blocks another hart compiled
+   into any set, this hart's own included: a hart that made a set while
+   a write it had seen counted was not yet settled on the page, and
+   ran the new word, would otherwise take a block that a hart which had
+   not seen the write compiled from the old one, and run the old code
+   after the new (found in the final review; failed as `left: Some(101)
+   right: Some(200)` before the fix).
+   `a_jit_takes_no_block_older_than_a_write_it_has_seen_from_a_set_it_made`
+   (tests/port_like.rs).
+2. **The claim check.** The compiling hart reads the page's settled
+   count itself, with Acquire, before it gathers, and declines if it
+   differs from the set's: the hart that made the set read the count
+   with its own fence, which orders nothing for this hart's decoded
+   code. The adopt check hides it where the set is another hart's, so
+   `a_claim_on_a_set_made_before_a_settled_write_declines`
+   (tests/port_like.rs) scripts the memory to reach it.
+3. **Compiling outside the set's lock, a visit to the key being
+   compiled waits.** The plan's `try_lock` and `Busy` decline, and the
+   spec's "the others interpret meanwhile", made every hart on the page
+   interpret for a whole compile, and the release guest litmus (each
+   hart at most one interpreted instruction per 100 tries,
+   `INTERPRETED_PER_100_TRIES` in
+   rust/parallel/src/tests/litmus/guest.rs; run as `cargo test
+   --release -p detrytus-parallel --lib`) failed 3 of 3: 40k to 155k
+   interpreted instructions per hart per case, against 8 at base
+   (MEASURED in review: release build, the guest litmus test). With the
+   claim a waiter waits for the compile of its key, which may itself
+   queue on the page's module lock (`Code::module`) behind compiles of
+   other keys of the same page: one compile of the key plus any compiles
+   of the page ahead of it (REASONED; the Task 5 measurement will check
+   it), where at base a hart compiled the key itself. After the fix the
+   litmus passes as base does, as the implementer reported: 24 cases at
+   8 interpreted and IRIW at 16, the same as base 7176236 (reported by
+   the implementer, not rerun here). `a_busy_set_declines` went with
+   it.
+4. **`writes`** (the JIT's last-seen count of the RAM's code writes) is
+   set only in `refresh`, after its Acquire fence. The adopt check
+   rests on it: a page count read in `miss` includes every write whose
+   RAM count this hart has acted on.
+5. **Visits to cold code are counted by each hart, and taken to the
+   set in batches.** A miss once took every visit to the set: the set's
+   `Arc`, its lock and three lookups in its maps, some hundred host
+   instructions a visit where each JIT had counted its own in two
+   lookups. Cold visits are a third of the lookaside's lookups in
+   trylobite's benchmark (3.21M of 8.39M, MEASURED: counted in an
+   instrumented build, rounds mode, packed), and rounds mode ran 1.0%
+   more host instructions than base on both layouts. Now a key's first
+   visit goes to the set, so a hart finds a block another hart compiled
+   at once; while the key stays cold the hart counts its visits itself
+   (`Jit::cold`), and takes them to the set every `VISIT_BATCH` (64)
+   visits, or at once when they would make the key hot by the set's
+   count as last answered. One hart alone makes a key hot on the same
+   visit as before; the claim, its wait and compile-once are unchanged,
+   as the set still decides. Under threads the set's count lags the
+   harts' visits by up to 63 a hart, and a hart that found a key cold
+   finds another hart's block for it at most 64 of its visits late
+   (tests/shared.rs,
+   `a_jit_that_found_a_key_cold_finds_its_block_within_a_batch`).
+   Visits a hart holds go with its page's set (a retire, `forget`) and
+   with the hart's life; at `BLOCKS_MAX` those taken just before the
+   store empties count on the page's next set.
+
+**Ordering, as built** (REASONED). B is inside a block from P when A's
+write retires P's set. B holds the block through its lookaside's
+`Arc<Block>`, which holds `Arc<Code>`, so the module stands until B lets
+go, whoever retired. Retiring unlinks the set from the store, marks it
+retired and releases its blocks; the module is freed by `Code`'s `Drop`
+in the last holder. A hart parked in `wfi` keeps retired code alive
+until it wakes (memory, never a use after free). The block-entry path is
+PR 1's: one Relaxed load of the RAM's count and a lookaside lookup. The
+Miri model (store.rs `retired_code_is_freed_after_the_last_holder`; run
+as `cargo miri test -p detrytus-jit --lib
+store::tests::retired_code_is_freed_after_the_last_holder`;
+miri-fast.yml runs `store::tests::`) failed under Miri with retire
+freeing early (MEASURED, Task 1's sabotage run of the retire path): Miri
+reported a data race between the holder's read of the payload and the
+free, and the use after free (a dangling box) only with its race
+detector off (`-Zmiri-disable-data-race-detector`).
+
+**Tests.** The store's, in store.rs: a set made once a page; one claim
+at `hot`; visits brought together count as many; a visit to a key being
+compiled waits (and is seen waiting); other keys are not blocked; a
+claim dropped unpublished wakes its waiters; a retire during a compile
+wakes them and drops the publish; retire unlinks only the set it was
+given; a retired set answers `Retired`; retire and `retire_all` free
+after the last holder. JIT: tests/shared.rs (two JITs on one store
+compile a loop once; the module freed only by its last holder; a JIT new
+to a written page runs none of its old code; a JIT that found a key cold
+finds its block within a batch); tests/port_like.rs, on scripted counts
+(a claim on a set made before a settled write declines; a JIT takes no
+block older than a write it has seen from a set it made). Threads
+(rust/parallel/tests/jit.rs): harts running one loop compile it once; a
+hart started after another ran the code compiles none of it; a page
+rewritten again and again while others run it.
+
+**Left to measure, and known.**
+- Measured, 2026-12-19 (MEASURED). Matched release builds: base
+  1aa3b18, a control copy of it, and PR 2 at d6fb70d (the #328 harness
+  on coruscant; the laptop's at 7b4b2eb for the harness, d6fb70d for
+  instruction counts and the benchmark's 1 hart). Interleaved, medians.
+  - #328 harness (`small`, 8 clients, 30 s warm-up, 10 s window,
+    medians of 3), req/s, base / control / PR 2:
+    - coruscant, no exec: 1 hart 696 / 711 / 697; 6 harts 753 / 772 /
+      839 (6/1 1.08 to 1.20). With an exec before the window: 1 hart
+      723 / 724 / 716; 6 harts 782 / 772 / 841.
+    - laptop (7b4b2eb), no exec: 6 harts 836 / 832 / 940 (6/1 0.84 to
+      1.01); with an exec: 6 harts 793 / 801 / 931. The laptop's 1-hart
+      figures move with its P/E cores (930 to 1,041 in one cell).
+  - Compiles in a whole run at 6 harts, no exec: about 4,500 to 4,900
+    at base, 1,271 to 1,313 with PR 2, where 1 hart makes 1,196 to
+    1,269. Each hot block is compiled about once for the machine.
+  - trylobite's benchmark, laptop: rounds mode runs the same 154,226,751
+    steps on every build, tryte and packed, JIT and `--no-jit`. Host
+    instructions (`/usr/bin/time -l`, 3 runs): packed 53.52 to 53.55 G
+    at base, 53.35 to 53.39 G with PR 2 (-0.3%); tryte 52.87 to 52.88 G
+    against 52.61 to 52.62 G (-0.5%). `--threads` wall, detrytus' own,
+    medians: 1 hart 2.383 s base, 2.390 s PR 2 (5 runs); 3 harts 2.480
+    against 2.107 s; 6 harts 3.054 against 2.091 s (3 runs, 7b4b2eb).
+  - Before ruling 5 (7b4b2eb) rounds mode ran +1.0% host instructions
+    on both layouts and coruscant's 1 hart lost 1.5% to 3.6%; ruling 5
+    took that back.
+  - Coruscant (x86-64 Linux) ran the workspace's tests and the release
+    parallel `--lib` tests (guest litmus, 26 passed) at d6fb70d: both
+    exit 0.
+- `Arc<Block>`'s strong count sits on the line of the block's `f` and
+  `insns`: a block's refcount changes only on keep, drop and retire, but
+  false sharing on a hot block's line is to look for in the benchmark
+  (REASONED).
+- One RAM a store is held by doc, not by type.
+- A hart waiting on a compile does not look at its interrupt lines or
+  the halt for that compile (0.5 to 1 ms) and any compiles of the same
+  page ahead of it on the module's lock (REASONED; the Task 5
+  measurement will check the queue). At base it blocked for one compile,
+  its own.

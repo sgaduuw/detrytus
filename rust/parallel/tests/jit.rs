@@ -432,37 +432,33 @@ new:    addi  a0, zero, 2
 /// then run a loop on page 0, compiled; hart 0 rewrites the routine's
 /// first word, as an exec writes a program's frames, while they wait,
 /// then lets them go on. The write drops only the blocks compiled from
-/// page 2 (#203): each of harts +1 and -1 drops its one block of the
-/// routine and no other, and runs its loop compiled. Hart 0 compiled
-/// nothing from page 2 and drops nothing. Each hart's `fence r, r`
-/// after seeing the flag orders its later look at the RAM's count after
-/// hart 0's write, so no hart can finish before it sees the write.
+/// page 2 (#203): each of harts +1 and -1 drops its lookaside's one
+/// block of the routine and no other, and runs its loop compiled. Hart
+/// 0 compiled nothing from page 2 and drops nothing. Each hart's `fence
+/// r, r` after seeing the flag orders its later look at the RAM's count
+/// after hart 0's write, so no hart can finish before it sees the write.
+///
+/// The harts share one store of compiled code, so which hart compiles
+/// each of page 2's blocks, and when, is a matter of timing. So hart -1
+/// starts only once hart +1 has called the routine, and hart 0's code
+/// and the harts' wait are on pages of their own: hart -1 finds the
+/// routine's one block compiled.
+///
+/// A hart's wait spins count toward its `instret` too, so the test
+/// bounds every instruction the hart interpreted, spins included, not
+/// the loop's alone: under the loop's 150,000 steps, the loop cannot
+/// have run interpreted.
 #[test]
 fn a_code_write_on_one_page_keeps_other_harts_code_from_other_pages() {
-    let program = format!(
-        r#"
+    let program = r#"
         .equ  SLOT, 39366          # RAM page 2: the routine
+        .equ  MAIN, 59049          # RAM page 3: hart 0's code
+        .equ  WAIT, 78732          # RAM page 4: where harts +1 and -1 wait
         .equ  FLAG, DATA
         .equ  READY, DATA + 3
         .equ  DONE, DATA + 6
-{START_TWO}
-        li    t4, READY
-        li    t2, 2
-1:      lw    t1, 0(t4)
-        bne   t1, t2, 1b
-        la    t0, new
-        lw    t1, 0(t0)
-        li    t0, SLOT
-        sw    t1, 0(t0)
-        fence w, w
-        li    t4, FLAG
-        li    t1, 1
-        sw    t1, 0(t4)
-        li    t4, DONE
-2:      lw    t1, 0(t4)
-        bne   t1, t2, 2b
-        li    t6, POWER
-        sw    zero, 0(t6)
+        la    t0, main
+        jalr  r0, 0(t0)
 
 work:   li    s3, 50
 3:      li    t0, SLOT
@@ -472,11 +468,9 @@ work:   li    s3, 50
         li    t4, READY
         li    t5, 1
         amoadd t3, t5, (t4)
-        li    t4, FLAG
-4:      lw    t1, 0(t4)
-        beqz  t1, 4b
-        fence r, r
-        li    s3, 50000
+        la    t0, wait
+        jalr  r0, 0(t0)
+loop:   li    s3, 50000
 5:      addi  t0, t0, 1
         addi  s3, s3, -1
         bnez  s3, 5b
@@ -486,16 +480,54 @@ work:   li    s3, 50
         li    t0, -1
         sw    t0, CONTROL(t1)
 new:    addi  a0, zero, 2
+
         .org  SLOT
         addi  a0, zero, 1
         jalr  r0, 0(ra)
-"#
-    );
-    let (report, _) = run(&program, 3, true);
+
+        .org  MAIN
+main:   la    t1, work             # hart +1, then once it is ready, hart -1
+        li    t2, 1
+        li    s0, SLOTS + 27
+        sw    t1, START_PC(s0)
+        sw    t2, CONTROL(s0)
+        li    t4, READY
+1:      lw    t3, 0(t4)
+        bne   t3, t2, 1b
+        li    s0, SLOTS - 27
+        sw    t1, START_PC(s0)
+        sw    t2, CONTROL(s0)
+        li    t2, 2
+2:      lw    t3, 0(t4)
+        bne   t3, t2, 2b
+        la    t0, new
+        lw    t1, 0(t0)
+        li    t0, SLOT
+        sw    t1, 0(t0)
+        fence w, w
+        li    t4, FLAG
+        li    t1, 1
+        sw    t1, 0(t4)
+        li    t4, DONE
+6:      lw    t1, 0(t4)
+        bne   t1, t2, 6b
+        li    t6, POWER
+        sw    zero, 0(t6)
+
+        .org  WAIT
+wait:   li    t4, FLAG
+4:      lw    t1, 0(t4)
+        beqz  t1, 4b
+        fence r, r
+        la    t0, loop
+        jalr  r0, 0(t0)
+"#;
+    let (report, _) = run(program, 3, true);
     assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
     for h in [-1, 1] {
         assert_eq!(report.drops[&h], 1, "hart {h} dropped only the routine's block: {report:?}");
-        assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
+        let interpreted = report.instret[&h] - report.compiled[&h];
+        assert!(interpreted < 150_000, "hart {h} ran its 150,000-step loop compiled: {report:?}");
     }
     assert_eq!(report.drops[&0], 0, "hart 0 compiled nothing from page 2: {report:?}");
 }
@@ -543,4 +575,246 @@ stop:   li    t1, LOCAL
     assert_eq!(report.ended, Ended::Exit(0));
     assert!(report.compiled.keys().eq(report.instret.keys()), "{report:?}");
     assert!(report.compiled.values().all(|&n| n == 0), "interpreted: {report:?}");
+}
+
+/// Each hart's work in `harts_running_one_loop_compile_it_once`: a loop
+/// of calls, so that it is many blocks (a call's return is entered
+/// afresh), then a count of harts done; hart 0 waits for every hart and
+/// powers off. With more than one hart, hart 0 starts the others first.
+fn one_loop(harts: i64) -> String {
+    let start = if harts > 1 { START_TWO } else { "" };
+    format!(
+        r#"
+        .equ  DONE, DATA
+{start}
+work:   li    s2, 50000
+        li    t5, 1
+1:      jal   ra, f1
+        jal   ra, f2
+        jal   ra, f3
+        jal   ra, f4
+        addi  s2, s2, -1
+        bnez  s2, 1b
+        li    t4, DONE
+        amoadd t3, t5, (t4)
+        csrr  s1, hartid
+        bnez  s1, stop
+        li    t0, {harts}
+2:      lw    t3, 0(t4)
+        bne   t3, t0, 2b
+        li    t6, POWER
+        sw    zero, 0(t6)
+stop:   li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+f1:     addi  t0, t0, 1
+        ret
+f2:     addi  t0, t0, 2
+        ret
+f3:     addi  t0, t0, 3
+        ret
+f4:     addi  t0, t0, 4
+        ret
+"#
+    )
+}
+
+/// Three harts run the same loop, compiled: the code is compiled once,
+/// by whichever hart comes to each block first, and the others run it
+/// (#203). Their compiles, summed, are one hart's for the same program,
+/// plus the code where their paths part (hart 0's start of the others
+/// and its wait, the others' entry at `work` and their stop). A hart
+/// that comes to a block another is compiling waits for it, so each is
+/// compiled once; which hart compiles it is a matter of timing, so the
+/// bound is under two harts' worth: a hart compiling a copy of its own,
+/// as each did before #203, makes about three (41 against one hart's 13
+/// when this was written; shared, 15 to 19).
+#[test]
+fn harts_running_one_loop_compile_it_once() {
+    let (one, _) = run(&one_loop(1), 1, true);
+    assert_eq!(one.ended, Ended::Exit(0), "{one:?}");
+    let alone: i64 = one.compiles.values().sum();
+    let (report, _) = run(&one_loop(3), 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
+    for h in [-1, 0, 1] {
+        assert!(report.compiled[&h] > 100_000, "hart {h} ran its loop compiled: {report:?}");
+    }
+    let together: i64 = report.compiles.values().sum();
+    assert!(together < 2 * alone, "{together} compiles, one hart alone {alone}: {report:?}");
+}
+
+/// Hart 0 runs `work` until it is compiled, then starts hart +1 there:
+/// hart +1 finds every block it runs compiled, in the store that every
+/// hart and every life of one shares, and compiles none (#203).
+///
+/// Hart +1 runs only code hart 0 ran first, and nothing compiles on its
+/// page while it does. Hart 0 goes on compiling as hart +1 starts, and
+/// a block it compiles on hart +1's page could be one hart +1 comes to,
+/// so hart 0's own code is on a page of its own. So is `poke`, which
+/// makes every device store, hart +1's stop too: compiled code leaves a
+/// device store to the interpreter, and the JIT is asked again past it.
+#[test]
+fn a_hart_started_after_another_ran_its_code_compiles_none_of_it() {
+    let program = r#"
+        .equ  MAIN, 39366           # RAM page 2: hart 0's code
+        .equ  DONE, DATA
+        la    t0, main
+        jalr  r0, 0(t0)
+
+work:   li    s2, 50000
+2:      addi  t0, t0, 1
+        addi  s2, s2, -1
+        bnez  s2, 2b
+        csrr  s1, hartid
+        bnez  s1, 3f
+        ret
+3:      li    t4, DONE
+        li    t5, 1
+        sw    t5, 0(t4)
+        li    a0, LOCAL + CONTROL
+        li    a1, -1
+        la    t0, poke
+        jalr  ra, 0(t0)
+
+        .org  MAIN
+poke:   sw    a1, 0(a0)             # a1 to device address a0
+        ret
+main:   la    t0, work              # an entry of its own, as hart +1's
+        jalr  ra, 0(t0)
+        li    a0, SLOTS + 27 + START_PC
+        la    a1, work
+        la    t0, poke
+        jalr  ra, 0(t0)
+        li    a0, SLOTS + 27 + CONTROL
+        li    a1, 1
+        la    t0, poke
+        jalr  ra, 0(t0)
+        li    t4, DONE
+1:      lw    t3, 0(t4)
+        beqz  t3, 1b
+        li    t6, POWER
+        sw    zero, 0(t6)
+"#;
+    let (report, _) = run(program, 3, true);
+    assert_eq!(report.ended, Ended::Exit(0), "{report:?}");
+    assert!(report.compiled[&1] > 100_000, "hart +1 ran `work` compiled: {report:?}");
+    assert_eq!(report.compiles[&1], 0, "hart +1 compiled none of it: {report:?}");
+}
+
+/// Hart 0 rewrites a routine's first instruction again and again, to
+/// `addi a0, zero, 1` and to `addi a0, zero, 2` in turn, while harts
+/// +1 and -1 call it: each write is followed by `fence w, w` and a bump
+/// of a generation word, and hart 0 writes again only once both have
+/// seen the last. Every call must return 1 or 2, old code or new, as
+/// the harts run no `fence.i` until the end (isa.md 7.12). Then each
+/// reads the last generation, `fence r, r` and `fence.i`, and calls the
+/// routine once more: it must run the last version written. An odd
+/// number of writes leaves the routine other than it began. Compiled
+/// code for the page is shared by the harts (#203), so one hart's
+/// compiling, retiring and finding of it races the others'.
+#[test]
+fn a_page_rewritten_again_and_again_while_others_run_it() {
+    const WRITES: i64 = 201;
+    let program = format!(
+        r#"
+        .equ  SLOT, 39366          # RAM page 2: the routine
+        .equ  GEN, DATA            # writes made
+        .equ  SEEN, DATA + 81      # hart h's at SEEN + 3h: last GEN seen, plus 1
+        .equ  RESULT, DATA + 162   # hart h's at RESULT + 3h
+        .equ  BAD, DATA + 243      # calls that returned neither 1 nor 2
+        .equ  DONE, DATA + 324
+{START_TWO}
+        la    t0, one
+        lw    s4, 0(t0)
+        la    t0, two
+        lw    s5, 0(t0)
+        li    s2, 0                # the generation
+1:      addi  t2, s2, 1            # wait until both harts have seen it
+        li    t4, SEEN - 3
+2:      lw    t1, 0(t4)
+        bne   t1, t2, 2b
+        li    t4, SEEN + 3
+3:      lw    t1, 0(t4)
+        bne   t1, t2, 3b
+        addi  s2, s2, 1
+        li    t0, SLOT             # s5 is the version to write: 2 first
+        sw    s5, 0(t0)
+        mv    t1, s5
+        mv    s5, s4
+        mv    s4, t1
+        fence w, w
+        li    t4, GEN
+        sw    s2, 0(t4)
+        li    t2, {WRITES}
+        bne   s2, t2, 1b
+        li    t4, DONE
+        li    t2, 2
+5:      lw    t1, 0(t4)
+        bne   t1, t2, 5b
+        fence r, r
+        li    t4, BAD
+        lw    a0, 0(t4)
+        li    t4, RESULT - 3       # the last version, 2, on both
+        lw    t1, 0(t4)
+        addi  t1, t1, -2
+        beqz  t1, 6f
+        addi  a0, a0, 1000
+6:      li    t4, RESULT + 3
+        lw    t1, 0(t4)
+        addi  t1, t1, -2
+        beqz  t1, 7f
+        addi  a0, a0, 1000
+7:      li    t6, POWER
+        sw    a0, 0(t6)
+
+work:   csrr  s1, hartid
+        add   s6, s1, s1           # 3h
+        add   s6, s6, s1
+        li    t5, 1
+8:      li    t0, SLOT
+        jalr  ra, 0(t0)
+        addi  t1, a0, -1           # (a0 - 1)(a0 - 2) is 0 for 1 and 2
+        addi  t2, a0, -2
+        mul   t1, t1, t2
+        beqz  t1, 9f
+        li    t4, BAD
+        amoadd t3, t5, (t4)
+9:      li    t4, GEN
+        lw    t1, 0(t4)
+        addi  t2, t1, 1
+        li    t4, SEEN
+        add   t4, t4, s6
+        sw    t2, 0(t4)
+        li    t2, {WRITES}
+        bne   t1, t2, 8b
+        fence r, r
+        fence.i
+        li    t0, SLOT
+        jalr  ra, 0(t0)
+        li    t4, RESULT
+        add   t4, t4, s6
+        sw    a0, 0(t4)
+        li    t4, DONE
+        amoadd t3, t5, (t4)
+        li    t1, LOCAL
+        li    t0, -1
+        sw    t0, CONTROL(t1)
+one:    addi  a0, zero, 1
+two:    addi  a0, zero, 2
+        .org  SLOT
+        addi  a0, zero, 1
+        jalr  r0, 0(ra)
+"#
+    );
+    let (report, _) = run(&program, 3, true);
+    assert_eq!(
+        report.ended,
+        Ended::Exit(0),
+        "1000 a hart that ran old code after fence.i, \
+         1 a call that returned neither version: {report:?}"
+    );
+    for h in [-1, 1] {
+        assert!(report.compiled[&h] > 0, "hart {h} ran compiled: {report:?}");
+        assert!(report.drops[&h] > 0, "hart {h} dropped retired shared code: {report:?}");
+    }
 }
