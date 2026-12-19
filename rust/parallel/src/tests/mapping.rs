@@ -194,6 +194,10 @@ unsafe impl JitMemory for Recording {
         self.port.code_writes_on(page)
     }
 
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        self.port.code_writes_settled_on(page)
+    }
+
     fn cleared(&mut self) {
         self.port.cleared();
     }

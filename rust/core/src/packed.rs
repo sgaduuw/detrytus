@@ -144,6 +144,9 @@ struct Page {
     /// How many code writes have hit this page (`Ram::code_writes_on`),
     /// each counted here before it is counted on the RAM (`hit_code`).
     writes: AtomicU64,
+    /// How many of them have also been counted on the RAM, each counted
+    /// here last (`Ram::code_writes_settled_on`, `hit_code`).
+    settled: AtomicU64,
 }
 
 /// What compiled code needs to know of the layout to load and store a
@@ -231,7 +234,8 @@ pub struct PackedRam {
     id: RamId,
     ram_pages: i64,
     chunks: Box<[AtomicPtr<Chunk>]>,
-    /// How many stores have hit a decoded word.
+    /// How many code writes there have been, one for each page a store
+    /// over decoded code hit (`Ram::code_writes`).
     code_writes: AtomicU64,
     /// Held to clear a page's stale marks and tag it with its count
     /// (`shared_mark_code`): a page is cleared once per code write on it,
@@ -305,14 +309,24 @@ impl PackedRam {
         pg.code_at.load(Relaxed) >= pg.writes.load(Relaxed)
     }
 
-    /// A store hit decoded code on `pg`: every hart drops what it
-    /// decoded, and compiled code built from `pg`. The page's count
-    /// first, then the RAM's with Release, so a hart that reads the
-    /// RAM's moved and then fences with Acquire reads the page's moved
-    /// too (the JIT, `Jit::refresh`).
+    /// A store hit decoded code on `pg`, its words already stored: every
+    /// hart drops what it decoded, and compiled code built from `pg`.
+    /// Three counts, in this order:
+    /// - the page's `writes`, which makes its marks stale;
+    /// - the RAM's, with Release: a hart that reads it moved and then
+    ///   fences with Acquire reads `writes` moved too (`Jit::refresh`);
+    /// - the page's `settled`, with Release: a hart that reads it with
+    ///   Acquire then reads the RAM's count moved, so drops its decoded
+    ///   code, and the new words (`Jit::track`).
+    ///
+    /// Between the first and the last a hart can see the page's `writes`
+    /// moved while its decoded code is still current by the RAM's count;
+    /// a block it gathers then is counted by `settled`, which leaves this
+    /// write out, so the JIT drops it once it sees `writes` (#203).
     fn hit_code(&self, pg: &Page) {
         pg.writes.fetch_add(1, Relaxed);
         self.code_writes.fetch_add(1, Release);
+        pg.settled.fetch_add(1, Release);
     }
 
     /// Store tryte `t` at addr, clearing its word's epoch in the same
@@ -683,6 +697,12 @@ impl PackedRam {
     fn shared_code_writes_on<H>(&self, page: i64) -> u64 {
         self.page(page).map_or(0, |pg| pg.writes.load(Relaxed))
     }
+
+    fn shared_code_writes_settled_on<H>(&self, page: i64) -> u64 {
+        // Acquire: every write counted here was counted on the RAM first,
+        // with Release (`hit_code`).
+        self.page(page).map_or(0, |pg| pg.settled.load(Acquire))
+    }
 }
 
 /// Implements `Ram` on `$t`, a type that derefs to a `PackedRam`: each
@@ -781,6 +801,10 @@ macro_rules! ram_through {
 
             fn code_writes_on(&self, page: i64) -> u64 {
                 PackedRam::shared_code_writes_on::<$t>(self, page)
+            }
+
+            fn code_writes_settled_on(&self, page: i64) -> u64 {
+                PackedRam::shared_code_writes_settled_on::<$t>(self, page)
             }
 
             $step

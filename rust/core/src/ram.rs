@@ -131,6 +131,14 @@ pub trait Ram {
     /// and code decoded from any other page is not, for this write.
     fn code_writes_on(&self, page: i64) -> u64;
 
+    /// How many of those hit page `page` and have been counted on the RAM
+    /// too (`code_writes`), as a code write counts on the page, then the
+    /// RAM, then here; on one thread, `code_writes_on`. A hart that reads
+    /// this, then its decoded code, finds every write counted here
+    /// already in its decoded code, which `code_writes_on` does not
+    /// promise while a write is between the two.
+    fn code_writes_settled_on(&self, page: i64) -> u64;
+
     /// Step `hart` on a bus of this layout: `hart.step(bus)`, and every
     /// layout rounds mode runs on implements it as just that (a handle
     /// that threads share, `Arc<PackedRam>`, refuses it). Not about RAM, but where the
@@ -197,7 +205,8 @@ pub struct TryteRam {
     /// count, forgets the page's words, and every hart drops its decoded
     /// code before its next fetch, and compiled code built from the page.
     code: HashMap<i64, Box<[u64]>>,
-    /// How many stores have hit a decoded word.
+    /// How many code writes there have been, one for each page a store
+    /// over decoded code hit (`Ram::code_writes`).
     code_writes: u64,
     /// How many of them hit each page, by page (`Ram::code_writes_on`).
     page_writes: HashMap<i64, u64>,
@@ -622,6 +631,11 @@ impl Ram for TryteRam {
 
     fn code_writes_on(&self, page: i64) -> u64 {
         self.page_writes.get(&page).copied().unwrap_or(0)
+    }
+
+    /// One thread counts a code write whole: the page's count.
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        self.code_writes_on(page)
     }
 
     // Not #[inline]: the point is that it is compiled here (`Ram::step`).

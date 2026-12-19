@@ -84,6 +84,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
 ///     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
+///     fn code_writes_settled_on(&self, p: i64) -> u64 { self.0.code_writes_settled_on(p) }
 ///     fn cleared(&mut self) {}
 /// }
 /// ```
@@ -130,6 +131,7 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
 ///     }
 ///     fn ram_view(&self, h: i64) -> RamView { self.0.ram_view(h) }
 ///     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
+///     fn code_writes_settled_on(&self, p: i64) -> u64 { self.0.code_writes_settled_on(p) }
 ///     fn cleared(&mut self) {}
 /// }
 /// ```
@@ -208,6 +210,16 @@ pub unsafe trait JitMemory: Memory {
     /// RAM with Release, so the page's count read is no older than the
     /// RAM's.
     fn code_writes_on(&self, page: i64) -> u64;
+
+    /// How many of those have been counted on the RAM too
+    /// ([`Ram::code_writes_settled_on`](crate::ram::Ram::code_writes_settled_on)),
+    /// read with Acquire: what the JIT notes for a page before it gathers
+    /// any of its code. Every write counted here moved
+    /// [`Memory::code_writes`] first, so the hart's decoded code, which
+    /// it keeps by that count, holds none of the old words; a write not
+    /// yet counted here is counted by `code_writes_on`, so the code
+    /// gathered is dropped at the JIT's next look.
+    fn code_writes_settled_on(&self, page: i64) -> u64;
 
     /// A store compiled code made in place cleared a reservation's
     /// epoch ([`Hart::jit_cleared`], which counts the break): do what

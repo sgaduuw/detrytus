@@ -160,6 +160,9 @@ fn run(seed: u64, ops: usize) {
         for page in 0..=5 {
             let (a, b) = (t.code_writes_on(page), p.code_writes_on(page));
             assert_eq!(a, b, "{at}: code writes on page {page}");
+            // On one thread every write is settled as soon as it is made.
+            let settled = (t.code_writes_settled_on(page), p.code_writes_settled_on(page));
+            assert_eq!(settled, (a, b), "{at}: settled code writes on page {page}");
         }
     }
     for a in (W - 25..W + 25).chain(TOP - 15..=TOP + 30) {

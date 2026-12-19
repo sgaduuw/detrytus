@@ -253,6 +253,10 @@ unsafe impl JitMemory for Bus {
         Bus::code_writes_on(self, page)
     }
 
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        Bus::code_writes_settled_on(self, page)
+    }
+
     /// Never called: no page takes stores in place while another hart
     /// holds a reservation (`page_ptr`).
     fn cleared(&mut self) {}
@@ -298,6 +302,10 @@ unsafe impl JitMemory for Bus<PackedRam> {
         Bus::code_writes_on(self, page)
     }
 
+    fn code_writes_settled_on(&self, page: i64) -> u64 {
+        Bus::code_writes_settled_on(self, page)
+    }
+
     /// Nothing more: one thread runs the harts, and the machine ends
     /// the batch of rounds on the hart's count of breaks.
     fn cleared(&mut self) {}
@@ -337,6 +345,12 @@ impl<R: Ram> Bus<R> {
     /// RAM, which holds no decoded code.
     pub fn code_writes_on(&self, page: i64) -> u64 {
         if (0..=self.ram_pages).contains(&page) { self.ram.code_writes_on(page) } else { 0 }
+    }
+
+    /// How many of those have been counted on the RAM too
+    /// (`Ram::code_writes_settled_on`), with the same pages counted.
+    pub fn code_writes_settled_on(&self, page: i64) -> u64 {
+        if (0..=self.ram_pages).contains(&page) { self.ram.code_writes_settled_on(page) } else { 0 }
     }
 
     /// The devices' interrupt lines, by source.
@@ -1300,6 +1314,9 @@ mod tests {
         }
         fn code_writes_on(&self, page: i64) -> u64 {
             self.ram.code_writes_on(page)
+        }
+        fn code_writes_settled_on(&self, page: i64) -> u64 {
+            self.ram.code_writes_settled_on(page)
         }
         fn step(
             hart: &mut crate::hart::Hart,

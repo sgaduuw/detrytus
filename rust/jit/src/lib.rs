@@ -95,6 +95,7 @@
 //! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
 //! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
 //! #     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
+//! #     fn code_writes_settled_on(&self, p: i64) -> u64 { self.0.code_writes_settled_on(p) }
 //! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
 //! # }
 //! fn give(machine: &mut detrytus_core::Machine<Other>) {
@@ -130,6 +131,7 @@
 //! #     fn mark_code(&mut self, a: i64) { self.0.mark_code(a) }
 //! #     fn code_writes(&self) -> u64 { self.0.code_writes() }
 //! #     fn code_writes_on(&self, p: i64) -> u64 { self.0.code_writes_on(p) }
+//! #     fn code_writes_settled_on(&self, p: i64) -> u64 { self.0.code_writes_settled_on(p) }
 //! #     fn step(h: &mut Hart, b: &mut Bus<Self>) -> Result<(), Stop> { h.step(b) }
 //! # }
 //! let machine = detrytus_core::Machine::with_ram(1, 1, 1, Other(TryteRam::default()));
@@ -373,9 +375,11 @@ struct Block<M> {
 /// from one page's words (`gather`), so a code write on the page makes
 /// exactly these stale.
 struct PageCode {
-    /// The page's count of code writes (`JitMemory::code_writes_on`)
-    /// when its first key was visited, which is before any of its blocks
-    /// was gathered: they are stale once the count has moved.
+    /// The page's count of settled code writes
+    /// (`JitMemory::code_writes_settled_on`) when its first key was
+    /// visited, which is before any of its blocks was gathered: they are
+    /// stale once its count of code writes (`code_writes_on`) is not
+    /// this. Every write this counts is in the words gathered.
     writes: u64,
     /// The keys of its blocks and visits, each once.
     keys: Vec<(i64, i64)>,
@@ -751,16 +755,24 @@ impl<M: JitMemory> Jit<M> {
     }
 
     /// Note `key`'s first visit under its physical page, with the page's
-    /// count of code writes now if the page has none kept. Read before
-    /// any of the page's code is gathered, so a write racing a gather
-    /// leaves the block recorded older than the page, and dropped at the
-    /// next look.
+    /// count of settled code writes now if the page has none kept, read
+    /// before any of the page's code is gathered.
+    ///
+    /// Settled, not the page's count of code writes: a write counts on
+    /// its page before the RAM, and the hart keeps its decoded code by
+    /// the RAM's count, so a page's count can include a write whose old
+    /// words the gather still decodes from the hart's cache; noted, that
+    /// block would outlive the write. A settled write was counted on the
+    /// RAM before this read (Acquire), so the gather finds its words; one
+    /// not yet settled, here or racing the gather, leaves the noted count
+    /// short of the page's, and the block is dropped at the next look.
+    /// That look comes: the write counts on the RAM before it settles.
     #[cold]
     #[inline(never)]
     fn track(code: &mut FastMap<i64, PageCode>, bus: &M, key: (i64, i64)) {
         let page = page_of(key.1);
         let kept = code.entry(page).or_insert_with(|| PageCode {
-            writes: bus.code_writes_on(page),
+            writes: bus.code_writes_settled_on(page),
             keys: Vec::new(),
             module: None,
         });
