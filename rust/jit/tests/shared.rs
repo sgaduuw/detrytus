@@ -1,0 +1,182 @@
+//! Harts sharing one store of compiled code (#203): a block one JIT
+//! compiled runs for another without being compiled again; a module is
+//! freed once nothing holds it, a JIT's lookaside included (#206); and a
+//! set made before a write to its page is not compiled into after it.
+//!
+//! Each JIT runs on rounds mode's bus, one after another, on one thread:
+//! what is checked is what the harts share, not how they race.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
+
+use detrytus_core::accel::Accelerator;
+use detrytus_core::bus::{Access, Bus};
+use detrytus_core::hart::Hart;
+use detrytus_core::memory::{Context, Memory};
+use detrytus_jit::{CodeStore, Jit};
+
+/// A loop on RAM page 1, adding 3 to t0 200 times, to a `wfi` that
+/// compiled code leaves to the interpreter.
+const LOOP: &str = r#"
+        .org  19683
+top:    li    t0, 0
+        li    t1, 200
+loop:   addi  t0, t0, 3
+        addi  t1, t1, -1
+        bne   t1, r0, loop
+end:    wfi
+"#;
+
+/// One instruction on RAM page 1, then a `wfi`.
+const STEP: &str = r#"
+        .org  19683
+top:    addi  a0, a0, 1
+end:    wfi
+"#;
+
+/// A bus of 9 pages holding `source`'s code, and its labels `top`,
+/// `end` and, if it has one, `loop`.
+fn bus_with(source: &str) -> (Bus, impl Fn(&str) -> i64) {
+    let image = detrytus_asm::assembler::assemble(source, None).expect("assembles");
+    let mut bus = Bus::new(9);
+    for (&addr, &tryte) in &image.trytes {
+        bus.poke(addr, tryte);
+    }
+    (bus, move |label: &str| image.labels[label] as i64)
+}
+
+/// The word `insn` assembles to.
+fn word_of(insn: &str) -> i64 {
+    let image = detrytus_asm::assembler::assemble(insn, None).expect("assembles");
+    let mut scratch = Bus::new(1);
+    for (&addr, &tryte) in &image.trytes {
+        scratch.poke(addr, tryte);
+    }
+    scratch.read(&mut Context::new(0), 0, 3, Access::Load).expect("RAM")
+}
+
+/// Write `word` at `addr` as a hart's store would, counting a code
+/// write if the word was decoded.
+fn write(bus: &mut Bus, addr: i64, word: i64) {
+    bus.write(&mut Context::new(0), addr, 3, word).expect("RAM");
+}
+
+/// Run `hart` from `top` to `end`, compiled where the JIT has the code
+/// and interpreted where it has not, as the machine does: how many
+/// instructions ran compiled.
+fn drive(jit: &mut Jit, hart: &mut Hart, bus: &mut Bus, top: i64, end: i64) -> u64 {
+    hart.pc = top;
+    let mut compiled = 0;
+    while hart.pc != end {
+        let ran = jit.run(hart, bus, 1000);
+        compiled += ran;
+        if ran == 0 {
+            hart.step(bus).expect("steps");
+        }
+    }
+    compiled
+}
+
+/// The second JIT finds the first's blocks in the store: it compiles
+/// nothing, and runs the loop compiled to the same end.
+#[test]
+fn two_jits_on_one_store_compile_a_loop_once() {
+    let (mut bus, at) = bus_with(LOOP);
+    let (top, end) = (at("top"), at("end"));
+    // Compiled from the first visit, so the first JIT compiles every
+    // block the loop runs through.
+    let store = Arc::new(CodeStore::<Bus>::new(1));
+    let mut first = Jit::sharing(Arc::clone(&store));
+    let mut second = Jit::sharing(Arc::clone(&store));
+    let (mut one, mut two) = (Hart::new(0), Hart::new(0));
+    assert!(drive(&mut first, &mut one, &mut bus, top, end) > 0);
+    assert!(first.compiles() > 0, "the first JIT compiled the loop");
+    let ran = drive(&mut second, &mut two, &mut bus, top, end);
+    assert_eq!(second.compiles(), 0, "the second compiled nothing: the store had it");
+    assert!(ran > 0, "the second ran the loop compiled");
+    assert_eq!(one.reg("t0"), Some(600));
+    assert_eq!(two.reg("t0"), one.reg("t0"));
+    assert_eq!(two.reg("t1"), one.reg("t1"));
+}
+
+/// A page's module is freed once nothing holds it (#206): not while
+/// another JIT's lookaside still holds a block from it after a write
+/// to the page, but once that JIT lets go; and every module once the
+/// JITs and their store are gone.
+#[test]
+fn code_is_freed_when_its_last_holder_lets_go() {
+    let (mut bus, at) = bus_with(LOOP);
+    let (top, end) = (at("top"), at("end"));
+    let store = Arc::new(CodeStore::<Bus>::new(1));
+    let live = store.live_counter();
+    let mut first = Jit::sharing(Arc::clone(&store));
+    let mut second = Jit::sharing(Arc::clone(&store));
+    let mut hart = Hart::new(0);
+    drive(&mut first, &mut hart, &mut bus, top, end);
+    drive(&mut second, &mut hart, &mut bus, top, end);
+    assert_eq!(store.live_modules(), 1, "one page's code, in one module");
+
+    // The loop's step becomes 5: a code write on its page.
+    let before = bus.code_writes();
+    write(&mut bus, at("loop"), word_of("addi t0, t0, 5"));
+    assert_eq!(bus.code_writes(), before + 1, "a write over decoded code");
+    assert!(drive(&mut first, &mut hart, &mut bus, top, end) > 0);
+    assert_eq!(hart.reg("t0"), Some(1000), "the new code ran");
+    assert_eq!(store.live_modules(), 2, "the old module, still in the second's lookaside");
+    assert!(drive(&mut second, &mut hart, &mut bus, top, end) > 0);
+    assert_eq!(hart.reg("t0"), Some(1000), "the new code ran");
+    assert_eq!(second.compiles(), 0, "the first's new blocks, found in the store");
+    assert_eq!(store.live_modules(), 1, "the old module, freed by its last holder");
+
+    drop((first, second, bus));
+    assert_eq!(store.live_modules(), 1, "the store keeps the page's code");
+    drop(store);
+    assert_eq!(live.load(SeqCst), 0, "every module freed with the store");
+}
+
+/// A set made before a write to its page, its count the page's then, is
+/// not compiled into after the write: the claiming JIT reads the page's
+/// count itself, finds it moved, declines and retires the set. The next
+/// set is made after the write, and its code compiled is the new code.
+#[test]
+fn a_set_made_before_a_write_is_not_compiled_into_after_it() {
+    let (mut bus, at) = bus_with(STEP);
+    let top = at("top");
+    let store = Arc::new(CodeStore::<Bus>::new(2));
+    let mut first = Jit::sharing(Arc::clone(&store));
+    let mut second = Jit::sharing(Arc::clone(&store));
+    let (mut one, mut two) = (Hart::new(0), Hart::new(0));
+
+    // The first visit makes the page's set, and is cold: interpreted,
+    // which decodes the word.
+    one.pc = top;
+    assert_eq!(first.run(&mut one, &mut bus, 100), 0, "cold");
+    one.step(&mut bus).expect("addi");
+    assert_eq!(one.reg("a0"), Some(1));
+
+    let before = bus.code_writes();
+    write(&mut bus, top, word_of("addi a0, a0, 100"));
+    assert_eq!(bus.code_writes(), before + 1, "a write over decoded code");
+
+    // The second visit makes the key hot, in the set made before the
+    // write: declined, so interpreted.
+    two.pc = top;
+    assert_eq!(second.run(&mut two, &mut bus, 100), 0, "declined, not compiled");
+    assert_eq!(second.compiles(), 0);
+    two.step(&mut bus).expect("addi");
+    assert_eq!(two.reg("a0"), Some(100), "the new code, interpreted");
+
+    // A new set, made after the write: cold once, then compiled.
+    let mut ran = 0;
+    for _ in 0..3 {
+        two.pc = top;
+        ran = second.run(&mut two, &mut bus, 100);
+        if ran > 0 {
+            break;
+        }
+        two.step(&mut bus).expect("addi");
+    }
+    assert_eq!(ran, 1, "compiled");
+    assert_eq!(second.compiles(), 1);
+    assert_eq!(two.reg("a0"), Some(300), "the new code, compiled");
+}

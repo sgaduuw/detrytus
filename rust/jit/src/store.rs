@@ -102,10 +102,6 @@ impl<B, K: Default> Store<B, K> {
         }
     }
 
-    pub(crate) fn hot(&self) -> u32 {
-        self.hot
-    }
-
     fn shard(&self, page: i64) -> MutexGuard<'_, Sets<B, K>> {
         // FxHash's high bits are its well mixed ones, but the top 7 are
         // the control tag the shard's own map probes by (hashbrown's,
@@ -303,7 +299,6 @@ mod tests {
     #[test]
     fn visits_reach_hot_once_and_one_thread_claims() {
         let store: Store<u64, ()> = Store::new(3);
-        assert_eq!(store.hot(), 3);
         let set = store.set(5, || 0);
         let key = (5, 6);
         let claims = thread::scope(|s| {
