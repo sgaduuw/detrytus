@@ -28,6 +28,7 @@ mod expr;
 mod matching;
 pub(crate) mod mono;
 mod place;
+mod primitive;
 
 pub(crate) use aggregate::{struct_fields, variant_fields};
 pub(crate) use dword::{DIV, helper};
@@ -144,6 +145,9 @@ pub(crate) struct Module<'a> {
     pub inlined: usize,
     /// The helper functions the code calls (`dword::DIV`, `dword::REM`).
     pub helpers: BTreeSet<&'static str>,
+    /// A test build's: `+ - *` on an integer panic where they would wrap
+    /// (docs/tryst.md section 21).
+    pub trap_overflow: bool,
 }
 
 /// The most instructions, copies aside, of a function copied into its
@@ -175,8 +179,9 @@ pub(crate) struct Lower<'a, 'm> {
     /// Where an aggregate result goes: the address the caller passed as
     /// a hidden first argument (abi.md 2.3).
     ret_slot: Option<Reg>,
-    /// The label of the bounds-check panic, made on first use.
-    oob: Option<String>,
+    /// The panics the function's checks jump to, by label, with their
+    /// messages: each made on first use, and emitted at the end.
+    panics: Vec<(String, &'static str)>,
 }
 
 /// The instance `inst` as the lines after its comment: its label and its
@@ -207,7 +212,7 @@ pub(crate) fn function(
         ret: sig.ret.clone(),
         unit_main: main && sig.ret == Ty::Unit,
         ret_slot: None,
-        oob: None,
+        panics: Vec::new(),
     };
     let results = if l.unit_main { 1 } else { words(&sig.ret) };
     let stack_params = l.params(&f, &sig, mono::receiver(t, inst))?;
@@ -223,10 +228,12 @@ pub(crate) fn function(
         None => l.block(f.block)?,
     };
     l.set_results(&v);
-    if let Some(oob) = l.oob.clone() {
+    if !l.panics.is_empty() {
         l.emit(format!("j     {}$ret", l.sym));
-        l.label(&oob);
-        l.panic_with("index out of bounds");
+        for (label, message) in std::mem::take(&mut l.panics) {
+            l.label(&label);
+            l.panic_with(message);
+        }
     }
     let ret = format!("        j     {}$ret", l.sym);
     if l.body.last() == Some(&ret) {
@@ -323,6 +330,18 @@ impl<'a> Lower<'a, '_> {
     fn new_label(&mut self) -> String {
         self.labels += 1;
         format!("{}${}", self.sym, self.labels)
+    }
+
+    /// The label a check jumps to to panic with `message`, made on first
+    /// use as the function's `$` and `name`; the function ends with the
+    /// panic there.
+    fn panic_label(&mut self, name: &str, message: &'static str) -> String {
+        if let Some((label, _)) = self.panics.iter().find(|(_, m)| *m == message) {
+            return label.clone();
+        }
+        let label = format!("{}${name}", self.sym);
+        self.panics.push((label.clone(), message));
+        label
     }
 
     fn vreg(&mut self) -> Reg {

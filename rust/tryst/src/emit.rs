@@ -138,6 +138,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         inlinable: BTreeMap::new(),
         inlined: 0,
         helpers: BTreeSet::new(),
+        trap_overflow: tests,
     };
     let mut lowered: Vec<Vec<String>> = vec![Vec::new(); nodes.len()];
     for i in callees_first(&nodes) {

@@ -1212,3 +1212,143 @@ fn a_loop_whose_impl_changes_with_the_type_is_not_refused() {
         fn main() -> Word { run(W { x: 4 }) }";
     assert_eq!(exit(src), 44);
 }
+
+#[test]
+fn a_loop_that_grows_one_type_while_another_changes_impl_is_not_refused() {
+    // f[Word, W[Word]] -> W's go -> f[(Word, Word), V] -> V's go: finite.
+    // At the second f, a hole binds to (h0, h0) before W[h2] meets V.
+    let src = "
+        trait Go { fn go[A: Copy](self, a: A) -> Word; }
+        #[derive(Copy, Clone)]
+        struct W[T] { x: T }
+        #[derive(Copy, Clone)]
+        struct V { n: Word }
+        impl[T: Copy] Go for W[T] { fn go[A: Copy](self, a: A) -> Word { f((a, a), V { n: 3 }) + 1 } }
+        impl Go for V { fn go[A: Copy](self, a: A) -> Word { self.n * 10 } }
+        fn f[A: Copy, B: Go + Copy](a: A, b: B) -> Word { b.go(a) }
+        fn main() -> Word { f(1, W { x: 2 }) }";
+    assert_eq!(exit(src), 31);
+}
+
+// --- methods on primitives (docs/tryst.md section 20) ---------------------------
+
+#[test]
+fn the_primitive_methods_example_gives_99() {
+    let src = "fn main() -> Word {
+        let a: Word = 3812798742493;      // the largest Word
+        match a.checked_add(1) {
+            Some(_) => 1,
+            None => a.wrapping_add(1).abs().min(99).max(-4),
+        }
+    }";
+    assert_eq!(exit(src), 99);
+}
+
+/// Each program returns the number of its first check that fails, or 0.
+#[test]
+fn word_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: Word = 3812798742493;
+        let min: Word = -3812798742493;
+        let big: Word = 1594323;          // 3^13
+        let seven: Word = 7;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(3812798742492) { return 2; }
+        if min.checked_sub(1) != None { return 3; }
+        if min.checked_sub(-1) != Some(-3812798742492) { return 4; }
+        if (big * 3).checked_mul(big) != None { return 5; }
+        if big.checked_mul(big) != Some(2541865828329) { return 6; }
+        if max.checked_mul(-1) != Some(min) { return 7; }
+        if seven.checked_div(0) != None { return 8; }
+        if seven.checked_div(-2) != Some(seven / -2) { return 9; }
+        if seven.checked_rem(0) != None { return 10; }
+        if seven.checked_rem(-2) != Some(seven % -2) { return 11; }
+        if min.checked_neg() != Some(max) { return 12; }
+        if max.wrapping_add(1) != min { return 13; }
+        if min.wrapping_sub(1) != max { return 14; }
+        if (big * 3).wrapping_mul(big) != 0 { return 15; }
+        if seven.wrapping_div(-2) != seven / -2 { return 16; }
+        if seven.wrapping_rem(-2) != seven % -2 { return 17; }
+        if max.wrapping_neg() != min { return 18; }
+        if min.abs() != max || seven.abs() != 7 { return 19; }
+        if seven.min(-2) != -2 || seven.max(-2) != 7 { return 20; }
+        if seven.signum() != Trit::Pos || min.signum() != Trit::Neg { return 21; }
+        if (seven - 7).signum() != Trit::Zero { return 22; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}
+
+#[test]
+fn tryte_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: Tryte = 9841;
+        let min: Tryte = -9841;
+        let hundred: Tryte = 100;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(9840) { return 2; }
+        if min.checked_sub(1) != None { return 3; }
+        if hundred.checked_mul(hundred) != None { return 4; }
+        if (hundred - 1).checked_mul(hundred - 1) != Some(9801) { return 5; }
+        if hundred.checked_div(0) != None || hundred.checked_rem(0) != None { return 6; }
+        if hundred.checked_div(-7) != Some(hundred / -7) { return 7; }
+        if max.checked_neg() != Some(min) { return 8; }
+        if max.wrapping_add(1) != min || min.wrapping_sub(1) != max { return 9; }
+        if hundred.wrapping_mul(hundred) != (10000 as Tryte) { return 10; }
+        if min.abs() != max || hundred.min(-3) != -3 || hundred.max(-3) != 100 { return 11; }
+        if min.signum() != Trit::Neg { return 12; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}
+
+#[test]
+fn to_tryte_gives_none_where_the_value_does_not_fit() {
+    let src = "fn main() -> Word {
+        let fits: Word = 9841;
+        if (fits + 1).to_tryte() != None { return 1; }
+        if (-fits - 1).to_tryte() != None { return 2; }
+        if fits.to_tryte() != Some(9841) { return 3; }
+        if (-fits).to_tryte() != Some(-9841) { return 4; }
+        match (fits - 41).to_tryte() {
+            Some(t) => t as Word,
+            None => 5,
+        }
+    }";
+    assert_eq!(exit(src), 9800);
+}
+
+#[test]
+fn dword_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: DWord = 29074868501520029845195084;
+        let w: DWord = 7625597484987;            // 3^27, a high word of 1
+        let half: DWord = 3812798742494;         // the least with a high word
+        let p50: DWord = 717897987691852588770249;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(29074868501520029845195083) { return 2; }
+        if (-max).checked_sub(1) != None { return 3; }
+        // The low words carry up while the high words carry out, and the
+        // two carries cancel: the sum is exactly the largest DWord.
+        if (max - (w - 1)).checked_add(w - 1) != Some(max) { return 4; }
+        if (half - 1).checked_add(1) != Some(half) { return 5; }
+        if max.checked_mul(2) != None { return 6; }
+        if p50.checked_mul(81) != None { return 7; }
+        if p50.checked_mul(27) != Some(19383245667680019896796723) { return 8; }
+        // Both high words non-zero, and the product still fits.
+        if half.checked_mul(half) != Some(half * half) { return 9; }
+        if (-max).checked_mul(-1) != Some(max) { return 10; }
+        if max.checked_div(0) != None || max.checked_rem(0) != None { return 11; }
+        if max.checked_div(w) != Some(max / w) || max.checked_rem(w) != Some(max % w) { return 12; }
+        if max.checked_neg() != Some(-max) { return 13; }
+        if max.wrapping_add(1) != -max || (-max).wrapping_sub(1) != max { return 14; }
+        if max.wrapping_mul(2) != max * 2 { return 15; }
+        if max.wrapping_neg() != -max { return 16; }
+        if (-max).abs() != max || w.abs() != w { return 17; }
+        if w.min(-w) != -w || w.max(-w) != w || half.min(w) != half { return 18; }
+        if (-w).signum() != Trit::Neg || w.signum() != Trit::Pos { return 19; }
+        if (w - w).signum() != Trit::Zero { return 20; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}

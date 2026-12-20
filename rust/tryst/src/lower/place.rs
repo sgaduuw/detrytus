@@ -94,13 +94,9 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// The label the bounds checks jump to, made on first use; the
-    /// function ends with the panic there.
+    /// The label the bounds checks jump to.
     fn oob(&mut self) -> String {
-        if self.oob.is_none() {
-            self.oob = Some(format!("{}$oob", self.sym));
-        }
-        self.oob.clone().expect("set above")
+        self.panic_label("oob", "index out of bounds")
     }
 
     /// The memory of `e`, an aggregate: its place, or a temporary

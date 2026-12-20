@@ -71,8 +71,12 @@ impl Lower<'_, '_> {
             }
             return Ok(self.finish_call(&sym, &sig.ret, &words, dest));
         }
-        debug_assert!(args.is_empty());
         let ExprKind::MethodCall { name, .. } = &e.kind else { unreachable!("a method call") };
+        // An integer's `clone` is a derived trait's, as any type's.
+        if self.ty(recv).is_int() && name != "clone" {
+            return self.primitive_method(e, name, recv, args, dest);
+        }
+        debug_assert!(args.is_empty());
         if name == "clone" {
             // A derived `Clone` copies field by field, and with no drops
             // and no heap (stage 2) that is the value's trytes.

@@ -174,10 +174,6 @@ pub struct Typed {
     /// The prelude's `Option` and `Result`, which `?` takes.
     pub option: Option<ItemId>,
     pub result: Option<ItemId>,
-    /// The first construct in the program's own code (not the prelude's)
-    /// that lowering cannot handle yet: `compile` refuses it once the
-    /// checks are done. The tasks that teach lowering narrow it.
-    pub not_lowered: Option<Error>,
 }
 
 impl Typed {
@@ -308,11 +304,7 @@ struct Checker<'p> {
     impl_assoc: HashMap<ItemId, Vec<(String, Ty)>>,
     /// The type variables of the calls being checked (crate::check::infer).
     vars: Vec<Option<Ty>>,
-    not_lowered: Option<Error>,
 }
-
-/// What `Typed::not_lowered` names.
-const PRIMITIVE_METHODS_LATER: &str = "methods on primitives are not lowered yet";
 
 pub fn check(p: Program) -> Result<Typed, Error> {
     // Name resolution knows all of stage 2's syntax; this pass not yet,
@@ -345,7 +337,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
         vars: Vec::new(),
-        not_lowered: None,
     };
     c.program()?;
     let Checker {
@@ -364,7 +355,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_assoc,
         option,
         result,
-        not_lowered,
         ..
     } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
@@ -385,7 +375,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_assoc,
         option,
         result,
-        not_lowered,
     })
 }
 
@@ -398,23 +387,6 @@ impl Checker<'_> {
 
     fn show(&self, ty: &Ty) -> String {
         name(ty, self.p)
-    }
-
-    /// Notes a construct lowering cannot handle yet
-    /// (`Typed::not_lowered`); the first by position in the program's own
-    /// code is kept, as the parser keeps its first.
-    fn later(&mut self, what: &'static str, line: usize) {
-        if self.body.module == [PRELUDE] {
-            return;
-        }
-        let rank = |file: &str| self.p.meta.iter().position(|m| m.file == file);
-        let earlier = match &self.not_lowered {
-            None => true,
-            Some(e) => (rank(&self.body.file), line) < (rank(&e.file), e.line),
-        };
-        if earlier {
-            self.not_lowered = Some(Error::new(&self.body.file, line, what.into()));
-        }
     }
 
     /// Whether a value of `ty` is copied when used, with the bounds in

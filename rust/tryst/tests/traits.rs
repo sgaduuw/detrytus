@@ -499,29 +499,19 @@ fn primitive_methods() {
 
 #[test]
 fn a_checked_generic_program_compiles_not_panicked_on() {
-    // `None` for a program that compiles; primitive methods are still
-    // refused before lowering (Task 8).
     let cases = [
-        ("fn id[T](sink x: T) -> T { x }\nfn main() -> Word { id(1) }", None),
-        ("fn main() -> Word { let t = (1, 2); t.0 }", None),
-        ("fn main() -> Word { let w = 3; w.abs() }", Some("not lowered yet")),
-        ("#[derive(Eq)]\nstruct P { a: Word }\nfn main() -> Word { 0 }", None),
-        ("fn main() -> Word { let o = Some(1); 0 }", None),
+        "fn id[T](sink x: T) -> T { x }\nfn main() -> Word { id(1) }",
+        "fn main() -> Word { let t = (1, 2); t.0 }",
+        "fn main() -> Word { let w = 3; w.abs() }",
+        "#[derive(Eq)]\nstruct P { a: Word }\nfn main() -> Word { 0 }",
+        "fn main() -> Word { let o = Some(1); 0 }",
     ];
-    for (src, msg) in cases {
+    for src in cases {
         let root = project(src);
         let got = std::panic::catch_unwind(|| compile(&root));
         std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
         let got = got.unwrap_or_else(|_| panic!("{src:?}: the compiler panicked"));
-        match msg {
-            None => {
-                got.unwrap_or_else(|e| panic!("{src:?}: {e}"));
-            }
-            Some(msg) => {
-                let e = got.expect_err(src);
-                assert!(e.error.message.contains(msg), "{src:?}: {e}");
-            }
-        }
+        got.unwrap_or_else(|e| panic!("{src:?}: {e}"));
     }
 }
 

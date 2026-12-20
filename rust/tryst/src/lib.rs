@@ -101,11 +101,6 @@ fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
         // move check but its verdict.
         moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
-        // Checked stage 2 code that lowering cannot take yet is refused
-        // here, by name, once every check has had its say on it.
-        if let Some(e) = &typed.not_lowered {
-            return Err(e.clone());
-        }
         emit::module(&typed, tests)
     };
     match rest() {

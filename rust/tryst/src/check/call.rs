@@ -410,7 +410,6 @@ impl Checker<'_> {
                     .map(|ty| ParamTy { name: "other".into(), mode: Mode::Let, mutable: false, ty })
                     .collect();
                 self.args(&shown, &params, args, line)?;
-                self.later(PRIMITIVE_METHODS_LATER, line);
                 Ok(ret)
             }
         }

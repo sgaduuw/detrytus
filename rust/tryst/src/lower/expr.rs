@@ -1,7 +1,9 @@
 //! Expressions on scalars (docs/tryst.md sections 3 and 4): literals,
 //! operators, conversions and conditions. Integer arithmetic wraps as the
-//! machine's does; a `Tryte` result is cut back to nine trits. A `bool`
-//! is +1 or -1 (abi.md 1.1). A `DWord` is two words, low first (R19).
+//! machine's does; a `Tryte` result is cut back to nine trits. In a test
+//! build `+ - *` on an integer panic instead where they would wrap
+//! (section 21). A `bool` is +1 or -1 (abi.md 1.1). A `DWord` is two
+//! words, low first (R19).
 
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::is_place;
@@ -194,7 +196,7 @@ impl Lower<'_, '_> {
 
     /// Cuts `r` to `ty`'s range, keeping its low trits, as `as` and
     /// wrapping arithmetic do.
-    fn narrow(&mut self, r: Reg, ty: &Ty) -> Reg {
+    pub(super) fn narrow(&mut self, r: Reg, ty: &Ty) -> Reg {
         match ty {
             Ty::Tryte => self.field(r, TRYTE_TRITS),
             Ty::Trit => self.field(r, 1),
@@ -253,7 +255,7 @@ impl Lower<'_, '_> {
                 let count =
                     if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
                 let b = self.value_as(rhs, &count)?;
-                Ok(self.arith(op, &ty, &a, &b))
+                Ok(self.operator(op, &ty, &a, &b))
             }
         }
     }
@@ -265,6 +267,75 @@ impl Lower<'_, '_> {
             (Ty::Never, Ty::Never) => Ty::Word,
             (Ty::Never, t) | (t, _) => t,
         }
+    }
+
+    /// `a op b` as the operator gives it: as `arith`, but in a test build
+    /// `+ - *` on an integer panic where the exact result is out of range
+    /// (section 21).
+    fn operator(&mut self, op: BinOp, ty: &Ty, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
+        if !(self.m.trap_overflow
+            && ty.is_int()
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul))
+        {
+            return self.arith(op, ty, a, b);
+        }
+        let (r, over) = self.overflowing(op, ty, a, b);
+        let to = self.panic_label("overflow", "arithmetic overflow");
+        self.emit(format!("bnez  {over}, {to}"));
+        r
+    }
+
+    /// `a op b` for `+ - *` on an integer type `ty`, wrapped as `arith`
+    /// gives it, and a register that is non-zero exactly when the exact
+    /// result is out of `ty`'s range.
+    pub(super) fn overflowing(
+        &mut self,
+        op: BinOp,
+        ty: &Ty,
+        a: &[Reg],
+        b: &[Reg],
+    ) -> (Vec<Reg>, Reg) {
+        match (ty, op) {
+            (Ty::DWord, _) => self.dword_overflowing(op, a, b),
+            // A Tryte's sum, difference or product is exact in a word, and
+            // out of range where cutting it to nine trits changes it.
+            (Ty::Tryte, _) => {
+                let f = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    _ => unreachable!("+ - * overflow"),
+                };
+                let r = self.op3(f, a[0], b[0]);
+                let n = self.narrow(r, ty);
+                (vec![n], self.op3("sub", r, n))
+            }
+            (_, BinOp::Add) => {
+                let (r, carry) = self.add_carry(a[0], b[0]);
+                (vec![r], carry)
+            }
+            // Negation is exact in a balanced range.
+            (_, BinOp::Sub) => {
+                let nb = self.op2("neg", b[0]);
+                let (r, carry) = self.add_carry(a[0], nb);
+                (vec![r], carry)
+            }
+            // The 54-trit product is `mulh × 3^27 + mul` (isa.md 7.1), so
+            // it fits a word exactly when its high word is 0.
+            (_, BinOp::Mul) => (vec![self.op3("mul", a[0], b[0])], self.op3("mulh", a[0], b[0])),
+            _ => unreachable!("+ - * overflow"),
+        }
+    }
+
+    /// The word sum `x + y`, wrapped, and its carry, the Trit it wrapped by
+    /// (`x + y` is `sum + carry × 3^27`): `tcons(sign(x), cmp(y, sum))`.
+    /// With `x` positive the sum fell below `y` exactly when it wrapped
+    /// down from above the range, and the other way with `x` negative.
+    pub(super) fn add_carry(&mut self, x: Reg, y: Reg) -> (Reg, Reg) {
+        let sum = self.op3("add", x, y);
+        let sign = self.op3("cmp", x, "zero");
+        let fell = self.op3("cmp", y, sum);
+        (sum, self.op3("tcons", sign, fell))
     }
 
     /// `a op b` on values of `ty` (a shift's count is a `Word`).
@@ -366,7 +437,7 @@ impl Lower<'_, '_> {
             None => v,
             Some(op) => {
                 let cur = self.read(&loc, &ty);
-                self.arith(op, &ty, &cur, &v)
+                self.operator(op, &ty, &cur, &v)
             }
         };
         self.write(&loc, &ty, &v);
