@@ -10181,10 +10181,27 @@ pc 66843). The decisions (tryst.md section 9):
    program runs in ring +1, never translated (isa.md 9.5), so a guard
    page beneath a stack at the top of RAM would need paging and ring 0
    in the start code, or a check in every prologue. The boot page
-   refuses stores already, so an overflow stops with cause +3 at no cost
-   and on any `--ram-pages`. A frame bigger than a page could step past
-   it; tryst.md says so. 243 pages (3⁵) is room for a deep chain of
-   aggregate temporaries, and pages cost host memory only once written.
+   refuses stores already, so an overflow stops with cause +3, with no
+   check in a frame under a page. 243 pages (3⁵) is room for a deep
+   chain of aggregate temporaries, and pages cost host memory only once
+   written.
+4. **A frame of a page or more is probed** (ruling AD, review round 1).
+   Such a frame let `sp` step from page 1 over the boot page, and its
+   stores then reached the console, power and hart controller pages: a
+   run ended with a clean exit, its status the power-off register's.
+   tryfs's block is a page, so that is the port's normal shape. The back
+   end's prologue (detrytus-tc `alloc`) stores, before `sp` moves, a page
+   below it at a time, top down, then at the frame's bottom, so the first
+   store below page 1 lands in the boot page. One store per page of a
+   large frame; smaller frames are as they were, Trice's and Rust's
+   included, so no golden changed.
+5. **The reset code checks the RAM** (ruling AE). It runs on the boot
+   page, which every machine has, and compares the RAM size register
+   with the page of the program's last tryte (`tryst$end`, a label: the
+   program's size is known only once it is assembled, so the map cannot
+   give it as a constant). Too few pages, and it prints how many the
+   program needs and stops with status 1, rather than run a program part
+   of which was never loaded.
 2. **A static of zeros is reserved, not stored** (ruling AB). The
    compiler decides from the initialiser (a repeat by its element, so a
    large array costs no more than one) and gives the symbol an address

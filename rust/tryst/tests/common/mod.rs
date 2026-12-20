@@ -58,14 +58,25 @@ pub fn load_with(src: &str, extra: &str) -> (Machine, String) {
     (machine(image), assembly)
 }
 
-/// The RAM pages of the harness's machine: room for the stack, a static
-/// as big as tryfs's in-memory disk and the program (docs/tryst.md
-/// section 9). A page costs host memory only once something writes it.
-pub const RAM_PAGES: i64 = 729;
+/// The RAM pages `image` needs: up to the page of its highest tryte,
+/// which is the program's, above the stack and the statics of zeros
+/// (docs/tryst.md section 9).
+pub fn pages_needed(image: &detrytus_asm::Image) -> i64 {
+    let (&top, _) = image.trytes.last_key_value().expect("an image holds something");
+    (top + PAGE / 2).div_euclid(PAGE)
+}
 
-/// A machine with `image` in memory.
+pub const PAGE: i64 = 19683;
+
+/// A machine with `image` in memory and the RAM it needs.
 pub fn machine(image: detrytus_asm::Image) -> Machine {
-    let mut machine = Machine::with_harts(RAM_PAGES, 1, 1);
+    machine_of(pages_needed(&image), image)
+}
+
+/// A machine of `pages` RAM pages with `image` in memory, as much of it
+/// as there is RAM for.
+pub fn machine_of(pages: i64, image: detrytus_asm::Image) -> Machine {
+    let mut machine = Machine::with_harts(pages, 1, 1);
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }

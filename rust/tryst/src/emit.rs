@@ -192,6 +192,9 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         out.push('\n');
     }
     out.push_str("        .nocompress\n");
+    // The first tryte past the program, which the start code measures
+    // the RAM it needs by.
+    out.push_str("tryst$end:\n");
     Ok(out)
 }
 

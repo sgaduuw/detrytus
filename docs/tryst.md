@@ -589,7 +589,7 @@ up:
 
 | Pages | Holds |
 |-------|-------|
-| 0 | the boot page: the reset code, which sets `sp` and jumps to `_start` |
+| 0 | the boot page: the reset code, which checks the RAM, sets `sp` and jumps to `_start` |
 | 1 to 243 | the stack, 1,594,323 words, from the top of page 243 down |
 | from 244 | the statics whose initialiser is all zeros, in item order |
 | after them | the start code, the functions, then the other statics and the data the code names |
@@ -598,16 +598,32 @@ A static of zeros (`[0; N]`, a struct or array of them, an enum's first
 variant, `Trit::Zero`, `0.0`) is reserved, not stored: RAM starts zero,
 so the image holds none of it and the compiler gives its symbol an
 address with `.equ`. A program can thus hold a large table in a small
-image. `false` is −1 (abi.md 1.1), so a static of `false` is stored.
+image. Only an initialiser written as zeros counts: `false` is −1
+(abi.md 1.1), so a static of `false` is stored, and so are zeros behind
+a `const fn` (`UnsafeCell::new([0; N])`), in full. A reserved static
+has no label, so the debugger's `where` shows its addresses unnamed;
+its name still works in the debugger's expressions.
+
+**RAM.** A program needs every RAM page up to the one holding the last
+tryte of its image: at least 244 (the stack's 243 and the program's
+first), more with its statics of zeros and its size. `detrytus run`
+gives 59,049 by default. The reset code, on the boot page that every
+machine has, reads the RAM size register first; with too few pages it
+prints `this program needs N pages of RAM` and powers off with exit
+status 1, as nothing past the RAM was loaded.
 
 The stack sits below everything else so that the machine itself guards
 it. A program runs in ring +1, which is never translated (isa.md 9.5),
 so no page can be left unmapped beneath the stack; the boot page under
 page 1 refuses stores instead. A stack that outgrows its 243 pages
 stores into the boot page, and the machine stops there with an access
-fault (cause +3), before anything is written over the program or its
-data. A frame larger than the boot page, 19,683 trytes, could step past
-it in one move, so that guard holds for frames smaller than a page.
+fault (cause +3), before anything is written over the program, its
+data or the device pages below the boot page. A frame of a page or more
+could step over the boot page in one move, so the back end probes it
+before `sp` moves: a store a page below `sp` at a time, top down, then
+one at the frame's bottom. Those stores cost one instruction per page of
+the frame; a smaller frame has none, as its first save is within a word
+of its top.
 
 ## 10. Strings
 

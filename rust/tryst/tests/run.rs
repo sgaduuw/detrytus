@@ -1393,3 +1393,35 @@ fn a_stack_overflow_stops_at_the_boot_page() {
     assert_eq!(cause, 3, "{stopped:?}");
     assert!((-9841..=9841).contains(&tval), "the fault is not in the boot page: {stopped:?}");
 }
+
+/// A machine with less RAM than the program needs loads only the boot
+/// page of it, whose code says how many pages the program needs and
+/// stops with status 1. One more page, and it runs.
+#[test]
+fn too_little_ram_is_named_before_the_program_runs() {
+    let src = "fn main() -> Word { 42 }";
+    let need = pages_needed(&image(src));
+    // The stack's 243 pages, then this small program on the next.
+    assert_eq!(need, 244);
+    let mut small = machine_of(243, image(src));
+    assert!(matches!(small.run(STEPS), Outcome::Exit { code: 1, .. }));
+    assert_eq!(small.bus.console.text(), "this program needs 244 pages of RAM\n");
+    let mut enough = machine_of(244, image(src));
+    assert!(matches!(enough.run(STEPS), Outcome::Exit { code: 42, .. }));
+    assert_eq!(enough.bus.console.text(), "");
+}
+
+/// The need counts the statics of zeros under the program, which the
+/// image does not hold.
+#[test]
+fn the_ram_needed_counts_the_statics_of_zeros() {
+    let src = "static mut BIG: [Word; 100000] = [0; 100000];
+               fn main() -> Word { unsafe { BIG[99999] = 3; BIG[99999] } }";
+    let need = pages_needed(&image(src));
+    // 300,000 trytes of statics take 16 pages past the stack's.
+    assert!(need > 243 + 15, "{need}");
+    let mut small = machine_of(need - 1, image(src));
+    assert!(matches!(small.run(STEPS), Outcome::Exit { code: 1, .. }));
+    assert_eq!(small.bus.console.text(), format!("this program needs {need} pages of RAM\n"));
+    assert!(matches!(machine_of(need, image(src)).run(STEPS), Outcome::Exit { code: 3, .. }));
+}
