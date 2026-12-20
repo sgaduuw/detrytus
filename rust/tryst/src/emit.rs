@@ -118,12 +118,12 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         let id = ItemId(i);
         match item {
             // A normal build checks tests and leaves them out (section 11).
-            Item::Fn(f) if !t.generic_body(Def::Fn(id)) && (tests || !f.test) => {
+            Item::Fn(f) if as_written(t, Def::Fn(id)) && (tests || !f.test) => {
                 roots.push(Instance::plain(Def::Fn(id)));
             }
             Item::Impl(imp) => {
                 let defs = (0..imp.methods.len()).map(|k| Def::Method(id, k));
-                roots.extend(defs.filter(|&d| !t.generic_body(d)).map(Instance::plain));
+                roots.extend(defs.filter(|&d| as_written(t, d)).map(Instance::plain));
             }
             Item::Static(s) => statics.push((id, s)),
             _ => {}
@@ -265,13 +265,19 @@ fn place(def: Def) -> (usize, usize) {
     }
 }
 
+/// Whether `def` is code as it stands: it is not generic and takes no
+/// `Order`, which makes an instance per value (ruling E).
+fn as_written(t: &Typed, def: Def) -> bool {
+    !t.generic_body(def) && mono::order_params(t, def).is_empty()
+}
+
 /// The comment before an instance's code: its name, or its symbol when
 /// it is a method or generic, and where it is written.
 fn comment(t: &Typed, inst: &Instance) -> String {
     let id = mono::item_of(inst.def);
     let file = &t.program.meta[id.0].file;
     let line = mono::body(t, inst.def).expect("an instance has a body").line;
-    match (&t.program.items[id.0].1, inst.types.is_empty()) {
+    match (&t.program.items[id.0].1, inst.types.is_empty() && inst.orders.is_empty()) {
         (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),
         _ => format!("# fn {}, {file}:{line}", mono::symbol(t, inst)),
     }

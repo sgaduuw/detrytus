@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::check::{Callee, Sig, Typed, traits};
+use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
 use crate::emit;
-use crate::resolve::{Def, ItemId};
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{self, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
 use crate::walk::{walk_body, walk_with_lets};
@@ -26,17 +26,18 @@ use crate::walk::{walk_body, walk_with_lets};
 pub(crate) const DEPTH: usize = 64;
 
 /// A function, method or trait default body at one set of type
-/// arguments: what lowering makes one function of, and the key that makes
-/// two uses share it.
+/// arguments and `Order`s: what lowering makes one function of, and the
+/// key that makes two uses share it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Instance {
     pub def: Def,
     /// One type for each type parameter of the item that declares `def`
     /// (in a trait, `Self` last). A parameter of another method of the
-    /// item is `()`, so it never tells two instances apart. A constant
-    /// `Order` argument (ruling E) joins the key as a field of its own
-    /// beside this one.
+    /// item is `()`, so it never tells two instances apart.
     pub types: Vec<Ty>,
+    /// The value of each of its `Order` parameters (ruling E), an index
+    /// into `check::atomic::ORDERS`, in the order `order_params` gives.
+    pub orders: Vec<usize>,
 }
 
 impl Instance {
@@ -47,13 +48,72 @@ impl Instance {
                 *ty = Ty::Unit;
             }
         }
-        Instance { def, types }
+        Instance { def, types, orders: Vec::new() }
     }
 
     /// `def` where it is not generic.
     pub fn plain(def: Def) -> Instance {
-        Instance { def, types: Vec::new() }
+        Instance { def, types: Vec::new(), orders: Vec::new() }
     }
+}
+
+/// The locals of `def`'s parameters of type `Order`, in order: each a
+/// constant at an instance (ruling E). None for an `extern fn`, which is
+/// called with the value.
+pub(crate) fn order_params(t: &Typed, def: Def) -> Vec<LocalId> {
+    let (Some(order), Some(b)) = (t.order, body(t, def)) else { return Vec::new() };
+    let ty = Ty::Adt(order, Vec::new());
+    let sig = &t.sigs[&def];
+    b.params
+        .iter()
+        .zip(&sig.params)
+        .filter(|(_, p)| p.ty == ty)
+        .map(|(p, _)| t.program.bindings[&p.id])
+        .collect()
+}
+
+/// The value of the constant `Order` `a` in the body of `inst`.
+pub(crate) fn order_value(t: &Typed, inst: &Instance, a: OrderArg) -> usize {
+    match a {
+        OrderArg::Variant(v) => v,
+        OrderArg::Param(l) => {
+            let k = order_params(t, inst.def).iter().position(|&p| p == l);
+            inst.orders[k.expect("a constant Order parameter is one of the function's")]
+        }
+    }
+}
+
+/// The value of `e`, a constant `Order` the checker accepted, in the body
+/// of `inst`.
+pub(crate) fn order_of(t: &Typed, inst: &Instance, e: &Expr) -> usize {
+    let order = t.order.expect("the prelude declares `Order`");
+    let a = order_arg(&t.program.uses, |l| t.locals.get(l.0 as usize), order, e)
+        .expect("the checker holds it to be a constant Order");
+    order_value(t, inst, a)
+}
+
+/// Why `inst` cannot be made, if a load or store in its body takes, from
+/// one of its `Order` parameters, an ordering it refuses (the checker
+/// refuses a variant written there).
+fn refused_order(t: &Typed, inst: &Instance) -> Option<String> {
+    if inst.orders.is_empty() {
+        return None;
+    }
+    let b = body(t, inst.def)?;
+    let mut why = None;
+    let _ = walk_body(b.block, &mut |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some(Def::Builtin(name)) = t.program.uses.get(&callee.id)
+            && let Some(o) = args.last()
+            && matches!(*name, "load" | "store")
+            && let Some(w) = atomic::refused_order(name, order_of(t, inst, &o.expr))
+        {
+            why = Some(w);
+            return Err(());
+        }
+        Ok(())
+    });
+    why
 }
 
 /// The item that declares a function, method or trait method.
@@ -100,12 +160,15 @@ pub(crate) fn resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Option<I
 /// is known.
 fn try_resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Result<Option<Instance>, Ty> {
     let args: Vec<Ty> = callee.type_args.iter().map(|a| concrete(t, caller, a)).collect();
-    Ok(Some(match callee.item {
+    let mut inst = match callee.item {
         Def::Fn(id) if matches!(t.program.items[id.0].1, Item::Extern(_)) => return Ok(None),
         Def::Fn(_) | Def::Method(..) => Instance::new(t, callee.item, args),
         Def::TraitMethod(tr, j) => trait_method(t, tr, j, args)?,
         other => unreachable!("the checker records calls of functions, not {other:?}"),
-    }))
+    };
+    // A trait method's `Order` parameters are its impl's, in order.
+    inst.orders = callee.orders.iter().map(|&a| order_value(t, caller, a)).collect();
+    Ok(Some(inst))
 }
 
 /// Trait `tr`'s method `j` at `args` (its own parameters, then `Self`):
@@ -187,7 +250,8 @@ fn impl_trait(t: &Typed, imp: ItemId) -> Option<ItemId> {
 }
 
 /// The assembly symbol of `inst` (ruling F): the function's own (section
-/// 6), then `$` and each type argument it is instantiated at. A trait
+/// 6), then `$` and each type argument it is instantiated at, then `$`
+/// and the variant of each `Order` it is made at. A trait
 /// method, an impl's or the default body, is named under the trait and
 /// `Self`, since one `impl` gives a trait to a type: `Shape.area$Sq`.
 pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
@@ -220,6 +284,10 @@ pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
     for i in own {
         s.push('$');
         spell(t, &inst.types[i], &mut s);
+    }
+    for &v in &inst.orders {
+        s.push('$');
+        s.push_str(atomic::ORDERS[v]);
     }
     s
 }
@@ -362,7 +430,9 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
             } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
                 Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
             } else {
-                too_large(t, &inst).map(|(ty, _)| larger_than_memory(t, &ty))
+                too_large(t, &inst)
+                    .map(|(ty, _)| larger_than_memory(t, &ty))
+                    .or_else(|| refused_order(t, &inst))
             };
             if let Some(message) = refused {
                 let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
@@ -502,7 +572,7 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut known: Vec<Ty> = from.types.clone();
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
-        let mut at = Instance { def: from.def, types: shape.clone() };
+        let mut at = Instance { def: from.def, types: shape.clone(), orders: from.orders.clone() };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

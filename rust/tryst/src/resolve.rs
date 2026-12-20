@@ -193,13 +193,13 @@ impl Program {
 const BUILTINS: &[&str] = &[
     "abs", "min", "max", "divr", "remr", "tmul", "tsum", "tcons", "tany", "tabs", "tlut", "tex",
     "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
-    "fmax", "fclass", "fround", "trits", "float",
+    "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
+    "amomax", "amotlut", "load", "store",
 ];
 
-/// The builtins later tasks of stage 2 bring (sections 21 and 22): the
-/// address of a place and the atomics.
-const LATER_BUILTINS: &[&str] =
-    &["addr", "addr_mut", "lr", "sc", "cas", "amoswap", "amoadd", "amomin", "amomax", "amotlut"];
+/// The builtins a later task of stage 2 brings (section 22): the address
+/// of a place.
+const LATER_BUILTINS: &[&str] = &["addr", "addr_mut"];
 
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9). The library written in Tryst

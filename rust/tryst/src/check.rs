@@ -24,6 +24,7 @@ use crate::types::{
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
 const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
+pub(crate) mod atomic;
 mod call;
 mod derive;
 mod infer;
@@ -134,6 +135,41 @@ fn lends(
 pub struct Callee {
     pub item: Def,
     pub type_args: Vec<Ty>,
+    /// The argument for each of the callee's `Order` parameters, in
+    /// order (ruling E): a constant, which makes its instance.
+    pub orders: Vec<OrderArg>,
+}
+
+/// A constant `Order` (docs/tryst.md section 22): a variant, by its index
+/// in `Order`, or a parameter of type `Order` of the function it is
+/// written in, whose value is the instance's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderArg {
+    Variant(usize),
+    Param(LocalId),
+}
+
+/// `e` as a constant `Order`, if it is one: a path naming a variant of
+/// `order`, or a parameter of type `Order` that the function cannot
+/// change (`local` gives what is known of a local).
+pub(crate) fn order_arg<'a>(
+    uses: &HashMap<ExprId, Def>,
+    local: impl Fn(LocalId) -> Option<&'a LocalTy>,
+    order: ItemId,
+    e: &Expr,
+) -> Option<OrderArg> {
+    if !matches!(e.kind, ExprKind::Path(_)) {
+        return None;
+    }
+    match uses.get(&e.id)? {
+        Def::Variant(t, i) if *t == order => Some(OrderArg::Variant(*i)),
+        Def::Local(l) => {
+            let lt = local(*l)?;
+            let fixed = matches!(lt.kind, LocalKind::Param(Mode::Let | Mode::Sink)) && !lt.mutable;
+            (fixed && lt.ty == Ty::Adt(order, Vec::new())).then_some(OrderArg::Param(*l))
+        }
+        _ => None,
+    }
 }
 
 /// A checked program: what later passes read.
@@ -174,6 +210,9 @@ pub struct Typed {
     /// The prelude's `Option` and `Result`, which `?` takes.
     pub option: Option<ItemId>,
     pub result: Option<ItemId>,
+    /// The prelude's `Order`, a function parameter of which is a
+    /// compile-time constant (ruling E).
+    pub order: Option<ItemId>,
 }
 
 impl Typed {
@@ -298,6 +337,7 @@ struct Checker<'p> {
     sync: Option<ItemId>,
     option: Option<ItemId>,
     result: Option<ItemId>,
+    order: Option<ItemId>,
     bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
     impl_self: HashMap<ItemId, Ty>,
     /// Each trait `impl`'s associated types, by name.
@@ -333,6 +373,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         sync: None,
         option: None,
         result: None,
+        order: None,
         bounds: HashMap::new(),
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
@@ -355,6 +396,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_assoc,
         option,
         result,
+        order,
         ..
     } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
@@ -375,6 +417,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_assoc,
         option,
         result,
+        order,
     })
 }
 
@@ -1112,6 +1155,9 @@ impl Checker<'_> {
                 self.expect(&a.expr, ty)?;
             }
             return Ok(ret);
+        }
+        if let Some(sig) = atomic::signature(b) {
+            return self.atomic((b, shown), sig, args, line);
         }
         // Positions that must be constants: tlut's table, tex's and
         // tins's position and length.

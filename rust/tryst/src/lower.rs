@@ -21,6 +21,7 @@
 //! aggregate is built there directly (`aggregate`).
 
 mod aggregate;
+mod atomic;
 mod call;
 mod compare;
 mod dword;

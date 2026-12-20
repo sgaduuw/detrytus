@@ -137,6 +137,16 @@ fn clobbered() -> Vec<&'static str> {
     ARGS.iter().chain(TEMPS.iter()).copied().collect()
 }
 
+/// The atomics (isa.md 7.9), whose mnemonics carry an ordering suffix.
+const ATOMICS: [&str; 8] = ["lr", "sc", "amoswap", "amoadd", "amomin", "amomax", "amotlut", "cas"];
+
+/// The atomic `op` is, its ordering suffix (`.aq`, `.rl`, `.aqrl`) aside.
+fn atomic(op: &str) -> Option<&'static str> {
+    let (base, suffix) = op.split_once('.').unwrap_or((op, ""));
+    let ordered = ["", "aq", "rl", "aqrl"].contains(&suffix);
+    ATOMICS.iter().copied().find(|a| *a == base && ordered)
+}
+
 fn effects(line: &Line) -> Effects<'_> {
     let mut e = Effects { falls: true, ..Default::default() };
     match line {
@@ -192,6 +202,19 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
                 e.keep = true;
+            } else if let Some(atomic) = atomic(op) {
+                // `lr rd, (rs1)`, `cas rd, rs2, (rs1)`, the rest `rd, rs2,
+                // (rs1)` (amotlut with its table after): each writes rd
+                // and reaches memory; `cas` reads its expected value
+                // from rd (isa.md 7.9).
+                e.defs.extend(reg(arg(0)));
+                if atomic == "cas" {
+                    e.uses.extend(reg(arg(0)));
+                }
+                for a in &args[1..] {
+                    e.uses.extend(base_of(a).map_or(reg(a), reg));
+                }
+                e.keep = true;
             } else if op == "sw" || op == "st" || op == "bst" {
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
@@ -227,8 +250,10 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.uses.extend(reg(arg(1)));
                 e.keep = true;
             } else if op == "wfi" || op == "fence" {
-                // A bare fence (an acquire-side atomic fence, docs/rust.md,
-                // Atomics) touches no register, but must stay where it is.
+                // A fence, bare (an acquire-side atomic fence, docs/rust.md,
+                // Atomics) or with its sets (`fence r, rw`, Tryst's ordered
+                // loads and stores), touches no register, but must stay
+                // where it is.
                 e.keep = true;
             } else if op == "hload" || op == "hstore" || op == "hcall" {
                 // `hload SYM` / `hstore SYM`: a call to a small helper
@@ -691,6 +716,13 @@ fn reuse(lines: &mut [Line]) {
         }
         for d in &e.defs {
             held.forget(d);
+        }
+        // An atomic writes memory, or orders the loads after it, as a
+        // fence does: a load before one is not a load after it.
+        if let Line::Op { op, .. } = &line
+            && (atomic(op).is_some() || op == "fence")
+        {
+            held.forget_loads();
         }
         if let Line::Op { op, args } = &line
             && ["sw", "st", "bst", "tmove", "tfill"].contains(&op.as_str())
@@ -2069,5 +2101,69 @@ mod tests {
             assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
         }
         assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
+    }
+
+    /// The atomics (isa.md 7.9) write `rd` and read their operands and
+    /// their bare address `(rs1)`, whatever ordering suffix they carry;
+    /// `cas` reads its expected value from `rd` as well. Each stays even
+    /// when nothing reads its result, as a store does.
+    #[test]
+    fn atomics_record_their_registers() {
+        let regs = |line: &str| {
+            with_effects(line, |e| {
+                let mut uses: Vec<String> = e.uses.iter().map(|u| u.to_string()).collect();
+                uses.sort();
+                let defs: Vec<String> = e.defs.iter().map(|d| d.to_string()).collect();
+                (defs, uses, e.keep)
+            })
+        };
+        let own = |defs: &[&str], uses: &[&str]| {
+            let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            (v(defs), v(uses), true)
+        };
+        for sfx in ["", ".aq", ".rl", ".aqrl"] {
+            assert_eq!(regs(&format!("lr{sfx} %1, (%2)")), own(&["%1"], &["%2"]), "lr{sfx}");
+            for op in ["sc", "amoswap", "amoadd", "amomin", "amomax"] {
+                let line = format!("{op}{sfx} %1, %2, (%3)");
+                assert_eq!(regs(&line), own(&["%1"], &["%2", "%3"]), "{line}");
+            }
+            let line = format!("amotlut{sfx} %1, %2, (%3), 3280");
+            assert_eq!(regs(&line), own(&["%1"], &["%2", "%3"]), "{line}");
+            let line = format!("cas{sfx} %1, %2, (%3)");
+            assert_eq!(regs(&line), own(&["%1"], &["%1", "%2", "%3"]), "{line}");
+        }
+        for fence in ["fence", "fence rw, rw", "fence r, rw", "fence rw, w"] {
+            assert_eq!(regs(fence), own(&[], &[]), "{fence}");
+        }
+    }
+
+    /// An atomic changes memory (and one with `aq` orders the loads after
+    /// it), and a fence orders loads: a global loaded before one is
+    /// loaded again after it, never taken from the register it was
+    /// loaded into.
+    #[test]
+    fn no_load_is_reused_across_an_atomic_or_a_fence() {
+        let third = |between: &str| {
+            let body = ["lw %5, G", between, "lw %6, G"].map(|l| format!("        {l}")).to_vec();
+            let mut lines = parse(body);
+            reuse(&mut lines);
+            render(&lines[2]).trim().to_string()
+        };
+        // The precondition: with nothing between, the second load is reused.
+        assert_eq!(third("li %7, 1"), "mv    %6, %5");
+        for between in [
+            "lr.aq %7, (%9)",
+            "sc.rl %7, %8, (%9)",
+            "amoswap %7, %8, (%9)",
+            "amoadd %7, %8, (%9)",
+            "amomin.aqrl %7, %8, (%9)",
+            "amomax %7, %8, (%9)",
+            "amotlut %7, %8, (%9), 3280",
+            "cas %7, %8, (%9)",
+            "fence",
+            "fence r, rw",
+        ] {
+            assert_eq!(third(between), "lw    %6, G", "{between}");
+        }
     }
 }

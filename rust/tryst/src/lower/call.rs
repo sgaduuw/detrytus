@@ -5,6 +5,7 @@
 //! before the call.
 
 use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, width, words};
+use crate::check::atomic::signature;
 use crate::check::{Sig, is_place};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
@@ -246,6 +247,7 @@ impl Lower<'_, '_> {
                 self.label(&ok);
                 return Ok(Vec::new());
             }
+            _ if signature(b).is_some() => return self.atomic(b, args),
             _ => {}
         }
         // The positions that must be constants; the checker has held them
@@ -313,7 +315,7 @@ impl Lower<'_, '_> {
     }
 
     /// The value of a builtin's constant argument.
-    fn const_arg(&self, e: &Expr) -> R<i128> {
+    pub(super) fn const_arg(&self, e: &Expr) -> R<i128> {
         let env = ConstEnv {
             uses: &self.t.program.uses,
             types: &self.t.types,

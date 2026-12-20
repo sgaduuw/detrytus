@@ -6,7 +6,8 @@ use super::*;
 use crate::types::{Derived, missing};
 
 impl Checker<'_> {
-    /// Finds the prelude's compiler-known traits, `Option` and `Result`.
+    /// Finds the prelude's compiler-known traits, `Option`, `Result` and
+    /// `Order`.
     pub(super) fn known_items(&mut self) {
         for (i, (path, item)) in self.p.items.iter().enumerate() {
             if path.len() != 2 || path[0] != PRELUDE {
@@ -21,6 +22,7 @@ impl Checker<'_> {
                 }
                 Item::Enum(_) if path[1] == "Option" => self.option = Some(ItemId(i)),
                 Item::Enum(_) if path[1] == "Result" => self.result = Some(ItemId(i)),
+                Item::Enum(_) if path[1] == "Order" => self.order = Some(ItemId(i)),
                 _ => {}
             }
         }

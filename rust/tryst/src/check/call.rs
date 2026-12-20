@@ -178,17 +178,44 @@ impl Checker<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> R<Ty> {
-        let Call { record, params, ret } = call;
-        let params: Vec<ParamTy> =
-            params.iter().map(|p| ParamTy { ty: subst(&p.ty, &inst.args), ..p.clone() }).collect();
+        let Call { record, params: declared, ret } = call;
+        let params: Vec<ParamTy> = declared
+            .iter()
+            .map(|p| ParamTy { ty: subst(&p.ty, &inst.args), ..p.clone() })
+            .collect();
         self.hint(&subst(ret, &inst.args), want);
         let shown = inst.shown.clone();
         self.args(&shown, &params, args, line)?;
         let type_args = self.finish(inst, line)?;
         if let Some((id, item)) = record {
-            self.calls.insert(id, Callee { item, type_args: type_args.clone() });
+            let orders = self.order_args(&shown, declared, args)?;
+            self.calls.insert(id, Callee { item, type_args: type_args.clone(), orders });
         }
         Ok(self.normalize(&subst(ret, &type_args)))
+    }
+
+    /// The arguments for a function's `Order` parameters, each a constant
+    /// (ruling E): the function is made once for each value.
+    fn order_args(&self, callee: &str, declared: &[ParamTy], args: &[Arg]) -> R<Vec<OrderArg>> {
+        let Some(order) = self.order else { return Ok(Vec::new()) };
+        let ty = Ty::Adt(order, Vec::new());
+        let params = declared.iter().zip(args).filter(|(p, _)| p.ty == ty);
+        params.map(|(p, a)| self.constant_order(callee, &p.name, &a.expr)).collect()
+    }
+
+    /// `e`, the argument for `callee`'s parameter `name`, as a constant
+    /// `Order`, or the error naming it.
+    pub(super) fn constant_order(&self, callee: &str, name: &str, e: &Expr) -> R<OrderArg> {
+        let order = self.order.expect("the prelude declares `Order`");
+        match order_arg(&self.p.uses, |l| self.locals[l.0 as usize].as_ref(), order, e) {
+            Some(a) => Ok(a),
+            None => self.err(
+                e.line,
+                format!(
+                    "`{callee}` takes `{name}` as a constant `Order`: write a variant, such as `Order::SeqCst`, or pass on a parameter of type `Order` (section 22)"
+                ),
+            ),
+        }
     }
 
     /// Type arguments written in the path of a use: after a function

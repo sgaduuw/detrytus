@@ -1232,12 +1232,15 @@ needs a place that is `mut` (section 5). The pointer is a raw pointer
 responsibility.
 
 **Atomic builtins** act on a word in memory, `p: *mut Word`, with
-the address word aligned, and each is one instruction. All need
-`unsafe`, and the last argument `o` is an `Order` (section 17) that
-must be a constant, else it is an error naming the argument. Any
-function may take an `Order` parameter on the same terms: it is a
-compile-time parameter, each call passes a constant `Order`, and the
-function is instantiated once per value, as a generic is per type.
+the address word aligned, and each is one instruction (the ordered load
+and store, with their fences, a few). All need `unsafe`, and the last
+argument `o` is an `Order` (section 17) that must be a constant, else it
+is an error naming the argument. Any function may take an `Order`
+parameter on the same terms: it is a compile-time parameter, each call
+passes a constant `Order` (a variant, or an `Order` parameter of the
+caller's own), and the function is instantiated once per value, as a
+generic is per type. An `Order` parameter the body may change, `inout`
+or `sink mut`, is not a constant.
 `AtomicWord`'s methods are such functions, passing `o` on to the
 builtins:
 
@@ -1247,14 +1250,26 @@ builtins:
 | `sc(p, w, o) -> Trit` | stores `w` if the reservation holds: `Trit::Zero` on success, `Trit::Pos` on failure |
 | `cas(p, expect, new, o) -> Word` | the old word; stores `new` if it equalled `expect` |
 | `amoswap(p, w, o)`, `amoadd(p, w, o)`, `amomin(p, w, o)`, `amomax(p, w, o) -> Word` | the old word; stores `w`, the sum, the lesser, the greater |
-| `amotlut(p, table, o) -> Word` | the old word; stores the tritwise table applied to it; `table` a constant, as `tlut`'s |
+| `amotlut(p, w, table, o) -> Word` | the old word; stores `tlut(old, w, table)`, the table applied trit by trit with the old word as `tlut`'s `a` and `w` as its `b`; `table` a constant, as `tlut`'s |
+| `load(p, o) -> Word` | the word, read with a plain `lw` and the fences below |
+| `store(p, w, o)` | stores `w` with a plain `sw` and the fences below |
 
 The ordering becomes the instruction's bits: `Relaxed` none, `Acquire`
-`.aq`, `Release` `.rl`, `AcqRel` and `SeqCst` `.aqrl`. A plain load or
-store with an ordering, which `AtomicWord::load` and `store` make, takes
-the fences detrytus#116's recon lists. Atomic operations are on `Word`s:
-an `amoadd` on a `*mut Tryte` is an error. They reach RAM only; a device
-or boot page address faults, as isa.md 7.9 says.
+`.aq`, `Release` `.rl`, `AcqRel` and `SeqCst` `.aqrl`. The ordered load
+and store, which `AtomicWord::load` and `store` make, take fences
+instead (detrytus#116's mapping):
+
+| Operation | `Relaxed` | `Acquire` | `Release` | `SeqCst` |
+|-----------|-----------|-----------|-----------|----------|
+| `load` | `lw` | `lw; fence r, rw` | an error | `fence rw, rw; lw; fence r, rw` |
+| `store` | `sw` | an error | `fence rw, w; sw` | `fence rw, w; sw; fence rw, rw` |
+
+A load releases nothing and a store acquires nothing, so `load` refuses
+`Release` and `AcqRel`, and `store` refuses `Acquire` and `AcqRel`, as
+errors naming the ordering; through an `Order` parameter, at the call
+that makes the instance. Atomic operations are on `Word`s: an `amoadd`
+on a `*mut Tryte` is an error. They reach RAM only; a device or boot
+page address faults, as isa.md 7.9 says.
 
 **`UnsafeCell[T]`.** The cell whose contents may change under a shared
 borrow, so the compiler never assumes a `let` borrow of one stays fixed.
