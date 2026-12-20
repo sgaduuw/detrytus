@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use detrytus_core::{Machine, Outcome};
+use detrytus_core::Outcome;
 use detrytus_tryst::compile;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -575,10 +575,7 @@ fn symbols_follow_module_paths() {
         assert!(out.assembly.contains(label), "{label} in\n{}", out.assembly);
     }
     let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
+    let mut machine = machine(image);
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 157, .. }));
 }
 
@@ -649,10 +646,7 @@ fn small_functions_are_inlined() {
     assert!(!main.contains("call"), "a call remains in main:{main}");
     assert!(main.contains("_1:") && main.contains("_2:"), "two copies in main:{main}");
     let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
+    let mut machine = machine(image);
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 705, .. }));
 }
 
@@ -1351,4 +1345,51 @@ fn dword_methods_check_wrap_and_compare() {
         0
     }";
     assert_eq!(exit(src), 0);
+}
+
+// The memory map (docs/tryst.md section 9).
+
+/// Code that once ran into the stack's reserve, 60,000 trytes of it,
+/// builds and runs as one image: nothing is above the program.
+#[test]
+fn sixty_thousand_trytes_of_code_run_as_one_image() {
+    // Each step a function of its own, too big to be copied into main.
+    let steps = 1500;
+    let mut src = String::new();
+    for k in 0..steps {
+        src.push_str(&format!(
+            "fn step{k}(x: Word, y: Word) -> Word {{
+                 let a = x * 3 + y; let b = a - y * 3; let c = b * 7 - x * 6;
+                 if c == x {{ x + 1 }} else {{ -1000000 }}
+             }}\n"
+        ));
+    }
+    src.push_str("fn main() -> Word { let mut x: Word = 0;\n");
+    for k in 0..steps {
+        src.push_str(&format!("    x = step{k}(x, {k});\n"));
+    }
+    src.push_str("    x }\n");
+    let image = within(120, {
+        let src = src.clone();
+        move || image(&src)
+    })
+    .expect("built in time");
+    let code = image.labels["tryst$entry"] - image.labels["_start"];
+    assert!(code >= 60_000, "only {code} trytes of code");
+    assert_eq!(within(120, move || exit(&src)), Ok(steps));
+}
+
+/// Recursion with no end runs the stack down into the boot page, which
+/// refuses the store: the machine stops with an access fault there, not
+/// after writing over data or code.
+#[test]
+fn a_stack_overflow_stops_at_the_boot_page() {
+    let src = "
+        fn down(n: Word) -> Word { if n == -1 { 0 } else { down(n + 1) + 1 } }
+        fn main() -> Word { down(0) }";
+    let stopped = within(120, move || load(src).0.run(50_000_000)).expect("stopped in time");
+    let Outcome::Unhandled { cause, tval, .. } = stopped else { panic!("not a trap: {stopped:?}") };
+    // Cause +3: an access fault, a store into the read-only boot page.
+    assert_eq!(cause, 3, "{stopped:?}");
+    assert!((-9841..=9841).contains(&tval), "the fault is not in the boot page: {stopped:?}");
 }

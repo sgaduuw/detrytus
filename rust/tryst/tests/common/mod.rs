@@ -55,11 +55,39 @@ pub fn load_with(src: &str, extra: &str) -> (Machine, String) {
     let assembly = format!("{}\n{extra}\n", compiled(src).assembly);
     let image = detrytus_asm::assemble(&assembly, Some("main.s"))
         .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
-    let mut machine = Machine::with_harts(10, 1, 1);
+    (machine(image), assembly)
+}
+
+/// The RAM pages of the harness's machine: room for the stack, a static
+/// as big as tryfs's in-memory disk and the program (docs/tryst.md
+/// section 9). A page costs host memory only once something writes it.
+pub const RAM_PAGES: i64 = 729;
+
+/// A machine with `image` in memory.
+pub fn machine(image: detrytus_asm::Image) -> Machine {
+    let mut machine = Machine::with_harts(RAM_PAGES, 1, 1);
     for (addr, tryte) in image.trytes {
         machine.bus.poke(addr, tryte);
     }
-    (machine, assembly)
+    machine
+}
+
+/// The image of `src`, as `detrytus tryst -o FILE.dti` writes it.
+pub fn image(src: &str) -> detrytus_asm::Image {
+    let assembly = compiled(src).assembly;
+    detrytus_asm::assemble(&assembly, Some("main.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}"))
+}
+
+/// What `f` gives on a thread of its own, or a timeout after `secs`
+/// seconds: work that grows faster than it should fails, not hangs.
+pub fn within<T: Send + 'static>(
+    secs: u64,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(std::time::Duration::from_secs(secs))
 }
 
 pub const STEPS: u64 = 5_000_000;
@@ -105,10 +133,7 @@ pub fn run_tests_with(files: &[(&str, &str)], extra: &str, max_steps: u64) -> (i
     let assembly = format!("{}\n{extra}\n", output.assembly);
     let image = detrytus_asm::assemble(&assembly, Some("main.s"))
         .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
+    let mut machine = machine(image);
     match machine.run(max_steps) {
         Outcome::Exit { code, steps } => (code, machine.bus.console.text(), steps),
         // The console names the test that was running; the assembly

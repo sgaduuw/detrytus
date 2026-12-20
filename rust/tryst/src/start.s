@@ -1,8 +1,9 @@
 # Start code for Tryst programs on the bare machine, with no operating
-# system (docs/tryst.md sections 6 and 9): reset enters here, the
-# program runs from RAM page 2 with its stack below page 4, and main's
-# result powers the machine off as the exit status. The layout is that
-# of rust/tc/tests/bare.s, the Trice tests' start code. An operating
+# system (docs/tryst.md sections 6 and 9): reset enters here, the stack
+# grows down from the top of RAM page tryst$stack_pages toward the boot
+# page, the program runs from tryst$program, above the stack and the
+# statics of zeros (the compiler's memory map sets both), and main's
+# result powers the machine off as the exit status. An operating
 # system's start code comes with a later stage.
 
         .equ  POWER_OFF, -39366
@@ -14,21 +15,17 @@
         # text would not do: the assembler may align it past the text.)
         .equ  HEAD_LENGTH, 10
 
-        # The stack grows down from page 4. Below it, STACK_RESERVE trytes
-        # are a section of their own, so that a program whose code and data
-        # reach them does not build: the assembler refuses an address
-        # written twice, and names this section.
-        .equ  STACK_TOP, 4 * 19683
-        .equ  STACK_RESERVE, 6561
+        # sp starts on the word just above the stack's last page, which
+        # nothing pushes to: the first push is the top word of that page.
+        # A stack that outgrows its pages stores into the boot page, which
+        # refuses the store: an access fault stops the machine there.
+        .equ  STACK_TOP, (tryst$stack_pages + 1) * 19683 - 9840
 
         .section reset, 0
         li    sp, STACK_TOP
         j     _start
 
-        .section stack, STACK_TOP - STACK_RESERVE
-        .words STACK_RESERVE / 3
-
-        .section program, 2 * 19683
+        .section program, tryst$program
 _start: call  tryst$entry
         li    t0, POWER_OFF
         sw    a0, 0(t0)

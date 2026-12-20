@@ -113,17 +113,6 @@ fn exit_within(src: String, secs: u64) -> Result<i64, std::sync::mpsc::RecvTimeo
     within(secs, move || exit(&src))
 }
 
-/// What `f` gives on a thread of its own, or a timeout after `secs`
-/// seconds.
-fn within<T: Send + 'static>(
-    secs: u64,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(f()));
-    rx.recv_timeout(std::time::Duration::from_secs(secs))
-}
-
 #[test]
 fn a_deep_chain_of_methods_on_a_struct_compiles() {
     // A user method's call and its aggregate result: the costliest
@@ -147,4 +136,32 @@ fn a_deep_chain_of_methods_on_a_generic_struct_compiles() {
         ".f()".repeat(998)
     );
     assert_eq!(exit_within(src, 120), Ok(998));
+}
+
+// Deep programs against the memory map (docs/tryst.md section 9).
+
+#[test]
+fn a_deep_dword_sum_in_a_test_build_assembles_and_runs() {
+    // A test build checks each sum for overflow: 999 DWord sums made a
+    // program that ran into the stack's old reserve and did not build.
+    let src = format!(
+        "#[test] fn t() {{ let one: DWord = 1; let x: DWord = {}; assert_eq(x, 999 as DWord); }}",
+        vec!["one"; 999].join(" + ")
+    );
+    let got = within(120, move || run_tests(&[("main.tst", &src)]));
+    assert_eq!(got, Ok((0, "test t ... ok\n".to_string())));
+}
+
+#[test]
+fn a_deep_chain_of_aggregate_temporaries_runs() {
+    // Each level passes a tuple, a copy on the stack: at 990 levels the
+    // frame once ran down into the program's code and stopped on an
+    // illegal instruction. The stack below the program holds it.
+    let src = format!(
+        "#[derive(Copy, Clone)] struct S {{ a: Word }}
+         impl S {{ fn f(self, x: Word, t: (Word, Word)) -> S {{ S {{ a: self.a + x + t.0 + t.1 }} }} }}
+         fn main() -> Word {{ let one: Word = 1; let s = S {{ a: 0 }}; s{}.a }}",
+        ".f(one, (0, 0))".repeat(990)
+    );
+    assert_eq!(exit_within(src, 120), Ok(990));
 }

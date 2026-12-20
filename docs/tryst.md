@@ -583,6 +583,32 @@ and which never returns: the bare-machine start code prints
 `panicked: ` and the message and ends the line with a newline, then
 stops the machine with exit status 1. Nothing is unwound.
 
+**The bare machine's memory.** A program built for the bare machine
+lays out RAM ([`platform.md`](platform.md), Memory map) from the bottom
+up:
+
+| Pages | Holds |
+|-------|-------|
+| 0 | the boot page: the reset code, which sets `sp` and jumps to `_start` |
+| 1 to 243 | the stack, 1,594,323 words, from the top of page 243 down |
+| from 244 | the statics whose initialiser is all zeros, in item order |
+| after them | the start code, the functions, then the other statics and the data the code names |
+
+A static of zeros (`[0; N]`, a struct or array of them, an enum's first
+variant, `Trit::Zero`, `0.0`) is reserved, not stored: RAM starts zero,
+so the image holds none of it and the compiler gives its symbol an
+address with `.equ`. A program can thus hold a large table in a small
+image. `false` is −1 (abi.md 1.1), so a static of `false` is stored.
+
+The stack sits below everything else so that the machine itself guards
+it. A program runs in ring +1, which is never translated (isa.md 9.5),
+so no page can be left unmapped beneath the stack; the boot page under
+page 1 refuses stores instead. A stack that outgrows its 243 pages
+stores into the boot page, and the machine stops there with an access
+fault (cause +3), before anything is written over the program or its
+data. A frame larger than the boot page, 19,683 trytes, could step past
+it in one move, so that guard holds for frames smaller than a page.
+
 ## 10. Strings
 
 A string literal is a `[Tryte]` of static data, with no terminator: its

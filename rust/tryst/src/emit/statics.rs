@@ -1,6 +1,7 @@
 //! A static's data (docs/tryst.md section 6): its constant initialiser
 //! as assembler data under the static's symbol, laid out as abi.md 1
-//! says.
+//! says, unless it is all zeros, which the memory map reserves instead
+//! (section 9).
 
 use super::{Data, symbol};
 use crate::Error;
@@ -74,6 +75,53 @@ pub(super) fn static_data(
     }
     data.data(&symbol(t, Def::Static(id)), directive, &values);
     Ok(())
+}
+
+/// Whether a static's initialiser is all zero trytes, so that it needs
+/// no data: the memory map reserves it in RAM, which starts zero. Only
+/// what is certainly zero counts; anything else is stored as written.
+pub(super) fn is_zero(t: &Typed, id: ItemId, s: &StaticDef) -> bool {
+    let file = &t.program.meta[id.0].file;
+    let env = ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file };
+    zero(t, &env, &s.init, &t.statics[&id])
+}
+
+/// Whether `e`, a constant of `ty`, is all zero trytes, as `Image::put`
+/// would write it. A repeat is judged by its element, so a large array
+/// costs no more than one.
+fn zero(t: &Typed, env: &ConstEnv, e: &Expr, ty: &Ty) -> bool {
+    let variant = |e: &Expr| matches!(t.program.uses.get(&e.id), Some(Def::Variant(_, 0)));
+    match (&e.kind, ty) {
+        (ExprKind::Unit, _) => true,
+        (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => *n == 0 || zero(t, env, elem, et),
+        (ExprKind::Array(elems), Ty::Array(et, _)) => elems.iter().all(|x| zero(t, env, x, et)),
+        (ExprKind::Float(text), _) => detrytus_asm::float_literal(text) == Ok(0),
+        (ExprKind::Unary { op: UnOp::Neg, expr }, Ty::Float) => match &expr.kind {
+            ExprKind::Float(text) => detrytus_asm::float_literal(&format!("-{text}")) == Ok(0),
+            _ => false,
+        },
+        (ExprKind::StructLit { fields, .. }, _) => {
+            let (defs, _) = match t.program.uses[&e.id] {
+                Def::Struct(_) => lower::struct_fields(t, ty),
+                // A variant's tag is its index: only the first's is zero.
+                Def::Variant(_, 0) => lower::variant_fields(t, ty, 0),
+                _ => return false,
+            };
+            fields.iter().all(|init| {
+                let f = defs.iter().find(|f| f.name == init.name).expect("checked");
+                zero(t, env, &init.value, &f.ty)
+            })
+        }
+        (ExprKind::Call { callee, args }, Ty::Adt(..)) => {
+            variant(callee) && {
+                let (defs, _) = lower::variant_fields(t, ty, 0);
+                args.iter().zip(&defs).all(|(a, f)| zero(t, env, &a.expr, &f.ty))
+            }
+        }
+        (ExprKind::Path(_), Ty::Adt(..)) => variant(e),
+        (_, Ty::Adt(..)) => false,
+        _ => eval_const(e, env).is_ok_and(|v| v == 0),
+    }
 }
 
 /// A static that holds structs or enums: its trytes, worked out here, as

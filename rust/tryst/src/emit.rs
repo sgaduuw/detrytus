@@ -1,9 +1,11 @@
-//! A program's assembly (docs/tryst.md section 6): the start code, each
-//! function in item order, then the data its code names (string
-//! literals, float literals) and the statics.
+//! A program's assembly (docs/tryst.md section 6): the memory map, the
+//! start code, each function in item order, then the data its code names
+//! (string literals, float literals) and the statics that hold more than
+//! zeros.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod map;
 mod statics;
 
 use crate::Error;
@@ -102,6 +104,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     let mut vregs = 0;
     let mut code = vec![
         format!("# Compiled by detrytus tryst from {root}: docs/tryst.md, docs/abi.md."),
+        String::new(),
         START.trim_end().to_string(),
         String::new(),
         "# Tryst functions, then their data".to_string(),
@@ -170,9 +173,18 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         code.push("# The entry".to_string());
         code.push(format!("{ENTRY}: j     main"));
     }
+    // A static of zeros is reserved by the memory map, the rest stored.
+    let mut reserved = Vec::new();
     for (id, s) in statics {
-        statics::static_data(t, id, s, m.data)?;
+        if statics::is_zero(t, id, s) {
+            reserved.push((symbol(t, Def::Static(id)), t.layout(&t.statics[&id])));
+        } else {
+            statics::static_data(t, id, s, m.data)?;
+        }
     }
+    // The map goes before the start code, which places the stack and the
+    // program by it.
+    code.splice(1..1, map::lines(&reserved));
     let mut out = code.join("\n");
     out.push('\n');
     for line in &data.lines {

@@ -10165,3 +10165,35 @@ decisions that were not obvious:
    which doubled the work at each level of nested arrays (`[[1][0]][0]`):
    30 levels did not finish. It is checked once now. Found while probing
    #164's mixed shapes.
+
+### 2026-12-20 · Tryst stage 2: the bare machine's memory map (Task 9)
+
+A Tryst program on the bare machine had its code from page 2 and its
+stack below page 4, with a reserve that made a program too big for the
+gap fail to assemble. Too small for tryfs's in-memory disk (243 blocks,
+1,594,323 words), and the reserve guarded only the build: at run time a
+deep frame went on down into the code (an illegal instruction at
+pc 66843). The decisions (tryst.md section 9):
+
+1. **The stack sits low and the boot page guards it** (ruling AA).
+   Pages 1 to 243 hold the stack, from the top of page 243 down; the
+   statics of zeros come next, then the code and the other data. A
+   program runs in ring +1, never translated (isa.md 9.5), so a guard
+   page beneath a stack at the top of RAM would need paging and ring 0
+   in the start code, or a check in every prologue. The boot page
+   refuses stores already, so an overflow stops with cause +3 at no cost
+   and on any `--ram-pages`. A frame bigger than a page could step past
+   it; tryst.md says so. 243 pages (3⁵) is room for a deep chain of
+   aggregate temporaries, and pages cost host memory only once written.
+2. **A static of zeros is reserved, not stored** (ruling AB). The
+   compiler decides from the initialiser (a repeat by its element, so a
+   large array costs no more than one) and gives the symbol an address
+   with `.equ`, counting up from page 244; the program section starts
+   after the last. The assembler has no unstored space after a label, as
+   labels are not constants while it lays a program out, so the compiler
+   places these statics, not the assembler. Only what is certainly zero
+   counts: `false` is −1, and a call of a `const fn` is stored.
+3. **The map is the compiler's**, `emit/map.rs`: it writes the stack's
+   pages and the program's address as `tryst$` constants before the start
+   code, which reads them. A Tryst name cannot hold `$`, so nothing
+   clashes.
