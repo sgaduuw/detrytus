@@ -628,17 +628,38 @@ impl Checker<'_> {
         self.coerce(&got, want, e.line)
     }
 
+    /// The kinds that chain, which alone reach the parser's 1,000 levels
+    /// (R30), are here; the rest nest through its 128-level limit and are
+    /// in `other_kind`. So a level of a chain costs only this small frame,
+    /// not every kind's locals, which a debug build does not share
+    /// (detrytus #164).
     fn expr_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
         let line = e.line;
+        match &e.kind {
+            ExprKind::Try(x) => self.try_expr(x, want, line),
+            ExprKind::TupleField { expr, index } => self.tuple_field(expr, *index, line),
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, want, line),
+            ExprKind::Cast { expr, ty } => self.cast(expr, ty, line),
+            ExprKind::Call { callee, args } => self.call(e.id, callee, args, want, line),
+            ExprKind::MethodCall { recv, name, args } => {
+                self.method_call(e.id, recv, name, args, want, line)
+            }
+            ExprKind::Field { expr, name } => self.field(expr, name, line),
+            ExprKind::Index { expr, index } => self.index(expr, index),
+            _ => self.other_kind(e, want),
+        }
+    }
+
+    #[inline(never)]
+    fn other_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
+        let line = e.line;
         Ok(match &e.kind {
-            ExprKind::Try(x) => self.try_expr(x, want, line)?,
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
                 self.if_let(pat, scrutinee, then, otherwise.as_ref(), want)?
             }
             ExprKind::WhileLet { pat, scrutinee, body } => self.while_let(pat, scrutinee, body)?,
             ExprKind::GenericPath { path, args } => self.path(e, path, args, want)?,
             ExprKind::Tuple(elems) => self.tuple(elems, want)?,
-            ExprKind::TupleField { expr, index } => self.tuple_field(expr, *index, line)?,
             ExprKind::Unit => Ty::Unit,
             ExprKind::Int(v) => self.int_literal(*v, want, line)?,
             ExprKind::Char(c) => self.int_literal(*c as i128, want, line)?,
@@ -647,18 +668,10 @@ impl Checker<'_> {
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Path(p) => self.path(e, p, &[], want)?,
             ExprKind::Unary { op, expr } => self.unary(*op, expr, want, line)?,
-            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, want, line)?,
             ExprKind::Assign { op, target, value } => {
                 self.assign(*op, target, value, line)?;
                 Ty::Unit
             }
-            ExprKind::Cast { expr, ty } => self.cast(expr, ty, line)?,
-            ExprKind::Call { callee, args } => self.call(e.id, callee, args, want, line)?,
-            ExprKind::MethodCall { recv, name, args } => {
-                self.method_call(e.id, recv, name, args, want, line)?
-            }
-            ExprKind::Field { expr, name } => self.field(expr, name, line)?,
-            ExprKind::Index { expr, index } => self.index(expr, index)?,
             ExprKind::Range { .. } => {
                 return self.err(line, "a range is written only as a slice index or in a `for`");
             }
@@ -759,6 +772,14 @@ impl Checker<'_> {
                 *broke |= what == "break";
                 Ty::Never
             }
+            ExprKind::Try(_)
+            | ExprKind::TupleField { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. } => unreachable!("a chain's kind, which `expr_kind` takes"),
         })
     }
 
@@ -1235,17 +1256,22 @@ impl Checker<'_> {
             Some(Ty::Array(t, _)) => Some((**t).clone()),
             _ => None,
         };
-        let elem = match (want_elem, elems.first()) {
-            (Some(t), _) => t,
-            (None, Some(first)) => self.expr(first, None)?,
+        // Without an expected type the first element gives it, and is
+        // checked once: checking it again would double the work at each
+        // level of nested arrays.
+        let (elem, checked) = match (want_elem, elems.first()) {
+            (Some(t), _) => (t, 0),
+            (None, Some(first)) => (self.expr(first, None)?, 1),
             (None, None) => {
                 return self
                     .err(line, "the element type of `[]` is not known: write the array's type");
             }
         };
         self.no_slice(&elem, "an array's element", line)?;
-        for x in elems {
-            self.expect(x, &elem)?;
+        for (i, x) in elems.iter().enumerate() {
+            if i >= checked {
+                self.expect(x, &elem)?;
+            }
             self.no_move_by_index(x)?;
         }
         let ty = Ty::Array(Box::new(elem), elems.len() as i64);

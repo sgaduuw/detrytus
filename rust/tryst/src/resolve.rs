@@ -1213,7 +1213,38 @@ impl Resolver {
         Ok(())
     }
 
+    /// The kinds that chain, which alone reach the parser's 1,000 levels
+    /// (R30), are here; the rest nest through its 128-level limit and are
+    /// in `other_expr`. So a level of a chain costs only this small frame,
+    /// not every kind's locals, which a debug build does not share
+    /// (detrytus #164).
     fn expr(&mut self, e: &Expr) -> R<()> {
+        match &e.kind {
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs)?;
+                self.expr(rhs)
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.expr(expr)?;
+                self.ty(ty)
+            }
+            ExprKind::Call { callee: recv, args } | ExprKind::MethodCall { recv, args, .. } => {
+                self.expr(recv)?;
+                args.iter().try_for_each(|a| self.expr(&a.expr))
+            }
+            ExprKind::Index { expr, index } => {
+                self.expr(expr)?;
+                self.expr(index)
+            }
+            ExprKind::TupleField { expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::Field { expr, .. } => self.expr(expr),
+            _ => self.other_expr(e),
+        }
+    }
+
+    #[inline(never)]
+    fn other_expr(&mut self, e: &Expr) -> R<()> {
         match &e.kind {
             ExprKind::Unit
             | ExprKind::Int(_)
@@ -1229,7 +1260,6 @@ impl Resolver {
                 args.iter().flat_map(|a| &a.args).try_for_each(|t| self.ty(t))?;
             }
             ExprKind::Tuple(elems) => elems.iter().try_for_each(|x| self.expr(x))?,
-            ExprKind::TupleField { expr, .. } | ExprKind::Try(expr) => self.expr(expr)?,
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
                 self.expr(scrutinee)?;
                 self.arm(pat, |r| r.block(then))?;
@@ -1242,30 +1272,9 @@ impl Resolver {
                 self.arm(pat, |r| r.block(body))?;
             }
             ExprKind::Unary { expr, .. } => self.expr(expr)?,
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.expr(lhs)?;
-                self.expr(rhs)?;
-            }
             ExprKind::Assign { target, value, .. } => {
                 self.expr(target)?;
                 self.expr(value)?;
-            }
-            ExprKind::Cast { expr, ty } => {
-                self.expr(expr)?;
-                self.ty(ty)?;
-            }
-            ExprKind::Call { callee, args } => {
-                self.expr(callee)?;
-                args.iter().try_for_each(|a| self.expr(&a.expr))?;
-            }
-            ExprKind::MethodCall { recv, args, .. } => {
-                self.expr(recv)?;
-                args.iter().try_for_each(|a| self.expr(&a.expr))?;
-            }
-            ExprKind::Field { expr, .. } => self.expr(expr)?,
-            ExprKind::Index { expr, index } => {
-                self.expr(expr)?;
-                self.expr(index)?;
             }
             ExprKind::Range { lo, hi } => {
                 for x in [lo, hi].into_iter().flatten() {
@@ -1317,6 +1326,14 @@ impl Resolver {
                     self.expr(x)?;
                 }
             }
+            ExprKind::Binary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Field { .. } => unreachable!("a chain's kind, which `expr` takes"),
         }
         Ok(())
     }

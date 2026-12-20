@@ -53,6 +53,9 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// A method call: a method's, an integer's, or `clone` or `len`. Each
+    /// is a function of its own, so a chain of calls costs only its kind's
+    /// frame a level (detrytus #164).
     pub(super) fn method_call(
         &mut self,
         e: &Expr,
@@ -60,23 +63,38 @@ impl Lower<'_, '_> {
         args: &[Arg],
         dest: Option<Reg>,
     ) -> R<Vec<Reg>> {
-        if self.t.methods.contains_key(&e.id) {
-            let (sym, sig) = self.callee(e);
-            let (mode, _) = sig.receiver.expect("a method has a receiver");
-            let mut words = Vec::with_capacity(args.len() + 2);
-            words.extend(dest.map(|d| vec![d]));
-            words.push(self.arg(mode, &self.ty(recv), recv, false)?);
-            for (p, a) in sig.params.iter().zip(args) {
-                words.push(self.arg(p.mode, &p.ty, &a.expr, false)?);
-            }
-            return Ok(self.finish_call(&sym, &sig.ret, &words, dest));
-        }
         let ExprKind::MethodCall { name, .. } = &e.kind else { unreachable!("a method call") };
-        // An integer's `clone` is a derived trait's, as any type's.
-        if self.ty(recv).is_int() && name != "clone" {
-            return self.primitive_method(e, name, recv, args, dest);
+        if self.t.methods.contains_key(&e.id) {
+            self.method_instance_call(e, recv, args, dest)
+        } else if self.ty(recv).is_int() && name != "clone" {
+            // An integer's `clone` is a derived trait's, as any type's.
+            self.primitive_method(e, name, recv, args, dest)
+        } else {
+            self.known_method(name, recv, dest)
         }
-        debug_assert!(args.is_empty());
+    }
+
+    /// A call of a method, at its instance.
+    fn method_instance_call(
+        &mut self,
+        e: &Expr,
+        recv: &Expr,
+        args: &[Arg],
+        dest: Option<Reg>,
+    ) -> R<Vec<Reg>> {
+        let (sym, sig) = self.callee(e);
+        let (mode, _) = sig.receiver.expect("a method has a receiver");
+        let mut words = Vec::with_capacity(args.len() + 2);
+        words.extend(dest.map(|d| vec![d]));
+        words.push(self.arg(mode, &self.ty(recv), recv, false)?);
+        for (p, a) in sig.params.iter().zip(args) {
+            words.push(self.arg(p.mode, &p.ty, &a.expr, false)?);
+        }
+        Ok(self.finish_call(&sym, &sig.ret, &words, dest))
+    }
+
+    /// `clone`, and `len` of an array or a slice.
+    fn known_method(&mut self, name: &str, recv: &Expr, dest: Option<Reg>) -> R<Vec<Reg>> {
         if name == "clone" {
             // A derived `Clone` copies field by field, and with no drops
             // and no heap (stage 2) that is the value's trytes.

@@ -34,6 +34,33 @@ impl Lower<'_, '_> {
             let loc = self.place(e)?;
             return Ok(self.read(&loc, &ty));
         }
+        // The kinds that chain, which alone reach the parser's 1,000
+        // levels (R30), are here; the rest nest through its 128-level
+        // limit and are in `other_value`. So a level of a chain costs only
+        // this small frame, not every kind's locals, which a debug build
+        // does not share (detrytus #164).
+        match &e.kind {
+            ExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs),
+            ExprKind::Cast { expr, .. } => self.cast(expr, &ty),
+            ExprKind::Call { callee, args } => self.call(e, callee, args, None),
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None),
+            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
+                // Their base is a temporary: a field or element of an
+                // aggregate value.
+                let loc = self.place(e)?;
+                Ok(self.read(&loc, &ty))
+            }
+            ExprKind::Try(x) => match self.try_payload(x)? {
+                Some(part) => Ok(self.read(&part, &ty)),
+                None => Ok(Vec::new()),
+            },
+            _ => self.other_value(e, &ty),
+        }
+    }
+
+    #[inline(never)]
+    fn other_value(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
+        let ty = ty.clone();
         Ok(match &e.kind {
             ExprKind::Unit => Vec::new(),
             ExprKind::Int(v) => self.literal(*v, &ty),
@@ -65,19 +92,9 @@ impl Lower<'_, '_> {
                 vec![self.op2("neg", x[0])]
             }
             ExprKind::Unary { op: UnOp::Deref, .. } => unreachable!("a place"),
-            ExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs)?,
             ExprKind::Assign { op, target, value } => {
                 self.assign(*op, target, value)?;
                 Vec::new()
-            }
-            ExprKind::Cast { expr, .. } => self.cast(expr, &ty)?,
-            ExprKind::Call { callee, args } => self.call(e, callee, args, None)?,
-            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None)?,
-            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
-                // Their base is a temporary: a field or element of an
-                // aggregate value.
-                let loc = self.place(e)?;
-                self.read(&loc, &ty)
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
             ExprKind::StructLit { .. }
@@ -87,10 +104,6 @@ impl Lower<'_, '_> {
             | ExprKind::GenericPath { .. } => {
                 unreachable!("an aggregate, built in a temporary above")
             }
-            ExprKind::Try(x) => match self.try_payload(x)? {
-                Some(part) => self.read(&part, &ty),
-                None => Vec::new(),
-            },
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
                 self.if_let(e, pat, scrutinee, then, otherwise.as_ref())?
             }
@@ -125,6 +138,14 @@ impl Lower<'_, '_> {
                 self.break_or_continue(false);
                 Vec::new()
             }
+            ExprKind::Binary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Try(_) => unreachable!("a chain's kind, which `value` takes"),
         })
     }
 
@@ -219,6 +240,24 @@ impl Lower<'_, '_> {
 
     fn binary(&mut self, e: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> R<Vec<Reg>> {
         let ty = self.ty(e);
+        if op.is_comparison() || matches!(op, BinOp::LogAnd | BinOp::LogOr | BinOp::Cmp) {
+            return self.compared(e, op, lhs, rhs);
+        }
+        // Both operands never finish: the left one stops first.
+        if ty == Ty::Never {
+            self.value(lhs)?;
+            return Ok(Vec::new());
+        }
+        let a = self.value_as(lhs, &ty)?;
+        let count = if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
+        let b = self.value_as(rhs, &count)?;
+        Ok(self.operator(op, &ty, &a, &b))
+    }
+
+    /// A comparison, `&&`, `||` or `<=>`, kept apart from `binary` for
+    /// the frame of a chain of sums (detrytus #164).
+    #[inline(never)]
+    fn compared(&mut self, e: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> R<Vec<Reg>> {
         match op {
             BinOp::LogAnd
             | BinOp::LogOr
@@ -245,18 +284,7 @@ impl Lower<'_, '_> {
                 let b = self.value_as(rhs, &opty)?;
                 Ok(vec![self.three_way(&opty, &a, &b)])
             }
-            // Both operands never finish: the left one stops first.
-            _ if ty == Ty::Never => {
-                self.value(lhs)?;
-                Ok(Vec::new())
-            }
-            _ => {
-                let a = self.value_as(lhs, &ty)?;
-                let count =
-                    if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
-                let b = self.value_as(rhs, &count)?;
-                Ok(self.operator(op, &ty, &a, &b))
-            }
+            _ => unreachable!("arithmetic, which `binary` takes"),
         }
     }
 

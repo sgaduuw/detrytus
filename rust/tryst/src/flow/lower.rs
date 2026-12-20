@@ -297,6 +297,45 @@ impl Lower<'_> {
         if is_place(self.t, e) {
             return self.operand(e, Usage::Value(site));
         }
+        // The kinds that chain, which alone reach the parser's 1,000
+        // levels (R30), are here; the rest nest through its 128-level
+        // limit and are in `other_value`. So a level of a chain costs only
+        // this small frame, not every kind's locals, which a debug build
+        // does not share (detrytus #164).
+        match &e.kind {
+            ExprKind::Try(x) => self.try_expr(x),
+            ExprKind::Cast { expr, .. } => self.value(expr, Site::Temp),
+            ExprKind::Binary { op: BinOp::LogAnd | BinOp::LogOr, lhs, rhs } => {
+                self.value(lhs, Site::Temp)?;
+                let from = self.cur;
+                self.cur = self.fork(from);
+                self.value(rhs, Site::Temp)?;
+                let rhs_end = self.cur;
+                self.join(&[from, rhs_end]);
+                Ok(())
+            }
+            // A comparison reads its operands where they are (sections 8
+            // and 15): it is not one of the moves.
+            ExprKind::Binary { op, lhs, rhs } if compares(*op) => {
+                self.scrutinee(lhs)?;
+                self.scrutinee(rhs).map(|_| ())
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.value(lhs, Site::Temp)?;
+                self.value(rhs, Site::Temp)
+            }
+            ExprKind::Call { callee, args } => self.call(e, callee, args),
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args),
+            // Not places here: their base is a temporary.
+            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
+                self.root(e).map(|_| ())
+            }
+            _ => self.other_value(e, site),
+        }
+    }
+
+    #[inline(never)]
+    fn other_value(&mut self, e: &Expr, site: Site) -> R<()> {
         match &e.kind {
             ExprKind::Unit
             | ExprKind::Int(_)
@@ -311,36 +350,9 @@ impl Lower<'_> {
                     self.value(x, Site::Literal)?;
                 }
             }
-            ExprKind::Try(x) => self.try_expr(x)?,
-            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
-                self.value(expr, Site::Temp)?
-            }
-            ExprKind::Binary { op: BinOp::LogAnd | BinOp::LogOr, lhs, rhs } => {
-                self.value(lhs, Site::Temp)?;
-                let from = self.cur;
-                self.cur = self.fork(from);
-                self.value(rhs, Site::Temp)?;
-                let rhs_end = self.cur;
-                self.join(&[from, rhs_end]);
-            }
-            // A comparison reads its operands where they are (sections 8
-            // and 15): it is not one of the moves.
-            ExprKind::Binary { op, lhs, rhs } if compares(*op) => {
-                self.scrutinee(lhs)?;
-                self.scrutinee(rhs)?;
-            }
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.value(lhs, Site::Temp)?;
-                self.value(rhs, Site::Temp)?;
-            }
+            ExprKind::Unary { expr, .. } => self.value(expr, Site::Temp)?,
             ExprKind::Assign { op, target, value } => {
                 self.assign(op.is_some(), target, value, e.line)?
-            }
-            ExprKind::Call { callee, args } => self.call(e, callee, args)?,
-            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args)?,
-            // Not places here: their base is a temporary.
-            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
-                self.root(e)?;
             }
             ExprKind::Range { lo, hi } => {
                 for end in [lo, hi].into_iter().flatten() {
@@ -394,6 +406,14 @@ impl Lower<'_> {
                 self.end_scopes(depth);
                 self.jump(to);
             }
+            ExprKind::Try(_)
+            | ExprKind::Cast { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. } => unreachable!("a chain's kind, which `value` takes"),
         }
         Ok(())
     }
@@ -463,28 +483,40 @@ impl Lower<'_> {
     /// A place expression used as `usage` says.
     fn operand(&mut self, e: &Expr, usage: Usage) -> R<()> {
         if !is_place(self.t, e) {
-            // A view passed straight to a call is borrowed for it, as a
-            // slice expression would be (section 19).
-            let borrow = match usage {
-                Usage::Value(_) => None,
-                Usage::Borrow => Some(ProjKind::Shared),
-                Usage::Exclusive(kind) => Some(kind),
-            };
-            if let Some(kind) = borrow
-                && self.t.lends(e).is_some()
-            {
-                self.value(e, Site::Temp)?;
-                if let Root::Local(place) = self.view_of(e) {
-                    self.arg_borrow(place, kind, e.line);
-                }
-                return Ok(());
-            }
-            let site = match usage {
-                Usage::Value(site) => site,
-                _ => Site::Temp,
-            };
-            return self.value(e, site);
+            return self.temporary(e, usage);
         }
+        self.place_operand(e, usage)
+    }
+
+    /// An operand that is not a place: a value, which a receiver of a
+    /// chain of calls is, so this frame is kept apart from the place's
+    /// (detrytus #164).
+    fn temporary(&mut self, e: &Expr, usage: Usage) -> R<()> {
+        // A view passed straight to a call is borrowed for it, as a
+        // slice expression would be (section 19).
+        let borrow = match usage {
+            Usage::Value(_) => None,
+            Usage::Borrow => Some(ProjKind::Shared),
+            Usage::Exclusive(kind) => Some(kind),
+        };
+        if let Some(kind) = borrow
+            && self.t.lends(e).is_some()
+        {
+            self.value(e, Site::Temp)?;
+            if let Root::Local(place) = self.view_of(e) {
+                self.arg_borrow(place, kind, e.line);
+            }
+            return Ok(());
+        }
+        let site = match usage {
+            Usage::Value(site) => site,
+            _ => Site::Temp,
+        };
+        self.value(e, site)
+    }
+
+    #[inline(never)]
+    fn place_operand(&mut self, e: &Expr, usage: Usage) -> R<()> {
         let root = self.root(e)?;
         let ty = self.ty(e).clone();
         // A slice is a view: using it reads what it views.

@@ -10116,3 +10116,48 @@ not obvious:
    borrow errors (with the warnings) before "generics are not lowered
    yet". `from` itself needs no gate: lowering already gives a slice
    result as two words (abi.md), and a run test holds it.
+
+### 2026-12-20 · Tryst stage 2: methods on primitives, overflow in test builds, and deep expressions (Task 8, #164)
+
+Lowering takes the methods on `Tryte`, `Word` and `DWord` (section 20),
+and a test build traps `+ - *` that leave their range (section 21). The
+decisions that were not obvious:
+
+1. **How an overflow is seen.** A word sum's is its carry, the
+   `tcons(sign(a), cmp(b, sum))` that `DWord` addition already used for
+   its low words; a difference is a sum with the negated operand, which
+   is exact in a balanced range; a word product's is its `mulh`, non-zero
+   exactly when the product leaves a word. A `Tryte` operation is exact
+   in a word and overflowed where cutting it to nine trits changes it. A
+   `DWord` sum overflowed where its high words' two carries (theirs, and
+   adding the low words' carry) do not cancel. A `DWord` product fits
+   exactly when the divisor is 0 or dividing the wrapped product by it
+   gives the multiplicand back: a product that wrapped is off by a
+   multiple of 3^54, more than twice any divisor. That costs a call of
+   the division helper per `DWord` product in a test build, which is
+   where the check lives; the plain build is unchanged.
+2. **One list of panics per function**, label and message, made on first
+   use: the bounds check's and the overflow's share it.
+3. **trynum's model says where it wraps**, with `wrapping_*`: its
+   generator and the operators it compares with the trit model. Its tests
+   run as a test build, so they now trap where they relied on wrapping.
+4. **The not-lowered gate is gone**: methods on primitives were its last
+   user.
+5. **#164: the compiler runs on the main thread's 8 MB** (ruling B), not
+   256 MB. A debug build's frame holds every match arm's locals at once,
+   so the functions each pass recurses through on an expression were 8
+   to 16 KB a level. Only chains (operators, `as`, calls, methods,
+   fields, indices, `?`) reach the parser's 1,000 levels; everything else
+   nests through its 128-level limit. So in resolution, checking, the
+   flow graph and lowering, the chain kinds stay in the recursive
+   function and the rest move to one `#[inline(never)]` function beside
+   it, which leaves 1 to 5 KB a level: a 1,000-level chain takes at most
+   about 5 MB in any pass, and the worst mixes of 128 nested blocks,
+   arrays or arguments with chains between them about 4.5 MB
+   (tests/deep.rs). The 1,000 cap and its message stay; the explicit
+   stacks the issue also lists were not needed.
+6. **An array literal was checked twice a level.** With no expected type
+   its first element gave the element type and was then checked again,
+   which doubled the work at each level of nested arrays (`[[1][0]][0]`):
+   30 levels did not finish. It is checked once now. Found while probing
+   #164's mixed shapes.

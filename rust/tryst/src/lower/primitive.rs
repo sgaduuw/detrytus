@@ -23,49 +23,66 @@ impl Lower<'_, '_> {
             Some(x) => self.value_as(&x.expr, &ty)?,
             None => Vec::new(),
         };
+        let opt = dest.map(|d| (d, self.ty(e)));
+        Ok(self.primitive_op(name, &ty, &a, &b, opt))
+    }
+
+    /// The method `name` on `a`, an integer of type `ty`, and `b`; `opt`
+    /// is where an `Option` result is built, and its type. Apart from
+    /// `primitive_method`, which a chain of calls recurses through, for
+    /// that frame's size (detrytus #164).
+    #[inline(never)]
+    fn primitive_op(
+        &mut self,
+        name: &str,
+        ty: &Ty,
+        a: &[Reg],
+        b: &[Reg],
+        opt: Option<(Reg, Ty)>,
+    ) -> Vec<Reg> {
         if let Some(op) = name.strip_prefix("wrapping_") {
-            return Ok(match op {
-                "neg" => self.negate(&ty, &a),
-                _ => self.arith(bin_op(op), &ty, &a, &b),
-            });
+            return match op {
+                "neg" => self.negate(ty, a),
+                _ => self.arith(bin_op(op), ty, a, b),
+            };
         }
         if let Some(op) = name.strip_prefix("checked_") {
-            let dest = dest.expect("an Option is built in memory");
+            let (dest, opt) = opt.expect("an Option is built in memory");
             let none = self.new_label();
             let v = match op {
                 // A balanced range is symmetric: always `Some`.
-                "neg" => self.negate(&ty, &a),
+                "neg" => self.negate(ty, a),
                 "div" | "rem" => {
-                    self.if_zero(&b, &none);
-                    self.arith(bin_op(op), &ty, &a, &b)
+                    self.if_zero(b, &none);
+                    self.arith(bin_op(op), ty, a, b)
                 }
                 _ => {
-                    let (v, over) = self.overflowing(bin_op(op), &ty, &a, &b);
+                    let (v, over) = self.overflowing(bin_op(op), ty, a, b);
                     self.emit(format!("bnez  {over}, {none}"));
                     v
                 }
             };
-            self.option_at(dest, &self.ty(e), &v, &none);
-            return Ok(vec![dest]);
+            self.option_at(dest, &opt, &v, &none);
+            return vec![dest];
         }
-        Ok(match (name, &ty) {
-            ("abs", Ty::DWord) => self.dword_abs(&a),
+        match (name, ty) {
+            ("abs", Ty::DWord) => self.dword_abs(a),
             ("abs", _) => vec![self.op2("abs", a[0])],
-            ("min" | "max", Ty::DWord) => self.dword_pick(name == "max", &a, &b),
+            ("min" | "max", Ty::DWord) => self.dword_pick(name == "max", a, b),
             ("min" | "max", _) => vec![self.op3(name, a[0], b[0])],
-            ("signum", Ty::DWord) => vec![self.dword_signum(&a)],
+            ("signum", Ty::DWord) => vec![self.dword_signum(a)],
             ("signum", _) => vec![self.op3("cmp", a[0], "zero")],
             ("to_tryte", _) => {
-                let dest = dest.expect("an Option is built in memory");
+                let (dest, opt) = opt.expect("an Option is built in memory");
                 let none = self.new_label();
                 let t = self.narrow(a[0], &Ty::Tryte);
                 let lost = self.op3("sub", a[0], t);
                 self.emit(format!("bnez  {lost}, {none}"));
-                self.option_at(dest, &self.ty(e), &[t], &none);
+                self.option_at(dest, &opt, &[t], &none);
                 vec![dest]
             }
             _ => unreachable!("the checker gives integers only these methods, not `{name}`"),
-        })
+        }
     }
 
     /// Jumps to `to` when the integer `x` (one word, or a `DWord`'s two)

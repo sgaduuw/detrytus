@@ -62,7 +62,7 @@ impl Lower<'_, '_> {
     /// the expression's alone (a new local, a temporary, a result the
     /// caller made room for), so an aggregate is built in it directly.
     pub(super) fn init_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
-        let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
+        let Loc::Mem(..) = *loc else { unreachable!("filled in memory") };
         if self.ty(e) == Ty::Never {
             self.value(e)?;
             return Ok(());
@@ -77,6 +77,30 @@ impl Lower<'_, '_> {
             self.copy(loc, &src, ty);
             return Ok(());
         }
+        // A call's result, which a chain of calls builds at each level, is
+        // here, and the rest in `init_other_at`, for this frame's size
+        // (detrytus #164).
+        let call = match &e.kind {
+            ExprKind::Call { callee, .. } => {
+                !matches!(self.t.program.uses[&callee.id], Def::Variant(..))
+            }
+            kind => matches!(kind, ExprKind::MethodCall { .. }),
+        };
+        if !call {
+            return self.init_other_at(loc, ty, e);
+        }
+        let dest = self.address_of(loc);
+        match &e.kind {
+            ExprKind::Call { callee, args } => self.call(e, callee, args, Some(dest)),
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, Some(dest)),
+            _ => unreachable!("a call, above"),
+        }
+        .map(|_| ())
+    }
+
+    #[inline(never)]
+    fn init_other_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
+        let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
                 let size = i128::from(self.t.layout(et).size);
@@ -125,15 +149,8 @@ impl Lower<'_, '_> {
                         self.init_at(&Loc::Mem(base, off + i128::from(*at)), &f.ty, &a.expr)?;
                     }
                 }
-                _ => {
-                    let dest = self.address_of(loc);
-                    self.call(e, callee, args, Some(dest))?;
-                }
+                _ => unreachable!("a call of a function, which `init_at` takes"),
             },
-            (ExprKind::MethodCall { recv, args, .. }, _) => {
-                let dest = self.address_of(loc);
-                self.method_call(e, recv, args, Some(dest))?;
-            }
             (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
                 let offsets = self.t.tuple_layout(ts).0;
                 for ((x, et), at) in elems.iter().zip(ts).zip(offsets) {
