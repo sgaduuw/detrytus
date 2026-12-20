@@ -1164,3 +1164,74 @@ fn generics_load_and_the_checker_refuses_them_as_stage_2() {
     let e = one_refused("fn id[T](x: U) -> T { x }");
     assert_eq!(e.message, "unknown name `U`");
 }
+
+// --- review round 1 ------------------------------------------------------------
+
+#[test]
+fn self_as_a_type_in_an_inherent_impl_is_checked_or_refused_as_stage_2() {
+    // `Self` is stage 2 (sections 13 and 14) and the parser does not note
+    // it, so resolution or the checker must handle it: a panic in the
+    // checker fails this test.
+    let path = project(&[(
+        "main.tst",
+        "struct S { a: Word }\nimpl S {\n    fn me(self) -> Self { self }\n}\nfn main() -> Word { 0 }",
+    )]);
+    if let Err(e) = detrytus_tryst::compile(&path) {
+        assert_eq!(e.error.line, 3, "{e}");
+        assert!(e.error.message.contains("stage 2"), "{e}");
+    }
+}
+
+#[test]
+fn self_in_a_cast_or_a_let_type_is_refused_as_stage_2_too() {
+    for body in ["let x: Self = self; 0", "self.a as Self"] {
+        let src =
+            format!("struct S {{ a: Word }}\nimpl S {{\n    fn me(self) -> Word {{ {body} }}\n}}");
+        let path = project(&[("main.tst", &src)]);
+        let e = detrytus_tryst::compile(&path).expect_err("refused");
+        assert_eq!(e.error.line, 3, "{e}");
+        assert!(e.error.message.contains("`Self`") && e.error.message.contains("stage 2"), "{e}");
+    }
+}
+
+#[test]
+fn a_where_clause_may_bound_a_projection_before_the_parameters_own_bound() {
+    // `where` bounds say the same as inline ones (section 13), in any order.
+    let p = one("trait A { type K; }\ntrait B {}\nfn f[S](s: S) where S::K: B, S: A {}");
+    let (a, _) = item(&p, "A");
+    let (b, _) = item(&p, "B");
+    let (f, _) = item(&p, "f");
+    assert_eq!(p.type_params[&f][0].bounds, [a]);
+    assert_eq!(p.where_bounds.len(), 1);
+    assert_eq!(p.where_bounds[0].bounds, [b]);
+}
+
+#[test]
+fn a_missing_associated_item_of_a_parameter_reads_as_english() {
+    let e = one_refused("trait A { type K; }\nfn z[T](x: T::K) {}");
+    assert_eq!(e.message, "`T` has no associated type `K`: no trait that bounds it declares one");
+    let e = one_refused("trait Zero { fn origin() -> Self; }\nfn z[T]() -> T { T::origin() }");
+    assert_eq!(e.message, "`T` has no function `origin`: no trait that bounds it declares one");
+}
+
+#[test]
+fn self_m_in_a_trait_impl_finds_the_traits_function_as_t_m_does() {
+    let p = one("trait Make { fn make() -> Self; fn twice() -> Self; }
+struct S {}
+impl Make for S {
+    fn make() -> Self { S {} }
+    fn twice() -> Self { Self::make() }
+}");
+    let (make, _) = item(&p, "Make");
+    let (imp, i) = impl_of(&p, "S");
+    let ExprKind::Call { callee, .. } = &i.methods[1].body.tail.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(p.uses[&callee.id], Def::TraitMethod(make, 0));
+    assert_eq!(p.assoc_of[&callee.id], Def::SelfTy(imp));
+    // What the trait does not name still falls to the type: a variant.
+    let p = one("trait T { fn f(self); }
+enum E { A }
+impl T for E { fn f(self) { let a = Self::A; } }");
+    assert!(p.uses.values().any(|d| matches!(d, Def::Variant(..))));
+}

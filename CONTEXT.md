@@ -9953,3 +9953,10 @@ paths; the checker does not yet. The decisions that were not obvious:
    `impl` gives each method and associated type its trait names, and no
    other, is checked here too; signatures, the second `impl` of one trait
    for one type, and the arity of type arguments are the checker's.
+8. **`Self` written as a type is refused as stage 2** until the checker
+   maps `Def::SelfTy` (Task 4): the parser notes nothing for it in an
+   inherent impl, so resolution notes the first one in
+   `Program::unsupported`. `Self::f` in an `impl` of a trait names the
+   trait's function when the trait has one, as `T::f` does, and else the
+   type's own function or variant. A `where` clause is read in two passes,
+   bounds on its own parameters first, so its order does not matter.
