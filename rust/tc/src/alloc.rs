@@ -1441,6 +1441,30 @@ fn tidy(lines: &mut Vec<Line>) {
     }
 }
 
+/// Trytes in a page (platform.md, Memory map): a stack probe's stride.
+const PAGE: i128 = 19683;
+
+/// The stores that probe a frame of `frame` trytes before sp moves to
+/// make it: one a page below sp at a time, top down, then one at the
+/// frame's bottom unless a page's store is there already. No page of the
+/// frame is skipped, so a stack run out stores into the page below its
+/// last (the boot page, for Tryst's bare machine, docs/tryst.md section
+/// 9) and faults there, where a frame of a page or more could otherwise
+/// step over it. Memory below sp is free (abi.md 2.4), so the stores
+/// change nothing. A smaller frame needs none: its first save is within
+/// a word of its top. (A frame with no frame pointer holds only `ra` and
+/// the saved registers, never a page.)
+fn probes(frame: i128) -> Vec<String> {
+    if frame < PAGE {
+        return Vec::new();
+    }
+    let mut at: Vec<i128> = (1..=frame / PAGE).map(|k| k * PAGE).collect();
+    if frame % PAGE != 0 {
+        at.push(frame);
+    }
+    at.into_iter().map(|d| format!("sw    zero, {}(sp)", -d)).collect()
+}
+
 /// Allocate registers for a function and build its frame: the lines
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
@@ -1543,6 +1567,9 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         // locals and spills below, then the saved registers.
         let save_at = |k: usize| -3 * (2 + memory + k as i128 + 1);
         let frame = 3 * (2 + memory + saved.len() as i128);
+        for p in probes(frame) {
+            emit(&mut out, p);
+        }
         emit(&mut out, format!("addi  sp, sp, {}", -frame));
         emit(&mut out, format!("sw    ra, {}(sp)", frame - 3));
         emit(&mut out, format!("sw    s0, {}(sp)", frame - 6));
@@ -1827,6 +1854,42 @@ mod tests {
         let in_loop = &out[start..end];
         assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
+    }
+
+    /// The prologue of a function whose frame is `slots` words of locals
+    /// and calls a function, up to its first save.
+    fn prologue(slots: i128) -> Vec<String> {
+        let body = ["call  g, 0", "li    a0, 1"].map(|l| format!("        {l}")).to_vec();
+        let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body }).unwrap();
+        let first_save = out.iter().position(|l| l.contains("sw    ra")).unwrap();
+        out[..first_save].iter().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// A frame of a page or more is probed before sp moves: a store a page
+    /// at a time, top down, then at its bottom, so a stack run out meets
+    /// the page below it (the boot page, for Tryst, docs/tryst.md section
+    /// 9) and cannot step over it. A smaller frame's first save is near
+    /// its top already, and its prologue is as it was.
+    #[test]
+    fn a_frame_of_a_page_or_more_is_probed_top_down() {
+        // Two words for ra and s0 above the locals: 2.6 pages in all.
+        let frame = 3 * (2 + 16_777);
+        assert_eq!(
+            prologue(16_777),
+            [
+                "sw    zero, -19683(sp)".to_string(),
+                "sw    zero, -39366(sp)".to_string(),
+                format!("sw    zero, {}(sp)", -frame),
+                format!("addi  sp, sp, {}", -frame),
+            ]
+        );
+        // A frame of exactly two pages ends on its second probe.
+        assert_eq!(
+            prologue(2 * 6561 - 2),
+            ["sw    zero, -19683(sp)", "sw    zero, -39366(sp)", "addi  sp, sp, -39366"]
+        );
+        // Under a page, no probe.
+        assert_eq!(prologue(6561 - 3), ["addi  sp, sp, -19680"]);
     }
 
     /// A block operation (isa.md 7.14) moves its address registers on and
