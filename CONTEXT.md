@@ -10190,11 +10190,20 @@ pc 66843). The decisions (tryst.md section 9):
    stores then reached the console, power and hart controller pages: a
    run ended with a clean exit, its status the power-off register's.
    tryfs's block is a page, so that is the port's normal shape. The back
-   end's prologue (detrytus-tc `alloc`) stores, before `sp` moves, a page
-   below it at a time, top down, then at the frame's bottom, so the first
-   store below page 1 lands in the boot page. One store per page of a
-   large frame; smaller frames are as they were, Trice's and Rust's
-   included, so no golden changed.
+   end's prologue (detrytus-tc `alloc`) stores, before `sp` moves, to the
+   word just below it, then a page lower at a time, top down, then at
+   the frame's bottom. The guarantee rests on the first probe being
+   within a word of `sp` and on every frame's saves sitting within a
+   word of its caller's `sp` (a frame under a page stores `ra` at its
+   top): then every `sp` the stack reaches has a store within a word of
+   it, no two stores are more than a page apart, and the first store
+   below page 1 lands in the boot page. A first probe a whole page below
+   `sp`, as in round 1, stepped over the boot page under a caller whose
+   locals were written only after its call, leaving its lowest store
+   most of a page above `sp` (review round 2: a fault at page -5 after
+   zeros were stored into pages -1 to -4). One store per page of a large
+   frame, and one more; smaller frames are as they were, Trice's and
+   Rust's included, so no golden changed.
 5. **The reset code checks the RAM** (ruling AE). It runs on the boot
    page, which every machine has, and compares the RAM size register
    with the page of the program's last tryte (`tryst$end`, a label: the

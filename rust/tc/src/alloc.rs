@@ -1445,23 +1445,24 @@ fn tidy(lines: &mut Vec<Line>) {
 const PAGE: i128 = 19683;
 
 /// The stores that probe a frame of `frame` trytes before sp moves to
-/// make it: one a page below sp at a time, top down, then one at the
-/// frame's bottom unless a page's store is there already. No page of the
-/// frame is skipped, so a stack run out stores into the page below its
-/// last (the boot page, for Tryst's bare machine, docs/tryst.md section
-/// 9) and faults there, where a frame of a page or more could otherwise
+/// make it: the word just below sp, then a page lower at a time, top
+/// down, then the frame's bottom. The caller's lowest store may be most
+/// of a page above sp (a frame under a page whose locals are not written
+/// yet has stored only its top words), so the first probe is within a
+/// word of sp, and no two stores are more than a page apart. Then no
+/// page is skipped: a stack run out stores into the page below its last
+/// (the boot page, for Tryst's bare machine, docs/tryst.md section 9)
+/// and faults there, where a frame of a page or more could otherwise
 /// step over it. Memory below sp is free (abi.md 2.4), so the stores
-/// change nothing. A smaller frame needs none: its first save is within
-/// a word of its top. (A frame with no frame pointer holds only `ra` and
-/// the saved registers, never a page.)
+/// change nothing. A smaller frame needs none: its first save, `ra`, is
+/// within a word of the caller's sp. (A frame with no frame pointer holds
+/// only `ra` and the saved registers, never a page.)
 fn probes(frame: i128) -> Vec<String> {
     if frame < PAGE {
         return Vec::new();
     }
-    let mut at: Vec<i128> = (1..=frame / PAGE).map(|k| k * PAGE).collect();
-    if frame % PAGE != 0 {
-        at.push(frame);
-    }
+    let mut at: Vec<i128> = (0..).map(|k| 3 + k * PAGE).take_while(|&d| d < frame).collect();
+    at.push(frame);
     at.into_iter().map(|d| format!("sw    zero, {}(sp)", -d)).collect()
 }
 
@@ -1865,11 +1866,12 @@ mod tests {
         out[..first_save].iter().map(|l| l.trim().to_string()).collect()
     }
 
-    /// A frame of a page or more is probed before sp moves: a store a page
-    /// at a time, top down, then at its bottom, so a stack run out meets
-    /// the page below it (the boot page, for Tryst, docs/tryst.md section
-    /// 9) and cannot step over it. A smaller frame's first save is near
-    /// its top already, and its prologue is as it was.
+    /// A frame of a page or more is probed before sp moves: a store just
+    /// below sp, then a page lower at a time, top down, then at its
+    /// bottom, so a stack run out meets the page below it (the boot page,
+    /// for Tryst, docs/tryst.md section 9) and cannot step over it. A
+    /// smaller frame's first save is within a word of its top already,
+    /// and its prologue is as it was.
     #[test]
     fn a_frame_of_a_page_or_more_is_probed_top_down() {
         // Two words for ra and s0 above the locals: 2.6 pages in all.
@@ -1877,19 +1879,48 @@ mod tests {
         assert_eq!(
             prologue(16_777),
             [
-                "sw    zero, -19683(sp)".to_string(),
-                "sw    zero, -39366(sp)".to_string(),
+                "sw    zero, -3(sp)".to_string(),
+                "sw    zero, -19686(sp)".to_string(),
+                "sw    zero, -39369(sp)".to_string(),
                 format!("sw    zero, {}(sp)", -frame),
                 format!("addi  sp, sp, {}", -frame),
             ]
         );
-        // A frame of exactly two pages ends on its second probe.
+        // A frame of exactly two pages.
         assert_eq!(
             prologue(2 * 6561 - 2),
-            ["sw    zero, -19683(sp)", "sw    zero, -39366(sp)", "addi  sp, sp, -39366"]
+            [
+                "sw    zero, -3(sp)",
+                "sw    zero, -19686(sp)",
+                "sw    zero, -39366(sp)",
+                "addi  sp, sp, -39366"
+            ]
         );
         // Under a page, no probe.
         assert_eq!(prologue(6561 - 3), ["addi  sp, sp, -19680"]);
+    }
+
+    /// What makes the probes a guard: the caller's lowest store may be up
+    /// to a page above sp (a frame under a page whose locals are not
+    /// written yet stores only its top words), so the first probe is
+    /// within a word of sp, each next one at most a page lower, and the
+    /// last at the frame's bottom. A page's gap between two word stores
+    /// leaves fewer than a page of trytes between them, so no page is
+    /// skipped.
+    #[test]
+    fn the_first_probe_is_within_a_word_of_sp_and_none_is_a_page_past_the_last() {
+        for frame in (PAGE..5 * PAGE).step_by(3 * 997).chain([PAGE, 2 * PAGE, 2 * PAGE + 3]) {
+            let at: Vec<i128> = probes(frame)
+                .iter()
+                .map(|p| {
+                    let off = p.strip_prefix("sw    zero, ").unwrap().strip_suffix("(sp)").unwrap();
+                    -off.parse::<i128>().unwrap()
+                })
+                .collect();
+            assert_eq!(at[0], 3, "{frame}: {at:?}");
+            assert_eq!(*at.last().unwrap(), frame, "{frame}: {at:?}");
+            assert!(at.windows(2).all(|w| w[0] < w[1] && w[1] - w[0] <= PAGE), "{frame}: {at:?}");
+        }
     }
 
     /// A block operation (isa.md 7.14) moves its address registers on and
