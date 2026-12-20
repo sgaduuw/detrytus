@@ -1452,7 +1452,7 @@ fn flexible(e: &Expr) -> bool {
 }
 
 /// An operator that gives a `bool` or a `Trit` from two operands of one type.
-fn compares(op: BinOp) -> bool {
+pub(crate) fn compares(op: BinOp) -> bool {
     op == BinOp::Cmp || op.is_comparison()
 }
 

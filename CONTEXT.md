@@ -10074,10 +10074,12 @@ not obvious:
    or-pattern `cut`), so whatever is reached through the view is taken to
    be all of `k`. A view of a view holds the first one's place.
 2. **A view of a temporary is refused** where it is bound (`let w =
-   make().words();`): section 7 says a temporary lives until its call
-   returns, and the view would outlive it. Passed straight to a call
-   (`total(make().words())`) it is not refused; that leans on lowering
-   keeping the temporary until the outer call returns.
+   make().words();`): the temporary ends with its statement, and the
+   view would outlive it. Passed straight to a call
+   (`total(make().words())`) it stands (ruling V): a temporary lives
+   until its statement's outermost call returns, which lowering keeps
+   (Task 7), and tryst.md 7's "until the call returns" is reworded to
+   say so (Task 12).
 3. **What a `from` function returns is checked in the flow graph**, where
    places are followed: each slice that reaches the return, through
    blocks, `if`, `if let` and `match`, must be reached from the `from`
@@ -10103,7 +10105,9 @@ not obvious:
 7. **A trait method called by path takes its receiver first**
    (`Tr::poke(inout s, 1)`), with the receiver's mode; the methods with no
    signature (`len`, `clone`, the methods on primitives) read their
-   receiver and their arguments.
+   receiver and their arguments. A comparison (`==` to `<=>`) reads its
+   operands where they are: it is none of section 8's moves, so a
+   non-`Copy` `Eq` or `Ord` value, or a bounded `T`, is usable after it.
 8. **Generic bodies and trait default bodies are checked as written**: a
    `T` without `Copy` moves on use, one bounded `Copy` is copied. A
    trait's default body is generic (`Typed::generic_body`), so its drop

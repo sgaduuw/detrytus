@@ -941,3 +941,27 @@ fn a_method_on_a_primitive_reads_its_arguments() {
         "`y` is read before it is assigned",
     );
 }
+
+/// A comparison reads its operands (sections 8 and 15): it is none of
+/// the moves section 8 lists, so a non-`Copy` `Eq` or `Ord` value, or a
+/// `T: Eq` or `T: Ord`, is still usable after it, borrowed or owned.
+#[test]
+fn a_comparison_reads_its_operands() {
+    let p = "#[derive(Eq, Ord)]\nstruct P { a: Word }\n";
+    ok(&format!("{p}fn f(p: P, q: P) -> bool {{ p == q }}"));
+    ok(&format!("{p}fn f(p: P, q: P) -> Trit {{ p <=> q }}"));
+    ok(&format!("{p}fn f(sink p: P, sink q: P) -> bool {{ let b = p == q; p < q }}"));
+    ok("fn f[T: Eq](a: T, b: T) -> bool { a == b }");
+    ok("fn f[T: Ord](sink a: T, sink b: T) -> bool { let x = a < b; a >= b }");
+}
+
+/// A comparison's read still meets an `inout` borrow of the same place.
+#[test]
+fn a_comparison_reads_under_an_inout_borrow() {
+    let p = "#[derive(Eq)]\nstruct P { a: Word }\nfn g(inout p: P, b: bool) {}\n";
+    refused(
+        &format!("{p}fn f(inout p: P, q: P) {{\n g(inout p, p == q);\n}}"),
+        5,
+        "cannot read `p`: `p` is already passed `inout` to this call",
+    );
+}

@@ -9,7 +9,7 @@
 
 use super::{Cfg, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
 use crate::Error;
-use crate::check::{Hold, LocalKind, Typed, constant_index, is_place};
+use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_place};
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::Ty;
@@ -322,6 +322,12 @@ impl Lower<'_> {
                 self.value(rhs, Site::Temp)?;
                 let rhs_end = self.cur;
                 self.join(&[from, rhs_end]);
+            }
+            // A comparison reads its operands where they are (sections 8
+            // and 15): it is not one of the moves.
+            ExprKind::Binary { op, lhs, rhs } if compares(*op) => {
+                self.scrutinee(lhs)?;
+                self.scrutinee(rhs)?;
             }
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.value(lhs, Site::Temp)?;
