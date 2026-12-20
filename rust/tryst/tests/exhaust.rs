@@ -312,3 +312,73 @@ fn partly_covered_integer_shows_its_range() {
         "E::A(9841) not covered",
     );
 }
+
+// --- generic enums and tuples (stage 2) -------------------------------------------
+
+#[test]
+fn a_generic_enum_is_matched_at_its_type_arguments() {
+    // `Option[Trit]`'s `Some` carries a Trit, so its three values count.
+    let some = "Some(Trit::Neg) => 1, Some(Trit::Pos) => 2";
+    refused(
+        &format!("fn f(o: Option[Trit]) -> Word {{ match o {{ {some}, None => 0 }} }}"),
+        "Some(Trit::Zero) not covered",
+    );
+    ok(&format!(
+        "fn f(o: Option[Trit]) -> Word {{ match o {{ {some}, Some(Trit::Zero) => 3, None => 0 }} }}"
+    ));
+    refused(
+        "fn f(r: Result[bool, Trit]) -> Word { match r { Ok(true) => 1, Err(_) => 2 } }",
+        "Ok(false) not covered",
+    );
+    refused("fn f(o: Option[bool]) -> Word { match o { Some(_) => 1 } }", "None not covered");
+    // A program's own generic enum and struct, at their arguments.
+    refused(
+        "enum Two[A, B] { L(A), R(B) }
+fn f(t: Two[Word, bool]) -> Word { match t { Two::L(_) => 0, Two::R(true) => 1 } }",
+        "Two::R(false) not covered",
+    );
+    refused(
+        "struct P[T] { v: T }
+fn f(p: P[bool]) -> Word { match p { P { v: true } => 1 } }",
+        "P { v: false } not covered",
+    );
+    // Inside a generic body a parameter's values are not known: only `_`
+    // or a binding covers them.
+    ok("fn f[T](o: Option[T]) -> Word { match o { Some(_) => 1, None => 0 } }");
+}
+
+#[test]
+fn tuple_patterns_are_checked_for_coverage() {
+    refused(
+        "fn f(a: bool, b: bool) -> Word { match (a, b) { (true, _) => 1, (false, true) => 2 } }",
+        "(false, false) not covered",
+    );
+    ok("fn f(a: bool, b: bool) -> Word { match (a, b) { (true, _) => 1, (false, _) => 2 } }");
+    // `..` stands for the elements it leaves out.
+    ok("fn f(t: (bool, Word, Trit)) -> Word { match t { (true, ..) => 1, (false, ..) => 2 } }");
+    refused(
+        "fn f(t: (bool, Word, Trit)) -> Word { match t { (true, ..) => 1 } }",
+        "(false, _, _) not covered",
+    );
+    // Tuples nest in variants and the other way round.
+    refused(
+        "fn f(o: Option[(bool, Trit)]) -> Word {
+    match o { Some((true, _)) => 1, Some((false, Trit::Neg)) => 2, None => 0, Some((_, Trit::Pos)) => 3 }
+}",
+        "Some((false, Trit::Zero)) not covered",
+    );
+    let w = warns(
+        "fn f(t: (bool, bool)) -> Word { match t { (_, _) => 1, (true, true) => 2 } }",
+        "this arm is unreachable",
+    );
+    assert_eq!(w.len(), 1, "{w:?}");
+}
+
+#[test]
+fn a_let_pattern_must_match_every_value() {
+    ok("fn f(t: (Word, (bool, Trit))) -> Word { let (a, (b, c)) = t; a }");
+    refused(
+        "fn f(t: (Word, bool)) -> Word { let (a, true) = t; a }",
+        "a `let` pattern must match every value: (_, false) is not covered",
+    );
+}

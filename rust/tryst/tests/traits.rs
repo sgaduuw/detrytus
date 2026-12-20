@@ -517,9 +517,15 @@ fn a_checked_generic_program_is_refused_before_lowering_not_panicked_on() {
 
 #[test]
 fn what_later_tasks_own_is_still_refused_by_name() {
+    // `?` is checked now (Task 5); projections and `unsafe impl` wait.
+    checked("fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }");
     refused(
-        "fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }",
-        "`?` is not supported yet (stage 2)",
+        "struct R { d: [Word; 2] }\nimpl R { fn w(self) -> [Word] from self { self.d[..] } }",
+        "`from`, which names what a returned borrow comes from, is not supported yet (stage 2)",
+    );
+    refused(
+        "struct S {}\nunsafe impl Sync for S {}",
+        "`unsafe impl` is not supported yet (stage 2)",
     );
 }
 
@@ -603,4 +609,27 @@ trait Show {}
 struct P[T] { a: T }
 impl[T] Show for P[T] where Option[T]: Copy {}",
     );
+}
+
+// --- ruling Q, residual: the whole call decides, whatever the argument order ----
+
+const MAX2: &str = "fn max[T: Ord + Copy](a: T, b: T) -> T { if a < b { b } else { a } }\n";
+
+#[test]
+fn arithmetic_on_literals_and_a_char_take_their_type_from_the_whole_call() {
+    // `flexible` in check.rs is the stage 1 notion: a literal, a character,
+    // or arithmetic on them. `max(x, 1 + 1)` checks; so must `max(1 + 1, x)`.
+    checked(&format!("{MAX2}fn f(x: Tryte) {{ let a = max(1 + 1, x); }}"));
+    checked(&format!("{MAX2}fn f(x: Tryte) {{ let a = max('a', x); }}"));
+}
+
+#[test]
+fn a_none_argument_does_not_depend_on_where_a_typed_some_stands() {
+    // `pick(Some(x), None)` checks; `None` first must too (no expected result).
+    let pick = "fn pick[T](a: Option[T], b: Option[T]) -> Option[T] { a }\n";
+    checked(&format!("{pick}fn f(x: Tryte) {{ let a = pick(Some(x), None); }}"));
+    checked(&format!("{pick}fn f(x: Tryte) {{ let a = pick(None, Some(x)); }}"));
+    // A literal beside a `Some` of a typed value: T = Tryte.
+    let two = "fn two[A](a: A, b: Option[A]) -> A { a }\n";
+    checked(&format!("{two}fn f(x: Tryte) {{ let a = two(1, Some(x)); }}"));
 }

@@ -684,17 +684,6 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
             "`unsafe impl`",
             1,
         ),
-        (&["fn f(x: Word) -> Word { x? }", "fn main() -> Word { 0 }"], "`?`", 1),
-        (
-            &["fn main() -> Word { let o = 1;", " if let Some(v) = o { v } else { 0 } }"],
-            "`if let`",
-            2,
-        ),
-        (
-            &["fn main() -> Word { let o = 1;", " while let Some(v) = o { }", " 0 }"],
-            "`while let`",
-            2,
-        ),
         (
             &[
                 "struct R { d: [Word; 2] }",
@@ -754,6 +743,37 @@ fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
         (&["fn main() -> Word { let t = (0, 1); let (a, b) = t; 0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (0, 1); t.0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (0, 1); match t { (a, b) => 0 } }"], "tuples", 1),
+        // `?`, `if let` and `while let` are checked (Task 5); a `?` needs
+        // an `Option` or a `Result`, whose generics come first.
+        (
+            &[
+                "enum E { A(Word), B }",
+                "fn main() -> Word { let e = E::A(1);",
+                " if let E::A(v) = e { v } else { 0 } }",
+            ],
+            "`if let`",
+            3,
+        ),
+        (
+            &[
+                "enum E { A(Word), B }",
+                "fn main() -> Word { let e = E::B;",
+                " while let E::A(v) = e { }",
+                " 0 }",
+            ],
+            "`while let`",
+            3,
+        ),
+        (
+            &[
+                "fn f(o: Option[Word]) -> Option[Word] {",
+                " let v = o?;",
+                " Some(v) }",
+                "fn main() -> Word { 0 }",
+            ],
+            "generics",
+            1,
+        ),
     ];
     for (lines, what, line) in cases {
         let src = lines.join("\n");
@@ -771,7 +791,7 @@ fn a_stage_1_program_records_nothing() {
          fn main() -> Word { let a = [1, 2]; a[1] + if a[0] < 2 { 1 } else { 0 } }",
     );
     assert_eq!(m.unsupported, None);
-    let m = parsed("fn main() -> Word { let o = 1; o? }");
+    let m = parsed("fn main() -> Word { 0 } unsafe impl Sync for S {}");
     let u = m.unsupported.expect("recorded");
     assert!(u.message.contains("stage 2"), "{u:?}");
     assert_eq!(u.line, 1);
@@ -782,9 +802,9 @@ fn a_stage_1_program_records_nothing() {
 fn the_first_construct_is_the_one_named() {
     let m = parsed(
         "fn main() -> Word { 0 }
-fn f() { while let A = x { y? } }",
+unsafe impl Sync for S {} const fn f() {}",
     );
     let u = m.unsupported.unwrap();
-    assert!(u.message.contains("`while let`"), "{u:?}");
+    assert!(u.message.contains("`unsafe impl`"), "{u:?}");
     assert_eq!(u.line, 2);
 }

@@ -965,11 +965,14 @@ What it holds:
   `Option::Some` and the rest.
 - **Methods on `Option[T]`:** `is_some(self)`, `is_none(self)`,
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T`,
-  `unwrap_or(sink self, default: T) -> T` and `ok_or[E](sink self, err:
-  E) -> Result[T, E]`.
+  `unwrap_or(sink self, sink default: T) -> T` and `ok_or[E](sink self,
+  sink err: E) -> Result[T, E]`.
 - **Methods on `Result[T, E]`:** `is_ok(self)`, `is_err(self)`,
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T` and
-  `unwrap_or(sink self, default: T) -> T`.
+  `unwrap_or(sink self, sink default: T) -> T`.
+
+  A default or an error moves into the result, so it is `sink`, as the
+  receiver is (section 7).
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
   memory ordering of an atomic operation (section 22); it derives
   `Copy`, `Clone` and `Eq`.

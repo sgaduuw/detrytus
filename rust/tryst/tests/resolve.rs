@@ -890,10 +890,11 @@ fn grow2[S](s: S) where S: Store { Store::grow(inout s); }");
     // A `where` clause bounds the parameter as an inline bound does.
     let (grow2, _) = item(&p, "grow2");
     assert_eq!(p.type_params[&grow2][0].bounds, [store]);
-    // The impl.
+    // The impl, the program's one (the prelude has its own).
     let (imp, _) = impl_of(&p, "Mem");
-    assert_eq!(p.impls.len(), 1);
-    assert_eq!((p.impls[0].item, p.impls[0].trait_), (imp, Some(store)));
+    let own: Vec<_> = p.impls.iter().filter(|i| p.meta[i.item.0].module != ["prelude"]).collect();
+    assert_eq!(own.len(), 1);
+    assert_eq!((own[0].item, own[0].trait_), (imp, Some(store)));
     assert_eq!(p.impl_type[&imp], mem);
 }
 

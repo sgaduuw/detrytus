@@ -48,9 +48,6 @@ fn reserved(word: &str) -> Option<&'static str> {
 // What the parser accepts and the later passes do not handle yet. The
 // loader refuses a file that uses one (`Module::unsupported`).
 const UNSAFE_IMPL: &str = "`unsafe impl` is not supported yet (stage 2)";
-const TRY: &str = "`?` is not supported yet (stage 2)";
-const IF_LET: &str = "`if let` is not supported yet (stage 2)";
-const WHILE_LET: &str = "`while let` is not supported yet (stage 2)";
 const CONST_FN: &str = "`const fn` is not supported yet (stage 2)";
 const FROM: &str =
     "`from`, which names what a returned borrow comes from, is not supported yet (stage 2)";
@@ -1002,7 +999,6 @@ impl<'a> Parser<'a> {
             }
             Some(Tok::Keyword("if")) => return self.if_expr(),
             Some(Tok::Keyword("while")) if self.is_kw_at(1, "let") => {
-                self.later(WHILE_LET, line);
                 self.bump();
                 self.bump();
                 let pat = self.pattern()?;
@@ -1071,7 +1067,6 @@ impl<'a> Parser<'a> {
     /// `if let P = e { } else { }`, at `if`.
     fn if_let_expr(&mut self) -> R<Expr> {
         let line = self.line();
-        self.later(IF_LET, line);
         self.bump();
         self.bump();
         let pat = self.pattern()?;
@@ -1485,7 +1480,6 @@ impl<'a> Parser<'a> {
                 )?;
             } else if self.is_punct("?") {
                 self.bump();
-                self.later(TRY, line);
                 e = self.expr_node(ExprKind::Try(Box::new(e)), line)?;
             } else if self.is_punct(".") && matches!(self.peek_at(1), Some(Tok::Int(_))) {
                 self.bump();

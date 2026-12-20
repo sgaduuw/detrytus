@@ -6,7 +6,7 @@
 //! parameter, so no variable reaches a recorded type, and no body is
 //! instantiated here.
 
-use super::{Checker, ParamTy, R};
+use super::{Checker, ParamTy, R, flexible};
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Ty, any_part};
@@ -146,14 +146,15 @@ impl Checker<'_> {
 
     /// The arguments of a use whose parameter types still hold variables
     /// (ruling Q): those whose type is their own first, binding the
-    /// variables; then each literal and variant of a generic enum (`1`,
-    /// `None`, `Ok(x)`) against what its parameter has become, those whose
-    /// parameter is known first. A literal still open takes its default,
-    /// `Word`, only when nothing else in the call gives the type.
+    /// variables; then each literal and variant of a generic enum that
+    /// takes its type from the call (`1 + 1`, `None`, `Ok(x)`) against what
+    /// its parameter has become, those whose parameter is known first. A
+    /// literal still open takes its default, `Word`, only when nothing else
+    /// in the call gives the type.
     pub(super) fn args_against(&mut self, params: &[ParamTy], args: &[Arg]) -> R<()> {
         let mut late = Vec::new();
         for (p, a) in params.iter().zip(args) {
-            if self.flexible(&a.expr) {
+            if self.typed_by_use(&a.expr) {
                 late.push((&p.ty, &a.expr));
             } else {
                 self.arg_against(&a.expr, &p.ty)?;
@@ -163,7 +164,7 @@ impl Checker<'_> {
             let k = late
                 .iter()
                 .position(|(w, _)| !has_vars(&self.resolved(w)))
-                .or_else(|| late.iter().position(|(_, e)| int_literal(e)))
+                .or_else(|| late.iter().position(|(_, e)| flexible(e)))
                 .unwrap_or(0);
             let (want, e) = late.remove(k);
             self.arg_against(e, want)?;
@@ -171,21 +172,42 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Whether `e` takes its type from where it is used: an integer
-    /// literal, or a variant of a generic enum given without type
-    /// arguments.
-    fn flexible(&self, e: &Expr) -> bool {
-        let generic_variant = |id: &ExprId| match self.p.uses.get(id) {
-            Some(Def::Variant(t, _)) => self.p.type_params.get(t).is_some_and(|ps| !ps.is_empty()),
-            _ => false,
+    /// Whether `e` takes its type from where it is used: a literal or
+    /// arithmetic on literals (`flexible`), or a variant of a generic enum
+    /// given without type arguments whose values do not fix every type
+    /// argument: `None`, `Some(1)` and `Ok(x)` do, `Some(x)` does not.
+    fn typed_by_use(&self, e: &Expr) -> bool {
+        let variant = |id: &ExprId| match self.p.uses.get(id) {
+            Some(Def::Variant(t, i))
+                if self.p.type_params.get(t).is_some_and(|ps| !ps.is_empty()) =>
+            {
+                Some((*t, *i))
+            }
+            _ => None,
         };
         match &e.kind {
-            ExprKind::Path(_) => generic_variant(&e.id),
-            ExprKind::Call { callee, .. } => {
-                matches!(callee.kind, ExprKind::Path(_)) && generic_variant(&callee.id)
+            ExprKind::Path(_) => variant(&e.id).is_some(),
+            ExprKind::Call { callee, args } if matches!(callee.kind, ExprKind::Path(_)) => {
+                match variant(&callee.id) {
+                    Some((t, i)) => !self.fixes_every_param(t, i, args),
+                    None => false,
+                }
             }
-            _ => int_literal(e),
+            _ => flexible(e),
         }
+    }
+
+    /// Whether the values given to variant `i` of generic enum `t` fix
+    /// each of its type parameters: each appears in the type of a field
+    /// whose value has a type of its own.
+    fn fixes_every_param(&self, t: ItemId, i: usize, args: &[Arg]) -> bool {
+        let fields = &self.adts.enums[&t][i];
+        let n = self.p.type_params[&t].len() as u32;
+        (0..n).all(|k| {
+            fields.iter().zip(args).any(|(f, a)| {
+                !self.typed_by_use(&a.expr) && any_part(&f.ty, &|p| *p == Ty::Param(t, k))
+            })
+        })
     }
 
     /// The use's type arguments, each known: refused when one is still
@@ -230,14 +252,5 @@ impl Checker<'_> {
             .get(&item)
             .and_then(|ps| ps.get(i as usize))
             .map_or_else(|| "Self".to_string(), |info| info.name.clone())
-    }
-}
-
-/// An integer literal, or its negation.
-fn int_literal(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_) => true,
-        ExprKind::Unary { op: UnOp::Neg, expr } => matches!(expr.kind, ExprKind::Int(_)),
-        _ => false,
     }
 }

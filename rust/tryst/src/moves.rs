@@ -27,7 +27,11 @@ pub struct MoveInfo {
 pub fn check_moves(t: &Typed) -> Result<MoveInfo, Error> {
     let mut info = MoveInfo::default();
     for g in graphs(t)? {
-        Moves { t, g: &g }.run(&mut info)?;
+        // A generic body is checked as written, but its drop flags are
+        // its instances': one whose argument is Copy needs none.
+        let mut generic = MoveInfo::default();
+        let into = if t.generic_body(g.def) { &mut generic } else { &mut info };
+        Moves { t, g: &g }.run(into)?;
     }
     Ok(info)
 }

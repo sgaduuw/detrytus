@@ -10003,3 +10003,56 @@ it do not yet. The decisions that were not obvious:
    one trait overlap when some type is both's, and the second is refused
    naming the first. An impl's methods are compared with the trait's
    after `Self` and the associated types are put in (ruling K).
+
+### 2026-12-20 · Tryst stage 2: `Option`, `Result`, `?`, `if let` and `while let` (Task 5)
+
+The prelude gives `Option` and `Result` their methods, and the checker
+takes `?`, `if let` and `while let`; running them waits for
+monomorphisation (Task 7). The decisions that were not obvious:
+
+1. **`?` asks the prelude's `Option` or `Result`** of its operand and of
+   the function's result, and nothing else: a program's own `Option` is
+   not the prelude's. An `Option` needs a function that returns an
+   `Option`; a `Result` one that returns a `Result` of the same error
+   type, compared exactly, as there is no conversion. Each refusal names
+   both types; in a test, which has no result, it says so. The type
+   expected of `x?` is passed to `x` as a hint (`Option[want]`, or
+   `Result[want, E]` with the function's `E`). `?` takes its operand's
+   value, so `a[i]?` on a non-`Copy` element is refused as a move out of
+   an element (R33).
+2. **`if let` is a `match` with one pattern and a wildcard**, checked as
+   one: the pattern's hold comes from the scrutinee, and without an `else`
+   the block gives `()`. `while let`'s scrutinee is a `while` condition,
+   so a `break` in it with no loop of its own is refused.
+3. **The prelude's methods take a default or an error as `sink`**
+   (`unwrap_or(sink self, sink default: T)`, `ok_or[E](sink self, sink
+   err: E)`): a `let` parameter is borrowed, and the value moves into the
+   result. tryst.md 17 had them as `let`; it now says `sink`.
+4. **A generic body emits no code until it is instantiated**
+   (`Typed::generic_body`: type parameters of its own or of its `impl`):
+   `emit` skips it, and only the prelude's reach emit before Task 7 (the
+   checker's `not_lowered` gate stops a program's own). Exhaustiveness,
+   the flow graph, moves and exclusivity check generic bodies as written,
+   so a stage 1 program goes through every pass with the whole prelude in
+   it. The move check leaves a generic body's drop flags
+   (`MoveInfo::maybe_moved`) to its instances: one whose argument is
+   `Copy` needs none.
+5. **Exhaustiveness takes a generic type's fields at its type
+   arguments**, so `Option[Trit]` needs its three `Some`s; a type
+   parameter has no constructors, so only `_` or a binding covers it. A
+   tuple is one constructor of its elements. A `let` pattern must match
+   every value (`let (a, true) = t;` is refused naming `(_, false)`), and
+   an `if let` or `while let` pattern that always matches is a warning.
+   The prelude's `Option` and `Result` variants are named bare in a
+   witness (`Some(Trit::Zero)`), as a program writes them.
+6. **`?`, `if let` and `while let` in a program's own code are noted
+   not lowered** (`Typed::not_lowered`), as the other checked stage 2
+   constructs are, until Task 7 lowers them; the flow graph does not take
+   them yet either.
+7. **Ruling Q, the rest**: an argument takes its type from the call when
+   it is a literal or arithmetic on literals (check.rs `flexible`, which
+   counts characters), or a variant of a generic enum whose values do not
+   fix every type argument: `None`, `Some(1)` and `Ok(x)` do, `Some(x)`
+   does not, and is typed first with the arguments whose type is their
+   own. So `max(1 + 1, x)`, `max('a', x)`, `pick(None, Some(x))` and
+   `two(1, Some(x))` with `x: Tryte` all check.

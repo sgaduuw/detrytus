@@ -565,3 +565,20 @@ fn a_borrow_assigned_within_its_block() {
         "`inner` is a borrow, so it cannot be moved",
     );
 }
+
+#[test]
+fn a_generic_body_is_checked_and_its_drop_flags_left_to_its_instances() {
+    // Moving a `T` twice is refused in the body as written.
+    refused(
+        "fn f[T](sink x: T) {\n let a = x;\n let b = x;\n}",
+        3,
+        "`x` is used after it was moved",
+    );
+    // Moved on one path: a flag for the non-generic body, none for the
+    // generic one, whose instance at a Copy type needs none.
+    let src = "struct S { a: Word }\nfn eat(sink s: S) {}\nfn take[T](sink t: T) {}\n";
+    let moved = ok(&format!("{src}fn f(c: bool, sink s: S) {{ if c {{ eat(s); }} }}"));
+    assert!(moved.contains("s"), "{moved:?}");
+    let moved = ok(&format!("{src}fn g[T](c: bool, sink t: T) {{ if c {{ take(t); }} }}"));
+    assert!(moved.is_empty(), "{moved:?}");
+}

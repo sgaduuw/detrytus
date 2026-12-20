@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::consts::fits;
-use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
@@ -32,6 +31,7 @@ mod method;
 mod pattern;
 mod place;
 mod traits;
+mod try_let;
 
 pub(crate) use place::{constant_index, is_place};
 
@@ -138,6 +138,21 @@ pub struct Typed {
 }
 
 impl Typed {
+    /// Whether the body of `def`, a function or a method, is generic: it
+    /// has type parameters of its own or of its `impl`, so it is code only
+    /// at its instances.
+    pub fn generic_body(&self, def: Def) -> bool {
+        let (item, method) = match def {
+            Def::Fn(id) => (id, None),
+            Def::Method(id, k) => (id, Some(k)),
+            _ => return false,
+        };
+        self.program
+            .type_params
+            .get(&item)
+            .is_some_and(|ps| ps.iter().any(|p| p.method.is_none() || p.method == method))
+    }
+
     /// Whether a value of `ty` is copied rather than moved in the body of
     /// `within` (section 8), whose bounds may make a parameter `Copy`.
     pub fn is_copy(&self, ty: &Ty, within: Def) -> bool {
@@ -192,9 +207,11 @@ struct Checker<'p> {
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
     /// The prelude's `Sync`, which stage 2 does not check yet, and its
-    /// `Option`, which the methods on primitives give.
+    /// `Option` and `Result`: the methods on primitives give an `Option`,
+    /// and `?` takes either.
     sync: Option<ItemId>,
     option: Option<ItemId>,
+    result: Option<ItemId>,
     bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
     impl_self: HashMap<ItemId, Ty>,
     /// Each trait `impl`'s associated types, by name.
@@ -212,6 +229,9 @@ const DERIVE_LATER: &str = "`#[derive]` is not lowered yet";
 const PRIMITIVE_METHODS_LATER: &str = "methods on primitives are not lowered yet";
 const CLONE_LATER: &str = "`clone` is not lowered yet";
 const COMPARE_LATER: &str = "comparing a struct, an enum, a tuple or an array is not lowered yet";
+const TRY_LATER: &str = "`?` is not lowered yet";
+const IF_LET_LATER: &str = "`if let` is not lowered yet";
+const WHILE_LET_LATER: &str = "`while let` is not lowered yet";
 
 pub fn check(p: Program) -> Result<Typed, Error> {
     // Name resolution knows all of stage 2's syntax; this pass not yet,
@@ -239,6 +259,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         known: HashMap::new(),
         sync: None,
         option: None,
+        result: None,
         bounds: HashMap::new(),
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
@@ -516,6 +537,10 @@ impl Checker<'_> {
                 }
                 otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
             }
+            ExprKind::IfLet { then, otherwise, .. } => {
+                self.no_move_by_index_tail(then)?;
+                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
+            }
             ExprKind::Match { arms, .. } => {
                 arms.iter().try_for_each(|a| self.no_move_by_index(&a.body))
             }
@@ -547,8 +572,17 @@ impl Checker<'_> {
     fn expr_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
         let line = e.line;
         Ok(match &e.kind {
-            ExprKind::Try(_) | ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => {
-                unreachable!("{REFUSED_BEFORE_CHECK}")
+            ExprKind::Try(x) => {
+                self.later(TRY_LATER, line);
+                self.try_expr(x, want, line)?
+            }
+            ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
+                self.later(IF_LET_LATER, line);
+                self.if_let(pat, scrutinee, then, otherwise.as_ref(), want)?
+            }
+            ExprKind::WhileLet { pat, scrutinee, body } => {
+                self.later(WHILE_LET_LATER, line);
+                self.while_let(pat, scrutinee, body)?
             }
             ExprKind::GenericPath { path, args } => self.path(e, path, args, want)?,
             ExprKind::Tuple(elems) => self.tuple(elems, want, line)?,

@@ -8,8 +8,11 @@ use crate::syntax::*;
 /// keeps its own stack: expression depth is capped, but a body's
 /// statements and an `else if` chain are as long as the source makes
 /// them.
-pub fn walk_body<E>(body: &Block, f: &mut impl FnMut(&Expr) -> Result<(), E>) -> Result<(), E> {
-    let mut work: Vec<&Expr> = Vec::new();
+pub fn walk_body<'a, E>(
+    body: &'a Block,
+    f: &mut impl FnMut(&'a Expr) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut work: Vec<&'a Expr> = Vec::new();
     push_block(&mut work, body);
     while let Some(e) = work.pop() {
         f(e)?;
@@ -123,4 +126,22 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
         }
     }
     work.extend(kids.into_iter().rev());
+}
+
+/// The blocks `e` holds itself, not through a sub-expression: an `if`'s,
+/// a loop's, a block's.
+pub fn inner_blocks(e: &Expr) -> Vec<&Block> {
+    match &e.kind {
+        ExprKind::If { links, otherwise } => {
+            links.iter().map(|l| &l.then).chain(otherwise.iter()).collect()
+        }
+        ExprKind::IfLet { then, otherwise, .. } => std::iter::once(then).chain(otherwise).collect(),
+        ExprKind::WhileLet { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::For { body, .. }
+        | ExprKind::Loop { body }
+        | ExprKind::Block(body)
+        | ExprKind::Unsafe(body) => vec![body],
+        _ => Vec::new(),
+    }
 }

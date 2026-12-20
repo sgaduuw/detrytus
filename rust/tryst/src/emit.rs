@@ -116,6 +116,10 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         let file = &t.program.meta[i].file;
         let root = t.program.meta[i].module.is_empty();
         match item {
+            // A generic body becomes code only at its instances, which
+            // lowering does not make yet (Task 7). The not-lowered gate
+            // stops a program's own, so only the prelude's reach here.
+            Item::Fn(_) if t.generic_body(Def::Fn(id)) => {}
             // A normal build checks tests and leaves them out (section 11).
             Item::Fn(f) if tests || !f.test => fns.push(Fn {
                 def: Def::Fn(id),
@@ -126,16 +130,18 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
                 main: root && f.name == "main",
             }),
             Item::Impl(imp) => {
-                let ty_id = t.program.impl_type[&id];
-                let recv = Ty::Adt(ty_id, Vec::new());
                 for (idx, f) in imp.methods.iter().enumerate() {
                     let def = Def::Method(id, idx);
+                    if t.generic_body(def) {
+                        continue;
+                    }
+                    let recv = Ty::Adt(t.program.impl_type[&id], Vec::new());
                     fns.push(Fn {
                         def,
                         f,
                         file,
                         comment: format!("# fn {}, {file}:{}", symbol(t, def), f.line),
-                        recv: f.receiver.as_ref().map(|_| recv.clone()),
+                        recv: f.receiver.as_ref().map(|_| recv),
                         main: false,
                     });
                 }
