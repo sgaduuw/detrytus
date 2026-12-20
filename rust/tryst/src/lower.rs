@@ -364,7 +364,7 @@ impl<'a> Lower<'a, '_> {
     /// straight to a call (`two(mk(1).words(), mk(50).words())`) reads
     /// it intact. Reusing slots must keep that span.
     fn allocate(&mut self, ty: &Ty) -> Loc {
-        let layout = self.t.adts.layout(ty);
+        let layout = self.t.layout(ty);
         self.slots += (i128::from(layout.size) + 2) / 3;
         let centre = -3 * (2 + self.slots);
         Loc::Mem("s0", if layout.word_aligned { centre } else { centre - 1 })

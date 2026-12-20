@@ -478,7 +478,7 @@ impl Impls<'_> {
 
 /// Whether `ty` has the shape of `pattern`, an impl's type in its own
 /// parameters, binding each of them in `args` the one way it can.
-fn shape(pattern: &Ty, ty: &Ty, imp: ItemId, args: &mut [Option<Ty>]) -> bool {
+pub(crate) fn shape(pattern: &Ty, ty: &Ty, imp: ItemId, args: &mut [Option<Ty>]) -> bool {
     match (pattern, ty) {
         (Ty::Param(item, i), _) if *item == imp => match &args[*i as usize] {
             Some(bound) => bound == ty,

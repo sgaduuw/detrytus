@@ -8,26 +8,27 @@ use super::{Loc, Lower, R, Reg, width};
 use crate::check::{Typed, is_place};
 use crate::resolve::Def;
 use crate::syntax::*;
-use crate::types::{Field, Ty, subst};
+use crate::types::{Field, Ty};
 
 /// The fields of the struct `ty`, at its type arguments, and their
 /// offsets from its address.
 pub(crate) fn struct_fields(t: &Typed, ty: &Ty) -> (Vec<Field>, Vec<i64>) {
     let Ty::Adt(s, args) = ty else { unreachable!("a struct, not {ty:?}") };
-    (at_args(t, &t.adts.structs[s], args), t.adts.struct_layout(*s, args).0)
+    (at_args(t, &t.adts.structs[s], args), t.struct_layout(*s, args).0)
 }
 
 /// The fields of variant `i` of the enum `ty`, at its type arguments, and
 /// their offsets from its address.
 pub(crate) fn variant_fields(t: &Typed, ty: &Ty, i: usize) -> (Vec<Field>, Vec<i64>) {
     let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
-    (at_args(t, &t.adts.enums[e][i], args), t.adts.enum_layout(*e, args).payloads.swap_remove(i))
+    (at_args(t, &t.adts.enums[e][i], args), t.enum_layout(*e, args).payloads.swap_remove(i))
 }
 
-/// `fields`, written in their type's parameters, at `args`.
+/// `fields`, written in their type's parameters, at `args`: the types
+/// their layout has them at (`Typed::field_types`).
 fn at_args(t: &Typed, fields: &[Field], args: &[Ty]) -> Vec<Field> {
-    let impls = t.impls();
-    fields.iter().map(|f| Field { ty: impls.normalize(&subst(&f.ty, args)), ..f.clone() }).collect()
+    let tys = t.field_types(fields, args);
+    fields.iter().zip(tys).map(|(f, ty)| Field { ty, ..f.clone() }).collect()
 }
 
 /// At most this many words, or trytes for an aggregate of trytes, are
@@ -78,7 +79,7 @@ impl Lower<'_, '_> {
         }
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
-                let size = i128::from(self.t.adts.layout(et).size);
+                let size = i128::from(self.t.layout(et).size);
                 for (k, x) in elems.iter().enumerate() {
                     self.init_at(&Loc::Mem(base, off + k as i128 * size), et, x)?;
                 }
@@ -134,7 +135,7 @@ impl Lower<'_, '_> {
                 self.method_call(e, recv, args, Some(dest))?;
             }
             (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
-                let offsets = self.t.adts.tuple_layout(ts).0;
+                let offsets = self.t.tuple_layout(ts).0;
                 for ((x, et), at) in elems.iter().zip(ts).zip(offsets) {
                     self.init_at(&Loc::Mem(base, off + i128::from(at)), et, x)?;
                 }
@@ -190,7 +191,7 @@ impl Lower<'_, '_> {
     /// Writes variant `i`'s tag into the enum `ty` at `base + off`.
     pub(super) fn tag_at(&mut self, base: Reg, off: i128, ty: &Ty, i: usize) {
         let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
-        let l = self.t.adts.enum_layout(*e, args);
+        let l = self.t.enum_layout(*e, args);
         let k = self.int(i as i128);
         let op = if l.tag.word_aligned { "sw" } else { "st" };
         self.emit(format!("{op}    {k}, {}({base})", off + i128::from(l.tag_offset)));
@@ -199,7 +200,7 @@ impl Lower<'_, '_> {
     /// The tag of the enum `ty` at `base + off`, in a register.
     pub(super) fn tag(&mut self, base: Reg, off: i128, ty: &Ty) -> Reg {
         let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
-        let l = self.t.adts.enum_layout(*e, args);
+        let l = self.t.enum_layout(*e, args);
         let r = self.vreg();
         let op = if l.tag.word_aligned { "lw" } else { "lt" };
         self.emit(format!("{op}    {r}, {}({base})", off + i128::from(l.tag_offset)));
@@ -211,7 +212,7 @@ impl Lower<'_, '_> {
         let (Loc::Mem(db, doff), Loc::Mem(sb, soff)) = (dst, src) else {
             unreachable!("copied from memory to memory")
         };
-        let layout = self.t.adts.layout(ty);
+        let layout = self.t.layout(ty);
         let (unit, load, store) =
             if layout.word_aligned { (3, "lw", "sw") } else { (1, "lt", "st") };
         let units = layout.size / unit;
@@ -237,7 +238,7 @@ impl Lower<'_, '_> {
     /// Copies the aggregate of type `ty` at `base + off` into the `n - 1`
     /// places after it.
     fn repeat(&mut self, base: Reg, off: i128, ty: &Ty, n: i64) {
-        let size = i128::from(self.t.adts.layout(ty).size);
+        let size = i128::from(self.t.layout(ty).size);
         let first = Loc::Mem(base, off);
         if n <= FILL_UNROLL {
             for k in 1..n {
@@ -257,7 +258,7 @@ impl Lower<'_, '_> {
 
     /// `n` copies of `v`, a scalar of `ty`, from `base + off` up.
     fn fill(&mut self, base: Reg, off: i128, ty: &Ty, v: &[Reg], n: i64) {
-        let size = i128::from(self.t.adts.layout(ty).size);
+        let size = i128::from(self.t.layout(ty).size);
         if n <= FILL_UNROLL {
             for k in 0..n {
                 self.write(&Loc::Mem(base, off + i128::from(k) * size), ty, v);

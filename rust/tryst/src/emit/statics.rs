@@ -25,7 +25,7 @@ pub(super) fn static_data(
     while let Ty::Array(e, _) = scalar {
         scalar = e;
     }
-    if matches!(scalar, Ty::Adt(..) | Ty::Tuple(_)) {
+    if matches!(scalar, Ty::Adt(..)) {
         return aggregate_data(t, id, s, data);
     }
     let directive = match scalar {
@@ -82,7 +82,7 @@ pub(super) fn static_data(
 fn aggregate_data(t: &Typed, id: ItemId, s: &StaticDef, data: &mut Data) -> Result<(), Error> {
     let file = &t.program.meta[id.0].file;
     let ty = &t.statics[&id];
-    let layout = t.adts.layout(ty);
+    let layout = t.layout(ty);
     let mut image = Image {
         t,
         env: ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file },
@@ -113,10 +113,9 @@ impl Image<'_> {
     /// Puts `e`, a constant of `ty`, at the tryte index `at`, which is
     /// its address: the centre of its first word when it is word-aligned.
     fn put(&mut self, e: &Expr, ty: &Ty, at: usize) -> Result<(), Error> {
-        let adts = &self.t.adts;
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
-                let size = adts.layout(et).size as usize;
+                let size = self.t.layout(et).size as usize;
                 for (k, x) in elems.iter().enumerate() {
                     self.put(x, et, at + k * size)?;
                 }
@@ -127,10 +126,10 @@ impl Image<'_> {
                 if *n == 0 {
                     return Ok(());
                 }
-                let size = adts.layout(et).size as usize;
+                let size = self.t.layout(et).size as usize;
                 self.put(elem, et, at)?;
                 // The first element's trytes, wherever it begins.
-                let start = at - usize::from(adts.layout(et).word_aligned);
+                let start = at - usize::from(self.t.layout(et).word_aligned);
                 let first = self.trytes[start..start + size].to_vec();
                 for k in 1..*n as usize {
                     self.trytes[start + k * size..start + (k + 1) * size].copy_from_slice(&first);
@@ -160,17 +159,11 @@ impl Image<'_> {
                     self.put(&a.expr, &f.ty, offset(at, off))?;
                 }
             }
-            (ExprKind::Path(_) | ExprKind::GenericPath { .. }, Ty::Adt(..)) => {
+            (ExprKind::Path(_), Ty::Adt(..)) => {
                 let Def::Variant(_, i) = self.t.program.uses[&e.id] else {
                     unreachable!("a unit variant")
                 };
                 self.tag(ty, i, at);
-            }
-            (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
-                let offsets = adts.tuple_layout(ts).0;
-                for ((x, et), off) in elems.iter().zip(ts).zip(offsets) {
-                    self.put(x, et, offset(at, off))?;
-                }
             }
             (ExprKind::Unit, _) => {}
             (ExprKind::Float(text), _) => self.word(at, float(text)),
@@ -195,7 +188,7 @@ impl Image<'_> {
     /// Writes variant `i`'s tag into the enum `ty` at `at`.
     fn tag(&mut self, ty: &Ty, i: usize, at: usize) {
         let Ty::Adt(e, args) = ty else { unreachable!("an enum") };
-        let l = self.t.adts.enum_layout(*e, args);
+        let l = self.t.enum_layout(*e, args);
         let place = offset(at, l.tag_offset);
         if l.tag.word_aligned {
             self.word(place, i as i128);

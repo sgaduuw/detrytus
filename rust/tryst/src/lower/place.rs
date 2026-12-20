@@ -37,7 +37,7 @@ impl Lower<'_, '_> {
             ExprKind::TupleField { expr, index } => {
                 let (b, o) = self.memory(expr)?;
                 let Ty::Tuple(ts) = self.ty(expr) else { unreachable!("only tuples have `.0`") };
-                Ok(Loc::Mem(b, o + i128::from(self.t.adts.tuple_layout(&ts).0[*index as usize])))
+                Ok(Loc::Mem(b, o + i128::from(self.t.tuple_layout(&ts).0[*index as usize])))
             }
             ExprKind::Index { expr, index } => self.index(expr, index),
             _ => unreachable!("only a place has a place"),
@@ -131,7 +131,7 @@ impl Lower<'_, '_> {
             }
             other => unreachable!("only arrays and slices are indexed, not {other:?}"),
         };
-        let size = i128::from(self.t.adts.layout(&elem).size);
+        let size = i128::from(self.t.layout(&elem).size);
         if let ExprKind::Range { lo, hi } = &index.kind {
             return self.slice((b, o), len, size, lo.as_deref(), hi.as_deref());
         }

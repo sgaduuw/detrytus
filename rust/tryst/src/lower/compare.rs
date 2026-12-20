@@ -126,7 +126,7 @@ impl Lower<'_, '_> {
     /// offsets, in order.
     fn parts(&self, ty: &Ty) -> Vec<(Ty, i128)> {
         let (tys, offsets) = match ty {
-            Ty::Tuple(ts) => (ts.clone(), self.t.adts.tuple_layout(ts).0),
+            Ty::Tuple(ts) => (ts.clone(), self.t.tuple_layout(ts).0),
             Ty::Adt(..) => {
                 let (fields, offsets) = self.struct_fields(ty);
                 (fields.into_iter().map(|f| f.ty).collect(), offsets)
@@ -180,7 +180,7 @@ impl Lower<'_, '_> {
         b: At,
         each: &mut dyn FnMut(&mut Self, At, At),
     ) {
-        let size = i128::from(self.t.adts.layout(e).size);
+        let size = i128::from(self.t.layout(e).size);
         if n <= UNROLL {
             for k in 0..i128::from(n) {
                 each(self, (a.0, a.1 + k * size), (b.0, b.1 + k * size));

@@ -269,74 +269,107 @@ const TWO_WORDS: Layout = Layout { size: 6, word_aligned: true };
 /// larger.
 pub const MEMORY_TRYTES: i64 = 7_625_597_484_987;
 
+/// How a field's type, written in its struct's or enum's parameters, is
+/// made the type it is at the arguments put in: each projection the type
+/// its `impl` gives (`Impls::normalize`). Layouts take it so a field of
+/// an associated type is laid out as the field is read.
+pub type Norm<'a> = &'a dyn Fn(&Ty) -> Ty;
+
+/// The `Norm` of a program without associated types: a type as written.
+pub fn as_written(ty: &Ty) -> Ty {
+    ty.clone()
+}
+
+/// Why a type has no layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLayout {
+    /// It is larger than memory, `MEMORY_TRYTES`.
+    LargerThanMemory,
+    /// It is generic, or holds a projection not yet known: its instances
+    /// have layouts.
+    Generic,
+}
+
 impl Adts {
     /// A type's size and alignment (abi.md 1). The checker refuses a type
-    /// that contains itself or is larger than memory, so for a checked
-    /// program this always ends and never overflows.
-    pub fn layout(&self, ty: &Ty) -> Layout {
-        self.try_layout(ty).expect("the checker refuses a type larger than memory")
+    /// that contains itself, and it and monomorphisation one larger than
+    /// memory, so for a lowered program this always ends and never
+    /// overflows.
+    pub fn layout(&self, ty: &Ty, norm: Norm) -> Layout {
+        self.try_layout(ty, norm).expect("a lowered type fits memory")
     }
 
-    /// A type's layout, or `None` when it is larger than memory.
-    pub fn try_layout(&self, ty: &Ty) -> Option<Layout> {
+    /// A type's layout, or why it has none.
+    pub fn try_layout(&self, ty: &Ty, norm: Norm) -> Result<Layout, NoLayout> {
         let l = match ty {
             Ty::Bool | Ty::Trit | Ty::Tryte => TRYTE,
             Ty::Word | Ty::Float | Ty::Ptr(..) => WORD,
             Ty::DWord | Ty::Slice(_) => TWO_WORDS,
             Ty::Unit | Ty::Never => Layout { size: 0, word_aligned: false },
             Ty::Array(t, n) => {
-                let e = self.try_layout(t)?;
-                Layout { size: e.size.checked_mul(*n)?, word_aligned: e.word_aligned }
+                let e = self.try_layout(t, norm)?;
+                let size = e.size.checked_mul(*n).ok_or(NoLayout::LargerThanMemory)?;
+                Layout { size, word_aligned: e.word_aligned }
             }
             Ty::Adt(id, args) if self.enums.contains_key(id) => {
-                self.try_enum_layout(*id, args)?.layout
+                self.try_enum_layout(*id, args, norm)?.layout
             }
-            Ty::Adt(id, args) => self.try_struct_layout(*id, args)?.1,
+            Ty::Adt(id, args) => self.try_struct_layout(*id, args, norm)?.1,
             // Laid out as a struct of the same fields (section 16).
-            Ty::Tuple(ts) => {
-                place(&ts.iter().map(|t| self.try_layout(t)).collect::<Option<Vec<_>>>()?).1
-            }
-            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
-                unreachable!("a generic type has a layout only once instantiated")
-            }
+            Ty::Tuple(ts) => place(&self.try_layouts(ts.iter(), norm)?).1,
+            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => return Err(NoLayout::Generic),
         };
-        (l.size <= MEMORY_TRYTES).then_some(l)
+        if l.size <= MEMORY_TRYTES { Ok(l) } else { Err(NoLayout::LargerThanMemory) }
+    }
+
+    fn try_layouts<'t>(
+        &self,
+        tys: impl Iterator<Item = &'t Ty>,
+        norm: Norm,
+    ) -> Result<Vec<Layout>, NoLayout> {
+        tys.map(|t| self.try_layout(t, norm)).collect()
     }
 
     /// A struct's field offsets from its address, and its layout, at
     /// type arguments `args` (none for a struct that is not generic).
-    pub fn struct_layout(&self, s: ItemId, args: &[Ty]) -> (Vec<i64>, Layout) {
-        self.try_struct_layout(s, args).expect("the checker refuses a type larger than memory")
+    pub fn struct_layout(&self, s: ItemId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        self.try_struct_layout(s, args, norm).expect("a lowered type fits memory")
     }
 
     /// A tuple's element offsets from its address, and its layout: a
     /// struct's of the same fields (section 16).
-    pub fn tuple_layout(&self, elems: &[Ty]) -> (Vec<i64>, Layout) {
-        place(&elems.iter().map(|t| self.layout(t)).collect::<Vec<_>>())
+    pub fn tuple_layout(&self, elems: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        place(&self.try_layouts(elems.iter(), norm).expect("a lowered type fits memory"))
     }
 
-    fn try_struct_layout(&self, s: ItemId, args: &[Ty]) -> Option<(Vec<i64>, Layout)> {
-        let fields = self.structs[&s]
-            .iter()
-            .map(|f| self.try_layout(&subst(&f.ty, args)))
-            .collect::<Option<Vec<_>>>()?;
-        Some(place(&fields))
+    /// The types of `fields` at `args`, as `norm` makes them: the types
+    /// lowering reads the fields at, and lays them out at.
+    pub fn field_types(fields: &[Field], args: &[Ty], norm: Norm) -> Vec<Ty> {
+        fields.iter().map(|f| norm(&subst(&f.ty, args))).collect()
+    }
+
+    fn try_struct_layout(
+        &self,
+        s: ItemId,
+        args: &[Ty],
+        norm: Norm,
+    ) -> Result<(Vec<i64>, Layout), NoLayout> {
+        let tys = Adts::field_types(&self.structs[&s], args, norm);
+        Ok(place(&self.try_layouts(tys.iter(), norm)?))
     }
 
     /// An enum's tag and each variant's payload offsets (abi.md 1.3) at
     /// type arguments `args`: the one place the enum layout is decided
     /// (R41), so a change to abi.md's rule changes only this.
-    pub fn enum_layout(&self, e: ItemId, args: &[Ty]) -> EnumLayout {
-        self.try_enum_layout(e, args).expect("the checker refuses a type larger than memory")
+    pub fn enum_layout(&self, e: ItemId, args: &[Ty], norm: Norm) -> EnumLayout {
+        self.try_enum_layout(e, args, norm).expect("a lowered type fits memory")
     }
 
-    fn try_enum_layout(&self, e: ItemId, args: &[Ty]) -> Option<EnumLayout> {
+    fn try_enum_layout(&self, e: ItemId, args: &[Ty], norm: Norm) -> Result<EnumLayout, NoLayout> {
         let variants = self.enums[&e]
             .iter()
-            .map(|v| {
-                v.iter().map(|f| self.try_layout(&subst(&f.ty, args))).collect::<Option<Vec<_>>>()
-            })
-            .collect::<Option<Vec<_>>>()?;
+            .map(|v| self.try_layouts(Adts::field_types(v, args, norm).iter(), norm))
+            .collect::<Result<Vec<_>, _>>()?;
         let tag = if variants.iter().flatten().any(|l| l.word_aligned) { WORD } else { TRYTE };
         let mut payloads = Vec::new();
         let mut size = tag.size;
@@ -350,7 +383,7 @@ impl Adts {
             size = size.max(l.size);
         }
         let layout = Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned };
-        Some(EnumLayout { tag, tag_offset, payloads, layout })
+        Ok(EnumLayout { tag, tag_offset, payloads, layout })
     }
 }
 
@@ -414,10 +447,10 @@ mod tests {
         let mut adts = Adts::default();
         let s = ItemId(0);
         adts.structs.insert(s, [Ty::Word, Ty::Tryte, Ty::Tryte, Ty::Word].map(field).to_vec());
-        let (offsets, l) = adts.struct_layout(s, &[]);
+        let (offsets, l) = adts.struct_layout(s, &[], &as_written);
         assert_eq!(offsets, vec![0, 2, 3, 6]);
         assert_eq!(l, Layout { size: 9, word_aligned: true });
-        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Adt(s, vec![])), 2)).size, 18);
+        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Adt(s, vec![])), 2), &as_written).size, 18);
     }
 
     #[test]
@@ -429,7 +462,7 @@ mod tests {
             shape,
             vec![vec![], vec![field(Ty::Word)], vec![field(Ty::Word), field(Ty::Tryte)]],
         );
-        let shape = adts.enum_layout(shape, &[]);
+        let shape = adts.enum_layout(shape, &[], &as_written);
         assert_eq!((shape.tag, shape.tag_offset), (WORD, 0));
         assert_eq!(shape.payloads, vec![vec![], vec![3], vec![3, 5]]);
         assert_eq!(shape.layout, Layout { size: 9, word_aligned: true });
@@ -439,14 +472,14 @@ mod tests {
             key,
             vec![vec![], vec![field(Ty::Tryte)], vec![field(Ty::Trit), field(Ty::Tryte)]],
         );
-        let key = adts.enum_layout(key, &[]);
+        let key = adts.enum_layout(key, &[], &as_written);
         assert_eq!((key.tag, key.tag_offset), (TRYTE, 0));
         assert_eq!(key.payloads, vec![vec![], vec![1], vec![1, 2]]);
         assert_eq!(key.layout, Layout { size: 3, word_aligned: false });
         // A fieldless enum is its tag alone.
         let unit = ItemId(2);
         adts.enums.insert(unit, vec![vec![], vec![]]);
-        assert_eq!(adts.layout(&Ty::Adt(unit, vec![])), TRYTE);
+        assert_eq!(adts.layout(&Ty::Adt(unit, vec![]), &as_written), TRYTE);
     }
 
     #[test]
@@ -483,20 +516,26 @@ mod tests {
         let mut adts = Adts::default();
         let opt = ItemId(0);
         adts.enums.insert(opt, vec![vec![], vec![field(Ty::Param(opt, 0))]]);
-        let at = |t| adts.layout(&Ty::Adt(opt, vec![t]));
+        let at = |t| adts.layout(&Ty::Adt(opt, vec![t]), &as_written);
         assert_eq!(at(Ty::Tryte), Layout { size: 2, word_aligned: false });
         assert_eq!(at(Ty::Word), Layout { size: 6, word_aligned: true });
         let pair = Ty::Tuple(vec![Ty::Word, Ty::Tryte]);
-        assert_eq!(adts.layout(&pair), Layout { size: 6, word_aligned: true });
+        assert_eq!(adts.layout(&pair, &as_written), Layout { size: 6, word_aligned: true });
     }
 
     #[test]
     fn a_type_larger_than_memory_has_no_layout() {
         let adts = Adts::default();
         let words = |n| Ty::Array(Box::new(Ty::Word), n);
-        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3)).map(|l| l.size), Some(MEMORY_TRYTES));
-        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3 + 1)), None);
+        assert_eq!(
+            adts.try_layout(&words(MEMORY_TRYTES / 3), &as_written).map(|l| l.size),
+            Ok(MEMORY_TRYTES)
+        );
+        assert_eq!(
+            adts.try_layout(&words(MEMORY_TRYTES / 3 + 1), &as_written),
+            Err(NoLayout::LargerThanMemory)
+        );
         let huge = Ty::Array(Box::new(words(i64::MAX / 2)), i64::MAX / 2);
-        assert_eq!(adts.try_layout(&huge), None);
+        assert_eq!(adts.try_layout(&huge, &as_written), Err(NoLayout::LargerThanMemory));
     }
 }

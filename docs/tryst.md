@@ -777,9 +777,11 @@ instantiations never share code or a symbol, so `Option[Tryte]`,
 `Option[[Word; 5]]` and `Option[Pair[Word, bool]]` are three layouts
 side by side. A bound that an instantiation fails is reported at the
 call that made it, naming the type and the bound, never later. A chain
-of instantiations deeper than 64 (`fn f[T](x: T) { f((x, x)); }`) is
-refused with an error naming the function and the depth, which is a
-limit of this compiler.
+of instantiations deeper than 64 is refused with an error naming the
+function and the depth, which is a limit of this compiler; a loop of
+calls whose type arguments grow each time round (`fn f[T](x: T) { f((x,
+x)); }`) is refused at once, naming the function, since it would never
+end.
 
 ## 14. Traits
 

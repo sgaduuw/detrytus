@@ -12,21 +12,35 @@ pub fn walk_body<'a, E>(
     body: &'a Block,
     f: &mut impl FnMut(&'a Expr) -> Result<(), E>,
 ) -> Result<(), E> {
+    walk_with_lets(body, f, &mut Vec::new())
+}
+
+/// `walk_body`, which also gives the ids of the `let` statements of
+/// `body` and of every block in it, in `lets`: a `let` without a value
+/// has no expression to visit.
+pub fn walk_with_lets<'a, E>(
+    body: &'a Block,
+    f: &mut impl FnMut(&'a Expr) -> Result<(), E>,
+    lets: &mut Vec<ExprId>,
+) -> Result<(), E> {
     let mut work: Vec<&'a Expr> = Vec::new();
-    push_block(&mut work, body);
+    push_block(&mut work, body, lets);
     while let Some(e) = work.pop() {
         f(e)?;
-        children(e, &mut work);
+        children(e, &mut work, lets);
     }
     Ok(())
 }
 
 /// Pushes a block's expressions so they pop in source order.
-fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block) {
+fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block, lets: &mut Vec<ExprId>) {
     if let Some(t) = &b.tail {
         work.push(t);
     }
     for s in b.stmts.iter().rev() {
+        if let Stmt::Let { id, .. } = s {
+            lets.push(*id);
+        }
         match s {
             Stmt::Let { init: Some(e), .. } => work.push(e),
             Stmt::Let { .. } => {}
@@ -37,7 +51,7 @@ fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block) {
 }
 
 /// Pushes an expression's sub-expressions so they pop in source order.
-fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
+fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>, lets: &mut Vec<ExprId>) {
     let mut kids: Vec<&'a Expr> = Vec::new();
     match &e.kind {
         ExprKind::Unit
@@ -60,14 +74,14 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
             kids.push(scrutinee);
             for b in std::iter::once(then).chain(otherwise) {
                 let mut inner = Vec::new();
-                push_block(&mut inner, b);
+                push_block(&mut inner, b, lets);
                 kids.extend(inner.into_iter().rev());
             }
         }
         ExprKind::WhileLet { scrutinee, body, .. } => {
             kids.push(scrutinee);
             let mut inner = Vec::new();
-            push_block(&mut inner, body);
+            push_block(&mut inner, body, lets);
             kids.extend(inner.into_iter().rev());
         }
         ExprKind::Binary { lhs, rhs, .. } => kids.extend([&**lhs, &**rhs]),
@@ -97,12 +111,12 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
             for l in links {
                 parts.push(&l.cond);
                 let mut inner = Vec::new();
-                push_block(&mut inner, &l.then);
+                push_block(&mut inner, &l.then, lets);
                 parts.extend(inner.into_iter().rev());
             }
             if let Some(b) = otherwise {
                 let mut inner = Vec::new();
-                push_block(&mut inner, b);
+                push_block(&mut inner, b, lets);
                 parts.extend(inner.into_iter().rev());
             }
             kids = parts;
@@ -110,18 +124,18 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
         ExprKind::While { cond, body } => {
             kids.push(cond);
             let mut inner = Vec::new();
-            push_block(&mut inner, body);
+            push_block(&mut inner, body, lets);
             kids.extend(inner.into_iter().rev());
         }
         ExprKind::For { iter, body, .. } => {
             kids.push(iter);
             let mut inner = Vec::new();
-            push_block(&mut inner, body);
+            push_block(&mut inner, body, lets);
             kids.extend(inner.into_iter().rev());
         }
         ExprKind::Loop { body } | ExprKind::Block(body) | ExprKind::Unsafe(body) => {
             let mut inner = Vec::new();
-            push_block(&mut inner, body);
+            push_block(&mut inner, body, lets);
             kids.extend(inner.into_iter().rev());
         }
     }

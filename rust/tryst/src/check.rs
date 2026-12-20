@@ -17,7 +17,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, Derived, Field, MEMORY_TRYTES, TRYTE_TRITS, Ty, WORD_TRITS, is_generic, name, subst,
+    Adts, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty, WORD_TRITS,
+    is_generic, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -30,7 +31,7 @@ mod item;
 mod method;
 mod pattern;
 mod place;
-mod traits;
+pub(crate) mod traits;
 mod try_let;
 
 pub(crate) use place::{constant_index, is_place};
@@ -214,6 +215,40 @@ impl Typed {
     /// Which `impl` gives a type a trait, and what a projection is.
     pub(crate) fn impls(&self) -> traits::Impls<'_> {
         traits::Impls { p: &self.program, impl_self: &self.impl_self, impl_assoc: &self.impl_assoc }
+    }
+
+    // The layouts lowering reads, each field's projections made the types
+    // their `impl`s give: the one way fields are laid out and read.
+
+    pub(crate) fn try_layout(&self, ty: &Ty) -> Result<Layout, NoLayout> {
+        let i = self.impls();
+        self.adts.try_layout(ty, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn layout(&self, ty: &Ty) -> Layout {
+        let i = self.impls();
+        self.adts.layout(ty, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn struct_layout(&self, s: ItemId, args: &[Ty]) -> (Vec<i64>, Layout) {
+        let i = self.impls();
+        self.adts.struct_layout(s, args, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn enum_layout(&self, e: ItemId, args: &[Ty]) -> EnumLayout {
+        let i = self.impls();
+        self.adts.enum_layout(e, args, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn tuple_layout(&self, elems: &[Ty]) -> (Vec<i64>, Layout) {
+        let i = self.impls();
+        self.adts.tuple_layout(elems, &|x| i.normalize(x))
+    }
+
+    /// The types of `fields` at `args`, as their layouts have them.
+    pub(crate) fn field_types(&self, fields: &[Field], args: &[Ty]) -> Vec<Ty> {
+        let i = self.impls();
+        Adts::field_types(fields, args, &|x| i.normalize(x))
     }
 }
 
@@ -552,7 +587,9 @@ impl Checker<'_> {
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
         // A generic type's size is its instances' (lowering's).
-        if !is_generic(ty) && self.adts.try_layout(ty).is_none() {
+        let impls = self.impls();
+        let size = self.adts.try_layout(ty, &|x| impls.normalize(x));
+        if !is_generic(ty) && size == Err(NoLayout::LargerThanMemory) {
             return Err(Error::new(
                 file,
                 line,

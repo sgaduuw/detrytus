@@ -227,7 +227,7 @@ impl Lower<'_, '_> {
             PatKind::Elems { pats, .. } => {
                 // A trailing `..` leaves out the elements after `pats`.
                 let Ty::Tuple(ts) = ty else { unreachable!("a tuple pattern on a tuple") };
-                let offsets = self.t.adts.tuple_layout(ts).0;
+                let offsets = self.t.tuple_layout(ts).0;
                 for ((q, et), at) in pats.iter().zip(ts).zip(offsets) {
                     self.test_at(q, et, b, o + i128::from(at), fail);
                 }

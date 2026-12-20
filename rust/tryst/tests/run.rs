@@ -6,6 +6,8 @@ mod common;
 use common::*;
 use detrytus_core::{Machine, Outcome};
 use detrytus_tryst::compile;
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[test]
 fn returns_word() {
@@ -1084,7 +1086,7 @@ fn an_associated_function_of_a_parameter() {
 #[test]
 fn endless_instantiation_is_refused() {
     let src = "fn f[T: Copy](x: T) { f((x, x)); }\nfn main() { f(1); }";
-    assert_eq!(refused(src), "instantiating f goes deeper than 64 levels");
+    assert_eq!(refused(src), "instantiating f never ends: its type arguments grow each time round");
 }
 
 /// A chain of `n` generic functions, each calling the next.
@@ -1122,4 +1124,91 @@ fn a_temporary_lives_until_its_statement_s_outermost_call_returns() {
         fn two(a: [Word], b: [Word]) -> Word { total(a) * 1000 + total(b) }
         fn main() -> Word { total(make_k().words()) * 1000000 + two(mk(1).words(), mk(50).words()) }";
     assert_eq!(exit(src), 46 * 1_000_000 + 10 * 1000 + 206);
+}
+
+// --- review round 1: instantiation refused, not hung or panicked on --------------
+
+/// The compile error of `src`, or what went wrong instead: a panic, or no
+/// answer within `secs` seconds.
+fn refusal_within(src: &'static str, secs: u64) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let got =
+            std::panic::catch_unwind(|| common::with_file(src, |p| detrytus_tryst::compile(p)));
+        let _ = tx.send(match got {
+            Err(_) => Err("the compiler panicked".to_string()),
+            Ok(Ok(_)) => Err("compiled, but should not have".to_string()),
+            Ok(Err(e)) => Ok(e.error.message),
+        });
+    });
+    rx.recv_timeout(Duration::from_secs(secs))
+        .unwrap_or_else(|_| Err(format!("no answer in {secs} s")))
+}
+
+#[test]
+fn endless_instantiation_through_a_trait_impl_is_refused() {
+    // The same growing loop as `f[T]` calling `f[(T, T)]`, closed through
+    // a trait method that resolves to an impl's method.
+    let src = "
+        trait Go { fn go(self) -> Word; }
+        struct W[T] { x: T }
+        impl[T: Copy] Go for W[T] { fn go(self) -> Word { run(W { x: (self.x, self.x) }) } }
+        fn run[G: Go](g: G) -> Word { g.go() }
+        fn main() -> Word { run(W { x: 1 }) }";
+    let got = refusal_within(src, 10);
+    assert!(
+        matches!(&got, Ok(m) if m.starts_with("instantiating ")
+            && m.ends_with(" never ends: its type arguments grow each time round")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_instance_larger_than_memory_is_refused() {
+    // Each type as written fits; `[T; 4782969]` at `T = [Word; 1594323]`
+    // is 3^28 trytes, which the checker refuses when it is written out.
+    let src = "
+        fn wide[T: Copy](x: T) -> Word { let a = [x; 4782969]; 0 }
+        fn main() -> Word { let b = [1; 1594323]; wide(b) }";
+    let got = refusal_within(src, 10);
+    assert!(matches!(&got, Ok(m) if m.contains("larger than memory")), "{got:?}");
+}
+
+#[test]
+fn a_field_of_an_associated_type_is_laid_out_at_the_impl_s_type() {
+    // `T::Key` in a field is `[Word; 3]` at `M`: a variant built and
+    // matched, and a struct's field read.
+    let enum_src = "
+        trait Store { type Key; fn key(self) -> Self::Key; }
+        #[derive(Copy, Clone)]
+        struct M { n: Word }
+        impl Store for M { type Key = [Word; 3]; fn key(self) -> [Word; 3] { [self.n, 2, 3] } }
+        enum E[T: Store] { A(T::Key), B }
+        fn mk[S: Store + Copy](s: S) -> E[S] { E::A(s.key()) }
+        fn main() -> Word { match mk(M { n: 5 }) { E::A(k) => k[0] + k[2] * 10, E::B => -1 } }";
+    let got = std::panic::catch_unwind(|| common::exit(enum_src));
+    assert!(matches!(got, Ok(35)), "{:?}", got.map_err(|_| "panicked"));
+    let struct_src = "
+        trait Store { type Key; }
+        struct M { n: Word }
+        impl Store for M { type Key = [Word; 3]; }
+        struct H[T: Store] { k: T::Key }
+        fn take(h: H[M]) -> Word { h.k[0] }
+        fn main() -> Word { 7 }";
+    let got = std::panic::catch_unwind(|| common::exit(struct_src));
+    assert!(matches!(got, Ok(7)), "{:?}", got.map_err(|_| "panicked"));
+}
+
+#[test]
+fn a_loop_whose_impl_changes_with_the_type_is_not_refused() {
+    // `run` makes `W[Word]` then `W[(Word, Word)]`, whose impl calls
+    // nothing: the types grow once, through another impl, and stop.
+    let src = "
+        trait Go { fn go(self) -> Word; }
+        struct W[T] { x: T }
+        impl Go for W[Word] { fn go(self) -> Word { run(W { x: (self.x, self.x) }) } }
+        impl Go for W[(Word, Word)] { fn go(self) -> Word { self.x.0 * 10 + self.x.1 } }
+        fn run[G: Go](g: G) -> Word { g.go() }
+        fn main() -> Word { run(W { x: 4 }) }";
+    assert_eq!(exit(src), 44);
 }

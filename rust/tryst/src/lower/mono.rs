@@ -1,7 +1,8 @@
 //! Monomorphisation (docs/tryst.md section 13): the instances lowering
 //! makes of the program's functions, found from the ones that are not
 //! generic along their calls; each instance's types, signature and
-//! symbol; and the limit on how deep a chain of instances may go.
+//! symbol; and the instances refused: a chain too deep, a loop of calls
+//! that would never end, and a value larger than memory.
 //!
 //! A generic body is checked once, in its own parameters (crate::check).
 //! An instance is that body at one set of type arguments: every type in it
@@ -13,12 +14,12 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::check::{Callee, Sig, Typed};
+use crate::check::{Callee, Sig, Typed, traits};
 use crate::emit;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
-use crate::types::{Ty, any_part, map_params};
-use crate::walk::walk_body;
+use crate::types::{self, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
+use crate::walk::{walk_body, walk_with_lets};
 
 /// How deep a chain of instances may go, each made by a call in the one
 /// before it: a limit of this compiler (section 13).
@@ -91,35 +92,38 @@ pub(crate) fn concrete(t: &Typed, inst: &Instance, ty: &Ty) -> Ty {
 /// The instance a call recorded as `callee` makes, in the body of
 /// `caller`; `None` for an `extern fn`, which has no body.
 pub(crate) fn resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Option<Instance> {
+    try_resolve(t, caller, callee).unwrap_or_else(|_| unreachable!("the checker finds each impl"))
+}
+
+/// `resolve`, at types that may hold holes (`endless`): `Err` with the
+/// `Self` of a trait method no `impl` is known for until more of a hole
+/// is known.
+fn try_resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Result<Option<Instance>, Ty> {
     let args: Vec<Ty> = callee.type_args.iter().map(|a| concrete(t, caller, a)).collect();
-    Some(match callee.item {
-        Def::Fn(id) if matches!(t.program.items[id.0].1, Item::Extern(_)) => return None,
+    Ok(Some(match callee.item {
+        Def::Fn(id) if matches!(t.program.items[id.0].1, Item::Extern(_)) => return Ok(None),
         Def::Fn(_) | Def::Method(..) => Instance::new(t, callee.item, args),
-        Def::TraitMethod(tr, j) => trait_method(t, tr, j, args),
+        Def::TraitMethod(tr, j) => trait_method(t, tr, j, args)?,
         other => unreachable!("the checker records calls of functions, not {other:?}"),
-    })
+    }))
 }
 
 /// Trait `tr`'s method `j` at `args` (its own parameters, then `Self`):
-/// the method of the `impl` for `Self`, or the default body there.
-fn trait_method(t: &Typed, tr: ItemId, j: u32, args: Vec<Ty>) -> Instance {
+/// the method of the `impl` for `Self`, or the default body there; `Err`
+/// with `Self` when no `impl` is known for it.
+fn trait_method(t: &Typed, tr: ItemId, j: u32, args: Vec<Ty>) -> Result<Instance, Ty> {
     let me = args.last().expect("a trait's Self");
-    let (imp, mut types) =
-        t.impls().impl_for(tr, me).expect("the checker finds an impl for each use");
+    let Some((imp, mut types)) = t.impls().impl_for(tr, me) else { return Err(me.clone()) };
     let name = &trait_fn(t, tr, j).name;
     let Item::Impl(i) = &t.program.items[imp.0].1 else { unreachable!("an impl") };
     let Some(k) = i.methods.iter().position(|m| m.name == *name) else {
-        return Instance::new(t, Def::TraitMethod(tr, j), args);
+        return Ok(Instance::new(t, Def::TraitMethod(tr, j), args));
     };
     // The trait method's own parameters are the impl method's, in order.
-    let own = |item: ItemId, m: usize| -> Vec<usize> {
-        let ps = t.program.type_params.get(&item).into_iter().flatten();
-        ps.enumerate().filter(|(_, p)| p.method == Some(m)).map(|(n, _)| n).collect()
-    };
-    for (a, b) in own(tr, j as usize).into_iter().zip(own(imp, k)) {
+    for (a, b) in own_params(t, tr, j as usize).into_iter().zip(own_params(t, imp, k)) {
         types[b] = args[a].clone();
     }
-    Instance::new(t, Def::Method(imp, k), types)
+    Ok(Instance::new(t, Def::Method(imp, k), types))
 }
 
 fn trait_fn(t: &Typed, tr: ItemId, j: u32) -> &TraitFn {
@@ -297,28 +301,42 @@ fn name(t: &Typed, def: Def) -> String {
 }
 
 /// One instance to lower, and the instances its body calls.
-pub(crate) struct Node {
+pub(crate) struct Node<'t> {
     pub inst: Instance,
     /// Indices into the list `instances` gives.
     pub calls: Vec<usize>,
     /// How many instances lead to it from one that is not generic.
     depth: usize,
-    /// The instance whose call first made it.
-    parent: Option<usize>,
-    /// Its types as the call wrote them, in its parent's parameters; none
-    /// when the call reached it through a trait's `impl`.
-    link: Option<Vec<Ty>>,
+    /// The instance whose call first made it, and that call.
+    parent: Option<(usize, &'t Callee)>,
 }
+
+/// At most this many parts (each type a type is made of, itself
+/// included) in an instance's types. A loop of calls whose types grow
+/// that `endless` cannot tell grows (it gives up rather than guess)
+/// reaches it long before `DEPTH` when they grow fast, as `(T, T)` does:
+/// a backstop, so that no program makes the compiler build types past
+/// its memory.
+pub(crate) const PARTS: usize = 1 << 16;
 
 /// Every instance the program needs: `roots`, the functions that are not
 /// generic, then what their calls make, breadth first, so each instance's
-/// depth is its shortest chain. A chain deeper than `DEPTH`, or one that
-/// would grow without end, is refused at the call that makes it.
-pub(crate) fn instances(t: &Typed, roots: Vec<Instance>) -> Result<Vec<Node>, Error> {
+/// depth is its shortest chain. A chain deeper than `DEPTH`, one that
+/// would grow without end, one whose types pass `PARTS`, and an instance
+/// with a value larger than memory are refused at the call that makes it.
+pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<Node<'t>>, Error> {
     let mut nodes: Vec<Node> = roots
         .into_iter()
-        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None, link: None })
+        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None })
         .collect();
+    for n in &nodes {
+        // The checker sizes what is not generic, but not a type with a
+        // projection it laid out before the `impl`s were known.
+        if let Some((ty, line)) = too_large(t, &n.inst) {
+            let file = &t.program.meta[item_of(n.inst.def).0].file;
+            return Err(Error::new(file, line, larger_than_memory(t, &ty)));
+        }
+    }
     let mut index: HashMap<Instance, usize> =
         nodes.iter().enumerate().map(|(i, n)| (n.inst.clone(), i)).collect();
     let mut next = 0;
@@ -333,20 +351,26 @@ pub(crate) fn instances(t: &Typed, roots: Vec<Instance>) -> Result<Vec<Node>, Er
                 calls.push(k);
                 continue;
             }
-            let link = match callee.item {
-                Def::TraitMethod(..) if !matches!(inst.def, Def::TraitMethod(..)) => None,
-                _ => Some(callee.type_args.clone()),
-            };
             let depth = nodes[here].depth + 1;
-            if depth > DEPTH || endless(t, &nodes, here, &inst, link.as_deref()) {
+            let name = name(t, inst.def);
+            let refused = if endless(t, &nodes, here, callee, &inst) {
+                Some(format!(
+                    "instantiating {name} never ends: its type arguments grow each time round"
+                ))
+            } else if depth > DEPTH {
+                Some(format!("instantiating {name} goes deeper than {DEPTH} levels"))
+            } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
+                Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
+            } else {
+                too_large(t, &inst).map(|(ty, _)| larger_than_memory(t, &ty))
+            };
+            if let Some(message) = refused {
                 let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
-                let message =
-                    format!("instantiating {} goes deeper than {DEPTH} levels", name(t, inst.def));
                 return Err(Error::new(file, line, message));
             }
             index.insert(inst.clone(), nodes.len());
             calls.push(nodes.len());
-            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some(here), link });
+            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, callee)) });
         }
         nodes[here].calls = calls;
     }
@@ -367,45 +391,189 @@ fn calls_in<'t>(t: &'t Typed, block: &Block) -> Vec<(&'t Callee, usize)> {
     out
 }
 
-/// Whether making `new` from the call in `nodes[here]` whose types are
-/// `link` closes a loop of calls back to an instance of the same function
-/// whose types grow each time round: `f[T]` calling `f[(T, T)]`. Each
-/// round would make another instance, deeper than any limit, so it is
-/// refused at once rather than after the types have grown past memory.
-fn endless(t: &Typed, nodes: &[Node], here: usize, new: &Instance, link: Option<&[Ty]>) -> bool {
-    let Some(link) = link else { return false };
-    // `new`'s types, written in the parameters of `nodes[at]`'s item.
-    let mut written = link.to_vec();
-    let mut at = here;
-    loop {
-        if nodes[at].inst.def == new.def && grows(t, new.def, &written) {
-            return true;
-        }
-        let (Some(parent), Some(up)) = (nodes[at].parent, &nodes[at].link) else {
-            return false;
-        };
-        let item = item_of(nodes[at].inst.def);
-        let put = |it: ItemId, i: u32| if it == item { up.get(i as usize).cloned() } else { None };
-        written = written.iter().map(|w| map_params(w, &put)).collect();
-        at = parent;
+/// How many types `ty` is made of, itself included.
+fn parts(ty: &Ty) -> usize {
+    1 + match ty {
+        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().map(parts).sum(),
+        _ => 0,
     }
 }
 
-/// Whether `written`, the types a loop of calls gives `def`'s parameters
-/// in terms of their values the round before, makes some of them grow
-/// for ever: a parameter put inside a larger type, on a loop that leads
-/// back to that parameter (the expanding cycle of ECMA-335 II.9.2).
-fn grows(t: &Typed, def: Def, written: &[Ty]) -> bool {
-    let item = item_of(def);
-    let params: Vec<usize> = (0..written.len()).filter(|&i| in_scope(t, def, i)).collect();
-    let param = |j: usize| Ty::Param(item, j as u32);
-    // `j` flows into `i`: as itself, or inside a larger type.
-    let flows = |j: usize, i: usize| any_part(&written[i], &|x| *x == param(j));
+/// The holes in `ty`, each once, in order.
+fn holes(ty: &Ty, out: &mut Vec<u32>) {
+    match ty {
+        Ty::Param(HOLE, i) if !out.contains(i) => out.push(*i),
+        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => holes(e, out),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().for_each(|x| holes(x, out)),
+        _ => {}
+    }
+}
+
+/// A type in `inst`, at its types, larger than memory, and the line of
+/// the code that has it: a parameter, the result, a local or the value
+/// of an expression.
+fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
+    let b = body(t, inst.def)?;
+    let big = |ty: &Ty| {
+        let ty = concrete(t, inst, ty);
+        (t.try_layout(&ty) == Err(NoLayout::LargerThanMemory)).then_some(ty)
+    };
+    let sig = &t.sigs[&inst.def];
+    let at_sig = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
+    if let Some(ty) = at_sig.into_iter().find_map(big) {
+        return Some((ty, b.line));
+    }
+    let mut lets = Vec::new();
+    let mut found = None;
+    let _ = walk_with_lets(
+        b.block,
+        &mut |e: &Expr| match t.types.get(&e.id).and_then(big) {
+            Some(ty) => {
+                found = Some((ty, e.line));
+                Err(())
+            }
+            None => Ok(()),
+        },
+        &mut lets,
+    );
+    found.or_else(|| {
+        lets.iter().find_map(|id| {
+            let l = t.program.bindings[id];
+            big(&t.locals[l.0 as usize].ty).map(|ty| (ty, t.program.locals[l.0 as usize].line))
+        })
+    })
+}
+
+/// The checker's message for a type larger than memory.
+fn larger_than_memory(t: &Typed, ty: &Ty) -> String {
+    format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", types::name(ty, &t.program))
+}
+
+/// The item the holes of `endless` are parameters of: none of the
+/// program's.
+const HOLE: ItemId = ItemId(usize::MAX);
+
+fn hole(i: usize) -> Ty {
+    Ty::Param(HOLE, i as u32)
+}
+
+/// Whether `new`, which the call `last` in `nodes[here]` makes, is one
+/// more round of a loop of calls that would make instances for ever,
+/// their type arguments growing each time round: `f[T]` calling
+/// `f[(T, T)]`, directly or through other functions and trait `impl`s.
+/// Refused at once, rather than after the types have grown past memory.
+///
+/// For each instance `A` of `new`'s function on the chain that leads to
+/// `new`, the chain's calls are made again from `A` at types that are
+/// holes: each of `A`'s types a hole, filled in only as far as choosing
+/// an `impl` needs. If that makes `new` at `A`'s types with something put
+/// in each hole, every round makes the same calls at the same `impl`s
+/// (an `impl` chosen with a hole open is the one for every type there,
+/// as impls do not overlap), and the holes are given what they were given
+/// before; when one grows (the expanding cycle of ECMA-335 II.9.2), no
+/// two rounds make the same instance, and the loop never ends.
+fn endless(t: &Typed, nodes: &[Node], here: usize, last: &Callee, new: &Instance) -> bool {
+    // The calls from `nodes[k]` to `new`, last first.
+    let mut hops = vec![(last, new.def)];
+    let mut k = here;
+    loop {
+        if nodes[k].inst.def == new.def {
+            let path: Vec<_> = hops.iter().rev().copied().collect();
+            if repeats(t, &nodes[k].inst, &path) {
+                return true;
+            }
+        }
+        let Some((parent, via)) = nodes[k].parent else { return false };
+        hops.push((via, nodes[k].inst.def));
+        k = parent;
+    }
+}
+
+/// How many holes `repeats` may make before it gives up: a bound on its
+/// work, which the depth limit and `PARTS` back.
+const HOLES: usize = 1 << 10;
+
+/// Whether the calls `path` (each with the function it reached) from
+/// `from` make `from`'s function again at types that put something in
+/// each of `from`'s and grow (see `endless`).
+fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
+    // Each hole's type in `from`, and `from`'s types as holes.
+    let mut known: Vec<Ty> = from.types.clone();
+    let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
+    'again: loop {
+        let mut at = Instance { def: from.def, types: shape.clone() };
+        for &(callee, def) in path {
+            let open = match try_resolve(t, &at, callee) {
+                Ok(Some(next)) if next.def == def => {
+                    at = next;
+                    // A projection of a hole is known once the hole is.
+                    let assoc = |x: &Ty| matches!(x, Ty::Assoc(..)) && any_part(x, &is_hole);
+                    match at.types.iter().find(|ty| any_part(ty, &assoc)) {
+                        Some(ty) => ty.clone(),
+                        None => continue,
+                    }
+                }
+                Err(me) => me,
+                // Another function than the chain's: not this loop.
+                Ok(_) => return false,
+            };
+            // Fill in each hole in `open` one level, and start again.
+            let mut fill = Vec::new();
+            holes(&open, &mut fill);
+            if fill.is_empty() || known.len() > HOLES {
+                return false;
+            }
+            let mut filled = HashMap::new();
+            for i in fill {
+                let ty = known[i as usize].clone();
+                filled.insert(i, one_level(&ty, &mut known));
+            }
+            let put = |it: ItemId, i: u32| if it == HOLE { filled.get(&i).cloned() } else { None };
+            shape = shape.iter().map(|ty| map_params(ty, &put)).collect();
+            continue 'again;
+        }
+        // `at` is `new` in the holes: is it `from` with each filled in?
+        let mut given = vec![None; known.len()];
+        let fits =
+            shape.iter().zip(&at.types).all(|(s, ty)| traits::shape(s, ty, HOLE, &mut given));
+        return fits && grows(&given);
+    }
+}
+
+fn is_hole(ty: &Ty) -> bool {
+    matches!(ty, Ty::Param(HOLE, _))
+}
+
+/// `ty` with its parts made new holes, which `known` records: one level
+/// of a hole filled in.
+fn one_level(ty: &Ty, known: &mut Vec<Ty>) -> Ty {
+    let mut part = |x: &Ty| {
+        known.push(x.clone());
+        Box::new(hole(known.len() - 1))
+    };
+    match ty {
+        Ty::Array(e, n) => Ty::Array(part(e), *n),
+        Ty::Slice(e) => Ty::Slice(part(e)),
+        Ty::Ptr(m, e) => Ty::Ptr(*m, part(e)),
+        Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| *part(a)).collect()),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|a| *part(a)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Whether what a round gives the holes, `given` (in terms of the holes
+/// the round before), makes one grow for ever: a hole put inside a larger
+/// type, on a loop that leads back to that hole.
+fn grows(given: &[Option<Ty>]) -> bool {
+    // Hole `j` flows into hole `i`: as itself, or inside a larger type.
+    let flows =
+        |j: usize, i: usize| given[i].as_ref().is_some_and(|g| any_part(g, &|x| *x == hole(j)));
     let reaches = |from: usize, to: usize| {
         let mut seen = vec![from];
         let mut work = vec![from];
         while let Some(j) = work.pop() {
-            for &i in &params {
+            for i in 0..given.len() {
                 if flows(j, i) && !seen.contains(&i) {
                     seen.push(i);
                     work.push(i);
@@ -414,7 +582,8 @@ fn grows(t: &Typed, def: Def, written: &[Ty]) -> bool {
         }
         seen.contains(&to)
     };
-    params
-        .iter()
-        .any(|&i| params.iter().any(|&j| flows(j, i) && written[i] != param(j) && reaches(i, j)))
+    let n = given.len();
+    (0..n).any(|i| {
+        (0..n).any(|j| flows(j, i) && given[i].as_ref() != Some(&hole(j)) && reaches(i, j))
+    })
 }
