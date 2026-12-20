@@ -724,6 +724,9 @@ impl<'a> Parser<'a> {
             (None, first)
         };
         let generics = Generics { params, wheres: self.where_clause()? };
+        if trait_.is_none() && !matches!(self_ty.kind, TypeKind::Path(_) | TypeKind::Generic(..)) {
+            return Err(Error::new(self.file, line, "an `impl` is for a struct or an enum".into()));
+        }
         self.expect_punct("{")?;
         let mut methods = Vec::new();
         let mut assoc_types = Vec::new();
