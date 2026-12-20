@@ -196,6 +196,11 @@ const BUILTINS: &[&str] = &[
     "fmax", "fclass", "fround", "trits", "float",
 ];
 
+/// The builtins later tasks of stage 2 bring (sections 21 and 22): the
+/// address of a place and the atomics.
+const LATER_BUILTINS: &[&str] =
+    &["addr", "addr_mut", "lr", "sc", "cas", "amoswap", "amoadd", "amomin", "amomax", "amotlut"];
+
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9). The library written in Tryst
 /// (section 17) is the module `prelude`, below these.
@@ -925,6 +930,9 @@ impl Resolver {
         }
         match BUILTINS.iter().find(|b| **b == path[1]) {
             Some(b) => Ok(Def::Builtin(b)),
+            None if LATER_BUILTINS.contains(&path[1].as_str()) => {
+                self.err(line, format!("`{shown}` is not supported yet (stage 2)"))
+            }
             None => self.err(line, format!("unknown builtin `{shown}`")),
         }
     }

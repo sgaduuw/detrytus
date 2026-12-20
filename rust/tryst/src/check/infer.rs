@@ -6,8 +6,8 @@
 //! parameter, so no variable reaches a recorded type, and no body is
 //! instantiated here.
 
-use super::{Checker, R};
-use crate::resolve::ItemId;
+use super::{Checker, ParamTy, R};
+use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Ty, any_part};
 
@@ -144,6 +144,50 @@ impl Checker<'_> {
         self.coerce(&got, &want, e.line)
     }
 
+    /// The arguments of a use whose parameter types still hold variables
+    /// (ruling Q): those whose type is their own first, binding the
+    /// variables; then each literal and variant of a generic enum (`1`,
+    /// `None`, `Ok(x)`) against what its parameter has become, those whose
+    /// parameter is known first. A literal still open takes its default,
+    /// `Word`, only when nothing else in the call gives the type.
+    pub(super) fn args_against(&mut self, params: &[ParamTy], args: &[Arg]) -> R<()> {
+        let mut late = Vec::new();
+        for (p, a) in params.iter().zip(args) {
+            if self.flexible(&a.expr) {
+                late.push((&p.ty, &a.expr));
+            } else {
+                self.arg_against(&a.expr, &p.ty)?;
+            }
+        }
+        while !late.is_empty() {
+            let k = late
+                .iter()
+                .position(|(w, _)| !has_vars(&self.resolved(w)))
+                .or_else(|| late.iter().position(|(_, e)| int_literal(e)))
+                .unwrap_or(0);
+            let (want, e) = late.remove(k);
+            self.arg_against(e, want)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `e` takes its type from where it is used: an integer
+    /// literal, or a variant of a generic enum given without type
+    /// arguments.
+    fn flexible(&self, e: &Expr) -> bool {
+        let generic_variant = |id: &ExprId| match self.p.uses.get(id) {
+            Some(Def::Variant(t, _)) => self.p.type_params.get(t).is_some_and(|ps| !ps.is_empty()),
+            _ => false,
+        };
+        match &e.kind {
+            ExprKind::Path(_) => generic_variant(&e.id),
+            ExprKind::Call { callee, .. } => {
+                matches!(callee.kind, ExprKind::Path(_)) && generic_variant(&callee.id)
+            }
+            _ => int_literal(e),
+        }
+    }
+
     /// The use's type arguments, each known: refused when one is still
     /// open or is a borrow, or when a bound of the item does not hold of
     /// it. Its variables go.
@@ -186,5 +230,14 @@ impl Checker<'_> {
             .get(&item)
             .and_then(|ps| ps.get(i as usize))
             .map_or_else(|| "Self".to_string(), |info| info.name.clone())
+    }
+}
+
+/// An integer literal, or its negation.
+fn int_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Unary { op: UnOp::Neg, expr } => matches!(expr.kind, ExprKind::Int(_)),
+        _ => false,
     }
 }

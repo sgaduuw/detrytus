@@ -51,6 +51,7 @@ const UNSAFE_IMPL: &str = "`unsafe impl` is not supported yet (stage 2)";
 const TRY: &str = "`?` is not supported yet (stage 2)";
 const IF_LET: &str = "`if let` is not supported yet (stage 2)";
 const WHILE_LET: &str = "`while let` is not supported yet (stage 2)";
+const CONST_FN: &str = "`const fn` is not supported yet (stage 2)";
 const FROM: &str =
     "`from`, which names what a returned borrow comes from, is not supported yet (stage 2)";
 
@@ -135,6 +136,15 @@ impl<'a> Parser<'a> {
     fn later(&mut self, message: &'static str, line: usize) {
         if self.unsupported.is_none() {
             self.unsupported = Some(Unsupported { message, line });
+        }
+    }
+
+    /// `const fn` (section 22) parses as the `fn` it marks, noted for a
+    /// later task.
+    fn const_fn(&mut self) {
+        if self.is_kw("const") && self.is_kw_at(1, "fn") {
+            self.later(CONST_FN, self.line());
+            self.bump();
         }
     }
 
@@ -346,6 +356,7 @@ impl<'a> Parser<'a> {
         }
         let line = self.line();
         let public = self.eat_kw("pub");
+        self.const_fn();
         if !attrs.is_empty() && !matches!(self.peek(), Some(Tok::Keyword("struct" | "enum"))) {
             return Err(Error::new(
                 self.file,
@@ -736,6 +747,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let public = self.eat_kw("pub");
+            self.const_fn();
             if !self.is_kw("fn") {
                 return Err(self.unexpected("`fn`"));
             }

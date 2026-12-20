@@ -744,7 +744,11 @@ fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
             "traits",
             2,
         ),
-        (&["#[derive(Copy)]", "struct S { a: Word }", "fn main() -> Word { 0 }"], "`#[derive]`", 2),
+        (
+            &["#[derive(Copy, Clone)]", "struct S { a: Word }", "fn main() -> Word { 0 }"],
+            "`#[derive]`",
+            2,
+        ),
         (&["fn f() -> (Word, Word) { (0, 0) }", "fn main() -> Word { 0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (1, 2); 0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (0, 1); let (a, b) = t; 0 }"], "tuples", 1),

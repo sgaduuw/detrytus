@@ -9967,24 +9967,33 @@ it do not yet. The decisions that were not obvious:
 2. **Type arguments are inferred per use** (`check/infer.rs`): a
    variable for each parameter the use leaves open, bound by the expected
    result first (as a hint, undone if it does not fit) and then by the
-   arguments in order. A variable never outlives its use: one still open
-   at the end is an error naming the parameter, so no recorded type holds
-   one. Inference is local: `max(1, x)` with `x: Tryte` takes the first
-   argument's `Word`, as an untyped literal does elsewhere in stage 1.
+   whole call (ruling Q): the arguments whose type is their own first,
+   then each integer literal and variant of a generic enum (`None`,
+   `Ok(x)`) against what its parameter has become. So `max(1, x)` with
+   `x: Tryte` is `max[Tryte]` and `or(None, x)` types the `None`; a
+   literal defaults to `Word` only when nothing in the call gives its
+   type. A variable never outlives its use: one still open at the end is
+   an error naming the parameter, so no recorded type holds one.
 3. **Bounds are checked at the use**, with the caller's own bounds in
    scope, and a bound that fails inside a type names the part that lacks
    it (`Option[Pair[S, Word]]` names `S`). An `impl`'s own bounds apply
    when it is used. A method's `where` on its `impl`'s parameter holds in
    that method only (`WhereBound::method`). A bound on a type with no
-   parameter in it is checked where it is written.
+   parameter in it is checked where it is written, once every item's
+   `where` types are known. A `T: Ord` bound gives `Eq` and a `T: Copy`
+   bound gives `Clone` (ruling R), and `#[derive(Copy)]` needs `Clone`
+   derived too, as `Ord` needs `Eq`.
 4. **The prelude is always in the program.** Task 3's drop of its items
    is gone, and so is the refusal of `Self` as a type. Checked stage 2
    code the later passes cannot take is noted in `Typed::not_lowered` (the
    first by position in the program's own code, never the prelude's), and
    `compile` refuses it after checking, by name ("generics are not
    lowered yet"), before exhaustiveness, the flow checks or lowering see
-   it. `?`, `if let`, `while let`, `from` and `unsafe impl` are still the
-   parser's refusals.
+   it. `?`, `if let`, `while let`, `from`, `unsafe impl` and `const fn`
+   are still the parser's refusals, and `builtin::addr`, `addr_mut` and
+   the atomic builtins the resolver's, each by name with "(stage 2)".
+   `UnsafeCell` and `AtomicWord` stay unknown names until Task 11
+   (ruling S).
 5. **A type that holds itself through a generic one has no size**
    (`struct L { next: Option[L] }`): the walk follows fields at their
    arguments, and a type met again inside itself at arguments that hold

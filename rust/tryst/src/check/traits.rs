@@ -15,7 +15,8 @@ use crate::types::{Derived, missing};
 const BOUND_DEPTH: usize = 64;
 
 /// Whether `ty`, a type parameter or a projection, has the compiler-known
-/// trait `d` by `bounds`. An `Ord` bound implies `Eq` (section 15).
+/// trait `d` by `bounds`. An `Ord` bound implies `Eq` (section 15), and a
+/// `Copy` bound `Clone` (ruling R).
 pub(crate) fn bounded(
     bounds: &[(Ty, ItemId)],
     known: &HashMap<ItemId, Derived>,
@@ -25,10 +26,15 @@ pub(crate) fn bounded(
     bounds.iter().any(|(t, tr)| {
         t == ty
             && match known.get(tr) {
-                Some(&k) => k == d || (d == Derived::Eq && k == Derived::Ord),
+                Some(&k) => implies(k, d),
                 None => false,
             }
     })
+}
+
+/// Whether a bound or a derive of `k` gives `d` too.
+pub(crate) fn implies(k: Derived, d: Derived) -> bool {
+    k == d || matches!((k, d), (Derived::Ord, Derived::Eq) | (Derived::Copy, Derived::Clone))
 }
 
 impl Checker<'_> {

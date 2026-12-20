@@ -4,7 +4,7 @@
 //! arguments (crate::check::infer), given or inferred, and the bounds they
 //! must meet.
 
-use super::infer::Inst;
+use super::infer::{Inst, has_vars};
 use super::method::Found;
 use super::*;
 
@@ -306,35 +306,53 @@ impl Checker<'_> {
                 ),
             );
         }
+        // Ruling Q: with type arguments still to infer, the arguments are
+        // typed together (`infer::args_against`), so a literal or `None`
+        // takes its type from the rest of the call.
+        let open = params.iter().any(|p| has_vars(&self.resolved(&p.ty)));
         for (p, a) in params.iter().zip(args) {
-            match (p.mode, a.inout) {
-                (Mode::Inout, false) => {
-                    return self.err(
-                        a.expr.line,
-                        format!(
-                            "`{callee}` takes `{}` inout: write `inout` before the argument",
-                            p.name
-                        ),
-                    );
-                }
-                (Mode::Let | Mode::Sink, true) => {
-                    return self.err(
-                        a.expr.line,
-                        format!(
-                            "`inout` marks an argument for an `inout` parameter, and `{}` is not one",
-                            p.name
-                        ),
-                    );
-                }
-                _ => {}
+            self.arg_mode(callee, p, a)?;
+            if !open {
+                self.arg_against(&a.expr, &p.ty)?;
+                self.arg_place(p, a)?;
             }
-            self.arg_against(&a.expr, &p.ty)?;
-            if p.mode == Mode::Sink {
-                self.no_move_by_index(&a.expr)?;
+        }
+        if open {
+            self.args_against(params, args)?;
+            for (p, a) in params.iter().zip(args) {
+                self.arg_place(p, a)?;
             }
-            if a.inout {
-                self.mutable_place(&a.expr, "passed `inout`")?;
-            }
+        }
+        Ok(())
+    }
+
+    /// Refuses `inout` where the parameter has another mode, and its lack
+    /// where it is `inout`.
+    fn arg_mode(&self, callee: &str, p: &ParamTy, a: &Arg) -> R<()> {
+        match (p.mode, a.inout) {
+            (Mode::Inout, false) => self.err(
+                a.expr.line,
+                format!("`{callee}` takes `{}` inout: write `inout` before the argument", p.name),
+            ),
+            (Mode::Let | Mode::Sink, true) => self.err(
+                a.expr.line,
+                format!(
+                    "`inout` marks an argument for an `inout` parameter, and `{}` is not one",
+                    p.name
+                ),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// A checked argument as its parameter's mode takes it: a `sink` one
+    /// moves, an `inout` one is a mutable place.
+    fn arg_place(&mut self, p: &ParamTy, a: &Arg) -> R<()> {
+        if p.mode == Mode::Sink {
+            self.no_move_by_index(&a.expr)?;
+        }
+        if a.inout {
+            self.mutable_place(&a.expr, "passed `inout`")?;
         }
         Ok(())
     }

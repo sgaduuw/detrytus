@@ -67,6 +67,9 @@ impl Checker<'_> {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
         for i in 0..items.len() {
+            self.in_item(ItemId(i), |c| c.concrete_bounds(ItemId(i)))?;
+        }
+        for i in 0..items.len() {
             self.signatures(ItemId(i))?;
         }
         self.impl_signatures()?;
@@ -155,7 +158,17 @@ impl Checker<'_> {
             }
         }
         self.no_sync_bound(id, line)?;
-        // A bound on a type with no parameter in it holds or not here.
+        if self.p.type_params.get(&id).is_some_and(|ps| !ps.is_empty()) {
+            self.later(GENERICS_LATER, line);
+        }
+        Ok(())
+    }
+
+    /// A `where` bound on a type with no parameter in it holds or not
+    /// where it is written; once every item's `where` types are known, as
+    /// an impl it leans on may come later.
+    fn concrete_bounds(&mut self, id: ItemId) -> R<()> {
+        let line = item_line(&self.p.items[id.0].1);
         for wb in self.p.where_bounds.iter().filter(|w| w.owner == id) {
             let ty = self.types[&wb.ty].clone();
             if is_generic(&ty) {
@@ -175,11 +188,9 @@ impl Checker<'_> {
                 }
             }
         }
-        if self.p.type_params.get(&id).is_some_and(|ps| !ps.is_empty()) {
-            self.later(GENERICS_LATER, line);
-        }
         Ok(())
     }
+
     /// A struct's fields or an enum's variants.
     fn adt(&mut self, id: ItemId) -> R<()> {
         match &self.p.items[id.0].1 {
@@ -590,6 +601,9 @@ fn item_line(item: &Item) -> usize {
     match item {
         Item::Struct(s) => s.line,
         Item::Enum(e) => e.line,
+        Item::Fn(f) => f.line,
+        Item::Impl(i) => i.line,
+        Item::Trait(t) => t.line,
         _ => 0,
     }
 }

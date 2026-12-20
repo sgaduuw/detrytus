@@ -56,6 +56,13 @@ impl Checker<'_> {
                 if list.contains(&Derived::Ord) && !list.contains(&Derived::Eq) {
                     return c.err(line, "`Ord` needs `Eq` derived too: write `#[derive(Eq, Ord)]`");
                 }
+                // Ruling R: what is `Copy` is `Clone`.
+                if list.contains(&Derived::Copy) && !list.contains(&Derived::Clone) {
+                    return c.err(
+                        line,
+                        "`Copy` needs `Clone` derived too: write `#[derive(Copy, Clone)]`",
+                    );
+                }
                 if !list.is_empty() {
                     c.later(DERIVE_LATER, line);
                     c.derives.insert(id, list);
@@ -94,8 +101,7 @@ impl Checker<'_> {
             _ => unreachable!("only a struct or an enum derives"),
         };
         let own = |t: &Ty, d2: Derived| {
-            matches!(t, Ty::Param(item, _) if *item == id)
-                && (d2 == d || (d2 == Derived::Eq && d == Derived::Ord))
+            matches!(t, Ty::Param(item, _) if *item == id) && super::traits::implies(d, d2)
         };
         for (what, f) in fields {
             if let Some(part) = missing(&f.ty, d, &self.derives, &own) {

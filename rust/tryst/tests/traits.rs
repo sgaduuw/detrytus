@@ -407,10 +407,10 @@ fn f(a: P, b: P) -> bool { a == b && a < b && (a <=> b) == Trit::Zero }",
 
 #[test]
 fn copy_derive_needs_copy_fields() {
-    let e = refused("struct Q { a: Word }\n#[derive(Copy)]\nstruct P { q: Q }", "field `q`");
+    let e = refused("struct Q { a: Word }\n#[derive(Copy, Clone)]\nstruct P { q: Q }", "field `q`");
     assert!(e.contains("`Copy`"), "{e}");
     // A Copy struct repeats.
-    checked("#[derive(Copy)]\nstruct P { a: Word }\nfn f() { let a = [P { a: 1 }; 3]; }");
+    checked("#[derive(Copy, Clone)]\nstruct P { a: Word }\nfn f() { let a = [P { a: 1 }; 3]; }");
     // Clone is field by field: a Clone field is enough.
     checked(
         "#[derive(Clone)]\nstruct Q { a: Word }\n#[derive(Clone)]\nstruct P { q: Q }\n\
@@ -520,5 +520,87 @@ fn what_later_tasks_own_is_still_refused_by_name() {
     refused(
         "fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }",
         "`?` is not supported yet (stage 2)",
+    );
+}
+
+// --- review round 1 (rulings Q and R; carried from the review probes) -------------
+
+// --- ruling Q -------------------------------------------------------------------
+
+#[test]
+fn a_literal_argument_takes_its_type_from_the_whole_call() {
+    // Ruling Q: `max(1, x)` with `x: Tryte` checks, T = Tryte.
+    // No expected result: the call's own arguments decide.
+    let t = checked(&format!("{MAX}fn f(x: Tryte) -> Word {{ max(1, x) as Word }}"));
+    let ExprKind::Cast { expr, .. } = &tail(&t, "f").kind else { panic!("a cast") };
+    assert_eq!(t.calls[&expr.id].type_args, vec![Ty::Tryte]);
+}
+
+#[test]
+fn none_as_an_argument_takes_its_type_from_the_whole_call() {
+    // Ruling Q: `None` is typed by the rest of the call.
+    let t = checked(
+        "fn or[T](o: Option[T], d: T) -> T { match o { Some(v) => v, None => d } }
+fn f(x: Tryte) -> Word { or(None, x) as Word }",
+    );
+    let ExprKind::Cast { expr, .. } = &tail(&t, "f").kind else { panic!("a cast") };
+    assert_eq!(t.calls[&expr.id].type_args, vec![Ty::Tryte]);
+}
+
+// --- ruling R -------------------------------------------------------------------
+
+#[test]
+fn a_copy_bound_gives_clone() {
+    // Ruling R: `T: Copy` implies `Clone`.
+    checked("fn f[T: Copy](x: T) -> T { x.clone() }");
+}
+
+#[test]
+fn derive_copy_needs_clone() {
+    // Ruling R: `derive(Copy)` requires `Clone` too.
+    refused("#[derive(Copy)]\nstruct P { a: Word }", "Clone");
+}
+
+// --- what later tasks own: refused by name and stage, never a panic -------------
+
+fn compile_message(src: &str) -> String {
+    let root = project(src);
+    let got = std::panic::catch_unwind(|| compile(&root));
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    match got {
+        Err(_) => panic!("{src:?}: the compiler panicked"),
+        Ok(Ok(_)) => panic!("{src:?}: accepted"),
+        Ok(Err(e)) => e.error.message.clone(),
+    }
+}
+
+#[test]
+fn later_features_are_refused_by_name() {
+    let cases = [
+        ("fn main() -> Word { let x = 1; let p = unsafe { builtin::addr(x) }; 0 }", "addr"),
+        ("fn main() -> Word { let x = 1; let p = unsafe { builtin::addr_mut(x) }; 0 }", "addr_mut"),
+        ("const fn one() -> Word { 1 }\nfn main() -> Word { 0 }", "const fn"),
+    ];
+    let mut bad = Vec::new();
+    for (src, what) in cases {
+        let m = compile_message(src);
+        if !(m.contains(what) && m.contains("stage 2")) {
+            bad.push(format!("{src:?}\n    => {m}"));
+        }
+    }
+    assert!(bad.is_empty(), "not refused naming the feature and stage 2:\n{}", bad.join("\n"));
+}
+
+// --- a concrete where bound on an impl declared later ---------------------------
+
+#[test]
+fn a_concrete_where_bound_may_lean_on_an_impl_declared_after_it() {
+    // `P[Word]: Show` holds: the impl's own bound `Option[Word]: Copy`
+    // does (ruling G). The impl comes after the function that asks.
+    checked(
+        "fn f() where P[Word]: Show {}
+trait Show {}
+struct P[T] { a: T }
+impl[T] Show for P[T] where Option[T]: Copy {}",
     );
 }
