@@ -1247,6 +1247,8 @@ must be written `Order` in the trait too: one the trait writes as an
 associated type that the `impl` sets to `Order` (`o: Self::O` with
 `type O = Order`) is an error at the `impl`. The trait writing `Order`
 and the `impl` writing `Self::O` is fine, as section 14 compares the two.
+A receiver is never a constant `Order` parameter: `self` of type `Order`
+is an ordinary value, so it cannot be an atomic's ordering.
 `AtomicWord`'s methods are such functions, passing `o` on to the
 builtins:
 

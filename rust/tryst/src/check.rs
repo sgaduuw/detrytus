@@ -151,15 +151,19 @@ pub enum OrderArg {
 
 /// `e` as a constant `Order`, if it is one: a path naming a variant of
 /// `order`, or a parameter of type `Order` that the function cannot
-/// change (`local` gives what is known of a local).
+/// change (`local` gives what is known of a local). Never `self`: an
+/// instance is made per value of its parameters, not of its receiver
+/// (ruling AL).
 pub(crate) fn order_arg<'a>(
     uses: &HashMap<ExprId, Def>,
     local: impl Fn(LocalId) -> Option<&'a LocalTy>,
     order: ItemId,
     e: &Expr,
 ) -> Option<OrderArg> {
-    if !matches!(e.kind, ExprKind::Path(_)) {
-        return None;
+    match &e.kind {
+        ExprKind::Path(p) if p.len() == 1 && p[0] == "self" => return None,
+        ExprKind::Path(_) => {}
+        _ => return None,
     }
     match uses.get(&e.id)? {
         Def::Variant(t, i) if *t == order => Some(OrderArg::Variant(*i)),
