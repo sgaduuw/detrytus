@@ -167,6 +167,8 @@ Coordinator's call, from the builder check: types may have a destructor
 conditional moves. Panics abort, so there is no unwinding and no drop
 order on panic. The move checker and lowering carry this from stage 1;
 `Box`, `Vec` and `String` need it, and trylobite has 6 `impl Drop`.
+`Drop` is stage 3's, with the heap (moved from stage 2 on 2026-12-20:
+nothing in stage 2's proof needs it).
 
 ### Shared mutable state
 
@@ -239,11 +241,14 @@ real crate and passing its tests:
    modules, `unsafe`, builtins, and the move and exclusivity
    checkers. Proven on trynum's behaviour: its model tests,
    `floats.txt` and `decimal.rs`, re-expressed in Tryst (its code uses
-   `u8`, closures and `Option`, which come later). `binary.rs` waits
-   for stage 2.
+   `u8`, closures and `Option`, which come later). `binary.rs` is
+   withdrawn from the proof (see stage 2).
 2. **Generics and traits**, monomorphised; `Option`, `Result`, `?`.
-   Proven on trystd and tryfs, and on trynum's `binary.rs`.
-3. **Closures, iterators, `Vec`/`String`/`Box`**, a heap through
+   Proven on tryfs, ported into trylobite (the stage 2 design,
+   `2026-12-20-tryst-stage-2-design.md`). trynum's `binary.rs` is not
+   ported: Tryst has no binary integer type, and binary waits for the
+   code that speaks an outside binary format.
+3. **Closures, iterators, `Drop`, `Vec`/`String`/`Box`**, a heap through
    trystd. Proven on a server (fsd).
 4. **Kernel features:** `no_std` equivalents, named sections, signed
    pointers, the remaining `detrytus.*` builtins. Proven on the kernel.

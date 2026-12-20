@@ -1,8 +1,12 @@
 # Tryst
 
-Version 0.2, **draft**. This page is stage 1 of the language: what the
-first compiler will build and check. Later stages add to it (section
-12) and may change it as the compiler meets real programs.
+Version 0.3, **draft**. Sections 1 to 11 are stage 1 of the language,
+which the compiler builds and checks. Sections 13 to 23 are stage 2:
+generics, traits, tuples, `Option`, `Result` and `?`, projections that
+are returned, methods on primitives, overflow traps in test builds,
+atomics and a thread-safety rule. Section 12 says what is still
+missing. Later stages add to the language and may change it as the
+compiler meets real programs.
 
 Tryst is detrytus's own systems language: Rust's everyday features and
 safety, with balanced ternary as its ground. There is no binary in the
@@ -65,6 +69,8 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   `_`; not a keyword, and not `_` alone, which is the wildcard pattern.
   As in Trice, an identifier may not be a register name (`a0`, `sp`,
   `zero`), since a root item's name is its assembly symbol (section 6).
+  `Self` names the type an `impl` or a trait is for (sections 13 and
+  14).
   `builtin` names the builtins (section 9) and may not name an item or
   a module.
 - Integer literals: decimal `42`, hexadecimal `0x2a`, balanced ternary
@@ -82,14 +88,16 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   expected it is a `Word`.
 - String literals: `"..."`, encoded as section 10 says. Escapes are
   Trice's: `\n`, `\t`, `\0`, `\\`, `\'`, `\"`; any other is an error.
-- Keywords: `as break const continue else enum extern false fn for if
-  impl in inout let loop match mod mut pub return self sink static
-  struct true unsafe use while`.
-- Reserved: `async await dyn from trait type where`. They name features
-  stage 1 does not have (section 12); a program that uses one is
-  refused with an error naming the feature.
-- Attributes: `#[test]` before a function (section 11), and no other.
-  `test` is not a keyword, so it stays usable as a name.
+- Keywords: `as break const continue else enum extern false fn for from
+  if impl in inout let loop match mod mut pub return self sink static
+  struct trait true type unsafe use where while`. (`from`, `trait`,
+  `type` and `where` were reserved in stage 1.)
+- Reserved: `async await dyn`. They name features the language does not
+  have (section 12); a program that uses one is refused with an error
+  naming the feature.
+- Attributes: `#[test]` before a function (section 11) and
+  `#[derive(...)]` before a struct or enum (section 15), and no other.
+  `test` and `derive` are not keywords, so they stay usable as names.
 
 ## 3. Types
 
@@ -105,18 +113,22 @@ runs the tests instead and prints `test counts_each_side ... ok`.
 | `[T; N]` | `N` × the size of `T` | `N` a constant `Word` |
 | `[T]` | 6 | a slice: a run of `T`s borrowed from an array, held as its address and its length in elements (abi.md 1.1; section 7) |
 | `*const T`, `*mut T` | 3 | a raw pointer; reached only in `unsafe` (section 9) |
+| `(T, U)` | abi.md 1.2 | a tuple, laid out as a struct of the same fields (section 16) |
 | `struct S` | abi.md 1.2 | fields in declaration order |
 | `enum E` | abi.md 1.3 | a variant, with its data |
+| `S[A, B]`, `E[A]` | as `S` and `E` | a generic struct or enum with its type arguments (section 13) |
 
 Every integer is signed and there is no `usize`: lengths, indices and
 sizes are `Word`s. There is no binary integer type; binary data is
 `Word`s handled by builtins (section 9). A `DWord` holds `high × 3²⁷ +
 low` in two words, low first (abi.md 1.1).
 
-A slice type `[T]` appears in only three places: as the type of a
+A slice type `[T]` appears in only four places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
-expression or a string literal (section 7), and as the type of a
-string literal itself (section 10). It is never a field, a function's
+expression or a string literal (section 7), as the type of a
+string literal itself (section 10), and as the result of a function
+that says which parameter it borrows from (`from`, section 19). It is
+never a field, a tuple element, a type argument, any other function's
 result, a `static`, a `sink` parameter or an array's element, and a
 slice cannot be copied out of the block that made it.
 
@@ -166,7 +178,7 @@ group left to right. Comparisons, ranges and assignments do not chain:
 
 | Operators | Meaning |
 |-----------|---------|
-| `f(x)` `a[i]` `a[i..j]` `s.f` `s.m(x)` | call, index, slice, field, method |
+| `f(x)` `a[i]` `a[i..j]` `s.f` `s.m(x)` `t.0` `e?` | call, index, slice, field, method, tuple element, early return (section 18) |
 | `-x` `!b` `*p` | negate, not, dereference (`unsafe`) |
 | `x as T` | conversion (section 3) |
 | `*` `/` `%` | multiply; divide and remainder truncating toward zero (`div`, `rem`) |
@@ -183,7 +195,8 @@ group left to right. Comparisons, ranges and assignments do not chain:
 
 **Arithmetic wraps.** `+ - * / %` and `<<` on a `Tryte`, `Word` or
 `DWord` give a value of the same type, reduced into its range as the
-ISA's `wrap` does, so overflow is defined. `/` and `%` by zero trap
+ISA's `wrap` does, so overflow is defined. (A test build traps on
+`+ - *` instead, section 21.) `/` and `%` by zero trap
 (cause +10, isa.md 7.1). Both operands have the same type, and a shift
 count is a `Word`. A negative count shifts the other way, and a count
 of the type's width or more (9 trits for a `Tryte`, 27 for a `Word`, 54
@@ -205,7 +218,9 @@ a `bool` only; `&&` and `||` take `bool`s only.
 
 `==` and `!=` compare two values of one primitive type, or two raw
 pointers; the orderings and `<=>` compare numbers, `Trit`s and floats.
-Structs and enums are compared by `match`, or field by field.
+Structs, enums and tuples are compared by `match`, or field by field,
+unless they derive `Eq` and `Ord` (section 15), which gives them `==`,
+`!=`, the orderings and `<=>`.
 
 **Blocks are expressions.** A block's value is its last expression when
 that has no `;`, and `()` otherwise; so are `if`/`else` and `match`.
@@ -426,12 +441,13 @@ in a local rather than a parameter:
 
 A projection is block-local: it lives at most to the end of the block
 (or `match` arm) that made it, and it cannot be returned, stored in a
-struct, enum or array, or assigned to a binding declared outside its
-block. The error says `a borrow cannot outlive its block`. Passing
+struct, enum, tuple or array, or assigned to a binding declared outside
+its block. The error says `a borrow cannot outlive its block`. Passing
 `a[i..j]` straight to a call borrows it for that call, `let` or
 `inout`, as passing a field does. A field bound by `let`, `let f =
 s.inner;`, is not a projection: it is copied or moved (section 8).
-Functions that return a projection come with a later stage.
+A function may return a projection of one of its parameters, when it
+says so with `from` (section 19).
 
 **Exclusivity.** While an `inout` borrow of a place is live, nothing
 else may reach that place. A borrow is live for the call it is passed
@@ -465,8 +481,10 @@ function.
 ## 8. Moves
 
 `bool`, `Trit`, `Tryte`, `Word`, `DWord`, `Float`, `()`, raw pointers,
-and arrays of these are `Copy`: using one copies it. Every other value,
-a struct, an enum, or an array of either, has one owner, and moves:
+and arrays of these are `Copy`: using one copies it, and so are tuples
+of `Copy` elements (section 16) and a struct or enum that derives
+`Copy` (section 15). Every other value, a struct, an enum, a tuple or
+an array of them, has one owner, and moves:
 
 - to a `sink` parameter;
 - into a binding: `let b = a;`, or `b = a;`;
@@ -505,7 +523,9 @@ is needed for:
   write;
 - reading or writing a `static mut`;
 - builtins that reach memory, CSRs or the system (`builtin::sys`);
-- calling an `extern fn`.
+- calling an `extern fn`;
+- taking the address of a place, `builtin::addr` and `addr_mut`, and the
+  atomic builtins (section 22).
 
 Each `unsafe` block should carry a `// SAFETY:` comment saying why it is
 sound, as trylobite's code does; the compiler does not check that.
@@ -609,60 +629,614 @@ test adds ... ok
 test num::wraps ... panicked: assert_eq failed
 ```
 
-`detrytus run` runs the image.
+`detrytus run` runs the image. A test build also traps arithmetic
+overflow (section 21).
 
-## 12. What stage 1 does not have yet
+## 12. What is still missing
 
 A program that uses one of these is refused with an error that names
 it (and the stage that brings it, where one is planned), never
 approximated:
 
-- traits and generics, with what comes with them (`where`, `type`)
-  (stage 2);
-- `Option`, `Result` and `?` as part of the language (stage 2); a
-  program may declare its own enums meanwhile;
-- functions that return a projection (stage 2);
 - closures and iterators, so `for` runs only over `Word` ranges
   (stage 3);
-- destructors, `Drop` (stage 2), which will read the moved states
-  section 8 tracks;
-- overflow traps in test builds (stage 2): until then arithmetic wraps
-  in every build;
-- user `Copy` types and `#[derive]`: in stage 1 only the types section
-  8 lists are `Copy`;
+- destructors, `Drop` (stage 3, with the heap), which will read the
+  moved states section 8 tracks;
 - the heap: `Vec`, `String`, `Box` (stage 3), and with the string
   type, checked character boundaries (stage 3);
-- tuples other than `()`, `match` guards, function pointers, and taking
-  the address of a place;
-- a raw pointer to a slice, `*const [T]`;
-- methods on primitives such as `checked_add`;
+- `Send`, and with it moving a value into another thread (stage 3, with
+  closures and `spawn`); stage 2's thread-safety rule is `Sync` alone
+  (section 23);
+- operator traits: `+` and the other operators stay on primitives, and a
+  library type gets methods (`add`, `band`). A hand-written `Eq`, `Ord`,
+  `Copy` or `Clone` is refused for the same reason; they are derived
+  (section 15);
+- `match` guards, function pointers, and a raw pointer to a slice,
+  `*const [T]`;
+- one crate using another: `use` reaches the program's own modules and
+  the prelude (section 17), and nothing else, until a second crate
+  moves;
 - macros: whether `macro_rules!`-style macros come at all is a later
   decision.
 
 Some are not planned at all: lifetimes, `dyn`, `async` and `await`,
 unions and procedural macros. The design says why.
 
-The compiler refuses an expression nested deeper than 1,000 levels,
-a limit of this compiler and not of the language (detrytus #164).
+What stage 1 listed as missing and stage 2 brings: generics, traits,
+`where` and `type` (sections 13 and 14); `Option`, `Result` and `?`
+(sections 17 and 18); `if let` and `while let` (section 18); functions
+that return a projection (section 19); user `Copy` types and `#[derive]`
+(section 15); tuples (section 16); methods on primitives such as
+`checked_add` (section 20); overflow traps in test builds (section 21);
+and taking the address of a place (section 22).
 
-### 12.1 Syntax already fixed for later stages
+The compiler refuses an expression nested deeper than 1,000 levels,
+a limit of this compiler and not of the language (detrytus #164). It
+also refuses a chain of generic instantiations deeper than 64 (section
+13).
+
+### 12.1 Syntax fixed in stage 1, carried out in stage 2
 
 Tryst prefers words to sigils and gives each symbol one meaning (the
-owner, 2026-12-13). So, for what later stages bring:
+owner, 2026-12-13). So:
 
 - **No `&` in types or signatures.** A parameter is a borrow by
   default; `inout` and `sink` say the other modes. `&` is only `tmin`.
 - **Generics take square brackets:** `Option[V]`, `fn get[Q](...)`,
   `struct Map[K, V]`. `<` and `>` are only comparisons. Indexing keeps
-  `a[i]`; a generic's brackets follow a type or a function's name.
+  `a[i]`; a generic's brackets follow a type or a function's name
+  (section 13).
 - **A function that returns a projection says which parameter it
   borrows from,** with `from`, in place of lifetimes:
 
   ```
-  fn get[Q](self, key: Q) -> Option[V] from self
+  fn words(self) -> [Word] from self
   ```
 
   The result is a block-local borrow of `self` (section 7): shared if
-  `self` is `let`, exclusive if `inout`.
+  `self` is `let`, exclusive if `inout` (section 19).
 - **An `inout` argument is written `inout x`** at the call, as stage 1
   already does.
+
+## 13. Generics
+
+Functions, structs, enums and `impl`s take type parameters in square
+brackets, with bounds written inline or in a `where` clause:
+
+```rust
+fn max[T: Ord + Copy](a: T, b: T) -> T {
+    if a < b { b } else { a }
+}
+
+struct Pair[A, B] { first: A, second: B }
+
+enum Option[T] { None, Some(T) }
+
+impl[T] Pair[T, T] {
+    fn swapped(self) -> Pair[T, T] where T: Copy {
+        Pair { first: self.second, second: self.first }
+    }
+}
+
+fn biggest[T](a: T, b: T, c: T) -> T where T: Ord + Copy {
+    max(max(a, b), c)
+}
+
+fn main() -> Word {
+    let p = Pair { first: 3, second: 9 };
+    let a = max(p.first, p.second);          // T is inferred: Word
+    let b = max[Tryte](1, 2) as Word;        // or given
+    let n: Option[Word] = Option[Word]::None;
+    a + b + biggest(1, 5, 2)
+}
+```
+
+**Parameters.** `fn f[T, U](...)`, `struct S[A, B] { .. }`, `enum E[T] {
+.. }` and `impl[T] S[T, T] { .. }` declare type parameters. An `impl`
+repeats its parameters because it is itself generic, and its methods
+may add their own: `fn map_to[U](self) -> ..`. A bound is `T: A + B`,
+and `where T: A + B, U: C` says the same after the signature, on a
+function, an `impl` or a method.
+
+**Arguments** are inferred from the call's arguments and the type
+expected of its result; `f[Word](x)` and `Option[Word]::None` give them
+explicitly. A call whose arguments leave a parameter open is an error
+naming the parameter, and so is one that gives the wrong number. There
+is no default for a parameter.
+
+**What a body may do with `T`.** A generic body is checked once, as
+written, against its bounds, not once per instantiation: it may use
+exactly what the bounds give it (`==` and `!=` from `Eq`, the orderings
+and `<=>` from `Ord`, copying from `Copy`, `.clone()` from `Clone`, and
+the methods of the traits it names, section 14). A `T` with no `Copy`
+bound is moved like a struct (section 8), so `max` above names `Copy`:
+returning `b` out of a borrowed parameter needs it. Using more than the
+bounds allow is an error at the use, naming the parameter and the
+missing bound.
+
+**What `T` may be.** Any type that is not a borrow. A slice type is a
+borrow (section 7), so `Option[[Word]]`, `Pair[[Word], Word]` and a
+call of `max` on slices are errors saying a borrow cannot be a type
+argument. That is what keeps the rule that a reference cannot be stored
+(section 7), and it applies to every generic, including `Some(x)` where
+`x` is a projection.
+
+**Instantiation.** The compiler emits one function, struct layout or
+enum layout per set of type arguments the program uses, and names it
+under the generic's symbol with the arguments appended (`max[Word]`);
+an instantiated function is an ordinary function under abi.md. Two
+instantiations never share code or a symbol, so `Option[Tryte]`,
+`Option[[Word; 5]]` and `Option[Pair[Word, bool]]` are three layouts
+side by side. A bound that an instantiation fails is reported at the
+call that made it, naming the type and the bound, never later. A chain
+of instantiations deeper than 64 (`fn f[T](x: T) { f((x, x)); }`) is
+refused with an error naming the function and the depth, which is a
+limit of this compiler.
+
+## 14. Traits
+
+A trait names methods, with or without a default body, and associated
+types:
+
+```rust
+enum Error { Missing, Full }
+
+trait Store {
+    type Key;
+    fn load(inout self, b: Word) -> Result[Word, Error];
+    fn key_of(self, b: Word) -> Self::Key;
+    fn grow(inout self) -> Result[(), Error] { Err(Error::Full) }
+}
+
+struct MemStore { blocks: [Word; 9], used: Word }
+
+impl Store for MemStore {
+    type Key = Word;
+    fn load(inout self, b: Word) -> Result[Word, Error] {
+        if b < 0 || b >= self.used { return Err(Error::Missing); }
+        Ok(self.blocks[b])
+    }
+    fn key_of(self, b: Word) -> Word { b * 2 }
+}
+
+fn first_key[S: Store](s: S) -> S::Key { s.key_of(0) }
+
+fn read_pair[S: Store](inout s: S) -> Result[Word, Error] {
+    let a = s.load(0)?;
+    let b = Store::load(inout s, 1)?;
+    Ok(a + b)
+}
+```
+
+A method's first parameter is `self`, `inout self` or `sink self`, with
+the modes of section 7, and a function without one is an associated
+function. `Self` names the type the trait is for, inside the trait and
+inside an `impl`. A trait method with no body must be given one by every
+`impl`; one with a body is the default, used by an `impl` that does not
+write its own. `type Key;` declares an associated type, `type Key =
+Word;` in the `impl` gives it, and `S::Key` names it for a parameter `S`
+bounded by the trait (`Self::Key` inside the trait). An `impl` that
+leaves out a method with no default, gives an extra one, or changes a
+signature, is an error naming the trait and the method.
+
+**Calls resolve statically.** `x.m()` finds `m` among the methods of
+`x`'s type and, for a type parameter, among the traits its bounds name;
+`Trait::m(x)` names the trait. Both end in one known function for each
+instantiation, so a trait costs nothing at run time and there is no
+`dyn` (section 12). A method name found in two traits for one type is an
+error that asks for `Trait::m(x)`. An associated function of a
+parameter is called `T::zero()`.
+
+**Coherence.** `impl Trait for Type` and a generic `impl[T] Trait for
+Type[T]` must stand in the module that declares the trait or the module
+that declares the type, so two crates cannot give one type two
+meanings. A second `impl` of one trait for one type is an error naming
+both. A bound on the `impl`, `impl[T: Ord] Trait for Pair[T]`, applies
+when the `impl` is used.
+
+**Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` exist
+without a declaration and may be named in bounds, but are only derived
+(section 15), never written with `impl`: a hand-written one would be an
+operator trait (section 12), which stage 2 does not have, and
+`impl[T: Eq] Eq for Pair[T]` is refused with an error that points to
+`#[derive]`. `Sync` is marked, not implemented (section 23).
+
+## 15. Derive
+
+```rust
+#[derive(Copy, Clone, Eq, Ord)]
+struct Point { x: Word, y: Word }
+
+#[derive(Eq, Ord)]
+enum Level { Low, Mid(Word), High { tag: Tryte } }
+
+#[derive(Copy, Clone, Eq, Ord)]
+struct Pair[A, B] { first: A, second: B }
+
+fn main() -> Word {
+    let a = Point { x: 1, y: 2 };
+    let b = a;                           // a is Copy: still usable
+    if a == b && Level::Low < Level::Mid(0) && (a <=> b) == Trit::Zero {
+        a.x
+    } else {
+        0
+    }
+}
+```
+
+`#[derive(...)]` goes before a struct or enum, naming any of:
+
+- **`Copy`:** the type is `Copy` (section 8), so using it copies it. It
+  needs every field `Copy`; a field that is not is an error naming it.
+- **`Clone`:** `x.clone()` gives a copy that is made field by field, so
+  a type with a non-`Copy` field can be cloned too, when that field's
+  type is `Clone`.
+- **`Eq`:** `==` and `!=`, field by field in declaration order, and for
+  an enum the variant first.
+- **`Ord`:** `<`, `<=`, `>`, `>=` and `<=>` (a `Trit`), comparing fields
+  in declaration order, and for an enum the variants in declaration
+  order first, then the fields of one variant. `Ord` needs `Eq` derived
+  too.
+
+For a generic type the derive is conditional: `Pair[A, B]` is `Eq` when
+`A` and `B` are, and a bound that asks for `Eq` on a `Pair[S, Word]`
+where `S` does not derive `Eq` is an error at that use, naming `S` and
+`Eq`. A field of a type that lacks the trait refuses the derive, naming
+the field.
+
+The primitives are `Clone`, and `Copy` as section 8 says. `Eq` is on
+`bool`, `Trit`, `Tryte`, `Word`, `DWord`, a raw pointer and `()`, and
+`Ord` on `Trit`, `Tryte`, `Word`, `DWord`. `Float` is neither `Eq` nor
+`Ord`: its `==` has a NaN, so a `Float` field refuses those two derives,
+and floats are compared as section 4 says. An array is `Copy`, `Clone`,
+`Eq` and `Ord` as its element is; a tuple likewise (section 16); a
+slice is none of them.
+
+## 16. Tuples
+
+```rust
+fn divmod(a: Word, b: Word) -> (Word, Word) {
+    (a / b, a % b)
+}
+
+fn main() -> Word {
+    let (q, r) = divmod(17, 5);
+    let t = (q, r > 1);
+    match t {
+        (3, true) => t.0 + 1,
+        (_, _) => 0,
+    }
+}
+```
+
+`(a, b)` builds a tuple, `(Word, bool)` is its type, `t.0` and `t.1`
+read an element, and a tuple pattern takes one apart in `let` and
+`match`, with `..` for the rest of the elements: `(first, ..)`. A tuple
+has two or more elements: `()` is the empty one (section 3), and
+`(a)` is `a` in parentheses. It is laid out as a struct whose fields are
+the same types in the same order (abi.md 1.2), so it needs no layout of
+its own.
+
+A tuple is `Copy`, `Clone`, `Eq` and `Ord` when all its elements are,
+comparing element by element, so `(a, b) < (c, d)` works on two tuples
+of `Word`s. It is not a place that can be matched through a borrow and
+changed unless its own place is mutable, as a struct is. An element
+cannot be a borrow: `let t = (a[0..2], 1);` is an error saying a borrow
+cannot be a tuple element.
+
+## 17. The prelude
+
+A library written in Tryst ships with the compiler (`prelude.tst` in
+`rust/tryst/src/`) and is in scope in every module without a `use`. A
+program's own item of the same name hides the prelude's in its module, so
+a stage 1 program that declares its own `Option` goes on working.
+
+```rust
+fn find(a: [Word], x: Word) -> Option[Word] {
+    for i in 0..a.len() {
+        if a[i] == x { return Some(i); }
+    }
+    None
+}
+
+fn main() -> Word {
+    let r: Result[Word, Word] = Ok(4);
+    find([1, 2, 3], 2).unwrap_or(-1) + r.unwrap()
+}
+```
+
+What it holds:
+
+- **`Option[T]`**, `None` or `Some(T)`, and **`Result[T, E]`**, `Ok(T)` or
+  `Err(E)`. The variants are in scope by their own names, as well as
+  `Option::Some` and the rest.
+- **Methods on `Option[T]`:** `is_some(self)`, `is_none(self)`,
+  `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T`,
+  `unwrap_or(sink self, default: T) -> T` and `ok_or[E](sink self, err:
+  E) -> Result[T, E]`.
+- **Methods on `Result[T, E]`:** `is_ok(self)`, `is_err(self)`,
+  `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T` and
+  `unwrap_or(sink self, default: T) -> T`.
+- **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
+  memory ordering of an atomic operation (section 22).
+- **`UnsafeCell[T]`** and **`AtomicWord`** (section 22).
+
+`unwrap` on a `None` panics with `unwrap on None`, and on an `Err` with
+`unwrap on Err`; `expect` panics with the message it is given. There is
+no `map`, `and_then` or `map_err`: they take closures, which are stage 3
+(section 12). `match` and `?` do their work.
+
+## 18. `?`, `if let` and `while let`
+
+```rust
+// MemStore and Error are section 14's.
+fn sum_two(inout s: MemStore) -> Result[Word, Error] {
+    let a = s.load(0)?;
+    let b = s.load(1)?;
+    Ok(a + b)
+}
+
+fn first_even(a: [Word]) -> Option[Word] {
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] % 2 == 0 { return Some(a[i]); }
+        i += 1;
+    }
+    None
+}
+
+fn twice_first_even(a: [Word]) -> Option[Word] {
+    let v = first_even(a)?;
+    Some(v * 2)
+}
+
+fn describe(a: [Word]) -> Word {
+    if let Some(v) = first_even(a) {
+        v
+    } else {
+        -1
+    }
+}
+
+struct Queue { items: [Word; 8], len: Word }
+
+impl Queue {
+    fn pop(inout self) -> Option[Word] {
+        if self.len == 0 { return None; }
+        self.len -= 1;
+        Some(self.items[self.len])
+    }
+}
+
+fn drain(inout q: Queue) -> Word {
+    let mut total = 0;
+    while let Some(x) = q.pop() {
+        total += x;
+    }
+    total
+}
+```
+
+**`e?`.** On a `Result[T, E]` in a function that returns `Result[_, E]`,
+`e?` is the `Ok` value, and an `Err(e)` returns `Err(e)` from the
+function at once. The error type is the same: there is no conversion
+(section 12). On an `Option[T]` in a function that returns `Option[_]`,
+a `None` returns `None`. `?` in a function whose result is neither, or
+a `Result` of another error type, or mixing the two, is an error naming
+both types. In a test function (section 11), which has no result, it is
+an error.
+
+**`if let P = e { .. } else { .. }`** runs the first block when the
+pattern matches, with its bindings, and the `else` block, which may be
+`else if` or `else if let`, when it does not. It is a `match` with one
+pattern and a wildcard, and the same rules (section 5): the pattern's
+bindings are projections when `e` is a borrowed place, and its value is
+the block's value, so the two branches have one type, or the `else` is
+left out and the value is `()`. **`while let P = e { .. }`** runs its
+block while the pattern matches. A struct literal in `e` needs
+parentheses, as in `if`. The pattern may be refutable; an irrefutable
+one is a warning.
+
+## 19. Functions that return a projection
+
+```rust
+struct Run { len: Word, data: [Word; 8] }
+
+impl Run {
+    fn words(self) -> [Word] from self {
+        self.data[0..self.len]
+    }
+    fn words_mut(inout self) -> [Word] from self {
+        self.data[0..self.len]
+    }
+}
+
+fn total(r: Run) -> Word {
+    let w = r.words();
+    let mut t = 0;
+    for i in 0..w.len() { t += w[i]; }
+    t
+}
+
+fn zero(inout r: Run) {
+    let w = r.words_mut();
+    for i in 0..w.len() { w[i] = 0; }
+}
+```
+
+`-> [T] from p` says the result is a view of parameter `p`. The result
+type is a slice, the one borrow type, and `p` is `self` or a parameter
+whose mode is `let` or `inout`; naming a `sink` parameter, one not in
+the list, or a result that is not a slice is an error. The result is a
+block-local borrow of the argument for `p` (section 7): read only when
+`p` is `let`, exclusive and writable when it is `inout`. The call's
+caller sees the argument as borrowed, as for any projection, for as long
+as the result lives, to its last use in the block, so `zero` above may
+not touch `r` between `words_mut()` and the last use of `w`. The body
+must return a slice of `p`, `p` itself if `p` is a slice, or one of its
+arrays or slices, or a call of another function that returns a
+projection of `p`.
+
+The result cannot be returned out of a block, put in a struct, enum,
+tuple or array, or used as a type argument, as any projection: `let t =
+(r.words(), 1);` and `Some(r.words())` are errors saying a borrow cannot
+be stored. Passing it straight to a call is fine, borrowed for the call:
+`total_of(r.words())`.
+
+## 20. Methods on primitives
+
+```rust
+fn main() -> Word {
+    let a: Word = 3812798742493;      // the largest Word
+    match a.checked_add(1) {
+        Some(_) => 1,
+        None => a.wrapping_add(1).abs().min(99).max(-4),
+    }
+}
+```
+
+Methods on `Tryte`, `Word` and `DWord` are called as `x.m(y)`, with the
+receiver by value, as `Copy`:
+
+| Method | Gives |
+|--------|-------|
+| `checked_add`, `checked_sub`, `checked_mul` | `Option[Self]`: `None` where the result is out of range |
+| `checked_div`, `checked_rem` | `Option[Self]`: `None` where the divisor is zero |
+| `checked_neg` | `Option[Self]`: always `Some`, since a balanced range is symmetric |
+| `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_div`, `wrapping_rem`, `wrapping_neg` | `Self`: wrapped into range as `+ - * / %` and unary `-` do outside a test build (a zero divisor still traps) |
+| `abs`, `min`, `max` | `Self`: the absolute value, the lesser, the greater |
+| `signum` | `Trit`: the sign |
+| `to_tryte` | on `Word` only, `Option[Tryte]`: `None` where the value does not fit a `Tryte` |
+
+They are the same operations as `builtin::abs`, `min` and `max`
+(section 9) and as the operators, written so that a program can ask
+whether an operation overflowed and choose, where an operator would wrap
+or, in a test build, trap. `as` still narrows by wrapping (section 3);
+`to_tryte` is the narrowing that tells the caller when it would have
+lost something. A literal in the argument takes the receiver's type.
+
+## 21. Overflow in test builds
+
+Under `--test`, `+`, `-`, `*` and unary `-` (and the compound
+assignments `+=`, `-=` and `*=`) on a `Tryte`, `Word` or `DWord` panic
+with `arithmetic overflow` when the exact result is out of range,
+instead of wrapping:
+
+```rust
+fn bump(x: Word) -> Word { x + 1 }
+
+#[test]
+fn bump_at_the_top() {
+    assert_eq(bump(1), 2);
+    bump(3812798742493);          // panics: arithmetic overflow
+}
+```
+
+A plain build wraps as section 4 says, so the program that ships is
+unchanged and a test that exceeds a range is found before it does.
+Unary `-` is on the list for completeness: a balanced range has no value
+whose negation is out of range, so it never traps. `<<`, `/` and `%`
+keep their meaning in every build, and so do `as`, the `wrapping_*`
+methods (section 20), the builtins, and `fetch_add` on an `AtomicWord`
+(section 22), which wraps in every build, as the machine's `amoadd`
+does. A panic is as in section 9.
+
+## 22. Addresses and atomics
+
+```rust
+static COUNTER: AtomicWord = AtomicWord::new(0);
+
+fn next() -> Word {
+    COUNTER.fetch_add(1, Order::Relaxed)
+}
+
+fn claim(flag: AtomicWord) -> bool {
+    flag.compare_exchange(0, 1, Order::Acquire) == 0
+}
+```
+
+**The address of a place.** `builtin::addr(place)` gives a `*const T`
+and `builtin::addr_mut(place)` a `*mut T`, the address of a local, a
+field, an element or a `static`. Both need `unsafe`, and `addr_mut`
+needs a place that is `mut` (section 5). The pointer is a raw pointer
+(section 3): it is not tracked, and using it is the program's own
+responsibility.
+
+**Atomic builtins** act on a word in memory, `p: *mut Word`, with
+the address word aligned, and each is one instruction. All need
+`unsafe`, and the last argument `o` is an `Order` (section 17) that
+must be a constant, else it is an error naming the argument:
+
+| Builtin | Gives |
+|---------|-------|
+| `lr(p, o) -> Word` | the word, and a reservation (isa.md 7.9) |
+| `sc(p, w, o) -> Trit` | stores `w` if the reservation holds: `Trit::Zero` on success, `Trit::Pos` on failure |
+| `cas(p, expect, new, o) -> Word` | the old word; stores `new` if it equalled `expect` |
+| `amoswap(p, w, o)`, `amoadd(p, w, o)`, `amomin(p, w, o)`, `amomax(p, w, o) -> Word` | the old word; stores `w`, the sum, the lesser, the greater |
+| `amotlut(p, table, o) -> Word` | the old word; stores the tritwise table applied to it; `table` a constant, as `tlut`'s |
+
+The ordering becomes the instruction's bits: `Relaxed` none, `Acquire`
+`.aq`, `Release` `.rl`, `AcqRel` and `SeqCst` `.aqrl`. A plain load or
+store with an ordering, which `AtomicWord::load` and `store` make, takes
+the fences detrytus#116's recon lists. Atomic operations are on `Word`s:
+an `amoadd` on a `*mut Tryte` is an error. They reach RAM only; a device
+or boot page address faults, as isa.md 7.9 says.
+
+**`UnsafeCell[T]`.** The cell whose contents may change under a shared
+borrow, so the compiler never assumes a `let` borrow of one stays fixed.
+`UnsafeCell::new(v)` makes one and `get(self) -> *mut T` gives the
+address of its contents; using that pointer needs `unsafe`. It is the
+only way for a value to change through a shared borrow.
+
+**`AtomicWord`** wraps a `UnsafeCell[Word]` and is lock free for every
+operation and ordering. Its methods take `self` shared, since the cell
+does the changing, and need no `unsafe`:
+
+| Method | Does |
+|--------|------|
+| `AtomicWord::new(v: Word)` | makes one; a `const fn` |
+| `load(self, o: Order) -> Word`, `store(self, v: Word, o: Order)` | an ordered read and write |
+| `swap(self, v: Word, o: Order) -> Word` | `amoswap` |
+| `fetch_add(self, v: Word, o: Order) -> Word` | `amoadd`, wrapping in every build (section 21) |
+| `fetch_min(self, v: Word, o: Order) -> Word`, `fetch_max` | `amomin`, `amomax` |
+| `compare_exchange(self, expect: Word, new: Word, o: Order) -> Word` | `cas`: the old word, equal to `expect` when it stored |
+
+**`const fn`.** `const fn name(params) -> T { .. }` is a function whose
+body is one struct or enum literal of constants and parameters, and
+which is evaluated at compile time when called with constants. It is
+what lets `AtomicWord::new(0)` initialise a `static`: a call of a
+`const fn` with constant arguments is a constant expression (section 6). A body with
+anything else in it, a call with an argument that is not constant, or a
+`const fn` used where no constant is wanted and called at run time with
+a variable, is an error.
+
+## 23. Thread safety
+
+A type is `Sync` unless it holds an `UnsafeCell` or a raw pointer,
+directly, through its fields or through its type arguments, and has no
+`unsafe impl Sync for T {}`:
+
+```rust
+struct Config { limit: Word }                 // Sync: plain data
+struct Counter { hits: AtomicWord }           // Sync: AtomicWord is marked
+struct Slot { cell: UnsafeCell[Word] }        // not Sync
+struct Shared { p: *mut Word }                // not Sync
+
+unsafe impl Sync for Shared {}                // the marker: now Sync
+
+static LIMIT: Config = Config { limit: 9 };   // fine
+static HITS: Counter = Counter { hits: AtomicWord::new(0) };   // fine
+// static BAD: Slot = Slot { cell: UnsafeCell::new(0) };       // refused
+```
+
+A non-`mut` `static` whose type is not `Sync` is refused with `a static
+shared between threads must be Sync`, naming the static and the type.
+`static mut` is unchanged: it is reached only in `unsafe`, and the
+program answers for it (section 9). `AtomicWord` is marked `Sync` in the
+prelude, so a type built from it is `Sync` too. `unsafe impl Sync for
+T {}` is the program saying it has checked, as `// SAFETY:` comments do
+(section 9): it has no body, may be written only in the module that
+declares `T` (section 14), and says nothing else. Since stage 2 has no
+stored references and no closures, statics are the only way threads
+share data, and this rule keeps data races out of safe code. `Send`,
+moving a value into another thread, comes with `spawn` (section 12).
