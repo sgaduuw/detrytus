@@ -10,6 +10,13 @@ pub struct Error {
     pub message: String,
 }
 
+/// Why a match arm for stage 2 syntax cannot be reached: `resolve` refuses
+/// the first construct a pass cannot handle yet (`Module::unsupported`),
+/// so no later pass sees one. The arms stay so the match is exhaustive and
+/// a construct a task teaches is found by the compiler, not by a test.
+pub(crate) const REFUSED_BY_RESOLVE: &str =
+    "stage 2 syntax reached a pass that cannot handle it, but resolve refuses it first";
+
 impl Error {
     pub fn new(file: &str, line: usize, message: String) -> Self {
         Error { file: file.to_string(), line, message }

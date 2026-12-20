@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use detrytus_asm::operands::Operands;
 
 use crate::Error;
+use crate::error::REFUSED_BY_RESOLVE;
 use crate::syntax::*;
 
 /// An item's full path: its module's path, then its name (`["num", "add"]`).
@@ -263,6 +264,11 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         file: String::new(),
         scopes: Vec::new(),
     };
+    // Stage 2 syntax the passes cannot handle yet is refused here, by
+    // name, before any pass sees it.
+    if let Some((m, u)) = modules.iter().find_map(|m| m.ast.unsupported.as_ref().map(|u| (m, u))) {
+        return Err(Error::new(&m.file, u.line, u.message.into()));
+    }
     let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
@@ -374,12 +380,13 @@ impl Resolver {
                         continue;
                     }
                     Item::Impl(i) => {
-                        self.item_names.push(i.target.join("::"));
+                        self.item_names.push(impl_target(i).join("::"));
                         d.impls.push((id, mi));
                         d.item_mod.push(mi);
                         d.items.push((m.path.clone(), item));
                         continue;
                     }
+                    Item::Trait(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
                     Item::Fn(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
                     Item::Extern(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
                     Item::Struct(s) => {
@@ -529,14 +536,14 @@ impl Resolver {
             self.cur_mod = mi;
             self.file = self.mods[mi].file.clone();
             let Item::Impl(imp) = &items[id.0].1 else { unreachable!("an impl id") };
-            let target = match self.resolve_path(&imp.target, Want::Type, imp.line)? {
+            let target = match self.resolve_path(impl_target(imp), Want::Type, imp.line)? {
                 Def::Struct(t) | Def::Enum(t) => t,
                 _ => {
                     return self.err(
                         imp.line,
                         format!(
                             "`{}` is not a struct or an enum, so it cannot have methods",
-                            imp.target.join("::")
+                            impl_target(imp).join("::")
                         ),
                     );
                 }
@@ -914,6 +921,7 @@ impl Resolver {
             }
             Item::Impl(i) => i.methods.iter().try_for_each(|m| self.function(m)),
             Item::Mod { .. } | Item::Use { .. } => unreachable!("consumed by declare"),
+            Item::Trait(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
         }
     }
 
@@ -959,6 +967,7 @@ impl Resolver {
             }
             TypeKind::Slice(elem) => self.ty(elem)?,
             TypeKind::Ptr { to, .. } => self.ty(to)?,
+            TypeKind::Generic(..) | TypeKind::Tuple(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
         }
         Ok(())
     }
@@ -988,6 +997,7 @@ impl Resolver {
                     self.scopes.push((name.clone(), l));
                 }
                 Stmt::Expr { expr, .. } => self.expr(expr)?,
+                Stmt::LetPat { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             }
         }
         if let Some(t) = &b.tail {
@@ -1011,6 +1021,12 @@ impl Resolver {
                 let def = self.resolve_path(p, Want::Value, e.line)?;
                 self.uses.insert(e.id, def);
             }
+            ExprKind::GenericPath { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::TupleField { .. }
+            | ExprKind::Try(_)
+            | ExprKind::IfLet { .. }
+            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             ExprKind::Unary { expr, .. } => self.expr(expr)?,
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs)?;
@@ -1147,6 +1163,7 @@ impl Resolver {
     fn pattern(&mut self, p: &Pattern, b: &mut Binder) -> R<()> {
         match &p.kind {
             PatKind::Wild | PatKind::Bool(_) | PatKind::Int(_) | PatKind::Range { .. } => {}
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             PatKind::Bind(name) => self.bind_name(p, name, b, false)?,
             PatKind::Path(path) => {
                 let def = self.resolve_path(path, Want::UnitPattern, p.line)?;
@@ -1205,6 +1222,15 @@ struct Binder {
 }
 
 /// The namespaces a path's last segment is looked up in.
+/// The path of the type an `impl` is for. Stage 1's is always a plain
+/// path; anything else is stage 2 syntax, which `resolve` has refused.
+fn impl_target(imp: &ImplDef) -> &[String] {
+    match &imp.self_ty.kind {
+        TypeKind::Path(p) => p,
+        _ => unreachable!("{REFUSED_BY_RESOLVE}"),
+    }
+}
+
 fn want_ns(want: Want) -> &'static [Ns] {
     match want {
         Want::Value | Want::Variant | Want::UnitPattern => &[Ns::Value],

@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::consts::fits;
+use crate::error::REFUSED_BY_RESOLVE;
 use crate::resolve::{Def, ItemId, LocalId, Path, Program};
 use crate::syntax::*;
 use crate::types::{Adts, Field, MEMORY_TRYTES, TRYTE_TRITS, Ty, WORD_TRITS, is_copy, name};
@@ -182,6 +183,7 @@ impl Checker<'_> {
 
     fn ty(&mut self, t: &TypeExpr) -> R<Ty> {
         let ty = match &t.kind {
+            TypeKind::Generic(..) | TypeKind::Tuple(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
             TypeKind::Unit => Ty::Unit,
             TypeKind::Path(_) => match self.p.uses[&t.id] {
                 Def::Prim(p) => Ty::from_prim(p),
@@ -326,6 +328,12 @@ impl Checker<'_> {
     fn expr_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
         let line = e.line;
         Ok(match &e.kind {
+            ExprKind::GenericPath { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::TupleField { .. }
+            | ExprKind::Try(_)
+            | ExprKind::IfLet { .. }
+            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             ExprKind::Unit => Ty::Unit,
             ExprKind::Int(v) => self.int_literal(*v, want, line)?,
             ExprKind::Char(c) => self.int_literal(*c as i128, want, line)?,
@@ -1138,6 +1146,7 @@ impl Checker<'_> {
                 Stmt::Let { id, name, mutable, ty, init, line } => {
                     self.let_stmt(*id, name, *mutable, ty.as_ref(), init.as_ref(), *line)?
                 }
+                Stmt::LetPat { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
                 Stmt::Expr { expr, semi } => {
                     let t = self.expr(expr, if *semi { None } else { Some(&Ty::Unit) })?;
                     if !semi {

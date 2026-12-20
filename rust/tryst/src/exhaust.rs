@@ -14,6 +14,7 @@ use usefulness::{Ctor, Pat, Space};
 use crate::Error;
 use crate::check::Typed;
 use crate::consts::TRUE;
+use crate::error::REFUSED_BY_RESOLVE;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Ty, name};
@@ -93,6 +94,7 @@ impl Matches<'_> {
     fn lower(&self, p: &Pattern) -> Pat {
         let ty = &self.t.types[&p.id];
         match &p.kind {
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             PatKind::Wild => Pat::Wild,
             PatKind::Bind(_) => match self.t.program.uses.get(&p.id) {
                 Some(Def::Const(c)) => self.value(self.t.consts[c], ty),

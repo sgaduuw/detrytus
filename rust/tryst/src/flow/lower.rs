@@ -8,6 +8,7 @@
 use super::{Cfg, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
 use crate::Error;
 use crate::check::{Hold, LocalKind, Typed, constant_index, is_place};
+use crate::error::REFUSED_BY_RESOLVE;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Ty, is_copy};
@@ -194,6 +195,7 @@ impl Lower<'_> {
             match s {
                 Stmt::Let { id, init, line, .. } => self.let_stmt(*id, init.as_ref(), *line)?,
                 Stmt::Expr { expr, .. } => self.value(expr, Site::Temp)?,
+                Stmt::LetPat { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             }
         }
         if let Some(tail) = &b.tail {
@@ -237,6 +239,12 @@ impl Lower<'_> {
             return self.operand(e, Usage::Value(site));
         }
         match &e.kind {
+            ExprKind::GenericPath { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::TupleField { .. }
+            | ExprKind::Try(_)
+            | ExprKind::IfLet { .. }
+            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
             ExprKind::Unit
             | ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -662,6 +670,7 @@ struct Bound {
 /// common to all of them.
 fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
     match &p.kind {
+        PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
         PatKind::Bind(_) => {
             let Some(&l) = t.program.bindings.get(&p.id) else { return };
             match out.iter_mut().find(|b| b.local == l) {

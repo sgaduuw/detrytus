@@ -27,6 +27,7 @@ fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block) {
         match s {
             Stmt::Let { init: Some(e), .. } => work.push(e),
             Stmt::Let { .. } => {}
+            Stmt::LetPat { init, .. } => work.push(init),
             Stmt::Expr { expr, .. } => work.push(expr),
         }
     }
@@ -43,11 +44,29 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>) {
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
         | ExprKind::Break
         | ExprKind::Continue => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Cast { expr, .. }
-        | ExprKind::Field { expr, .. } => kids.push(expr),
+        | ExprKind::Field { expr, .. }
+        | ExprKind::TupleField { expr, .. } => kids.push(expr),
+        ExprKind::Try(expr) => kids.push(expr),
+        ExprKind::Tuple(items) => kids.extend(items),
+        ExprKind::IfLet { scrutinee, then, otherwise, .. } => {
+            kids.push(scrutinee);
+            for b in std::iter::once(then).chain(otherwise) {
+                let mut inner = Vec::new();
+                push_block(&mut inner, b);
+                kids.extend(inner.into_iter().rev());
+            }
+        }
+        ExprKind::WhileLet { scrutinee, body, .. } => {
+            kids.push(scrutinee);
+            let mut inner = Vec::new();
+            push_block(&mut inner, body);
+            kids.extend(inner.into_iter().rev());
+        }
         ExprKind::Binary { lhs, rhs, .. } => kids.extend([&**lhs, &**rhs]),
         ExprKind::Assign { target, value, .. } => kids.extend([&**target, &**value]),
         ExprKind::Call { callee, args } => {

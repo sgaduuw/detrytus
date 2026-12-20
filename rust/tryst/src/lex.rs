@@ -39,17 +39,17 @@ pub struct Token {
 const KEYWORDS: &[&str] = &[
     "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
     "impl", "in", "inout", "let", "loop", "match", "mod", "mut", "pub", "return", "self", "sink",
-    "static", "struct", "true", "unsafe", "use", "while",
-    // Reserved: stage 1 has none of these (docs/tryst.md section 12).
-    "async", "await", "dyn", "from", "trait", "type", "where",
+    "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "from",
+    // Reserved, and never to be used (docs/tryst.md section 12).
+    "async", "await", "dyn",
 ];
 
 /// Longest first, so a prefix never hides a longer token. There is no
-/// `~`, `^` or `?`: docs/tryst.md section 4.
+/// `~` or `^`: docs/tryst.md section 4. `?` is postfix, section 18.
 const PUNCTS: &[&str] = &[
     "<<=", ">>=", "<=>", "..", "::", "->", "=>", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
     "+=", "-=", "*=", "/=", "%=", "&=", "|=", "+", "-", "*", "/", "%", "<", ">", "=", "!", "&",
-    "|", ":", ";", ",", ".", "(", ")", "{", "}", "[", "]", "#",
+    "|", ":", ";", ",", ".", "?", "(", ")", "{", "}", "[", "]", "#",
 ];
 
 /// The first code point that needs two trytes (the largest tryte value
@@ -106,6 +106,19 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
                 None => Tok::Ident(word),
             };
             out.push(Token { tok, line });
+        } else if c.is_ascii_digit()
+            && matches!(out.last(), Some(Token { tok: Tok::Punct("."), .. }))
+        {
+            // A tuple field, `t.0` (section 16): digits only, so `t.0.1`
+            // is two fields and not the float `0.1`.
+            let start = i;
+            while chars.get(i).is_some_and(|c| c.is_ascii_digit()) {
+                i += 1;
+            }
+            let digits: String = chars[start..i].iter().collect();
+            let n =
+                digits.parse::<i128>().map_err(|_| err(line, "tuple field out of range".into()))?;
+            out.push(Token { tok: Tok::Int(n), line });
         } else if c.is_ascii_digit() {
             let (tok, next) = number(&chars, i).map_err(|m| err(line, m))?;
             if let Tok::Int(v) = tok
@@ -480,6 +493,25 @@ mod tests {
                 id("_"),
                 id("_x"),
             ]
+        );
+    }
+
+    /// `?` is a token (section 18), and after a `.` digits are a tuple
+    /// index (section 16), not the start of a float.
+    #[test]
+    fn question_mark_and_tuple_indexes() {
+        assert_eq!(toks("a?"), vec![id("a"), Tok::Punct("?")]);
+        assert_eq!(
+            toks("t.0.1"),
+            vec![id("t"), Tok::Punct("."), Tok::Int(0), Tok::Punct("."), Tok::Int(1)]
+        );
+        assert_eq!(toks("t.12"), vec![id("t"), Tok::Punct("."), Tok::Int(12)]);
+        // Elsewhere a float and a range are what they were.
+        assert_eq!(toks("0.1"), vec![Tok::Float("0.1".into())]);
+        assert_eq!(toks("a..0"), vec![id("a"), Tok::Punct(".."), Tok::Int(0)]);
+        assert_eq!(
+            err("t.99999999999999999999999999999999999999999").message,
+            "tuple field out of range"
         );
     }
 
