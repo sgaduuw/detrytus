@@ -358,7 +358,8 @@ extern fn putc(c: Word);                // defined in assembly
   be used before they appear.
 - `const NAME: T = e;`: `e` is a constant expression (literals,
   constants, calls of a `const fn` (section 22) and operators on them),
-  computed at compile time with the same wrapping as at run time. `T` is `bool`, `Trit`, an integer type
+  computed at compile time with the same wrapping as at run time. `T` is
+  `bool`, `Trit`, an integer type
   or `Float`; a `Float` constant is a float literal or its negation,
   since stage 1 computes no floats at compile time.
 - `static NAME: T = e;` is data that never changes; `static mut` data
@@ -922,7 +923,8 @@ fn main() -> Word {
 read an element, and a tuple pattern takes one apart in `let` and
 `match`, with `..` for the rest of the elements: `(first, ..)`. A tuple
 has two or more elements: `()` is the empty one (section 3), `(a)` is
-`a` in parentheses, and a one-element tuple `(a,)` is refused. It is laid out as a struct whose fields are
+`a` in parentheses, and a one-element tuple `(a,)` is refused. It is
+laid out as a struct whose fields are
 the same types in the same order (abi.md 1.2), so it needs no layout of
 its own.
 
@@ -958,7 +960,8 @@ What it holds:
 
 - **`Option[T]`**, `None` or `Some(T)`, and **`Result[T, E]`**, `Ok(T)` or
   `Err(E)`. Each derives `Copy`, `Clone`, `Eq` and `Ord` (section 15),
-  holding when every type argument has it. The variants are in scope by their own names, as well as
+  holding when every type argument has it. The variants are in scope by
+  their own names, as well as
   `Option::Some` and the rest.
 - **Methods on `Option[T]`:** `is_some(self)`, `is_none(self)`,
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T`,
