@@ -84,6 +84,44 @@ pub struct Sig {
     pub ret: Ty,
     /// An `extern fn`, which needs `unsafe` to call.
     pub external: bool,
+    /// `-> [T] from p` (section 19): the parameter the result views.
+    pub from: Option<FromParam>,
+}
+
+/// The parameter a function's result is a view of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromParam {
+    Receiver,
+    /// `params[n]`.
+    Param(usize),
+}
+
+impl Sig {
+    /// The parameter the result views, as an index into the arguments with
+    /// the receiver first (a method call's `x`, or a trait method called
+    /// by path's first argument), and that parameter's mode.
+    pub fn lends(&self) -> Option<(usize, Mode)> {
+        let shift = usize::from(self.receiver.is_some());
+        match self.from? {
+            FromParam::Receiver => Some((0, self.receiver?.0)),
+            FromParam::Param(n) => Some((n + shift, self.params[n].mode)),
+        }
+    }
+}
+
+/// Whether `e` is a call of a function that returns a view of one of its
+/// arguments (section 19): that argument, receiver first, and its mode.
+fn lends(
+    sigs: &HashMap<Def, Sig>,
+    calls: &HashMap<ExprId, Callee>,
+    e: &Expr,
+) -> Option<(usize, Mode)> {
+    match e.kind {
+        ExprKind::Call { .. } | ExprKind::MethodCall { .. } => {
+            sigs.get(&calls.get(&e.id)?.item)?.lends()
+        }
+        _ => None,
+    }
 }
 
 /// What a call calls: a function, method, trait method or variant, and
@@ -131,9 +169,8 @@ pub struct Typed {
     /// Each `impl`'s type, written in the impl's own parameters.
     pub impl_self: HashMap<ItemId, Ty>,
     /// The first construct in the program's own code (not the prelude's)
-    /// that the passes after this one cannot handle yet: `compile`
-    /// refuses it once checking is done. The tasks that teach those passes
-    /// narrow it.
+    /// that lowering cannot handle yet: `compile` refuses it once the
+    /// checks are done. The tasks that teach lowering narrow it.
     pub not_lowered: Option<Error>,
 }
 
@@ -145,6 +182,8 @@ impl Typed {
         let (item, method) = match def {
             Def::Fn(id) => (id, None),
             Def::Method(id, k) => (id, Some(k)),
+            // A trait's default body is in the trait's `Self`.
+            Def::TraitMethod(..) => return true,
             _ => return false,
         };
         self.program
@@ -159,6 +198,12 @@ impl Typed {
         let bounds = self.bounds.get(&within).map_or(&[][..], Vec::as_slice);
         let bounded = |t: &Ty, d| traits::bounded(bounds, &self.known, t, d);
         crate::types::is_copy(ty, &self.derives, &bounded)
+    }
+
+    /// Whether `e` calls a function that returns a view of an argument
+    /// (`Sig::lends`).
+    pub fn lends(&self, e: &Expr) -> Option<(usize, Mode)> {
+        lends(&self.sigs, &self.calls, e)
     }
 }
 
@@ -313,7 +358,7 @@ impl Checker<'_> {
         name(ty, self.p)
     }
 
-    /// Notes a construct the passes after this one cannot handle yet
+    /// Notes a construct lowering cannot handle yet
     /// (`Typed::not_lowered`); the first by position in the program's own
     /// code is kept, as the parser keeps its first.
     fn later(&mut self, what: &'static str, line: usize) {
@@ -1340,15 +1385,26 @@ impl Checker<'_> {
                 return self.err(line, format!("`let {name};` needs a type: `let {name}: T;`"));
             }
         };
+        // A view from an `inout` parameter (section 19) writes through.
+        let mut writes = mutable;
         if matches!(ty, Ty::Slice(_)) {
-            let slice_init = init.is_some_and(|e| {
-                matches!(&e.kind, ExprKind::Str(_))
-                    || matches!(&e.kind, ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }))
-            });
+            let view = init.and_then(|e| lends(&self.sigs, &self.calls, e));
+            let slice_init = view.is_some()
+                || init.is_some_and(|e| {
+                    matches!(&e.kind, ExprKind::Str(_))
+                        || matches!(&e.kind, ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }))
+                });
             if !slice_init {
                 return self.err(
                     line,
-                    "a slice is bound by `let` only from a slice expression `a[i..j]` or a string literal",
+                    "a slice is bound by `let` only from a slice expression `a[i..j]`, a string literal, or a call that returns a projection",
+                );
+            }
+            writes = matches!(view, Some((_, Mode::Inout)));
+            if mutable && writes {
+                return self.err(
+                    line,
+                    "a slice bound by `let` cannot be `mut`: this one views an `inout` argument, so it writes through without it",
                 );
             }
             if mutable {
@@ -1361,7 +1417,7 @@ impl Checker<'_> {
         } else if !mutable {
             self.deferred.insert(self.p.bindings[&id]);
         }
-        self.set_local(self.p.bindings[&id], LocalTy { ty, kind: LocalKind::Let, mutable });
+        self.set_local(self.p.bindings[&id], LocalTy { ty, kind: LocalKind::Let, mutable: writes });
         Ok(init_ty)
     }
 }

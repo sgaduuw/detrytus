@@ -436,6 +436,18 @@ impl Checker<'_> {
                 self.show(&ret)
             ));
         }
+        if mine.from != theirs.from {
+            let from = |s: &Sig| match s.from {
+                Some(FromParam::Receiver) => "`self`".to_string(),
+                Some(FromParam::Param(n)) => format!("`{}`", s.params[n].name),
+                None => "nothing".to_string(),
+            };
+            return fail(format!(
+                "its result views {}, and the trait's {}",
+                from(mine),
+                from(theirs)
+            ));
+        }
         Ok(())
     }
 }

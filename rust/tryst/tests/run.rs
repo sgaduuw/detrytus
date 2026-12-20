@@ -915,3 +915,40 @@ fn a_repeat_of_none_evaluates_its_element() {
     );
     assert_eq!(run(&src), (0, "acd".to_string()));
 }
+
+/// A function that returns a view (section 19) gives the address and
+/// length of a slice of its `from` argument, read through, and written
+/// through when that is `inout`; a view of a view, and a view chosen by
+/// a branch, too.
+#[test]
+fn projections_view_their_argument() {
+    let src = "
+        struct Run { len: Word, data: [Word; 8] }
+        impl Run {
+            fn words(self) -> [Word] from self { self.data[0..self.len] }
+            fn words_mut(inout self) -> [Word] from self { self.data[0..self.len] }
+            fn tail(self) -> [Word] from self {
+                let w = self.words();
+                if w.len() > 1 { w[1..w.len()] } else { w }
+            }
+        }
+        fn head(s: [Word], n: Word) -> [Word] from s { s[0..n] }
+        fn sum(s: [Word]) -> Word {
+            let mut t = 0;
+            for i in 0..s.len() { t += s[i]; }
+            t
+        }
+        fn bump(inout r: Run) {
+            let w = r.words_mut();
+            for i in 0..w.len() { w[i] = w[i] * 10; }
+        }
+        fn main() -> Word {
+            let mut r = Run { len: 4, data: [1, 2, 3, 4, 5, 6, 7, 8] };
+            let a = sum(r.words());
+            bump(inout r);
+            let b = sum(r.tail());
+            let c = sum(head(r.words(), 2));
+            a + b * 1000 + c * 1000000 + r.data[4] * 1000000000
+        }";
+    assert_eq!(exit(src), 10 + 90 * 1000 + 30 * 1_000_000 + 5 * 1_000_000_000);
+}

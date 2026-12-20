@@ -49,8 +49,6 @@ fn reserved(word: &str) -> Option<&'static str> {
 // loader refuses a file that uses one (`Module::unsupported`).
 const UNSAFE_IMPL: &str = "`unsafe impl` is not supported yet (stage 2)";
 const CONST_FN: &str = "`const fn` is not supported yet (stage 2)";
-const FROM: &str =
-    "`from`, which names what a returned borrow comes from, is not supported yet (stage 2)";
 
 /// What to say when a `<` stands where type arguments could.
 const ANGLE: &str = "type parameters and arguments are written in square brackets: `fn f[T]`, \
@@ -519,11 +517,8 @@ impl<'a> Parser<'a> {
         let (receiver, params) = self.params(in_impl)?;
         let ret = self.ret()?;
         let returns_from = if ret.is_some() && self.is_kw("from") {
-            let from_line = self.line();
             self.bump();
-            let from = if self.eat_kw("self") { "self".to_string() } else { self.ident()? };
-            self.later(FROM, from_line);
-            Some(from)
+            Some(if self.eat_kw("self") { "self".to_string() } else { self.ident()? })
         } else {
             None
         };

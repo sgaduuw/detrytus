@@ -500,7 +500,10 @@ fn primitive_methods() {
 #[test]
 fn a_checked_generic_program_is_refused_before_lowering_not_panicked_on() {
     let cases = [
-        ("fn id[T](x: T) -> T { x }\nfn main() -> Word { id(1) }", "generics are not lowered yet"),
+        (
+            "fn id[T](sink x: T) -> T { x }\nfn main() -> Word { id(1) }",
+            "generics are not lowered yet",
+        ),
         ("fn main() -> Word { let t = (1, 2); t.0 }", "tuples are not lowered yet"),
         ("fn main() -> Word { let w = 3; w.abs() }", "not lowered yet"),
         ("#[derive(Eq)]\nstruct P { a: Word }\nfn main() -> Word { 0 }", "not lowered yet"),
@@ -517,12 +520,10 @@ fn a_checked_generic_program_is_refused_before_lowering_not_panicked_on() {
 
 #[test]
 fn what_later_tasks_own_is_still_refused_by_name() {
-    // `?` is checked now (Task 5); projections and `unsafe impl` wait.
+    // `?` is checked now (Task 5), and projections (Task 6); `unsafe impl`
+    // waits.
     checked("fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }");
-    refused(
-        "struct R { d: [Word; 2] }\nimpl R { fn w(self) -> [Word] from self { self.d[..] } }",
-        "`from`, which names what a returned borrow comes from, is not supported yet (stage 2)",
-    );
+    checked("struct R { d: [Word; 2] }\nimpl R { fn w(self) -> [Word] from self { self.d[..] } }");
     refused(
         "struct S {}\nunsafe impl Sync for S {}",
         "`unsafe impl` is not supported yet (stage 2)",

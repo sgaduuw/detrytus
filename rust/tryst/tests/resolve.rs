@@ -1159,7 +1159,8 @@ fn generics_load_and_are_checked_and_refused_before_lowering() {
     // Resolution accepts what this pass knows; the checker checks it, and
     // a program that uses it is refused before lowering, by name, at its
     // line.
-    let path = project(&[("main.tst", "fn main() -> Word {\n    0\n}\nfn id[T](x: T) -> T { x }")]);
+    let path =
+        project(&[("main.tst", "fn main() -> Word {\n    0\n}\nfn id[T](sink x: T) -> T { x }")]);
     let e = detrytus_tryst::compile(&path).expect_err("not yet");
     assert_eq!(e.error.line, 4);
     assert!(e.error.message.contains("generics are not lowered yet"), "{e}");

@@ -10056,3 +10056,59 @@ monomorphisation (Task 7). The decisions that were not obvious:
    does not, and is typed first with the arguments whose type is their
    own. So `max(1 + 1, x)`, `max('a', x)`, `pick(None, Some(x))` and
    `two(1, Some(x))` with `x: Tryte` all check.
+
+### 2026-12-20 · Tryst stage 2: projections and generics in the move and exclusivity checks (Task 6)
+
+The flow graph takes everything the checker does: tuples, `?`, `if let`,
+`while let`, `let` patterns, trait default bodies and functions that
+return a projection (`from`, section 19), and `compile` runs the move and
+exclusivity checks before the not-lowered gate. The decisions that were
+not obvious:
+
+1. **A call that returns a view is a borrow of its `from` argument's
+   place**, as `a[i..j]` is of `a`'s: bound by `let` it is a projection
+   held in the local, shared or exclusive as the `from` parameter is, for
+   as long as the local lives; passed straight to a call it is borrowed
+   until that call. The place is the argument's as written (`k`, not
+   `k[..]`), marked as standing for a part it does not name (the
+   or-pattern `cut`), so whatever is reached through the view is taken to
+   be all of `k`. A view of a view holds the first one's place.
+2. **A view of a temporary is refused** where it is bound (`let w =
+   make().words();`): section 7 says a temporary lives until its call
+   returns, and the view would outlive it. Passed straight to a call
+   (`total(make().words())`) it is not refused; that leans on lowering
+   keeping the temporary until the outer call returns.
+3. **What a `from` function returns is checked in the flow graph**, where
+   places are followed: each slice that reaches the return, through
+   blocks, `if`, `if let` and `match`, must be reached from the `from`
+   parameter through places, views held in locals, and calls that return
+   views of it. A field copied out first (`let d = k.data;`, or a pattern
+   binding a Copy part) is a local of its own, so `d[0..1]` is refused; a
+   string literal is too.
+4. **`from` lives in the signature** (`Sig::from`) and is checked there:
+   the result must be a slice, and the parameter `self` or a `let` or
+   `inout` one; without `from` no function returns a slice, and an
+   `extern fn` never does. An impl's method must have its trait's `from`.
+   A view bound by `let` from an `inout` parameter writes through without
+   `mut` (its local is a mutable place, and `let mut` on it is refused);
+   one from a `let` parameter is read-only, as `a[i..j]` is.
+5. **The smuggled borrows stay the checker's**: a slice as a tuple
+   element, a type argument (`Some(k.words())`, `id(a[0..2])`), an array
+   element or a field is refused where the type is made, before the flow
+   graph sees it, so no borrow is ever a value.
+6. **`?` forks**: one branch ends every scope and leaves the function, as
+   a `return` does; its operand is moved. `if let` is a `match` with a
+   wildcard, and `while let` a loop whose head reads the scrutinee and
+   binds the pattern for the round.
+7. **A trait method called by path takes its receiver first**
+   (`Tr::poke(inout s, 1)`), with the receiver's mode; the methods with no
+   signature (`len`, `clone`, the methods on primitives) read their
+   receiver and their arguments.
+8. **Generic bodies and trait default bodies are checked as written**: a
+   `T` without `Copy` moves on use, one bounded `Copy` is copied. A
+   trait's default body is generic (`Typed::generic_body`), so its drop
+   flags are its instances'. `compile` runs exhaustiveness, moves and
+   exclusivity, then the gate, so a generic program gets its move and
+   borrow errors (with the warnings) before "generics are not lowered
+   yet". `from` itself needs no gate: lowering already gives a slice
+   result as two words (abi.md), and a run test holds it.

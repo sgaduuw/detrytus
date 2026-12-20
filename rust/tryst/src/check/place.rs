@@ -113,6 +113,11 @@ impl Checker<'_> {
                 Def::Local(l) => {
                     let local = self.local(l);
                     match local.kind {
+                        // A view from an `inout` argument writes through
+                        // (section 19).
+                        LocalKind::Let if matches!(local.ty, Ty::Slice(_)) && local.mutable => {
+                            Hold::Exclusive
+                        }
                         LocalKind::Let if matches!(local.ty, Ty::Slice(_)) => Hold::Shared,
                         LocalKind::Let | LocalKind::For | LocalKind::Param(Mode::Sink) => {
                             Hold::Owned

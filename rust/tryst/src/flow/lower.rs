@@ -1,21 +1,30 @@
 //! Building a function's graph from the checked tree. Each expression
 //! is lowered for how its value is used: moved (a `let`, a `sink`
 //! argument, a literal's part, a return), borrowed (a `let` or `inout`
-//! argument, a `match` on a borrowed place) or only read. Statements, `if`
-//! links and arms are iterated; only expression depth recurses, and it is
-//! capped (R30, detrytus #164).
+//! argument, a `match` on a borrowed place) or only read. A call that
+//! returns a view (section 19) is a borrow of its argument's place, as a
+//! slice expression is of its base. Statements, `if` links and arms are
+//! iterated; only expression depth recurses, and it is capped (R30,
+//! detrytus #164).
 
 use super::{Cfg, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
 use crate::Error;
 use crate::check::{Hold, LocalKind, Typed, constant_index, is_place};
-use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::Ty;
 
 type R<T> = Result<T, Error>;
 
-pub(super) fn lower(t: &Typed, def: Def, file: &str, f: &FnDef) -> R<Cfg> {
+/// The body of `def`, with its receiver and parameters, as a graph.
+pub(super) fn lower(
+    t: &Typed,
+    def: Def,
+    file: &str,
+    receiver: Option<&Receiver>,
+    params: &[Param],
+    body: &Block,
+) -> R<Cfg> {
     let mut l = Lower {
         t,
         def,
@@ -27,18 +36,20 @@ pub(super) fn lower(t: &Typed, def: Def, file: &str, f: &FnDef) -> R<Cfg> {
         loops: Vec::new(),
         calls: Vec::new(),
         assign_into: 0,
+        from: None,
     };
-    let ids =
-        f.receiver.iter().map(|r| (r.id, r.line)).chain(f.params.iter().map(|p| (p.id, p.line)));
-    let mut params = Vec::new();
+    let ids = receiver.iter().map(|r| (r.id, r.line)).chain(params.iter().map(|p| (p.id, p.line)));
+    let mut locals = Vec::new();
     for (id, line) in ids {
         let local = t.program.bindings[&id];
         l.emit(Event::Declare(local));
         l.emit(Event::Set { place: Place::local(local), how: Set::Bind, line });
-        params.push(local);
+        locals.push(local);
     }
-    l.scopes.push(params);
-    l.block(&f.body, Site::Return)?;
+    // Counted receiver first, as the parameters are listed here.
+    l.from = t.sigs[&def].lends().map(|(n, _)| locals[n]);
+    l.scopes.push(locals);
+    l.block(body, Site::Return)?;
     l.end_scopes(0);
     Ok(Cfg { def, file: l.file, nodes: l.nodes, projs: l.projs })
 }
@@ -66,6 +77,20 @@ enum Root {
     Temp,
 }
 
+/// What starts each round of a loop.
+#[derive(Clone, Copy)]
+enum Head<'e> {
+    /// `loop`: nothing; it is left only by `break`.
+    Loop,
+    /// `while c`.
+    Cond(&'e Expr),
+    /// `for v in ..`: the variable and its line; the range is worked out
+    /// once, before.
+    For(LocalId, usize),
+    /// `while let P = e`.
+    Let(&'e Pattern, &'e Expr),
+}
+
 struct Loop {
     head: usize,
     exit: usize,
@@ -90,6 +115,8 @@ struct Lower<'t> {
     /// While an assignment's value is lowered: the scope depth of the
     /// binding it assigns, to tell a borrow moved out of its block.
     assign_into: usize,
+    /// The parameter the function's result views, for `-> [T] from p`.
+    from: Option<LocalId>,
 }
 
 impl Lower<'_> {
@@ -198,7 +225,10 @@ impl Lower<'_> {
             match s {
                 Stmt::Let { id, init, line, .. } => self.let_stmt(*id, init.as_ref(), *line)?,
                 Stmt::Expr { expr, .. } => self.value(expr, Site::Temp)?,
-                Stmt::LetPat { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
+                Stmt::LetPat { pat, init, .. } => {
+                    let root = self.scrutinee(init)?;
+                    self.bind_pattern(&root, pat);
+                }
             }
         }
         if let Some(tail) = &b.tail {
@@ -215,17 +245,36 @@ impl Lower<'_> {
             // `let v = a[i..j];` is a projection of `a` (section 7); a
             // string literal is static data and borrows nothing.
             Some(e) if slice && is_place(self.t, e) => match self.root(e)? {
-                Root::Local(p) => Some(p),
+                Root::Local(p) => Some((p, ProjKind::Shared, false)),
                 _ => None,
             },
+            // `let w = k.words();` views the call's argument (section 19),
+            // some part of it the place does not name.
+            Some(e) if slice && self.t.lends(e).is_some() => {
+                let (_, mode) = self.t.lends(e).expect("matched above");
+                self.value(e, Site::Temp)?;
+                match self.view_of(e) {
+                    Root::Local(p) => Some((p, view_kind(mode), true)),
+                    Root::Temp => {
+                        let n = &self.t.program.locals[local.0 as usize].name;
+                        return self.err(
+                            line,
+                            format!(
+                                "`{n}` would view a temporary, which ends with the call: bind the value to a local first"
+                            ),
+                        );
+                    }
+                    Root::Static(_) | Root::Deref => None,
+                }
+            }
             Some(e) => {
                 self.value(e, Site::Let)?;
                 None
             }
             None => None,
         };
-        if let Some(place) = view {
-            self.project(place, ProjKind::Shared, Some(local), false, line);
+        if let Some((place, kind, cut)) = view {
+            self.project(place, kind, Some(local), cut, line);
         }
         self.declare(local);
         if init.is_some() {
@@ -238,23 +287,31 @@ impl Lower<'_> {
 
     /// `e`, whose value goes to `site`.
     fn value(&mut self, e: &Expr, site: Site) -> R<()> {
+        // A function returns a slice only as a view of its `from`
+        // parameter (section 19); a block, `if` or `match` passes the
+        // check on to what gives its value.
+        let slice = matches!(self.t.types.get(&e.id), Some(Ty::Slice(_)));
+        if site == Site::Return && slice && !passes_on(e) {
+            return self.returned_view(e);
+        }
         if is_place(self.t, e) {
             return self.operand(e, Usage::Value(site));
         }
         match &e.kind {
-            ExprKind::GenericPath { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::TupleField { .. }
-            | ExprKind::Try(_)
-            | ExprKind::IfLet { .. }
-            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             ExprKind::Unit
             | ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::Path(_) => {}
+            | ExprKind::Path(_)
+            | ExprKind::GenericPath { .. } => {}
+            ExprKind::Tuple(items) => {
+                for x in items {
+                    self.value(x, Site::Literal)?;
+                }
+            }
+            ExprKind::Try(x) => self.try_expr(x)?,
             ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
                 self.value(expr, Site::Temp)?
             }
@@ -276,7 +333,7 @@ impl Lower<'_> {
             ExprKind::Call { callee, args } => self.call(e, callee, args)?,
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args)?,
             // Not places here: their base is a temporary.
-            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
                 self.root(e)?;
             }
             ExprKind::Range { lo, hi } => {
@@ -299,12 +356,18 @@ impl Lower<'_> {
                 self.value(count, Site::Temp)?;
             }
             ExprKind::If { links, otherwise } => self.if_chain(links, otherwise.as_ref(), site)?,
-            ExprKind::While { cond, body } => self.while_loop(cond, body)?,
-            ExprKind::Loop { body } => self.loop_body(None, body, None)?,
+            ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
+                self.if_let(pat, scrutinee, then, otherwise.as_ref(), site)?
+            }
+            ExprKind::While { cond, body } => self.loop_body(Head::Cond(cond), body)?,
+            ExprKind::WhileLet { pat, scrutinee, body } => {
+                self.loop_body(Head::Let(pat, scrutinee), body)?
+            }
+            ExprKind::Loop { body } => self.loop_body(Head::Loop, body)?,
             ExprKind::For { var_id, iter, body, .. } => {
                 self.value(iter, Site::Temp)?;
                 let var = self.t.program.bindings[var_id];
-                self.loop_body(None, body, Some((var, e.line)))?;
+                self.loop_body(Head::For(var, e.line), body)?;
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, site)?,
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b, site)?,
@@ -329,9 +392,87 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// `x?`: takes `x`'s value. A `None` or an `Err` returns from the
+    /// function, ending every scope (section 18).
+    fn try_expr(&mut self, x: &Expr) -> R<()> {
+        self.value(x, Site::Temp)?;
+        let from = self.cur;
+        self.cur = self.fork(from);
+        self.end_scopes(0);
+        self.cur = self.fork(from);
+        Ok(())
+    }
+
+    /// A slice the function returns, which must be a slice of the
+    /// parameter its `from` names: reached from it through places, views
+    /// held in locals, and calls that return views.
+    fn returned_view(&mut self, e: &Expr) -> R<()> {
+        let root = if is_place(self.t, e) {
+            let root = self.root(e)?;
+            if let Root::Local(p) = &root {
+                self.emit(Event::Use { place: p.clone(), how: Use::Read, line: e.line });
+            }
+            root
+        } else {
+            self.value(e, Site::Temp)?;
+            self.view_of(e)
+        };
+        let from = self.from.expect("the checker lets only a function with `from` return a slice");
+        if matches!(&root, Root::Local(p) if self.origin(p.root) == from) {
+            return Ok(());
+        }
+        let n = &self.t.program.locals[from.0 as usize].name;
+        self.err(
+            e.line,
+            format!(
+                "this function returns a view of `{n}` (`from {n}`), so what it returns must be a slice of `{n}`"
+            ),
+        )
+    }
+
+    /// The local a projection local's place starts from, followed back
+    /// through the projections it was made from; any other local is its
+    /// own.
+    fn origin(&self, mut l: LocalId) -> LocalId {
+        while let Some(p) = self.projs.iter().find(|p| p.local == Some(l)) {
+            l = p.place.root;
+        }
+        l
+    }
+
+    /// What call `e`, which returns a view (section 19), views: the place
+    /// of its argument for the `from` parameter, or of what that argument
+    /// views in turn; `Root::Temp` for a temporary.
+    fn view_of(&self, e: &Expr) -> Root {
+        let Some((n, _)) = self.t.lends(e) else { return Root::Temp };
+        let arg = match &e.kind {
+            ExprKind::MethodCall { recv, .. } if n == 0 => &**recv,
+            ExprKind::MethodCall { args, .. } => &args[n - 1].expr,
+            ExprKind::Call { args, .. } => &args[n].expr,
+            _ => unreachable!("only a call returns a view"),
+        };
+        if is_place(self.t, arg) { self.place_of(arg) } else { self.view_of(arg) }
+    }
+
     /// A place expression used as `usage` says.
     fn operand(&mut self, e: &Expr, usage: Usage) -> R<()> {
         if !is_place(self.t, e) {
+            // A view passed straight to a call is borrowed for it, as a
+            // slice expression would be (section 19).
+            let borrow = match usage {
+                Usage::Value(_) => None,
+                Usage::Borrow => Some(ProjKind::Shared),
+                Usage::Exclusive(kind) => Some(kind),
+            };
+            if let Some(kind) = borrow
+                && self.t.lends(e).is_some()
+            {
+                self.value(e, Site::Temp)?;
+                if let Root::Local(place) = self.view_of(e) {
+                    self.arg_borrow(place, kind, e.line);
+                }
+                return Ok(());
+            }
             let site = match usage {
                 Usage::Value(site) => site,
                 _ => Site::Temp,
@@ -387,50 +528,58 @@ impl Lower<'_> {
     /// Where place expression `e` leads; the expressions inside it (an
     /// index, a temporary base) are lowered on the way.
     fn root(&mut self, e: &Expr) -> R<Root> {
-        Ok(match &e.kind {
+        self.inside(e)?;
+        Ok(self.place_of(e))
+    }
+
+    /// Lowers what place expression `e` works out on the way to its
+    /// place: indices, a temporary base, a pointer.
+    fn inside(&mut self, e: &Expr) -> R<()> {
+        match &e.kind {
+            ExprKind::Path(_) => Ok(()),
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.base(expr),
+            ExprKind::Index { expr, index } => {
+                self.base(expr)?;
+                let ExprKind::Range { lo, hi } = &index.kind else {
+                    return self.value(index, Site::Temp);
+                };
+                for end in [lo, hi].into_iter().flatten() {
+                    self.value(end, Site::Temp)?;
+                }
+                Ok(())
+            }
+            ExprKind::Unary { op: UnOp::Deref, expr } => self.value(expr, Site::Temp),
+            _ => self.value(e, Site::Temp),
+        }
+    }
+
+    /// The base of a field or element, a place or a temporary, lowered.
+    fn base(&mut self, e: &Expr) -> R<()> {
+        if is_place(self.t, e) { self.inside(e) } else { self.value(e, Site::Temp) }
+    }
+
+    /// Where place expression `e` leads, lowering nothing.
+    fn place_of(&self, e: &Expr) -> Root {
+        let base = |b: &Expr| if is_place(self.t, b) { self.place_of(b) } else { Root::Temp };
+        match &e.kind {
             ExprKind::Path(p) => match self.t.program.uses[&e.id] {
                 Def::Local(l) => Root::Local(Place::local(l)),
                 Def::Static(_) => Root::Static(p.join("::")),
                 _ => Root::Temp,
             },
-            ExprKind::Field { expr, name } => {
-                let base = self.base(expr)?;
-                self.extend(base, Step::Field(name.clone()))
+            ExprKind::Field { expr, name } => self.extend(base(expr), Step::Field(name.clone())),
+            ExprKind::TupleField { expr, index } => {
+                self.extend(base(expr), Step::Field(index.to_string()))
             }
             ExprKind::Index { expr, index } => {
-                let base = self.base(expr)?;
                 let step = match &index.kind {
-                    ExprKind::Range { lo, hi } => {
-                        for end in [lo, hi].into_iter().flatten() {
-                            self.value(end, Site::Temp)?;
-                        }
-                        Step::Slice
-                    }
-                    _ => {
-                        self.value(index, Site::Temp)?;
-                        Step::Index(constant_index(self.t, index))
-                    }
+                    ExprKind::Range { .. } => Step::Slice,
+                    _ => Step::Index(constant_index(self.t, index)),
                 };
-                self.extend(base, step)
+                self.extend(base(expr), step)
             }
-            ExprKind::Unary { op: UnOp::Deref, expr } => {
-                self.value(expr, Site::Temp)?;
-                Root::Deref
-            }
-            _ => {
-                self.value(e, Site::Temp)?;
-                Root::Temp
-            }
-        })
-    }
-
-    /// The base of a field or element: a place, or a temporary.
-    fn base(&mut self, e: &Expr) -> R<Root> {
-        if is_place(self.t, e) {
-            self.root(e)
-        } else {
-            self.value(e, Site::Temp)?;
-            Ok(Root::Temp)
+            ExprKind::Unary { op: UnOp::Deref, .. } => Root::Deref,
+            _ => Root::Temp,
         }
     }
 
@@ -479,8 +628,12 @@ impl Lower<'_> {
 
     fn call(&mut self, e: &Expr, callee: &Expr, args: &[Arg]) -> R<()> {
         let modes: Vec<(Mode, Site)> = match self.t.program.uses[&callee.id] {
-            def @ (Def::Fn(_) | Def::Method(..)) => {
-                self.t.sigs[&def].params.iter().map(|p| (p.mode, Site::Sink)).collect()
+            // A trait method called by path takes its receiver first
+            // (`Store::load(inout s, 1)`).
+            def @ (Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..)) => {
+                let sig = &self.t.sigs[&def];
+                let receiver = sig.receiver.iter().map(|r| r.0);
+                receiver.chain(sig.params.iter().map(|p| p.mode)).map(|m| (m, Site::Sink)).collect()
             }
             // A variant's values are moved into it, as a literal's.
             Def::Variant(..) => args.iter().map(|_| (Mode::Sink, Site::Literal)).collect(),
@@ -506,10 +659,12 @@ impl Lower<'_> {
                 }
                 sig.params.iter().map(|p| p.mode).collect()
             }
-            // `len` on an array or slice.
+            // `len` on an array or slice, `clone`, and the methods on
+            // primitives (section 20): they read the receiver and the
+            // arguments.
             None => {
                 self.operand(recv, Usage::Borrow)?;
-                Vec::new()
+                vec![Mode::Let; args.len()]
             }
         };
         for (a, m) in args.iter().zip(params) {
@@ -556,36 +711,61 @@ impl Lower<'_> {
         Ok(())
     }
 
-    fn while_loop(&mut self, cond: &Expr, body: &Block) -> R<()> {
-        self.loop_body(Some(cond), body, None)
+    /// `if let`: a `match` with the pattern and a wildcard (section 18).
+    fn if_let(
+        &mut self,
+        pat: &Pattern,
+        scrutinee: &Expr,
+        then: &Block,
+        otherwise: Option<&Block>,
+        site: Site,
+    ) -> R<()> {
+        let root = self.scrutinee(scrutinee)?;
+        let from = self.cur;
+        self.cur = self.fork(from);
+        self.scopes.push(Vec::new());
+        self.bind_pattern(&root, pat);
+        self.block(then, site)?;
+        self.close_scope();
+        let matched = self.cur;
+        self.cur = self.fork(from);
+        if let Some(b) = otherwise {
+            self.block(b, site)?;
+        }
+        let other = self.cur;
+        self.join(&[matched, other]);
+        Ok(())
     }
 
-    /// `while` (with `cond`), `loop`, or `for` (with its variable). The
-    /// head is where each round starts; a `for` or `while` may leave
-    /// from it, any loop by `break`.
-    fn loop_body(
-        &mut self,
-        cond: Option<&Expr>,
-        body: &Block,
-        var: Option<(LocalId, usize)>,
-    ) -> R<()> {
+    /// A loop whose rounds start as `start` says. The head is where each
+    /// round starts; any loop but `loop` may leave from it, any loop by
+    /// `break`.
+    fn loop_body(&mut self, start: Head, body: &Block) -> R<()> {
         let head = self.node();
         self.jump(head);
         self.cur = Some(head);
-        if let Some(c) = cond {
-            self.value(c, Site::Temp)?;
-        }
+        let matched = match start {
+            Head::Cond(c) => {
+                self.value(c, Site::Temp)?;
+                None
+            }
+            Head::Let(pat, scrutinee) => Some((pat, self.scrutinee(scrutinee)?)),
+            Head::Loop | Head::For(..) => None,
+        };
         let exit = self.node();
         let test = self.cur;
-        if cond.is_some() || var.is_some() {
+        if !matches!(start, Head::Loop) {
             self.edge(test, exit);
         }
         self.cur = self.fork(test);
         self.loops.push(Loop { head, exit, depth: self.scopes.len() });
         self.scopes.push(Vec::new());
-        if let Some((v, line)) = var {
+        if let Head::For(v, line) = start {
             self.declare(v);
             self.bind(v, line);
+        }
+        if let Some((pat, root)) = matched {
+            self.bind_pattern(&root, pat);
         }
         self.block(body, Site::Temp)?;
         self.close_scope();
@@ -596,36 +776,47 @@ impl Lower<'_> {
     }
 
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], site: Site) -> R<()> {
-        let root = if is_place(self.t, scrutinee) {
-            let root = self.root(scrutinee)?;
-            if let Root::Local(p) = &root {
-                self.emit(Event::Use { place: p.clone(), how: Use::Read, line: scrutinee.line });
-            }
-            root
-        } else {
-            self.value(scrutinee, Site::Temp)?;
-            Root::Temp
-        };
+        let root = self.scrutinee(scrutinee)?;
         let from = self.cur;
         let mut ends = Vec::new();
         for arm in arms {
             self.cur = self.fork(from);
             self.scopes.push(Vec::new());
-            let mut found = Vec::new();
-            bindings(self.t, &arm.pat, Vec::new(), &mut found);
-            for b in &found {
-                self.take_part(&root, b);
-            }
-            for b in found {
-                self.declare(b.local);
-                self.bind(b.local, b.line);
-            }
+            self.bind_pattern(&root, &arm.pat);
             self.value(&arm.body, site)?;
             self.close_scope();
             ends.push(self.cur);
         }
         self.join(&ends);
         Ok(())
+    }
+
+    /// What a `match`, `if let`, `while let` or `let` pattern takes apart:
+    /// a place, read where it is, or a temporary.
+    fn scrutinee(&mut self, e: &Expr) -> R<Root> {
+        if !is_place(self.t, e) {
+            self.value(e, Site::Temp)?;
+            return Ok(Root::Temp);
+        }
+        let root = self.root(e)?;
+        if let Root::Local(p) = &root {
+            self.emit(Event::Use { place: p.clone(), how: Use::Read, line: e.line });
+        }
+        Ok(root)
+    }
+
+    /// Declares the names `pat` binds in the open scope, each given its
+    /// part of `root`.
+    fn bind_pattern(&mut self, root: &Root, pat: &Pattern) {
+        let mut found = Vec::new();
+        bindings(self.t, pat, Vec::new(), &mut found);
+        for b in &found {
+            self.take_part(root, b);
+        }
+        for b in found {
+            self.declare(b.local);
+            self.bind(b.local, b.line);
+        }
     }
 
     /// What binding `l` gets of the matched place (section 5): an owned
@@ -673,7 +864,15 @@ struct Bound {
 /// common to all of them.
 fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
     match &p.kind {
-        PatKind::Elems { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
+        // A tuple's elements are its fields `0`, `1`, ..; a `..` only
+        // ends the list.
+        PatKind::Elems { pats, .. } => {
+            for (k, q) in pats.iter().enumerate() {
+                let mut sub = path.clone();
+                sub.push(Step::Field(k.to_string()));
+                bindings(t, q, sub, out);
+            }
+        }
         PatKind::Bind(_) => {
             let Some(&l) = t.program.bindings.get(&p.id) else { return };
             match out.iter_mut().find(|b| b.local == l) {
@@ -720,4 +919,25 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
         | PatKind::Range { .. }
         | PatKind::Path(_) => {}
     }
+}
+
+/// How a view holds what it views: as the `from` parameter's mode does.
+fn view_kind(mode: Mode) -> ProjKind {
+    match mode {
+        Mode::Inout => ProjKind::Exclusive,
+        Mode::Let | Mode::Sink => ProjKind::Shared,
+    }
+}
+
+/// Whether `e` gives the value of one of its parts, which the check of a
+/// returned view then looks at instead.
+fn passes_on(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::If { .. }
+            | ExprKind::IfLet { .. }
+            | ExprKind::Match { .. }
+    )
 }

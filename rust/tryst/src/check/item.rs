@@ -298,7 +298,8 @@ impl Checker<'_> {
         match &self.p.items[id.0].1 {
             Item::Fn(f) => {
                 let sig = self.in_scope(id, None, |c| {
-                    let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), false, f.line)?;
+                    let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), false)?;
+                    let sig = c.returns_from(sig, f.returns_from.as_deref(), f.line)?;
                     c.fn_rules(id, f, &sig)?;
                     Ok(sig)
                 })?;
@@ -306,7 +307,8 @@ impl Checker<'_> {
             }
             Item::Extern(f) => {
                 let sig = self.in_item(id, |c| {
-                    c.sig(&f.name, None, &f.params, f.ret.as_ref(), true, f.line)
+                    let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), true)?;
+                    c.returns_from(sig, None, f.line)
                 })?;
                 self.sigs.insert(Def::Fn(id), sig);
             }
@@ -317,7 +319,8 @@ impl Checker<'_> {
                             return c.err(m.line, "a test is a function, not a method");
                         }
                         let recv = m.receiver.as_ref().map(|r| (r.mode, r.mutable));
-                        c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false, m.line)
+                        let sig = c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false)?;
+                        c.returns_from(sig, m.returns_from.as_deref(), m.line)
                     })?;
                     self.sigs.insert(Def::Method(id, idx), sig);
                 }
@@ -327,7 +330,8 @@ impl Checker<'_> {
                     let TraitItem::Fn(m) = it else { continue };
                     let sig = self.in_scope(id, Some(j), |c| {
                         let recv = m.receiver.as_ref().map(|r| (r.mode, r.mutable));
-                        c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false, m.line)
+                        let sig = c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false)?;
+                        c.returns_from(sig, m.returns_from.as_deref(), m.line)
                     })?;
                     self.sigs.insert(Def::TraitMethod(id, j as u32), sig);
                 }
@@ -344,7 +348,6 @@ impl Checker<'_> {
         params: &[Param],
         ret: Option<&TypeExpr>,
         external: bool,
-        line: usize,
     ) -> R<Sig> {
         let mut out = Vec::new();
         for p in params {
@@ -358,13 +361,50 @@ impl Checker<'_> {
             Some(t) => self.ty(t)?,
             None => Ty::Unit,
         };
-        if matches!(ret, Ty::Slice(_)) {
+        Ok(Sig { name: name.to_string(), receiver, params: out, ret, external, from: None })
+    }
+
+    /// `sig` with the parameter its result views, `from` (section 19):
+    /// `self` or a `let` or `inout` parameter, and a result that is a
+    /// slice. Only such a function returns a slice.
+    fn returns_from(&self, mut sig: Sig, from: Option<&str>, line: usize) -> R<Sig> {
+        let slice = matches!(sig.ret, Ty::Slice(_));
+        let Some(name) = from else {
+            if !slice {
+                return Ok(sig);
+            }
+            if sig.external {
+                return self.err(line, "an `extern fn` cannot return a slice");
+            }
             return self.err(
                 line,
-                "a function cannot return a slice (functions that return a projection come with stage 2)",
+                "a function cannot return a slice unless it returns a view of a parameter: write `-> [T] from p` (section 19)",
+            );
+        };
+        if !slice {
+            return self.err(
+                line,
+                format!(
+                    "`from` names what a returned slice views, and `{}` is not a slice",
+                    self.show(&sig.ret)
+                ),
             );
         }
-        Ok(Sig { name: name.to_string(), receiver, params: out, ret, external })
+        // The resolver checks that `from` names a parameter.
+        let (param, mode) = match sig.params.iter().position(|p| p.name == name) {
+            Some(n) if name != "self" => (FromParam::Param(n), sig.params[n].mode),
+            _ => (FromParam::Receiver, sig.receiver.expect("the resolver checks `self`").0),
+        };
+        if mode == Mode::Sink {
+            return self.err(
+                line,
+                format!(
+                    "`from` names `{name}`, a `sink` parameter: the call moves it in, so nothing outside is left to view; take it `let` or `inout`"
+                ),
+            );
+        }
+        sig.from = Some(param);
+        Ok(sig)
     }
 
     /// `main` and tests have fixed signatures (sections 6 and 11).

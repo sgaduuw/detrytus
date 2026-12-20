@@ -684,17 +684,7 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
             "`unsafe impl`",
             1,
         ),
-        (
-            &[
-                "struct R { d: [Word; 2] }",
-                "impl R {",
-                " fn w(self) -> [Word] from self { self.d[..] }",
-                "}",
-                "fn main() -> Word { 0 }",
-            ],
-            "`from`",
-            3,
-        ),
+        (&["const fn f() -> Word { 0 }", "fn main() -> Word { 0 }"], "`const fn`", 1),
     ];
     for (lines, what, line) in cases {
         let src = lines.join("\n");
@@ -707,17 +697,17 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
 
 #[test]
 fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
-    // The checker takes generics, traits, derive and tuples (Task 4); the
-    // passes after it do not yet, and the first such construct, by
-    // position, is named.
+    // The checker takes generics, traits, derive and tuples (Task 4), and
+    // the move and exclusivity checks run on them (Task 6); lowering does
+    // not yet, and the first such construct, by position, is named.
     let cases: &[(&[&str], &str, usize)] = &[
-        (&["fn max[T](a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
+        (&["fn max[T](sink a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["fn main() -> Word { 0 }", "fn f(a: Option[Word]) {}"], "generics", 2),
         (
             &[
                 "fn main() -> Word { let a = max[Word](1, 2); 0 }",
-                "fn max[T](a: T, b: T) -> T { a }",
+                "fn max[T](sink a: T, b: T) -> T { a }",
             ],
             "generics",
             1,
