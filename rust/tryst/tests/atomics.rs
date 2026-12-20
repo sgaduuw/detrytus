@@ -327,7 +327,20 @@ fn misuses_are_refused() {
                  unsafe { builtin::amoadd(p, 1, o) }
              }
              fn main() {}",
-            "`builtin::amoadd` takes `o` as a constant `Order`",
+            "an `Order` parameter is a constant (section 22): `o` cannot be `sink mut`",
+        ),
+        // Ruling AK: refused where it is declared, used or not.
+        (
+            "fn f(inout o: Order) {} fn main() {}",
+            "an `Order` parameter is a constant (section 22): `o` cannot be `inout`",
+        ),
+        (
+            "trait T { fn m(self, sink mut o: Order); } fn main() {}",
+            "an `Order` parameter is a constant (section 22): `o` cannot be `sink mut`",
+        ),
+        (
+            "extern fn e(inout o: Order); fn main() {}",
+            "an `Order` parameter is a constant (section 22): `o` cannot be `inout`",
         ),
     ];
     for (body, want) in cases {
@@ -353,4 +366,69 @@ fn main() -> Word {{
     };
     assert!(e.message.contains("`builtin::load` cannot take `Order::Release`"), "{}", e.message);
     assert_eq!(e.line, 6, "at the call that passes it: {}", e.message);
+}
+
+/// An `Order` parameter on a method with a receiver, and on a trait
+/// method called as `x.m(..)` and as `Trait::m(x, ..)`, in an impl and
+/// in a default body: each value makes its own instance, as Task 11's
+/// `AtomicWord` needs.
+#[test]
+fn order_parameters_on_methods_and_trait_methods() {
+    let src = format!(
+        "{EXTERN}struct C {{ at: Word }}
+impl C {{
+    fn bump(self, p: *mut Word, o: Order) -> Word {{ unsafe {{ builtin::amoadd(p, self.at, o) }} }}
+}}
+trait Bump {{
+    fn add(self, p: *mut Word, o: Order) -> Word;
+    fn twice(self, p: *mut Word, o: Order) -> Word {{ self.add(p, o) + Bump::add(self, p, o) }}
+}}
+impl Bump for C {{
+    fn add(self, p: *mut Word, o: Order) -> Word {{ unsafe {{ builtin::amoadd(p, self.at, o) }} }}
+}}
+fn main() -> Word {{
+    let c = C {{ at: 1 }};
+    let p = unsafe {{ cell() }};
+    unsafe {{ *p = 0; }}
+    let a = c.bump(p, Order::Acquire);
+    let b = c.add(p, Order::Release);
+    let d = Bump::add(c, p, Order::SeqCst);
+    let e = c.twice(p, Order::AcqRel);
+    a + b * 10 + d * 100 + e * 1000 + unsafe {{ *p }} * 10000
+}}"
+    );
+    let asm = compiled(&src).assembly;
+    let labels: Vec<&str> = asm.lines().filter(|l| l.ends_with(':') && l.contains('$')).collect();
+    for (order, suffix) in [("Acquire", ".aq"), ("Release", ".rl"), ("SeqCst", ".aqrl")] {
+        let label = labels
+            .iter()
+            .find(|l| l.ends_with(&format!("${order}:")))
+            .unwrap_or_else(|| panic!("no {order} instance among {labels:?}"));
+        let code = asm.split(&format!("\n{label}\n")).nth(1).unwrap().split("\n\n").next();
+        assert!(code.unwrap().contains(&format!("amoadd{suffix} ")), "{label}:\n{asm}");
+    }
+    assert!(labels.iter().any(|l| l.contains("twice") && l.ends_with("$AcqRel:")), "{labels:?}");
+    // 0, then 1, 2, and 3 + 4 from `twice`; the word ends at 5.
+    assert_eq!(run_with(&src, CELL).0, 10 + 2 * 100 + 7 * 1000 + 5 * 10000);
+}
+
+/// A table out of range is reported on the table's own line, as `p` and
+/// `o` are.
+#[test]
+fn a_bad_table_is_reported_where_it_is_written() {
+    let src = format!(
+        "{EXTERN}fn main() {{
+    unsafe {{
+        builtin::amotlut(cell(), 1,
+            9842,
+            Order::Relaxed);
+    }}
+}}"
+    );
+    let e = match with_file(&src, |p| detrytus_tryst::compile(p)) {
+        Ok(_) => panic!("compiled, but should not have"),
+        Err(e) => e.error,
+    };
+    assert!(e.message.contains("nine-trit table"), "{}", e.message);
+    assert_eq!(e.line, 6, "{}", e.message);
 }

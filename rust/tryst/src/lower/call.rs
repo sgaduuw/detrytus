@@ -25,7 +25,7 @@ impl Lower<'_, '_> {
     ) -> R<Vec<Reg>> {
         match self.t.program.uses[&callee.id] {
             Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {
-                let (sym, sig) = self.callee(e);
+                let (sym, sig) = self.callee(e)?;
                 let mut words = Vec::with_capacity(args.len() + 1);
                 words.extend(dest.map(|d| vec![d]));
                 // A trait method called by path takes its receiver first.
@@ -44,14 +44,14 @@ impl Lower<'_, '_> {
 
     /// The symbol and signature of what the call `e` calls, at the
     /// instance its type arguments make here.
-    fn callee(&self, e: &Expr) -> (String, Sig) {
+    fn callee(&self, e: &Expr) -> R<(String, Sig)> {
         let c = &self.t.calls[&e.id];
         let here = self.inst.as_ref().expect("only the program's functions make calls");
-        match mono::resolve(self.t, here, c) {
+        Ok(match mono::resolve(self.t, here, c)? {
             Some(inst) => (mono::symbol(self.t, &inst), mono::sig(self.t, &inst)),
             // An `extern fn`, which is never generic.
             None => (symbol(self.t, c.item), self.t.sigs[&c.item].clone()),
-        }
+        })
     }
 
     /// A method call: a method's, an integer's, or `clone` or `len`. Each
@@ -83,7 +83,7 @@ impl Lower<'_, '_> {
         args: &[Arg],
         dest: Option<Reg>,
     ) -> R<Vec<Reg>> {
-        let (sym, sig) = self.callee(e);
+        let (sym, sig) = self.callee(e)?;
         let (mode, _) = sig.receiver.expect("a method has a receiver");
         let mut words = Vec::with_capacity(args.len() + 2);
         words.extend(dest.map(|d| vec![d]));

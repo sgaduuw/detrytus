@@ -67,53 +67,70 @@ pub(crate) fn order_params(t: &Typed, def: Def) -> Vec<LocalId> {
     b.params
         .iter()
         .zip(&sig.params)
-        .filter(|(_, p)| p.ty == ty)
+        // An impl may write it as an associated type set to `Order`.
+        .filter(|(_, p)| t.impls().normalize(&p.ty) == ty)
         .map(|(p, _)| t.program.bindings[&p.id])
         .collect()
 }
 
-/// The value of the constant `Order` `a` in the body of `inst`.
-pub(crate) fn order_value(t: &Typed, inst: &Instance, a: OrderArg) -> usize {
-    match a {
-        OrderArg::Variant(v) => v,
+/// The value of the constant `Order` `a` in the body of `inst`, an index
+/// into `ORDERS`. The checker lets through no program without one, so a
+/// missing value is the compiler's own error, reported rather than a
+/// panic.
+pub(crate) fn order_value(t: &Typed, inst: &Instance, a: OrderArg) -> Result<usize, Error> {
+    let v = match a {
+        OrderArg::Variant(v) => Some(v),
         OrderArg::Param(l) => {
             let k = order_params(t, inst.def).iter().position(|&p| p == l);
-            inst.orders[k.expect("a constant Order parameter is one of the function's")]
+            k.and_then(|k| inst.orders.get(k).copied())
         }
-    }
+    };
+    v.filter(|&v| v < atomic::ORDERS.len()).ok_or_else(|| no_order(t, inst))
 }
 
 /// The value of `e`, a constant `Order` the checker accepted, in the body
 /// of `inst`.
-pub(crate) fn order_of(t: &Typed, inst: &Instance, e: &Expr) -> usize {
-    let order = t.order.expect("the prelude declares `Order`");
-    let a = order_arg(&t.program.uses, |l| t.locals.get(l.0 as usize), order, e)
-        .expect("the checker holds it to be a constant Order");
-    order_value(t, inst, a)
+pub(crate) fn order_of(t: &Typed, inst: &Instance, e: &Expr) -> Result<usize, Error> {
+    let a = t
+        .order
+        .and_then(|order| order_arg(&t.program.uses, |l| t.locals.get(l.0 as usize), order, e));
+    order_value(t, inst, a.ok_or_else(|| no_order(t, inst))?)
+}
+
+/// The error for an `Order` with no constant in `inst`.
+fn no_order(t: &Typed, inst: &Instance) -> Error {
+    let file = &t.program.meta[item_of(inst.def).0].file;
+    let line = body(t, inst.def).map_or(0, |b| b.line);
+    let message = format!(
+        "internal error: {} was made with no value for an `Order` parameter",
+        name(t, inst.def)
+    );
+    Error::new(file, line, message)
 }
 
 /// Why `inst` cannot be made, if a load or store in its body takes, from
 /// one of its `Order` parameters, an ordering it refuses (the checker
 /// refuses a variant written there).
-fn refused_order(t: &Typed, inst: &Instance) -> Option<String> {
+fn refused_order(t: &Typed, inst: &Instance) -> Result<Option<String>, Error> {
     if inst.orders.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let b = body(t, inst.def)?;
-    let mut why = None;
+    let Some(b) = body(t, inst.def) else { return Ok(None) };
+    let mut found = Ok(None);
     let _ = walk_body(b.block, &mut |e: &Expr| -> Result<(), ()> {
         if let ExprKind::Call { callee, args } = &e.kind
             && let Some(Def::Builtin(name)) = t.program.uses.get(&callee.id)
             && let Some(o) = args.last()
             && matches!(*name, "load" | "store")
-            && let Some(w) = atomic::refused_order(name, order_of(t, inst, &o.expr))
         {
-            why = Some(w);
-            return Err(());
+            found = order_of(t, inst, &o.expr).map(|v| atomic::refused_order(name, v));
+            if !matches!(found, Ok(None)) {
+                return Err(());
+            }
         }
         Ok(())
     });
-    why
+    found
 }
 
 /// The item that declares a function, method or trait method.
@@ -150,9 +167,23 @@ pub(crate) fn concrete(t: &Typed, inst: &Instance, ty: &Ty) -> Ty {
 }
 
 /// The instance a call recorded as `callee` makes, in the body of
-/// `caller`; `None` for an `extern fn`, which has no body.
-pub(crate) fn resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Option<Instance> {
-    try_resolve(t, caller, callee).unwrap_or_else(|_| unreachable!("the checker finds each impl"))
+/// `caller`; `None` for an `extern fn`, which has no body. Its `Order`s
+/// are the call's, read in `caller` (ruling E); a trait method's are its
+/// impl's, in order, since ruling AJ has the trait write each as `Order`.
+pub(crate) fn resolve(
+    t: &Typed,
+    caller: &Instance,
+    callee: &Callee,
+) -> Result<Option<Instance>, Error> {
+    let found = try_resolve(t, caller, callee)
+        .unwrap_or_else(|_| unreachable!("the checker finds each impl"));
+    let Some(mut inst) = found else { return Ok(None) };
+    inst.orders =
+        callee.orders.iter().map(|&a| order_value(t, caller, a)).collect::<Result<_, _>>()?;
+    if inst.orders.len() != order_params(t, inst.def).len() {
+        return Err(no_order(t, &inst));
+    }
+    Ok(Some(inst))
 }
 
 /// `resolve`, at types that may hold holes (`endless`): `Err` with the
@@ -160,15 +191,12 @@ pub(crate) fn resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Option<I
 /// is known.
 fn try_resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Result<Option<Instance>, Ty> {
     let args: Vec<Ty> = callee.type_args.iter().map(|a| concrete(t, caller, a)).collect();
-    let mut inst = match callee.item {
+    Ok(Some(match callee.item {
         Def::Fn(id) if matches!(t.program.items[id.0].1, Item::Extern(_)) => return Ok(None),
         Def::Fn(_) | Def::Method(..) => Instance::new(t, callee.item, args),
         Def::TraitMethod(tr, j) => trait_method(t, tr, j, args)?,
         other => unreachable!("the checker records calls of functions, not {other:?}"),
-    };
-    // A trait method's `Order` parameters are its impl's, in order.
-    inst.orders = callee.orders.iter().map(|&a| order_value(t, caller, a)).collect();
-    Ok(Some(inst))
+    }))
 }
 
 /// Trait `tr`'s method `j` at `args` (its own parameters, then `Self`):
@@ -414,7 +442,7 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
         let Some(b) = body(t, nodes[here].inst.def) else { continue };
         let mut calls = Vec::new();
         for (callee, line) in calls_in(t, b.block) {
-            let Some(inst) = resolve(t, &nodes[here].inst, callee) else { continue };
+            let Some(inst) = resolve(t, &nodes[here].inst, callee)? else { continue };
             if let Some(&k) = index.get(&inst) {
                 calls.push(k);
                 continue;
@@ -429,10 +457,10 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
                 Some(format!("instantiating {name} goes deeper than {DEPTH} levels"))
             } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
                 Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
+            } else if let Some((ty, _)) = too_large(t, &inst) {
+                Some(larger_than_memory(t, &ty))
             } else {
-                too_large(t, &inst)
-                    .map(|(ty, _)| larger_than_memory(t, &ty))
-                    .or_else(|| refused_order(t, &inst))
+                refused_order(t, &inst)?
             };
             if let Some(message) = refused {
                 let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
@@ -572,7 +600,8 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut known: Vec<Ty> = from.types.clone();
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
-        let mut at = Instance { def: from.def, types: shape.clone(), orders: from.orders.clone() };
+        // `Order`s never grow, so the holes are in the types alone.
+        let mut at = Instance { def: from.def, types: shape.clone(), orders: Vec::new() };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

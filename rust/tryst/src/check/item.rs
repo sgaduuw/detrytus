@@ -350,6 +350,20 @@ impl Checker<'_> {
             if p.mode == Mode::Sink && matches!(ty, Ty::Slice(_)) {
                 return self.err(p.line, "a slice cannot be a `sink` parameter");
             }
+            // Ruling AK: each instance is made at one value of it (ruling
+            // E), so the body may not change it.
+            if self.order.is_some_and(|o| ty == Ty::Adt(o, Vec::new()))
+                && (p.mode == Mode::Inout || p.mutable)
+            {
+                let how = if p.mode == Mode::Inout { "inout" } else { "sink mut" };
+                return self.err(
+                    p.line,
+                    format!(
+                        "an `Order` parameter is a constant (section 22): `{}` cannot be `{how}`",
+                        p.name
+                    ),
+                );
+            }
             out.push(ParamTy { name: p.name.clone(), mode: p.mode, mutable: p.mutable, ty });
         }
         let ret = match ret {

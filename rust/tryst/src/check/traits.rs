@@ -368,6 +368,18 @@ impl Checker<'_> {
                 ));
             }
             let qt = theirs_ty(&q.ty);
+            // Ruling AJ: a call takes its `Order` arguments as constants
+            // only where the signature it sees, the trait's, says `Order`
+            // (ruling E), so the trait must write it so.
+            let order = self.order.map(|o| Ty::Adt(o, Vec::new()));
+            if order.as_ref() == Some(&self.normalize(&p.ty)) && order.as_ref() != Some(&q.ty) {
+                return fail(format!(
+                    "`{}` is a constant `Order` parameter (section 22), and the trait writes its `{}` as `{}`: write `Order` there",
+                    p.name,
+                    q.name,
+                    self.show(&q.ty)
+                ));
+            }
             if p.ty != qt {
                 return fail(format!(
                     "`{}` is a `{}`, and the trait's `{}` a `{}`",

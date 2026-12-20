@@ -1239,8 +1239,14 @@ is an error naming the argument. Any function may take an `Order`
 parameter on the same terms: it is a compile-time parameter, each call
 passes a constant `Order` (a variant, or an `Order` parameter of the
 caller's own), and the function is instantiated once per value, as a
-generic is per type. An `Order` parameter the body may change, `inout`
-or `sink mut`, is not a constant.
+generic is per type. Since each instance is made at one value, an
+`Order` parameter is never `inout` or `sink mut`: such a parameter is an
+error where it is declared. A call sees a trait method's signature as
+the trait writes it, so an `impl` method's parameter that is an `Order`
+must be written `Order` in the trait too: one the trait writes as an
+associated type that the `impl` sets to `Order` (`o: Self::O` with
+`type O = Order`) is an error at the `impl`. The trait writing `Order`
+and the `impl` writing `Self::O` is fine, as section 14 compares the two.
 `AtomicWord`'s methods are such functions, passing `o` on to the
 builtins:
 

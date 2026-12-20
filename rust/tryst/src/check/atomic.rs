@@ -72,7 +72,7 @@ impl Checker<'_> {
                 let v = self.const_eval(&a.expr)?;
                 if v.abs() > TABLE_MAX {
                     return self.err(
-                        line,
+                        a.expr.line,
                         format!(
                             "`{shown}` takes a nine-trit table, from {} to {TABLE_MAX} (isa.md 7.5), not {v}",
                             -TABLE_MAX

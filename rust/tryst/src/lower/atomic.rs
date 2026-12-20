@@ -17,7 +17,7 @@ impl Lower<'_, '_> {
     pub(super) fn atomic(&mut self, b: &str, args: &[Arg]) -> R<Vec<Reg>> {
         let (o, rest) = args.split_last().expect("an atomic takes its Order last");
         let inst = self.inst.as_ref().expect("only the program's functions use atomics");
-        let v = mono::order_of(self.t, inst, &o.expr);
+        let v = mono::order_of(self.t, inst, &o.expr)?;
         let (order, sfx) = (ORDERS[v], SUFFIX[v]);
         let mut vals = Vec::new();
         let mut table = None;
