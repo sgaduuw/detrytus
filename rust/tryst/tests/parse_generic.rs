@@ -675,26 +675,55 @@ fn compile_error(src: &str) -> String {
 
 #[test]
 fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
-    // Each program is otherwise valid. The first construct, by position,
-    // names the refusal, and the line is the construct's.
+    // Each program is otherwise valid, names resolved included. The first
+    // construct, by position, names the refusal, and the line is the
+    // construct's.
     let cases: &[(&[&str], &str, usize)] = &[
         (&["fn max[T](a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["fn main() -> Word { 0 }", "fn f(a: Option[Word]) {}"], "generics", 2),
-        (&["fn f() where T: X {}", "fn main() -> Word { 0 }"], "generics", 1),
-        (&["fn main() -> Word { let a = max[Word](1, 2); 0 }"], "generics", 1),
+        (&["fn f() where Word: Copy {}", "fn main() -> Word { 0 }"], "generics", 1),
+        (
+            &[
+                "fn main() -> Word { let a = max[Word](1, 2); 0 }",
+                "fn max[T](a: T, b: T) -> T { a }",
+            ],
+            "generics",
+            1,
+        ),
         (&["trait T {}", "fn main() -> Word { 0 }"], "traits", 1),
-        (&["struct S { a: Word }", "impl Show for S {}", "fn main() -> Word { 0 }"], "traits", 2),
-        (&["unsafe impl Sync for S {}", "fn main() -> Word { 0 }"], "`unsafe impl`", 1),
+        (
+            &[
+                "struct S { a: Word }",
+                "impl Show for S {}",
+                "trait Show {}",
+                "fn main() -> Word { 0 }",
+            ],
+            "traits",
+            2,
+        ),
+        (
+            &["unsafe impl Sync for S {}", "struct S { a: Word }", "fn main() -> Word { 0 }"],
+            "`unsafe impl`",
+            1,
+        ),
         (&["#[derive(Copy)]", "struct S { a: Word }", "fn main() -> Word { 0 }"], "`#[derive]`", 1),
         (&["fn f() -> (Word, Word) { 0 }", "fn main() -> Word { 0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (1, 2); 0 }"], "tuples", 1),
-        (&["fn main() -> Word { let (a, b) = t; 0 }"], "tuples", 1),
-        (&["fn main() -> Word { t.0 }"], "tuples", 1),
-        (&["fn main() -> Word { match t { (a, b) => 0 } }"], "tuples", 1),
+        (&["fn main() -> Word { let t = 0; let (a, b) = t; 0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = 0; t.0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = 0; match t { (a, b) => 0 } }"], "tuples", 1),
         (&["fn f(x: Word) -> Word { x? }", "fn main() -> Word { 0 }"], "`?`", 1),
-        (&["fn main() -> Word {", " if let Some(v) = o { v } else { 0 } }"], "`if let`", 2),
-        (&["fn main() -> Word {", " while let Some(v) = o { }", " 0 }"], "`while let`", 2),
+        (
+            &["fn main() -> Word { let o = 1;", " if let Some(v) = o { v } else { 0 } }"],
+            "`if let`",
+            2,
+        ),
+        (
+            &["fn main() -> Word { let o = 1;", " while let Some(v) = o { }", " 0 }"],
+            "`while let`",
+            2,
+        ),
         (
             &[
                 "struct R { d: [Word; 2] }",

@@ -683,3 +683,484 @@ fn use_imports_the_visible_namespace_only() {
     let e = refused(&[("main.tst", "mod a;\nuse a::x;"), ("a.tst", "struct x {} fn x() {}")]);
     assert_eq!(e.message, "`a::x` is private to module `a`");
 }
+
+// --- stage 2: generics, traits, associated types and the prelude ---------------
+
+fn ret(f: &FnDef) -> &TypeExpr {
+    f.ret.as_ref().expect("a return type")
+}
+
+fn type_args(t: &TypeExpr) -> &[TypeExpr] {
+    match &t.kind {
+        TypeKind::Generic(_, args) => args,
+        other => panic!("not a generic type: {other:?}"),
+    }
+}
+
+fn let_ty(f: &FnDef, at: usize) -> &TypeExpr {
+    let Stmt::Let { ty: Some(t), .. } = &f.body.stmts[at] else { panic!("no typed let at {at}") };
+    t
+}
+
+/// The first `impl` for the type at `path`.
+fn impl_of<'a>(p: &'a Program, path: &str) -> (ItemId, &'a ImplDef) {
+    p.items
+        .iter()
+        .enumerate()
+        .find_map(|(i, (q, it))| match it {
+            Item::Impl(imp) if q.join(".") == path => Some((ItemId(i), imp)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no impl for {path}"))
+}
+
+#[test]
+fn a_type_parameter_is_in_scope_in_its_items_signature_and_body_only() {
+    let p = one("fn id[T](x: T) -> T { let y: T = x; y }\nfn main() -> Word { id(1) }");
+    let (id, _) = item(&p, "id");
+    let f = func(&p, "id");
+    let t = Def::TypeParam(id, 0);
+    assert_eq!(p.uses[&f.params[0].ty.id], t);
+    assert_eq!(p.uses[&ret(f).id], t);
+    assert_eq!(p.uses[&let_ty(f, 0).id], t);
+    assert_eq!(p.type_params[&id][0].name, "T");
+
+    // Gone after the item: the next function does not see it.
+    let e = one_refused("fn id[T](x: T) -> T { x }\nfn other(x: T) -> Word { 0 }");
+    assert_eq!((e.line, e.message.as_str()), (2, "unknown name `T`"));
+    // And not before it, or in a value position.
+    let e = one_refused("fn f[T](x: T) -> Word { let y = T; 0 }");
+    assert_eq!(e.message, "unknown name `T`");
+}
+
+#[test]
+fn parameters_of_structs_enums_and_impls_scope_over_their_items() {
+    let p = one("struct Pair[A, B] { first: A, second: B }
+enum Either[A, B] { Left(A), Right(B) }
+impl[T] Pair[T, T] {
+    fn swapped(self) -> Pair[T, T] { Pair { first: self.second, second: self.first } }
+    fn map_to[U](self, u: U) -> U { u }
+    fn other[U](self, u: U) -> U { u }
+}");
+    let (pair, Item::Struct(s)) = item(&p, "Pair") else { panic!() };
+    assert_eq!(p.uses[&s.fields[0].ty.id], Def::TypeParam(pair, 0));
+    assert_eq!(p.uses[&s.fields[1].ty.id], Def::TypeParam(pair, 1));
+    let (either, Item::Enum(e)) = item(&p, "Either") else { panic!() };
+    let VariantKind::Tuple(tys) = &e.variants[1].kind else { panic!() };
+    assert_eq!(p.uses[&tys[0].id], Def::TypeParam(either, 1));
+
+    // The impl's T, then each method's own parameters, numbered on: two
+    // methods that both write `U` get two parameters.
+    let (imp, i) = impl_of(&p, "Pair");
+    let ret_args = type_args(ret(&i.methods[0]));
+    assert_eq!(p.uses[&ret_args[1].id], Def::TypeParam(imp, 0));
+    assert_eq!(p.uses[&ret(&i.methods[1]).id], Def::TypeParam(imp, 1));
+    assert_eq!(p.uses[&ret(&i.methods[2]).id], Def::TypeParam(imp, 2));
+    let names: Vec<_> = p.type_params[&imp].iter().map(|t| (t.name.as_str(), t.method)).collect();
+    assert_eq!(names, [("T", None), ("U", Some(1)), ("U", Some(2))]);
+    // A generic type's head resolves to the type.
+    assert_eq!(p.uses[&ret(&i.methods[0]).id], Def::Struct(pair));
+
+    // A method's parameter is not the impl's, nor a sibling's.
+    let e = one_refused("struct S {}\nimpl S { fn a[U](self) {} fn b(self, u: U) {} }");
+    assert_eq!(e.message, "unknown name `U`");
+}
+
+#[test]
+fn duplicate_type_parameters_are_refused() {
+    let e = one_refused("fn f[T, T](x: T) {}");
+    assert_eq!(e.message, "type parameter `T` is declared twice");
+    let e = one_refused("struct S[A, B, A] { a: A }");
+    assert_eq!(e.message, "type parameter `A` is declared twice");
+    // A method's parameter may not hide its impl's.
+    let e = one_refused("struct S[T] { a: T }\nimpl[T] S[T] { fn f[T](self) {} }");
+    assert_eq!((e.line, e.message.as_str()), (2, "type parameter `T` hides an outer one"));
+    // A type parameter may not take a primitive's name.
+    let e = one_refused("fn f[Word](x: Word) {}");
+    assert!(e.message.contains("built-in"), "{e}");
+}
+
+#[test]
+fn the_prelude_is_in_scope_without_a_use() {
+    let p = one("fn find(x: Word) -> Option[Word] { if x > 0 { Some(x) } else { None } }
+fn pick(r: Result[Word, Word]) -> Word {
+    match r { Ok(v) => v, Err(e) => e }
+}
+fn order() -> Order { Order::SeqCst }");
+    let (option, _) = item(&p, "prelude.Option");
+    let (result, _) = item(&p, "prelude.Result");
+    let f = func(&p, "find");
+    assert_eq!(p.uses[&ret(f).id], Def::Enum(option));
+    let ExprKind::If { links, otherwise } = &f.body.tail.as_ref().unwrap().kind else { panic!() };
+    let some = links[0].then.tail.as_ref().unwrap();
+    let ExprKind::Call { callee, .. } = &some.kind else { panic!() };
+    assert_eq!(p.uses[&callee.id], Def::Variant(option, 1));
+    let none = otherwise.as_ref().unwrap().tail.as_ref().unwrap();
+    assert_eq!(p.uses[&none.id], Def::Variant(option, 0));
+
+    let ExprKind::Match { arms, .. } = &func(&p, "pick").body.tail.as_ref().unwrap().kind else {
+        panic!()
+    };
+    let variants: Vec<_> = arms
+        .iter()
+        .map(|a| match &a.pat.kind {
+            PatKind::Tuple { .. } => p.uses[&a.pat.id],
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(variants, [Def::Variant(result, 0), Def::Variant(result, 1)]);
+
+    let (order, _) = item(&p, "prelude.Order");
+    assert!(matches!(p.uses[&ret(func(&p, "order")).id], Def::Enum(o) if o == order));
+}
+
+#[test]
+fn a_local_item_hides_the_preludes_of_the_same_name() {
+    let p = one("enum Option { Nothing, Just(Word) }
+fn f() -> Option { Option::Just(1) }
+fn g(o: Option) -> Word { match o { Option::Nothing => 0, Option::Just(n) => n } }");
+    let (mine, _) = item(&p, "Option");
+    assert_eq!(p.uses[&ret(func(&p, "f")).id], Def::Enum(mine));
+    // A stage 1 program that does not use the prelude has none of it in
+    // its items: the checker never sees it.
+    assert!(p.items.iter().all(|(path, _)| path[0] != "prelude"), "{:?}", p.items);
+    // Hidden in a module, not in the others.
+    let p = loaded(&[
+        ("main.tst", "mod a; fn f() -> Option[Word] { None }"),
+        ("a.tst", "enum Option { Nothing }\nfn g() -> Option { Option::Nothing }"),
+    ]);
+    let (prelude, _) = item(&p, "prelude.Option");
+    assert_eq!(p.uses[&ret(func(&p, "f")).id], Def::Enum(prelude));
+    let (local, _) = item(&p, "a.Option");
+    assert_eq!(p.uses[&ret(func(&p, "a.g")).id], Def::Enum(local));
+}
+
+#[test]
+fn a_module_may_not_be_named_prelude() {
+    let e = refused(&[("main.tst", "mod prelude;"), ("prelude.tst", "")]);
+    assert!(e.message.contains("prelude"), "{e}");
+    assert_eq!(e.line, 1);
+}
+
+#[test]
+fn a_program_that_uses_the_prelude_is_refused_by_the_checker_as_stage_2() {
+    let path = project(&[("main.tst", "fn main() -> Word {\n    let o = None;\n    0\n}")]);
+    let e = detrytus_tryst::compile(&path).expect_err("not yet");
+    assert!(e.error.message.contains("prelude") && e.error.message.contains("stage 2"), "{e}");
+    assert_eq!(e.error.line, 2);
+}
+
+#[test]
+fn traits_name_methods_and_associated_types() {
+    let p = one("trait Store {
+    type Key;
+    fn load(inout self, b: Word) -> Word;
+    fn key_of(self, b: Word) -> Self::Key;
+    fn grow(inout self) -> Word { 0 }
+}
+struct Mem { used: Word }
+impl Store for Mem {
+    type Key = Word;
+    fn load(inout self, b: Word) -> Word { b }
+    fn key_of(self, b: Word) -> Word { b }
+}
+fn first[S: Store](s: S) -> S::Key { s.key_of(0) }
+fn load2[S: Store](inout s: S) -> Word { Store::load(inout s, 1) }
+fn grow2[S](s: S) where S: Store { Store::grow(inout s); }");
+    let (store, _) = item(&p, "Store");
+    let (mem, _) = item(&p, "Mem");
+    // `Self::Key` in the trait, `S::Key` for a bounded parameter: the
+    // associated type, and what it is a projection of.
+    let Item::Trait(t) = item(&p, "Store").1 else { panic!() };
+    let TraitItem::Fn(key_of) = &t.items[2] else { panic!() };
+    assert_eq!(p.uses[&ret_of(key_of).id], Def::AssocType(store, 0));
+    assert_eq!(p.assoc_of[&ret_of(key_of).id], Def::SelfTy(store));
+    let (first, _) = item(&p, "first");
+    let f = func(&p, "first");
+    assert_eq!(p.uses[&ret(f).id], Def::AssocType(store, 0));
+    assert_eq!(p.assoc_of[&ret(f).id], Def::TypeParam(first, 0));
+    // The bound is the trait.
+    assert_eq!(p.type_params[&first][0].bounds, [store]);
+    // `Trait::m(x)` names the trait's method, by its index among the items.
+    let ExprKind::Call { callee, .. } = &func(&p, "load2").body.tail.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(p.uses[&callee.id], Def::TraitMethod(store, 1));
+    // A `where` clause bounds the parameter as an inline bound does.
+    let (grow2, _) = item(&p, "grow2");
+    assert_eq!(p.type_params[&grow2][0].bounds, [store]);
+    // The impl.
+    let (imp, _) = impl_of(&p, "Mem");
+    assert_eq!(p.impls.len(), 1);
+    assert_eq!((p.impls[0].item, p.impls[0].trait_), (imp, Some(store)));
+    assert_eq!(p.impl_type[&imp], mem);
+}
+
+fn ret_of(f: &TraitFn) -> &TypeExpr {
+    f.ret.as_ref().expect("a return type")
+}
+
+#[test]
+fn an_impls_methods_are_not_the_types_own_functions() {
+    // Two traits may both have `m`; `Mem::m` names neither.
+    let e = one_refused(
+        "trait A { fn m(self); }\nstruct S {}\nimpl A for S { fn m(self) {} }
+fn f() { S::m(); }",
+    );
+    assert!(e.message.contains("has no variant or function `m`"), "{e}");
+}
+
+#[test]
+fn an_associated_function_of_a_parameter_names_the_bounding_traits_function() {
+    let p = one("trait Zero { fn origin() -> Self; }
+fn z[T: Zero]() -> T { T::origin() }");
+    let (zero, _) = item(&p, "Zero");
+    let (z, _) = item(&p, "z");
+    let call = func(&p, "z").body.tail.as_ref().unwrap();
+    let ExprKind::Call { callee, .. } = &call.kind else { panic!() };
+    assert_eq!(p.uses[&callee.id], Def::TraitMethod(zero, 0));
+    assert_eq!(p.assoc_of[&callee.id], Def::TypeParam(z, 0));
+    // `T` with no such bound has no `origin`.
+    let e = one_refused("trait Zero { fn origin() -> Self; }\nfn z[T]() -> T { T::origin() }");
+    assert!(e.message.contains("`T`") && e.message.contains("origin"), "{e}");
+    // Nor an associated type that no bound declares.
+    let e = one_refused("trait A { type K; }\nfn z[T](x: T::K) {}");
+    assert!(e.message.contains("`T`") && e.message.contains("K"), "{e}");
+}
+
+#[test]
+fn self_is_the_type_inside_a_trait_and_an_impl_and_nowhere_else() {
+    let p = one("trait Dup { fn dup(self) -> Self; }
+enum Shape { Dot, Rect { w: Word } }
+impl Shape {
+    fn new() -> Self { Self::Dot }
+    fn w(self) -> Word { match self { Self::Dot => 0, Self::Rect { w } => w } }
+    fn mk() -> Self { Self::Rect { w: 1 } }
+}
+impl Dup for Shape { fn dup(self) -> Self { self } }");
+    let (dup, _) = item(&p, "Dup");
+    let Item::Trait(t) = item(&p, "Dup").1 else { panic!() };
+    let TraitItem::Fn(f) = &t.items[0] else { panic!() };
+    assert_eq!(p.uses[&ret_of(f).id], Def::SelfTy(dup));
+    let (shape, _) = item(&p, "Shape");
+    let (imp, i) = impl_of(&p, "Shape");
+    assert_eq!(p.uses[&ret(&i.methods[0]).id], Def::SelfTy(imp));
+    let tail = i.methods[0].body.tail.as_ref().unwrap();
+    assert_eq!(p.uses[&tail.id], Def::Variant(shape, 0));
+    let e = one_refused("fn f() -> Self { 0 }");
+    assert_eq!(e.message, "`Self` is only available inside a trait or an impl");
+}
+
+#[test]
+fn an_impl_belongs_with_its_trait_or_its_type() {
+    let files = |root: &'static str| {
+        [
+            ("main.tst", root),
+            ("t.tst", "pub trait Store { fn f(self); }"),
+            ("s.tst", "pub struct S {}"),
+        ]
+    };
+    let e = refused(&files("mod t; mod s;\nimpl t::Store for s::S { fn f(self) {} }"));
+    assert_eq!(e.line, 2);
+    assert!(e.message.contains("an impl belongs with its trait or its type"), "{e}");
+    // In the trait's module, or the type's, it is fine.
+    loaded(&[
+        ("main.tst", "mod t; mod s;"),
+        ("t.tst", "use s::S;\npub trait Store { fn f(self); }\nimpl Store for S { fn f(self) {} }"),
+        ("s.tst", "pub struct S {}"),
+    ]);
+    loaded(&[
+        ("main.tst", "mod t; mod s;"),
+        ("t.tst", "pub trait Store { fn f(self); }"),
+        ("s.tst", "use t::Store;\npub struct S {}\nimpl Store for S { fn f(self) {} }"),
+    ]);
+    // A type with no module of its own, a primitive, is the trait's.
+    let e = refused(&[
+        ("main.tst", "mod t;\nimpl t::Store for Word { fn f(self) {} }"),
+        ("t.tst", "pub trait Store { fn f(self); }"),
+    ]);
+    assert!(e.message.contains("an impl belongs with its trait or its type"), "{e}");
+    // So is a blanket impl.
+    let e = refused(&[
+        ("main.tst", "mod t;\nimpl[T] t::Store for T { fn f(self) {} }"),
+        ("t.tst", "pub trait Store { fn f(self); }"),
+    ]);
+    assert!(e.message.contains("an impl belongs with its trait or its type"), "{e}");
+    // The prelude's types take no foreign methods either.
+    let e = one_refused("impl Option[Word] { fn f(self) {} }");
+    assert!(e.message.contains("an impl belongs with its type"), "{e}");
+}
+
+#[test]
+fn an_impl_must_give_what_its_trait_names() {
+    let trait_ = "trait T { type K; fn a(self); fn b(self) {} }\nstruct S {}\n";
+    let e = one_refused(&[trait_, "impl T for S { type K = Word; }"].concat());
+    assert!(
+        e.message.contains("`T`") && e.message.contains("missing") && e.message.contains("`a`"),
+        "{e}"
+    );
+    let e = one_refused(&[trait_, "impl T for S { fn a(self) {} }"].concat());
+    assert!(e.message.contains("missing") && e.message.contains("`K`"), "{e}");
+    let e = one_refused(
+        &[trait_, "impl T for S { type K = Word; fn a(self) {} fn c(self) {} }"].concat(),
+    );
+    assert!(e.message.contains("`T` has no method `c`"), "{e}");
+    let e = one_refused(
+        &[trait_, "impl T for S { type K = Word; type L = Word; fn a(self) {} }"].concat(),
+    );
+    assert!(e.message.contains("`T` has no associated type `L`"), "{e}");
+    // The default may be left out.
+    one(&[trait_, "impl T for S { type K = Word; fn a(self) {} }"].concat());
+    let e = one_refused(
+        &[trait_, "impl T for S { type K = Word; fn a(self) {} fn a(self) {} }"].concat(),
+    );
+    assert_eq!(e.message, "method `a` is declared twice");
+}
+
+#[test]
+fn the_compiler_known_traits_are_named_in_bounds_and_only_derived() {
+    let p = one("fn max[T: Ord + Copy](a: T, b: T) -> T { if a < b { b } else { a } }");
+    let (max, _) = item(&p, "max");
+    let (ord, _) = item(&p, "prelude.Ord");
+    let (copy, _) = item(&p, "prelude.Copy");
+    assert_eq!(p.type_params[&max][0].bounds, [ord, copy]);
+    for name in ["Eq", "Ord", "Copy", "Clone"] {
+        let e = one_refused(&format!("struct S {{}}\nimpl {name} for S {{}}"));
+        assert!(e.message.contains(&format!("`{name}` is derived")), "{e}");
+        assert!(e.message.contains("#[derive("), "{e}");
+    }
+    let e = one_refused("struct S[T] { a: T }\nimpl[T: Eq] Eq for S[T] {}");
+    assert!(e.message.contains("is derived"), "{e}");
+}
+
+#[test]
+fn sync_is_marked_with_an_unsafe_impl_in_the_types_module() {
+    one("struct Shared { p: *mut Word }\nunsafe impl Sync for Shared {}");
+    let e = one_refused("struct S {}\nimpl Sync for S {}");
+    assert!(e.message.contains("unsafe impl Sync"), "{e}");
+    let e = one_refused("trait T {}\nstruct S {}\nunsafe impl T for S {}");
+    assert!(e.message.contains("`unsafe impl` is only for `Sync`"), "{e}");
+    let e = one_refused("struct S {}\nunsafe impl S {}");
+    assert!(e.message.contains("`unsafe impl` is only for `Sync`"), "{e}");
+    let e = refused(&[
+        ("main.tst", "mod s;\nunsafe impl Sync for s::S {}"),
+        ("s.tst", "pub struct S {}"),
+    ]);
+    assert!(e.message.contains("in the module that declares"), "{e}");
+}
+
+#[test]
+fn bounds_and_where_clauses_resolve_to_traits() {
+    let p = one("trait A {}\ntrait B {}\nstruct S[T] { a: T }
+impl[T: A] S[T] {
+    fn f[U](self) where U: B, T: B {}
+}");
+    let (a, _) = item(&p, "A");
+    let (b, _) = item(&p, "B");
+    let (imp, _) = impl_of(&p, "S");
+    // `U: B` is its own parameter's bound; `T: B` is a method's word
+    // about the impl's parameter, so it does not change the impl's.
+    assert_eq!(p.type_params[&imp][0].bounds, [a]);
+    assert_eq!(p.type_params[&imp][1].bounds, [b]);
+    assert_eq!(p.where_bounds.len(), 1);
+    assert_eq!(p.where_bounds[0].owner, imp);
+    assert_eq!(p.where_bounds[0].bounds, [b]);
+    assert_eq!(p.impls[0].generics.len(), 1);
+    // A bound is a trait.
+    let e = one_refused("struct S {}\nfn f[T: S](x: T) {}");
+    assert!(e.message.contains("is not a trait"), "{e}");
+    let e = one_refused("fn f[T: Missing](x: T) {}");
+    assert_eq!(e.message, "unknown name `Missing`");
+    // A trait is not a type.
+    let e = one_refused("trait A {}\nfn f(x: A) {}");
+    assert!(e.message.contains("is not a type"), "{e}");
+}
+
+#[test]
+fn a_where_clause_may_bound_a_projection() {
+    let p = one("trait A { type K; }\ntrait B {}\nfn f[S: A](s: S) where S::K: B {}");
+    let (b, _) = item(&p, "B");
+    assert_eq!(p.where_bounds.len(), 1);
+    assert_eq!(p.where_bounds[0].bounds, [b]);
+    let Item::Fn(f) = item(&p, "f").1 else { panic!() };
+    assert!(matches!(p.uses[&f.generics.wheres[0].0.id], Def::AssocType(..)));
+}
+
+#[test]
+fn explicit_type_arguments_in_expressions_resolve() {
+    let p = one("fn id[T](x: T) -> T { x }
+fn main() -> Word {
+    let a = id[Word](1);
+    let o: Option[Word] = Option[Word]::None;
+    a
+}");
+    let f = func(&p, "main");
+    let Stmt::Let { init: Some(call), .. } = &f.body.stmts[0] else { panic!() };
+    let ExprKind::Call { callee, .. } = &call.kind else { panic!() };
+    let ExprKind::GenericPath { args, .. } = &callee.kind else { panic!() };
+    let (id, _) = item(&p, "id");
+    assert_eq!(p.uses[&callee.id], Def::Fn(id));
+    assert_eq!(p.uses[&args[0].args[0].id], Def::Prim(Prim::Word));
+    let Stmt::Let { init: Some(none), .. } = &f.body.stmts[1] else { panic!() };
+    let (option, _) = item(&p, "prelude.Option");
+    assert_eq!(p.uses[&none.id], Def::Variant(option, 0));
+}
+
+#[test]
+fn tuples_if_let_while_let_and_try_bind_their_names() {
+    let p = one("fn f(o: Option[Word], t: (Word, bool)) -> Word {
+    let (a, b) = t;
+    if let Some(x) = o { return x + t.0 + a; } else { return 0; }
+}
+fn g(p: Option[Word]) -> Option[Word] {
+    let mut o = p;
+    while let Some(y) = o { o = Some(y); }
+    let z = o?;
+    Some(z)
+}");
+    // Every name was found: the walk reached the patterns' bindings.
+    let names: Vec<_> = p.locals.iter().map(|l| l.name.as_str()).collect();
+    for n in ["a", "b", "x", "y", "z"] {
+        assert!(names.contains(&n), "{n} is not bound: {names:?}");
+    }
+    // `x` is not in scope after the `if let`'s block: the `else` does not see it.
+    let e = one_refused("fn f(o: Option[Word]) -> Word { if let Some(x) = o { 1 } else { x } }");
+    assert_eq!(e.message, "unknown name `x`");
+    let e = one_refused("fn f(t: (Word, Word)) -> Word { let (a, a) = t; a }");
+    assert!(e.message.contains("bound more than once"), "{e}");
+}
+
+#[test]
+fn from_names_a_parameter() {
+    one("struct R { d: [Word; 4] }\nimpl R { fn w(self) -> [Word] from self { self.d[0..2] } }");
+    one("fn pick(a: [Word], n: Word) -> [Word] from a { a }");
+    let e = one_refused("fn pick(a: [Word]) -> [Word] from b { a }");
+    assert!(e.message.contains("`b`") && e.message.contains("not a parameter"), "{e}");
+    let e = one_refused("fn pick(a: [Word]) -> [Word] from self { a }");
+    assert!(e.message.contains("`self`"), "{e}");
+}
+
+#[test]
+fn a_trait_has_its_items_once() {
+    let e = one_refused("trait T { fn a(self); fn a(self); }");
+    assert_eq!(e.message, "method `a` is declared twice");
+    let e = one_refused("trait T { type K; type K; }");
+    assert_eq!(e.message, "associated type `K` is declared twice");
+    let e = one_refused("trait T { type K; fn K(self); }");
+    assert!(e.message.contains("declared twice"), "{e}");
+    let e = one_refused("trait T { fn a(self, x: Word, x: Word); }");
+    assert_eq!(e.message, "parameter `x` is declared twice");
+}
+
+#[test]
+fn generics_load_and_the_checker_refuses_them_as_stage_2() {
+    // Resolution accepts what this pass knows; a program that uses it is
+    // refused at the start of the checker, by name and stage, at its line.
+    let path = project(&[("main.tst", "fn main() -> Word {\n    0\n}\nfn id[T](x: T) -> T { x }")]);
+    let e = detrytus_tryst::compile(&path).expect_err("not yet");
+    assert_eq!(e.error.line, 4);
+    assert!(e.error.message.contains("generics") && e.error.message.contains("stage 2"), "{e}");
+    // A name that resolves wrongly is still the resolver's error.
+    let e = one_refused("fn id[T](x: U) -> T { x }");
+    assert_eq!(e.message, "unknown name `U`");
+}

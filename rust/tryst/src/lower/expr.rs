@@ -6,7 +6,7 @@
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::is_place;
 use crate::consts::{FALSE, TRUE, pow3, wrap};
-use crate::error::REFUSED_BY_RESOLVE;
+use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::{TRYTE_TRITS, Ty, WORD_TRITS};
@@ -38,7 +38,7 @@ impl Lower<'_, '_> {
             | ExprKind::TupleField { .. }
             | ExprKind::Try(_)
             | ExprKind::IfLet { .. }
-            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             ExprKind::Unit => Vec::new(),
             ExprKind::Int(v) => self.literal(*v, &ty),
             ExprKind::Char(c) => self.literal(i128::from(*c), &ty),

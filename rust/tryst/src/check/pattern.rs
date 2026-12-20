@@ -3,7 +3,7 @@
 
 use super::{Checker, Hold, LocalKind, LocalTy, R};
 use crate::consts::fits;
-use crate::error::REFUSED_BY_RESOLVE;
+use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::Ty;
@@ -18,7 +18,7 @@ impl Checker<'_> {
             c.err(line, format!("{what} cannot match a value of type `{}`", c.show(ty)))
         };
         match &p.kind {
-            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             PatKind::Wild => {}
             PatKind::Bind(name) => match self.p.uses.get(&p.id) {
                 Some(Def::Const(c)) => {

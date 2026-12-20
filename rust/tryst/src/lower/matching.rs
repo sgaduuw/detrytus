@@ -7,7 +7,7 @@
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::{Hold, LocalKind};
 use crate::consts::{FALSE, TRUE};
-use crate::error::REFUSED_BY_RESOLVE;
+use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Field, Ty};
@@ -116,7 +116,7 @@ impl Lower<'_, '_> {
     /// Whether pattern `p` matches the constant `x` (a `Trit` or `bool`).
     fn matches_value(&self, p: &Pattern, x: i128) -> bool {
         match &p.kind {
-            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             PatKind::Wild => true,
             PatKind::Bind(_) => match self.t.program.uses.get(&p.id) {
                 Some(Def::Const(c)) => self.t.consts[c] == x,
@@ -138,7 +138,7 @@ impl Lower<'_, '_> {
             s.compare(BinOp::Ne, ty, v, &c, fail, true);
         };
         match &p.kind {
-            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             PatKind::Wild => {}
             PatKind::Bind(_) => {
                 if let Some(Def::Const(c)) = self.t.program.uses.get(&p.id) {
@@ -224,7 +224,7 @@ impl Lower<'_, '_> {
     /// part fails is never read: its arm is not taken.
     fn test_at(&mut self, p: &Pattern, ty: &Ty, b: Reg, o: i128, fail: &str) {
         match &p.kind {
-            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            PatKind::Elems { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             PatKind::Wild => {}
             PatKind::Bind(_) if self.t.program.bindings.contains_key(&p.id) => {
                 self.bind_at(p, ty, b, o);

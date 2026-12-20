@@ -37,7 +37,7 @@ use detrytus_tc::alloc;
 use crate::Error;
 use crate::check::{Sig, Typed};
 use crate::emit::Data;
-use crate::error::REFUSED_BY_RESOLVE;
+use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::Ty;
@@ -439,7 +439,7 @@ impl<'a> Lower<'a, '_> {
         for s in &b.stmts {
             match s {
                 Stmt::Let { id, init, .. } => self.let_stmt(*id, init.as_ref())?,
-                Stmt::LetPat { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+                Stmt::LetPat { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
                 Stmt::Expr { expr, .. } => {
                     self.value(expr)?;
                 }

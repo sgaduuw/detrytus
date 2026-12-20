@@ -9,12 +9,17 @@ use std::path::{Path as FsPath, PathBuf};
 
 use crate::lex::tokens;
 use crate::parse::parse_from;
-use crate::resolve::{self, Path, Program};
+use crate::resolve::{self, PRELUDE, Path, Program};
 use crate::syntax::{Item, Module};
 use crate::{Error, resolve::LoadedModule};
 
+/// The library that ships with the compiler (docs/tryst.md section 17),
+/// loaded after the program's own files as the module `prelude`.
+const PRELUDE_SOURCE: &str = include_str!("prelude.tst");
+const PRELUDE_FILE: &str = "prelude.tst";
+
 /// Reads the root file and every file it reaches with `mod name;`, then
-/// resolves the names in them.
+/// resolves the names in them, the prelude's too.
 pub fn load(root: &FsPath) -> Result<Program, Error> {
     resolve::resolve(load_modules(root)?)
 }
@@ -71,6 +76,15 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
         let mut declared: HashMap<&str, usize> = HashMap::new();
         for item in &ast.items {
             if let Item::Mod { name, line, .. } = item {
+                if name == PRELUDE {
+                    return Err(Error::new(
+                        &file,
+                        *line,
+                        format!(
+                            "`{PRELUDE}` is the library that ships with the compiler: a module may not take its name"
+                        ),
+                    ));
+                }
                 if let Some(first) = declared.insert(name, *line) {
                     return Err(Error::new(
                         &file,
@@ -94,6 +108,13 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
             ast,
         });
     }
+    let ast = parse_from(&tokens(PRELUDE_SOURCE, PRELUDE_FILE)?, PRELUDE_FILE, next_id)?;
+    loaded.push(LoadedModule {
+        path: vec![PRELUDE.to_string()],
+        file: PRELUDE_FILE.to_string(),
+        mod_line: 0,
+        ast,
+    });
     Ok(loaded)
 }
 

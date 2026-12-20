@@ -9906,3 +9906,50 @@ every dispatch (#278's stopgap).
   48.39 to 48.83 G against 48.62 to 48.80 G. Within noise.
 - Coruscant (x86-64 Linux) at 5b3bc69: the workspace's tests and the
   release parallel `--lib` tests (guest litmus, 26 passed), both exit 0.
+
+### 2026-12-20 · Tryst stage 2: names for generics, traits and the prelude (Task 3)
+
+Name resolution (`rust/tryst/src/resolve.rs`) learns stage 2's items and
+paths; the checker does not yet. The decisions that were not obvious:
+
+1. **The prelude is a module, loaded last.** `rust/tryst/src/prelude.tst`
+   is read by the loader after the program's own files, as the module
+   `prelude`, and every module reads it below its own names, its imports
+   and the built-in primitives. What the prelude `use`s (the variants of
+   `Option` and `Result`) is in scope too, so the file says what is
+   unqualified. A program may not name a module `prelude`. A program's own
+   item of the same name hides the prelude's.
+2. **Its items are in the program only when something uses them.** Until
+   the checker knows generics, a stage 1 program must never see
+   `Option[T]`, so resolution drops the prelude's items (they are the
+   last ones) unless a name outside the prelude reached one, and then
+   `Program::unsupported` is that use, which `check` refuses as stage 2.
+   Task 4 removes the drop when the checker takes the prelude.
+3. **The refusal moved from `resolve` to `check`.** The parser still
+   notes the first stage 2 construct (`Module::unsupported`); resolution
+   now accepts all of it and hands the note on in `Program::unsupported`.
+   A name that does not resolve is the resolver's error, as in stage 1.
+4. **The compiler-known traits are empty traits in the prelude** (`Copy`,
+   `Clone`, `Eq`, `Ord`, `Sync`), so a bound can name them as a
+   `Def::Trait`. Resolution refuses `impl Eq for T` and the others by
+   pointing at `#[derive]`, and refuses `Sync` unless it is `unsafe impl`
+   in the type's own module. A user trait of the same name hides them,
+   like any prelude item.
+5. **Type parameters are numbered per item.** `Def::TypeParam(item, n)`:
+   an `impl` or trait's own parameters first, then each method's in order,
+   so `n` is unique in the item. `Program::type_params` has each one's
+   name, bounds and method. A `where` bound on a parameter of its own
+   generics is that parameter's bound; any other (`S::Key: Eq`, a
+   method's word about its `impl`'s `T`) is in `Program::where_bounds`.
+6. **Projections** (`S::Key`, `Self::Key`, `T::zero`) resolve to the
+   trait's item (`Def::AssocType`, `Def::TraitMethod`, by index among the
+   trait's items) and `Program::assoc_of` names the parameter or `Self`
+   they project from. A trait impl's methods are not in the type's own
+   function table: `Type::m` does not name them, `Trait::m(x)` does.
+7. **Coherence** is checked on names: a trait `impl` stands in the
+   module of the trait or of the type (a primitive, a tuple and a blanket
+   `impl[T] Trait for T` have no module, so only the trait's), and an
+   inherent `impl` on a prelude type stands in the prelude. That an
+   `impl` gives each method and associated type its trait names, and no
+   other, is checked here too; signatures, the second `impl` of one trait
+   for one type, and the arity of type arguments are the checker's.

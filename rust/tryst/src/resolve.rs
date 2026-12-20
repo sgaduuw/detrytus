@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use detrytus_asm::operands::Operands;
 
 use crate::Error;
-use crate::error::REFUSED_BY_RESOLVE;
 use crate::syntax::*;
 
 /// An item's full path: its module's path, then its name (`["num", "add"]`).
@@ -54,6 +53,20 @@ pub enum Def {
     /// `Trit::Zero` and `Trit::Pos` are `Builtin("Trit::Neg")` and so on.
     Builtin(&'static str),
     Prim(Prim),
+    /// A type parameter: the item that declares it, and its index among
+    /// that item's parameters. An `impl`'s or a trait's own come first,
+    /// then each method's in turn, so the index is unique in the item;
+    /// `Program::type_params` has the rest.
+    TypeParam(ItemId, u32),
+    Trait(ItemId),
+    /// A trait's associated type: the trait and the type's index among
+    /// the trait's items.
+    AssocType(ItemId, u32),
+    /// A trait's method or associated function (`Store::load`, `T::zero`):
+    /// the trait and the function's index among the trait's items.
+    TraitMethod(ItemId, u32),
+    /// `Self` as a type: the trait or the `impl` it is written in.
+    SelfTy(ItemId),
 }
 
 /// A file read and parsed, with its module's place in the program.
@@ -108,9 +121,61 @@ pub struct Program {
     pub locals: Vec<LocalInfo>,
     /// The struct or enum each `impl` item adds methods to.
     pub impl_type: HashMap<ItemId, ItemId>,
-    /// Methods and associated functions by type and name.
+    /// Methods and associated functions by type and name. A trait
+    /// `impl`'s are not here: they are found by type and trait (`impls`).
     pub(crate) methods: HashMap<(ItemId, String), Def>,
+    /// Every `impl`, in item order.
+    pub impls: Vec<ImplInfo>,
+    /// The type parameters each item declares, in the order of the index
+    /// in `Def::TypeParam`, with their bounds.
+    pub type_params: HashMap<ItemId, Vec<TypeParamInfo>>,
+    /// Bounds a `where` clause puts on something other than a parameter
+    /// of its own item: a projection (`S::Key: Eq`), or an outer parameter
+    /// (a method's word about its `impl`'s `T`).
+    pub where_bounds: Vec<WhereBound>,
+    /// What a projection is a projection of, by the type or the path that
+    /// names it: `S::Key` is `Def::AssocType` in `uses` and the parameter
+    /// `S` (or `Self`) here; `T::zero` is `Def::TraitMethod` and `T`.
+    pub assoc_of: HashMap<ExprId, Def>,
+    /// The first construct a later pass cannot handle yet, which `check`
+    /// refuses at once: stage 2 syntax the parser noted
+    /// (`Module::unsupported`), and a use of the prelude, whose types are
+    /// generic. Each pass that learns a construct stops noting it.
+    pub unsupported: Option<Error>,
 }
+
+/// An `impl` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplInfo {
+    pub item: ItemId,
+    /// The trait, for `impl Trait for Type`.
+    pub trait_: Option<ItemId>,
+    /// The `impl`'s own type parameters, which `type_params` has too.
+    pub generics: Vec<TypeParamInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeParamInfo {
+    pub name: String,
+    pub line: usize,
+    /// The traits that bound it, written inline or in a `where` clause of
+    /// the item that declares it.
+    pub bounds: Vec<ItemId>,
+    /// The method that declares it, as an index in an `impl`'s methods or
+    /// a trait's items; `None` for the item's own.
+    pub method: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhereBound {
+    pub owner: ItemId,
+    /// The bounded type, whose path `uses` has.
+    pub ty: ExprId,
+    pub bounds: Vec<ItemId>,
+}
+
+/// The path the prelude's module has, and its file.
+pub(crate) const PRELUDE: &str = "prelude";
 
 impl Program {
     /// The method or associated function `name` of a struct or enum.
@@ -129,8 +194,9 @@ const BUILTINS: &[&str] = &[
 ];
 
 /// Names in scope everywhere, below a module's own: the primitive types
-/// and the panicking functions (section 9).
-fn prelude(name: &str, ns: Ns) -> Option<Def> {
+/// and the panicking functions (section 9). The library written in Tryst
+/// (section 17) is the module `prelude`, below these.
+fn built_in(name: &str, ns: Ns) -> Option<Def> {
     Some(match (ns, name) {
         (Ns::Type, "bool") => Def::Prim(Prim::Bool),
         (Ns::Type, "Trit") => Def::Prim(Prim::Trit),
@@ -156,10 +222,14 @@ enum Ns {
 
 fn ns_of(target: Target) -> Ns {
     match target {
-        Target::Module(_) | Target::Def(Def::Struct(_) | Def::Enum(_) | Def::Prim(_)) => Ns::Type,
+        Target::Module(_)
+        | Target::Def(Def::Struct(_) | Def::Enum(_) | Def::Prim(_) | Def::Trait(_)) => Ns::Type,
         Target::Def(_) => Ns::Value,
     }
 }
+
+const ONLY_SYNC: &str = "an `unsafe impl` is only for `Sync`: `unsafe impl Sync for T {}`";
+const SELF_OUTSIDE: &str = "`Self` is only available inside a trait or an impl";
 
 /// Symbols the start code defines (section 6): a root definition may
 /// not take them; an `extern fn` may declare one.
@@ -210,6 +280,8 @@ enum Want {
     Variant,
     /// A pattern that is a path alone: a variant, or a `Trit` value.
     UnitPattern,
+    /// A trait: a bound, or the trait of an `impl`.
+    Trait,
 }
 
 /// Where a path has got to.
@@ -239,6 +311,45 @@ struct Resolver {
     file: String,
     /// The names in scope in the body being walked, innermost last.
     scopes: Vec<(String, LocalId)>,
+    /// The prelude's module, which every other module reads below its own
+    /// names and imports (section 17).
+    prelude: Option<usize>,
+    /// The module of each item.
+    item_mod: Vec<usize>,
+    /// The first use of the prelude from another module, if any: the
+    /// checker refuses it until it learns generics, and the prelude's
+    /// items are in the program only when something uses them.
+    prelude_use: Option<Error>,
+    /// What each trait declares, by item index (`Def::TraitMethod`,
+    /// `Def::AssocType`).
+    trait_members: HashMap<ItemId, Vec<TraitMember>>,
+    /// The type parameters in scope, innermost last, and the trait bounds
+    /// that apply to them.
+    tparams: Vec<(String, Def)>,
+    scope_bounds: Vec<(Def, ItemId)>,
+    /// What `Self` is, inside a trait or an `impl`, and the struct or enum
+    /// an `impl` is for.
+    self_ctx: Option<SelfCtx>,
+    self_adt: Option<ItemId>,
+    impls: Vec<ImplInfo>,
+    type_params: HashMap<ItemId, Vec<TypeParamInfo>>,
+    where_bounds: Vec<WhereBound>,
+    assoc_of: HashMap<ExprId, Def>,
+}
+
+/// One item of a trait.
+struct TraitMember {
+    name: String,
+    def: Def,
+    /// A method with no default body, or an associated type: every `impl`
+    /// must give it.
+    required: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SelfCtx {
+    Trait(ItemId),
+    Impl(ItemId),
 }
 
 /// Names declared, with what the declarer wrote about it.
@@ -263,25 +374,54 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         cur_mod: 0,
         file: String::new(),
         scopes: Vec::new(),
+        prelude: None,
+        item_mod: Vec::new(),
+        prelude_use: None,
+        trait_members: HashMap::new(),
+        tparams: Vec::new(),
+        scope_bounds: Vec::new(),
+        self_ctx: None,
+        self_adt: None,
+        impls: Vec::new(),
+        type_params: HashMap::new(),
+        where_bounds: Vec::new(),
+        assoc_of: HashMap::new(),
     };
-    // Stage 2 syntax the passes cannot handle yet is refused here, by
-    // name, before any pass sees it.
-    if let Some((m, u)) = modules.iter().find_map(|m| m.ast.unsupported.as_ref().map(|u| (m, u))) {
-        return Err(Error::new(&m.file, u.line, u.message.into()));
-    }
+    r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
+    // Stage 2 syntax the checker cannot handle yet is noted here, in the
+    // program's own files, and refused there by name (the prelude's own
+    // generics are not the program's).
+    let unsupported = modules
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != r.prelude)
+        .find_map(|(_, m)| m.ast.unsupported.as_ref().map(|u| (m, u)))
+        .map(|(m, u)| Error::new(&m.file, u.line, u.message.into()));
     let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
+    r.item_mod = d.item_mod;
     r.import(&d.uses)?;
     let mut items = d.items;
     r.collect_impls(&mut items, &d.impls)?;
-    for (i, (_, item)) in items.iter().enumerate() {
-        r.cur_mod = d.item_mod[i];
-        r.file = r.mods[r.cur_mod].file.clone();
-        r.item(item)?;
+    // The program's items, then the prelude's if anything used one: the
+    // prelude is generic, so a program that does not name it has no use
+    // for it in the passes after this one. Its items come last, since it
+    // is the last module loaded.
+    let own = r.item_mod.iter().take_while(|&&m| Some(m) != r.prelude).count();
+    for (i, (_, item)) in items.iter().enumerate().take(own) {
+        r.walk_item(ItemId(i), item)?;
     }
-    r.check_symbols(&items, &d.item_mod)?;
-    let meta = d
+    if r.prelude_use.is_some() {
+        for (i, (_, item)) in items.iter().enumerate().skip(own) {
+            r.walk_item(ItemId(i), item)?;
+        }
+    } else {
+        items.truncate(own);
+        r.item_mod.truncate(own);
+    }
+    r.check_symbols(&items, &r.item_mod.clone())?;
+    let meta = r
         .item_mod
         .iter()
         .map(|&m| ItemMeta { file: r.mods[m].file.clone(), module: r.mods[m].path.clone() })
@@ -297,6 +437,11 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         locals: r.locals,
         impl_type: r.impl_type,
         methods,
+        impls: r.impls,
+        type_params: r.type_params,
+        where_bounds: r.where_bounds,
+        assoc_of: r.assoc_of,
+        unsupported: unsupported.or(r.prelude_use),
     })
 }
 
@@ -326,7 +471,7 @@ impl Resolver {
         // function's a function.
         let is_fn = matches!(target, Target::Def(Def::Fn(_)));
         let ns = ns_of(target);
-        if prelude(name, ns).is_some() && (ns == Ns::Type || is_fn) {
+        if built_in(name, ns).is_some() && (ns == Ns::Type || is_fn) {
             return self
                 .err(line, format!("`{name}` is a built-in name and may not be redeclared"));
         }
@@ -380,13 +525,17 @@ impl Resolver {
                         continue;
                     }
                     Item::Impl(i) => {
-                        self.item_names.push(impl_target(i).join("::"));
+                        self.item_names.push(impl_label(&i.self_ty));
                         d.impls.push((id, mi));
                         d.item_mod.push(mi);
                         d.items.push((m.path.clone(), item));
                         continue;
                     }
-                    Item::Trait(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
+                    Item::Trait(t) => {
+                        self.check_trait_items(t)?;
+                        self.trait_members.insert(id, members_of(id, t));
+                        (t.name.clone(), t.public, t.line, Def::Trait(id))
+                    }
                     Item::Fn(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
                     Item::Extern(f) => (f.name.clone(), f.public, f.line, Def::Fn(id)),
                     Item::Struct(s) => {
@@ -418,6 +567,23 @@ impl Resolver {
             }
         }
         Ok(d)
+    }
+
+    /// A trait's items are each declared once: a method or an associated type.
+    fn check_trait_items(&self, t: &TraitDef) -> R<()> {
+        let mut seen: Vec<&str> = Vec::new();
+        for item in &t.items {
+            let (what, name, line) = match item {
+                TraitItem::Fn(f) => ("method", f.name.as_str(), f.line),
+                TraitItem::Type { name, line } => ("associated type", name.as_str(), *line),
+            };
+            self.check_ident(name, line)?;
+            if seen.contains(&name) {
+                return self.err(line, format!("{what} `{name}` is declared twice"));
+            }
+            seen.push(name);
+        }
+        Ok(())
     }
 
     fn check_variants(&self, e: &EnumDef) -> R<()> {
@@ -452,7 +618,8 @@ impl Resolver {
             self.cur_mod = *mi;
             self.file = self.mods[*mi].file.clone();
             let (name, init) = path.split_last().expect("a use path has a segment");
-            let mut cur = Cursor::Module(0);
+            // A path starts at the root; the prelude's own start at itself.
+            let mut cur = Cursor::Module(if Some(*mi) == self.prelude { *mi } else { 0 });
             for (i, seg) in init.iter().enumerate() {
                 let shown = path[..=i].join("::");
                 cur = match cur {
@@ -530,31 +697,176 @@ impl Resolver {
         Ok(())
     }
 
-    /// Phase three: each `impl` names its type, whose methods it adds.
+    /// Phase three: each `impl` names its trait and its type. An inherent
+    /// one adds its methods to the type; a trait one is checked against
+    /// the trait (coherence, and that it gives what the trait names).
     fn collect_impls(&mut self, items: &mut [(Path, Item)], impls: &[(ItemId, usize)]) -> R<()> {
         for &(id, mi) in impls {
             self.cur_mod = mi;
             self.file = self.mods[mi].file.clone();
             let Item::Impl(imp) = &items[id.0].1 else { unreachable!("an impl id") };
-            let target = match self.resolve_path(impl_target(imp), Want::Type, imp.line)? {
-                Def::Struct(t) | Def::Enum(t) => t,
-                _ => {
+            let adt = self.impl_type_head(imp)?;
+            let trait_ = match &imp.trait_ {
+                Some(p) => match self.path_def(p, Want::Trait, imp.line)? {
+                    Def::Trait(t) => Some(t),
+                    _ => unreachable!("Want::Trait gives a trait"),
+                },
+                None => None,
+            };
+            self.check_impl(imp, trait_, adt)?;
+            if trait_.is_none() {
+                let target = adt.expect("an inherent impl is for a struct or an enum");
+                for (idx, m) in imp.methods.iter().enumerate() {
+                    self.check_ident(&m.name, m.line)?;
+                    self.add_method(target, &m.name, idx, id, m.public, m.line)?;
+                }
+            }
+            self.impls.push(ImplInfo { item: id, trait_, generics: Vec::new() });
+            if let Some(target) = adt {
+                let path = items[target.0].0.clone();
+                items[id.0].0 = path;
+                self.impl_type.insert(id, target);
+            }
+        }
+        Ok(())
+    }
+
+    /// The struct or enum an `impl` is for: `None` for a type that is not
+    /// one (a primitive, a tuple, an array), and for a blanket `impl[T]
+    /// Trait for T`, which only a trait `impl` may be.
+    fn impl_type_head(&mut self, imp: &ImplDef) -> R<Option<ItemId>> {
+        let (TypeKind::Path(head) | TypeKind::Generic(head, _)) = &imp.self_ty.kind else {
+            return Ok(None);
+        };
+        if let [name] = head.as_slice()
+            && imp.generics.params.iter().any(|g| g.name == *name)
+        {
+            return Ok(None);
+        }
+        Ok(match self.path_def(head, Want::Type, imp.line)? {
+            Def::Struct(t) | Def::Enum(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// The compiler-known trait `tr` is, if it is one: they are in the
+    /// prelude and have no items (section 14).
+    fn known_trait(&self, tr: ItemId) -> Option<&'static str> {
+        if Some(self.item_mod[tr.0]) != self.prelude {
+            return None;
+        }
+        ["Copy", "Clone", "Eq", "Ord", "Sync"].into_iter().find(|n| self.item_names[tr.0] == *n)
+    }
+
+    /// What may be written as an `impl` (sections 14 and 23).
+    fn check_impl(&self, imp: &ImplDef, trait_: Option<ItemId>, adt: Option<ItemId>) -> R<()> {
+        let line = imp.line;
+        let label = impl_label(&imp.self_ty);
+        let in_prelude = |m: usize| Some(m) == self.prelude;
+        let Some(tr) = trait_ else {
+            if imp.unsafe_ {
+                return self.err(line, ONLY_SYNC);
+            }
+            let Some(t) = adt else {
+                return self.err(
+                    line,
+                    format!("`{label}` is not a struct or an enum, so it cannot have methods"),
+                );
+            };
+            if in_prelude(self.item_mod[t.0]) && !in_prelude(self.cur_mod) {
+                return self.err(
+                    line,
+                    format!("an impl belongs with its type: `{label}` is declared in the prelude"),
+                );
+            }
+            return Ok(());
+        };
+        let tname = &self.item_names[tr.0];
+        match self.known_trait(tr) {
+            Some("Sync") => {
+                if !imp.unsafe_ {
                     return self.err(
-                        imp.line,
+                        line,
+                        "`Sync` is marked, not implemented: write `unsafe impl Sync for T {}`",
+                    );
+                }
+                let Some(t) = adt else {
+                    return self.err(line, "`unsafe impl Sync` is for a struct or an enum");
+                };
+                if self.item_mod[t.0] != self.cur_mod {
+                    return self.err(
+                        line,
                         format!(
-                            "`{}` is not a struct or an enum, so it cannot have methods",
-                            impl_target(imp).join("::")
+                            "an `unsafe impl Sync` goes in the module that declares the type: `{label}` is declared in {}",
+                            self.module_name(self.item_mod[t.0])
                         ),
                     );
                 }
-            };
-            for (idx, m) in imp.methods.iter().enumerate() {
-                self.check_ident(&m.name, m.line)?;
-                self.add_method(target, &m.name, idx, id, m.public, m.line)?;
+                return Ok(());
             }
-            let path = items[target.0].0.clone();
-            items[id.0].0 = path;
-            self.impl_type.insert(id, target);
+            Some(known) => {
+                return self.err(
+                    line,
+                    format!(
+                        "`{known}` is derived, not implemented: write `#[derive({known})]` on the type"
+                    ),
+                );
+            }
+            None if imp.unsafe_ => return self.err(line, ONLY_SYNC),
+            None => {}
+        }
+        let trait_mod = self.item_mod[tr.0];
+        let type_mod = adt.map(|t| self.item_mod[t.0]);
+        if self.cur_mod != trait_mod && Some(self.cur_mod) != type_mod {
+            let of_type = type_mod
+                .map(|m| format!(", `{label}` in {}", self.module_name(m)))
+                .unwrap_or_default();
+            return self.err(
+                line,
+                format!(
+                    "an impl belongs with its trait or its type: `{tname}` is declared in {}{of_type}",
+                    self.module_name(trait_mod)
+                ),
+            );
+        }
+        self.check_gives(tr, imp, &label)
+    }
+
+    /// An `impl` of a trait gives every method with no default and every
+    /// associated type, and nothing the trait does not name. (Signatures
+    /// are the checker's.)
+    fn check_gives(&self, tr: ItemId, imp: &ImplDef, label: &str) -> R<()> {
+        let tname = &self.item_names[tr.0];
+        let members = &self.trait_members[&tr];
+        let has = |name: &str, assoc: bool| {
+            members.iter().any(|t| t.name == name && matches!(t.def, Def::AssocType(..)) == assoc)
+        };
+        self.check_unique("method", imp.methods.iter().map(|m| (m.name.as_str(), m.line)))?;
+        self.check_unique(
+            "associated type",
+            imp.assoc_types.iter().map(|a| (a.name.as_str(), a.line)),
+        )?;
+        for m in &imp.methods {
+            if !has(&m.name, false) {
+                return self.err(m.line, format!("`{tname}` has no method `{}`", m.name));
+            }
+        }
+        for a in &imp.assoc_types {
+            if !has(&a.name, true) {
+                return self.err(a.line, format!("`{tname}` has no associated type `{}`", a.name));
+            }
+        }
+        for t in members.iter().filter(|t| t.required) {
+            let given = match t.def {
+                Def::AssocType(..) => imp.assoc_types.iter().any(|a| a.name == t.name),
+                _ => imp.methods.iter().any(|m| m.name == t.name),
+            };
+            if !given {
+                return self.err(
+                    imp.line,
+                    format!("the impl of `{tname}` for `{label}` is missing `{}`", t.name),
+                );
+            }
         }
         Ok(())
     }
@@ -643,6 +955,18 @@ impl Resolver {
     /// A name with no path before it, in the first of `nss` that has it:
     /// this module's own, then what it imports, then the prelude.
     fn head_def(&self, name: &str, nss: &[Ns]) -> Option<Cursor> {
+        if name == "Self"
+            && nss.contains(&Ns::Type)
+            && let Some(t) = self.self_adt
+        {
+            // `Self::new()`, `Self { .. }` and `Self::Variant` in an `impl`
+            // name the type it is for.
+            return Some(Cursor::Def(if self.enum_variants.contains_key(&t) {
+                Def::Enum(t)
+            } else {
+                Def::Struct(t)
+            }));
+        }
         let scope = &self.mods[self.cur_mod];
         for &ns in nss {
             let key = (ns, name.to_string());
@@ -652,8 +976,17 @@ impl Resolver {
                     Target::Def(d) => Cursor::Def(d),
                 });
             }
-            if let Some(d) = prelude(name, ns) {
+            if let Some(d) = built_in(name, ns) {
                 return Some(Cursor::Def(d));
+            }
+            if let Some(p) = self.prelude
+                && let Some(decl) =
+                    self.mods[p].names.get(&key).or_else(|| self.mods[p].imports.get(&key))
+            {
+                return Some(match decl.target {
+                    Target::Module(m) => Cursor::Module(m),
+                    Target::Def(d) => Cursor::Def(d),
+                });
             }
         }
         None
@@ -677,6 +1010,15 @@ impl Resolver {
                 line,
                 format!("`{}` has no variant or function `{seg}`", self.item_names[ty.0]),
             ),
+        }
+    }
+
+    /// The method or associated function `seg` of a trait (`Store::load`).
+    fn trait_fn(&self, tr: ItemId, seg: &str, shown: &str, line: usize) -> R<Def> {
+        match self.trait_members[&tr].iter().find(|m| m.name == seg) {
+            Some(TraitMember { def: def @ Def::TraitMethod(..), .. }) => Ok(*def),
+            Some(_) => self.err(line, format!("`{shown}` is an associated type, not a function")),
+            None => self.err(line, format!("`{}` has no function `{seg}`", self.item_names[tr.0])),
         }
     }
 
@@ -706,6 +1048,9 @@ impl Resolver {
         let nss = want_ns(want);
         let first_nss: &[Ns] = if path.len() == 1 { nss } else { &[Ns::Type] };
         let Some(mut cur) = self.head_def(&path[0], first_nss) else {
+            if path[0] == "Self" {
+                return self.err(line, SELF_OUTSIDE);
+            }
             return self.err(line, format!("unknown name `{}`", path[0]));
         };
         for (i, seg) in path.iter().enumerate().skip(1) {
@@ -745,6 +1090,7 @@ impl Resolver {
                 Cursor::Def(Def::Struct(t) | Def::Enum(t)) => {
                     Cursor::Def(self.member(t, seg, &so_far, line)?)
                 }
+                Cursor::Def(Def::Trait(t)) => Cursor::Def(self.trait_fn(t, seg, &so_far, line)?),
                 Cursor::Def(Def::Prim(Prim::Trit)) => Cursor::Def(match seg.as_str() {
                     "Neg" => Def::Builtin("Trit::Neg"),
                     "Zero" => Def::Builtin("Trit::Zero"),
@@ -771,8 +1117,11 @@ impl Resolver {
             return self.err(line, format!("`{shown}` is a module, not {}", describe(want)));
         };
         let ok = match want {
-            Want::Value => !matches!(def, Def::Struct(_) | Def::Enum(_) | Def::Prim(_)),
+            Want::Value => {
+                !matches!(def, Def::Struct(_) | Def::Enum(_) | Def::Prim(_) | Def::Trait(_))
+            }
             Want::Type => matches!(def, Def::Struct(_) | Def::Enum(_) | Def::Prim(_)),
+            Want::Trait => matches!(def, Def::Trait(_)),
             Want::Adt => matches!(def, Def::Struct(_) | Def::Variant(..)),
             Want::Variant => matches!(def, Def::Variant(..)),
             Want::UnitPattern => {
@@ -887,10 +1236,17 @@ impl Resolver {
 
     // --- bodies --------------------------------------------------------------
 
-    fn item(&mut self, item: &Item) -> R<()> {
+    /// Walks an item's signature and body in its module and file.
+    fn walk_item(&mut self, id: ItemId, item: &Item) -> R<()> {
+        self.cur_mod = self.item_mod[id.0];
+        self.file = self.mods[self.cur_mod].file.clone();
+        self.item(id, item)
+    }
+
+    fn item(&mut self, id: ItemId, item: &Item) -> R<()> {
         self.scopes.clear();
         match item {
-            Item::Fn(f) => self.function(f),
+            Item::Fn(f) => self.with_generics(id, &f.generics, None, |r| r.function(f)),
             Item::Extern(f) => {
                 self.check_unique("parameter", f.params.iter().map(|p| (p.name.as_str(), p.line)))?;
                 for p in &f.params {
@@ -898,19 +1254,21 @@ impl Resolver {
                 }
                 f.ret.as_ref().map_or(Ok(()), |t| self.ty(t))
             }
-            Item::Struct(s) => s.fields.iter().try_for_each(|f| self.ty(&f.ty)),
-            Item::Enum(e) => {
+            Item::Struct(s) => self.with_generics(id, &s.generics, None, |r| {
+                s.fields.iter().try_for_each(|f| r.ty(&f.ty))
+            }),
+            Item::Enum(e) => self.with_generics(id, &e.generics, None, |r| {
                 for v in &e.variants {
                     match &v.kind {
                         VariantKind::Unit => {}
-                        VariantKind::Tuple(tys) => tys.iter().try_for_each(|t| self.ty(t))?,
+                        VariantKind::Tuple(tys) => tys.iter().try_for_each(|t| r.ty(t))?,
                         VariantKind::Struct(fields) => {
-                            fields.iter().try_for_each(|f| self.ty(&f.ty))?
+                            fields.iter().try_for_each(|f| r.ty(&f.ty))?
                         }
                     }
                 }
                 Ok(())
-            }
+            }),
             Item::Const(c) => {
                 self.ty(&c.ty)?;
                 self.expr(&c.value)
@@ -919,10 +1277,143 @@ impl Resolver {
                 self.ty(&s.ty)?;
                 self.expr(&s.init)
             }
-            Item::Impl(i) => i.methods.iter().try_for_each(|m| self.function(m)),
+            Item::Impl(i) => self.impl_body(id, i),
+            Item::Trait(t) => self.trait_body(id, t),
             Item::Mod { .. } | Item::Use { .. } => unreachable!("consumed by declare"),
-            Item::Trait(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
         }
+    }
+
+    /// `f` with the type parameters `generics` declares in scope: an
+    /// item's own, or one method's (`method` is its index in its `impl`
+    /// or trait).
+    fn with_generics<T>(
+        &mut self,
+        owner: ItemId,
+        generics: &Generics,
+        method: Option<usize>,
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        let (params, bounds) = (self.tparams.len(), self.scope_bounds.len());
+        self.declare_params(owner, generics, method)?;
+        let out = f(self);
+        self.tparams.truncate(params);
+        self.scope_bounds.truncate(bounds);
+        out
+    }
+
+    /// Brings `g`'s parameters into scope, each a new `Def::TypeParam` of
+    /// `owner`, then resolves their bounds. A `where` clause on one of
+    /// `g`'s own parameters is that parameter's bound; any other (a
+    /// projection, or a parameter of the `impl` around a method) is kept
+    /// apart, since it says nothing about the parameter's declaration.
+    fn declare_params(&mut self, owner: ItemId, g: &Generics, method: Option<usize>) -> R<()> {
+        let first = self.type_params.get(&owner).map_or(0, Vec::len);
+        for (i, p) in g.params.iter().enumerate() {
+            self.check_ident(&p.name, p.line)?;
+            if built_in(&p.name, Ns::Type).is_some() {
+                return self.err(
+                    p.line,
+                    format!("`{}` is a built-in name and may not be redeclared", p.name),
+                );
+            }
+            if g.params[..i].iter().any(|q| q.name == p.name) {
+                return self.err(p.line, format!("type parameter `{}` is declared twice", p.name));
+            }
+            if self.tparams.iter().any(|(n, _)| *n == p.name) {
+                return self.err(p.line, format!("type parameter `{}` hides an outer one", p.name));
+            }
+            let at = (first + i) as u32;
+            self.tparams.push((p.name.clone(), Def::TypeParam(owner, at)));
+            self.type_params.entry(owner).or_default().push(TypeParamInfo {
+                name: p.name.clone(),
+                line: p.line,
+                bounds: Vec::new(),
+                method,
+            });
+        }
+        for (i, p) in g.params.iter().enumerate() {
+            for b in &p.bounds {
+                self.bound(owner, first + i, b, p.line)?;
+            }
+        }
+        for (lhs, bounds) in &g.wheres {
+            self.ty(lhs)?;
+            let own = match &lhs.kind {
+                TypeKind::Path(p) if p.len() == 1 => g.params.iter().position(|q| q.name == p[0]),
+                _ => None,
+            };
+            if let Some(i) = own {
+                for b in bounds {
+                    self.bound(owner, first + i, b, lhs.line)?;
+                }
+                continue;
+            }
+            let mut traits = Vec::new();
+            for b in bounds {
+                traits.push(self.trait_bound(b, lhs.line)?);
+            }
+            if let Some(&def @ Def::TypeParam(..)) = self.uses.get(&lhs.id) {
+                self.scope_bounds.extend(traits.iter().map(|&t| (def, t)));
+            }
+            self.where_bounds.push(WhereBound { owner, ty: lhs.id, bounds: traits });
+        }
+        Ok(())
+    }
+
+    fn trait_bound(&mut self, path: &[String], line: usize) -> R<ItemId> {
+        match self.path_def(path, Want::Trait, line)? {
+            Def::Trait(t) => Ok(t),
+            _ => unreachable!("Want::Trait gives a trait"),
+        }
+    }
+
+    /// `owner`'s parameter number `at` is bounded by the trait `path` names.
+    fn bound(&mut self, owner: ItemId, at: usize, path: &[String], line: usize) -> R<()> {
+        let tr = self.trait_bound(path, line)?;
+        self.type_params.get_mut(&owner).expect("declared")[at].bounds.push(tr);
+        self.scope_bounds.push((Def::TypeParam(owner, at as u32), tr));
+        Ok(())
+    }
+
+    fn impl_body(&mut self, id: ItemId, imp: &ImplDef) -> R<()> {
+        let (params, bounds) = (self.tparams.len(), self.scope_bounds.len());
+        self.self_ctx = Some(SelfCtx::Impl(id));
+        self.self_adt = self.impl_type.get(&id).copied();
+        self.declare_params(id, &imp.generics, None)?;
+        let own = self.type_params.get(&id).map_or(Vec::new(), Vec::clone);
+        self.impls.iter_mut().find(|i| i.item == id).expect("collected").generics = own;
+        self.ty(&imp.self_ty)?;
+        for a in &imp.assoc_types {
+            self.ty(&a.ty)?;
+        }
+        for (idx, m) in imp.methods.iter().enumerate() {
+            self.with_generics(id, &m.generics, Some(idx), |r| r.function(m))?;
+        }
+        self.tparams.truncate(params);
+        self.scope_bounds.truncate(bounds);
+        self.self_ctx = None;
+        self.self_adt = None;
+        Ok(())
+    }
+
+    fn trait_body(&mut self, id: ItemId, t: &TraitDef) -> R<()> {
+        self.self_ctx = Some(SelfCtx::Trait(id));
+        for (idx, item) in t.items.iter().enumerate() {
+            if let TraitItem::Fn(f) = item {
+                self.with_generics(id, &f.generics, Some(idx), |r| {
+                    r.signature(
+                        f.receiver.as_ref(),
+                        &f.params,
+                        f.ret.as_ref(),
+                        f.returns_from.as_deref(),
+                        f.line,
+                        f.body.as_ref(),
+                    )
+                })?;
+            }
+        }
+        self.self_ctx = None;
+        Ok(())
     }
 
     /// A new local for a binding site.
@@ -935,21 +1426,59 @@ impl Resolver {
     }
 
     fn function(&mut self, f: &FnDef) -> R<()> {
+        self.signature(
+            f.receiver.as_ref(),
+            &f.params,
+            f.ret.as_ref(),
+            f.returns_from.as_deref(),
+            f.line,
+            Some(&f.body),
+        )
+    }
+
+    /// A function's parameters, result and body, or only its signature
+    /// for a trait method with no default (which binds nothing).
+    fn signature(
+        &mut self,
+        receiver: Option<&Receiver>,
+        params: &[Param],
+        ret: Option<&TypeExpr>,
+        from: Option<&str>,
+        line: usize,
+        body: Option<&Block>,
+    ) -> R<()> {
         self.scopes.clear();
-        self.check_unique("parameter", f.params.iter().map(|p| (p.name.as_str(), p.line)))?;
-        if let Some(r) = &f.receiver {
+        self.check_unique("parameter", params.iter().map(|p| (p.name.as_str(), p.line)))?;
+        if let Some(name) = from {
+            let named = if name == "self" {
+                receiver.is_some()
+            } else {
+                params.iter().any(|p| p.name == name)
+            };
+            if !named {
+                return self.err(
+                    line,
+                    format!("`from` names `{name}`, which is not a parameter of this function"),
+                );
+            }
+        }
+        if let (Some(r), Some(_)) = (receiver, body) {
             let l = self.bind("self", r.id, r.line)?;
             self.scopes.push(("self".to_string(), l));
         }
-        for p in &f.params {
+        for p in params {
             self.ty(&p.ty)?;
-            let l = self.bind(&p.name, p.id, p.line)?;
-            self.scopes.push((p.name.clone(), l));
+            if body.is_some() {
+                let l = self.bind(&p.name, p.id, p.line)?;
+                self.scopes.push((p.name.clone(), l));
+            }
         }
-        if let Some(t) = &f.ret {
+        if let Some(t) = ret {
             self.ty(t)?;
         }
-        self.block(&f.body)?;
+        if let Some(b) = body {
+            self.block(b)?;
+        }
         self.scopes.clear();
         Ok(())
     }
@@ -957,18 +1486,176 @@ impl Resolver {
     fn ty(&mut self, t: &TypeExpr) -> R<()> {
         match &t.kind {
             TypeKind::Unit => {}
-            TypeKind::Path(p) => {
-                let def = self.resolve_path(p, Want::Type, t.line)?;
-                self.uses.insert(t.id, def);
+            TypeKind::Path(p) => self.type_path(t, p)?,
+            TypeKind::Generic(p, args) => {
+                if self.param_head(&p[0]).is_some() {
+                    return self.err(
+                        t.line,
+                        format!("`{}` is a type parameter: it takes no type arguments", p[0]),
+                    );
+                }
+                let def = self.path_def(p, Want::Type, t.line)?;
+                if matches!(def, Def::Prim(_)) {
+                    return self.err(t.line, format!("`{}` takes no type arguments", p.join("::")));
+                }
+                self.record(t.id, def, t.line);
+                args.iter().try_for_each(|a| self.ty(a))?;
             }
+            TypeKind::Tuple(elems) => elems.iter().try_for_each(|e| self.ty(e))?,
             TypeKind::Array(elem, len) => {
                 self.ty(elem)?;
                 self.const_expr(len)?;
             }
             TypeKind::Slice(elem) => self.ty(elem)?,
             TypeKind::Ptr { to, .. } => self.ty(to)?,
-            TypeKind::Generic(..) | TypeKind::Tuple(_) => unreachable!("{REFUSED_BY_RESOLVE}"),
         }
+        Ok(())
+    }
+
+    /// A type named by a path: a primitive, a struct or an enum, a type
+    /// parameter, `Self`, or a projection of one (`S::Key`).
+    fn type_path(&mut self, t: &TypeExpr, p: &[String]) -> R<()> {
+        let Some(base) = self.param_head(&p[0]).or_else(|| self.self_head(&p[0])) else {
+            if p[0] == "Self" {
+                return self.err(t.line, SELF_OUTSIDE);
+            }
+            let def = self.path_def(p, Want::Type, t.line)?;
+            self.record(t.id, def, t.line);
+            return Ok(());
+        };
+        match p {
+            [_] => self.record(t.id, base, t.line),
+            [_, name] => {
+                let def = self.projection(base, &p[0], name, t.line)?;
+                self.record(t.id, def, t.line);
+                self.assoc_of.insert(t.id, base);
+            }
+            _ => return self.err(t.line, format!("`{}` is not a type", p.join("::"))),
+        }
+        Ok(())
+    }
+
+    /// The type parameter `name`, if one is in scope.
+    fn param_head(&self, name: &str) -> Option<Def> {
+        self.tparams.iter().rev().find(|(n, _)| n == name).map(|(_, d)| *d)
+    }
+
+    /// `Self` as a type, inside a trait or an `impl`.
+    fn self_head(&self, name: &str) -> Option<Def> {
+        if name != "Self" {
+            return None;
+        }
+        self.self_ctx.map(|c| match c {
+            SelfCtx::Trait(i) | SelfCtx::Impl(i) => Def::SelfTy(i),
+        })
+    }
+
+    /// The traits whose items `base` (a type parameter, or `Self`) has: the
+    /// ones that bound it, or the one a trait is for.
+    fn bounding_traits(&self, base: Def) -> Vec<ItemId> {
+        match (base, self.self_ctx) {
+            (Def::SelfTy(_), Some(SelfCtx::Trait(t))) => vec![t],
+            (Def::SelfTy(_), Some(SelfCtx::Impl(i))) => {
+                self.impls.iter().find(|x| x.item == i).and_then(|x| x.trait_).into_iter().collect()
+            }
+            _ => self.scope_bounds.iter().filter(|(d, _)| *d == base).map(|(_, t)| *t).collect(),
+        }
+    }
+
+    /// The one item `name` (an associated type, or a function) of a trait
+    /// that `base` has, as `shown::name`.
+    fn assoc_item(&self, base: Def, shown: &str, name: &str, ty: bool, line: usize) -> R<Def> {
+        let mut found = Vec::new();
+        for tr in self.bounding_traits(base) {
+            for m in &self.trait_members[&tr] {
+                if m.name == name
+                    && matches!(m.def, Def::AssocType(..)) == ty
+                    && !found.contains(&m.def)
+                {
+                    found.push(m.def);
+                }
+            }
+        }
+        let what = if ty { "an associated type" } else { "a function" };
+        match found[..] {
+            [def] => Ok(def),
+            [] => self.err(
+                line,
+                format!("`{shown}` has no {what} `{name}`: no trait that bounds it declares one"),
+            ),
+            _ => self.err(
+                line,
+                format!("`{shown}::{name}` is ambiguous: more than one trait that bounds `{shown}` declares it"),
+            ),
+        }
+    }
+
+    fn projection(&self, base: Def, shown: &str, name: &str, line: usize) -> R<Def> {
+        self.assoc_item(base, shown, name, true, line)
+    }
+
+    /// The use of `def` at `id`, where `line` names it.
+    fn record(&mut self, id: ExprId, def: Def, line: usize) {
+        self.reach(def, line);
+        self.uses.insert(id, def);
+    }
+
+    /// `path`, as `resolve_path` finds it, noting a use of the prelude.
+    fn path_def(&mut self, path: &[String], want: Want, line: usize) -> R<Def> {
+        let def = self.resolve_path(path, want, line)?;
+        self.reach(def, line);
+        Ok(def)
+    }
+
+    /// A name outside the prelude that reaches into it makes the prelude's
+    /// items part of the program (and, until the checker knows generics,
+    /// makes the program one it refuses).
+    fn reach(&mut self, def: Def, line: usize) {
+        let item = match def {
+            Def::Fn(i)
+            | Def::Struct(i)
+            | Def::Enum(i)
+            | Def::Variant(i, _)
+            | Def::Const(i)
+            | Def::Static(i)
+            | Def::Method(i, _)
+            | Def::Trait(i)
+            | Def::AssocType(i, _)
+            | Def::TraitMethod(i, _)
+            | Def::TypeParam(i, _)
+            | Def::SelfTy(i) => i,
+            Def::Local(_) | Def::Builtin(_) | Def::Prim(_) => return,
+        };
+        if Some(self.item_mod[item.0]) == self.prelude
+            && Some(self.cur_mod) != self.prelude
+            && self.prelude_use.is_none()
+        {
+            self.prelude_use = Some(Error::new(
+                &self.file,
+                line,
+                format!(
+                    "`{}` is in the prelude, which is not supported yet (stage 2)",
+                    self.item_names[item.0]
+                ),
+            ));
+        }
+    }
+
+    /// A path expression: a value, or the function a type parameter's
+    /// bound gives (`T::zero`).
+    fn value_path(&mut self, id: ExprId, path: &[String], line: usize) -> R<()> {
+        let base = self.param_head(&path[0]).or_else(|| match self.self_ctx {
+            Some(SelfCtx::Trait(_)) => self.self_head(&path[0]),
+            _ => None,
+        });
+        if let (Some(base), [_, name]) = (base, path) {
+            let def = self.assoc_item(base, &path[0], name, false, line)?;
+            self.record(id, def, line);
+            self.assoc_of.insert(id, base);
+            return Ok(());
+        }
+        let def = self.path_def(path, Want::Value, line)?;
+        self.record(id, def, line);
         Ok(())
     }
 
@@ -997,7 +1684,15 @@ impl Resolver {
                     self.scopes.push((name.clone(), l));
                 }
                 Stmt::Expr { expr, .. } => self.expr(expr)?,
-                Stmt::LetPat { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+                Stmt::LetPat { pat, ty, init, .. } => {
+                    if let Some(t) = ty {
+                        self.ty(t)?;
+                    }
+                    self.expr(init)?;
+                    let mut binder = Binder { reuse: None, introduced: Vec::new() };
+                    self.pattern(pat, &mut binder)?;
+                    self.scopes.extend(binder.introduced);
+                }
             }
         }
         if let Some(t) = &b.tail {
@@ -1017,16 +1712,24 @@ impl Resolver {
             | ExprKind::Bool(_)
             | ExprKind::Break
             | ExprKind::Continue => {}
-            ExprKind::Path(p) => {
-                let def = self.resolve_path(p, Want::Value, e.line)?;
-                self.uses.insert(e.id, def);
+            ExprKind::Path(p) => self.value_path(e.id, p, e.line)?,
+            ExprKind::GenericPath { path, args } => {
+                self.value_path(e.id, path, e.line)?;
+                args.iter().flat_map(|a| &a.args).try_for_each(|t| self.ty(t))?;
             }
-            ExprKind::GenericPath { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::TupleField { .. }
-            | ExprKind::Try(_)
-            | ExprKind::IfLet { .. }
-            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            ExprKind::Tuple(elems) => elems.iter().try_for_each(|x| self.expr(x))?,
+            ExprKind::TupleField { expr, .. } | ExprKind::Try(expr) => self.expr(expr)?,
+            ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
+                self.expr(scrutinee)?;
+                self.arm(pat, |r| r.block(then))?;
+                if let Some(b) = otherwise {
+                    self.block(b)?;
+                }
+            }
+            ExprKind::WhileLet { pat, scrutinee, body } => {
+                self.expr(scrutinee)?;
+                self.arm(pat, |r| r.block(body))?;
+            }
             ExprKind::Unary { expr, .. } => self.expr(expr)?,
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs)?;
@@ -1059,8 +1762,8 @@ impl Resolver {
                 }
             }
             ExprKind::StructLit { path, fields } => {
-                let def = self.resolve_path(path, Want::Adt, e.line)?;
-                self.uses.insert(e.id, def);
+                let def = self.path_def(path, Want::Adt, e.line)?;
+                self.record(e.id, def, e.line);
                 fields.iter().try_for_each(|f| self.expr(&f.value))?;
             }
             ExprKind::Array(elems) => elems.iter().try_for_each(|x| self.expr(x))?,
@@ -1094,12 +1797,7 @@ impl Resolver {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee)?;
                 for arm in arms {
-                    let mark = self.scopes.len();
-                    let mut binder = Binder { reuse: None, introduced: Vec::new() };
-                    self.pattern(&arm.pat, &mut binder)?;
-                    self.scopes.extend(binder.introduced);
-                    self.expr(&arm.body)?;
-                    self.scopes.truncate(mark);
+                    self.arm(&arm.pat, |r| r.expr(&arm.body))?;
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b)?,
@@ -1112,6 +1810,18 @@ impl Resolver {
         Ok(())
     }
 
+    /// `f` with the names `pat` binds in scope: a `match` arm, or the
+    /// block of an `if let` or `while let`.
+    fn arm(&mut self, pat: &Pattern, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        let mark = self.scopes.len();
+        let mut binder = Binder { reuse: None, introduced: Vec::new() };
+        self.pattern(pat, &mut binder)?;
+        self.scopes.extend(binder.introduced);
+        let out = f(self);
+        self.scopes.truncate(mark);
+        out
+    }
+
     /// A lone name in a pattern. As in Rust, one that names a unit
     /// variant or a `const` in scope matches that value; any other
     /// binds. A field shorthand (`Rect { w }`) always binds.
@@ -1119,11 +1829,11 @@ impl Resolver {
         if !shorthand && let Some(Cursor::Def(def)) = self.head_def(name, &[Ns::Value]) {
             match def {
                 Def::Const(_) => {
-                    self.uses.insert(p.id, def);
+                    self.record(p.id, def, p.line);
                     return Ok(());
                 }
                 Def::Variant(t, i) if self.enum_variants[&t][i].1 => {
-                    self.uses.insert(p.id, def);
+                    self.record(p.id, def, p.line);
                     return Ok(());
                 }
                 Def::Variant(..) => {
@@ -1163,20 +1873,20 @@ impl Resolver {
     fn pattern(&mut self, p: &Pattern, b: &mut Binder) -> R<()> {
         match &p.kind {
             PatKind::Wild | PatKind::Bool(_) | PatKind::Int(_) | PatKind::Range { .. } => {}
-            PatKind::Elems { .. } => unreachable!("{REFUSED_BY_RESOLVE}"),
+            PatKind::Elems { pats, .. } => pats.iter().try_for_each(|q| self.pattern(q, b))?,
             PatKind::Bind(name) => self.bind_name(p, name, b, false)?,
             PatKind::Path(path) => {
-                let def = self.resolve_path(path, Want::UnitPattern, p.line)?;
-                self.uses.insert(p.id, def);
+                let def = self.path_def(path, Want::UnitPattern, p.line)?;
+                self.record(p.id, def, p.line);
             }
             PatKind::Tuple { path, pats, .. } => {
-                let def = self.resolve_path(path, Want::Variant, p.line)?;
-                self.uses.insert(p.id, def);
+                let def = self.path_def(path, Want::Variant, p.line)?;
+                self.record(p.id, def, p.line);
                 pats.iter().try_for_each(|q| self.pattern(q, b))?;
             }
             PatKind::Struct { path, fields, .. } => {
-                let def = self.resolve_path(path, Want::Adt, p.line)?;
-                self.uses.insert(p.id, def);
+                let def = self.path_def(path, Want::Adt, p.line)?;
+                self.record(p.id, def, p.line);
                 for f in fields {
                     // `Rect { w }` always binds `w`, as in Rust.
                     match &f.pat.kind {
@@ -1221,20 +1931,44 @@ struct Binder {
     introduced: Vec<(String, LocalId)>,
 }
 
-/// The namespaces a path's last segment is looked up in.
-/// The path of the type an `impl` is for. Stage 1's is always a plain
-/// path; anything else is stage 2 syntax, which `resolve` has refused.
-fn impl_target(imp: &ImplDef) -> &[String] {
-    match &imp.self_ty.kind {
-        TypeKind::Path(p) => p,
-        _ => unreachable!("{REFUSED_BY_RESOLVE}"),
+/// What an `impl` is called in messages: the path of its type, `Pair`
+/// for `Pair[T, T]`, or a description for a type that has none.
+fn impl_label(ty: &TypeExpr) -> String {
+    match &ty.kind {
+        TypeKind::Path(p) | TypeKind::Generic(p, _) => p.join("::"),
+        TypeKind::Unit => "()".into(),
+        TypeKind::Tuple(_) => "a tuple".into(),
+        TypeKind::Array(..) => "an array".into(),
+        TypeKind::Slice(_) => "a slice".into(),
+        TypeKind::Ptr { .. } => "a pointer".into(),
     }
 }
 
+/// A trait's items as members: the index is the item's place in the trait.
+fn members_of(id: ItemId, t: &TraitDef) -> Vec<TraitMember> {
+    t.items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| match item {
+            TraitItem::Fn(f) => TraitMember {
+                name: f.name.clone(),
+                def: Def::TraitMethod(id, i as u32),
+                required: f.body.is_none(),
+            },
+            TraitItem::Type { name, .. } => TraitMember {
+                name: name.clone(),
+                def: Def::AssocType(id, i as u32),
+                required: true,
+            },
+        })
+        .collect()
+}
+
+/// The namespaces a path's last segment is looked up in.
 fn want_ns(want: Want) -> &'static [Ns] {
     match want {
         Want::Value | Want::Variant | Want::UnitPattern => &[Ns::Value],
-        Want::Type => &[Ns::Type],
+        Want::Type | Want::Trait => &[Ns::Type],
         Want::Adt => &[Ns::Type, Ns::Value],
     }
 }
@@ -1246,6 +1980,7 @@ fn describe(want: Want) -> &'static str {
         Want::Adt => "a struct or an enum variant",
         Want::Variant => "an enum variant",
         Want::UnitPattern => "an enum variant or a Trit value",
+        Want::Trait => "a trait",
     }
 }
 
