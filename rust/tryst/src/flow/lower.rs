@@ -11,13 +11,14 @@ use crate::check::{Hold, LocalKind, Typed, constant_index, is_place};
 use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
-use crate::types::{Ty, is_copy};
+use crate::types::Ty;
 
 type R<T> = Result<T, Error>;
 
-pub(super) fn lower(t: &Typed, file: &str, f: &FnDef) -> R<Cfg> {
+pub(super) fn lower(t: &Typed, def: Def, file: &str, f: &FnDef) -> R<Cfg> {
     let mut l = Lower {
         t,
+        def,
         file: file.to_string(),
         nodes: vec![Node::default()],
         cur: Some(0),
@@ -39,7 +40,7 @@ pub(super) fn lower(t: &Typed, file: &str, f: &FnDef) -> R<Cfg> {
     l.scopes.push(params);
     l.block(&f.body, Site::Return)?;
     l.end_scopes(0);
-    Ok(Cfg { file: l.file, nodes: l.nodes, projs: l.projs })
+    Ok(Cfg { def, file: l.file, nodes: l.nodes, projs: l.projs })
 }
 
 /// How an operand is used when it is a place.
@@ -74,6 +75,8 @@ struct Loop {
 
 struct Lower<'t> {
     t: &'t Typed,
+    /// The function or method being lowered, whose bounds count.
+    def: Def,
     file: String,
     nodes: Vec<Node>,
     /// Where events go; `None` after a `return`, `break` or diverging call.
@@ -338,7 +341,7 @@ impl Lower<'_> {
         let root = self.root(e)?;
         let ty = self.ty(e).clone();
         // A slice is a view: using it reads what it views.
-        let copy = is_copy(&ty) || matches!(ty, Ty::Slice(_));
+        let copy = self.t.is_copy(&ty, self.def) || matches!(ty, Ty::Slice(_));
         match (usage, root) {
             (Usage::Value(_), Root::Local(place)) if copy => {
                 self.emit(Event::Use { place, how: Use::Read, line: e.line });
@@ -633,7 +636,7 @@ impl Lower<'_> {
         let mut place = p.clone();
         place.steps.extend(b.steps.iter().cloned());
         let local = &self.t.locals[l.0 as usize];
-        let copy = is_copy(&local.ty);
+        let copy = self.t.is_copy(&local.ty, self.def);
         let hold = match local.kind {
             LocalKind::Pattern(h) => h,
             _ => unreachable!("a pattern binds a pattern local"),

@@ -87,7 +87,7 @@ impl Resolver {
             if let Some(&def @ Def::TypeParam(..)) = self.uses.get(&lhs.id) {
                 self.scope_bounds.extend(traits.iter().map(|&t| (def, t)));
             }
-            self.where_bounds.push(WhereBound { owner, ty: lhs.id, bounds: traits });
+            self.where_bounds.push(WhereBound { owner, ty: lhs.id, bounds: traits, method });
         }
         Ok(())
     }
@@ -121,21 +121,14 @@ impl Resolver {
                 return self.err(t.line, SELF_OUTSIDE);
             }
             let def = self.path_def(p, Want::Type, t.line)?;
-            self.record(t.id, def, t.line);
+            self.record(t.id, def);
             return Ok(());
         };
-        if matches!(base, Def::SelfTy(_)) && self.self_use.is_none() {
-            self.self_use = Some(Error::new(
-                &self.file,
-                t.line,
-                "`Self` as a type is not supported yet (stage 2)".into(),
-            ));
-        }
         match p {
-            [_] => self.record(t.id, base, t.line),
+            [_] => self.record(t.id, base),
             [_, name] => {
                 let def = self.projection(base, &p[0], name, t.line)?;
-                self.record(t.id, def, t.line);
+                self.record(t.id, def);
                 self.assoc_of.insert(t.id, base);
             }
             _ => return self.err(t.line, format!("`{}` is not a type", p.join("::"))),
@@ -209,51 +202,14 @@ impl Resolver {
         self.assoc_item(base, shown, name, true, line)
     }
 
-    /// The use of `def` at `id`, where `line` names it.
-    pub(super) fn record(&mut self, id: ExprId, def: Def, line: usize) {
-        self.reach(def, line);
+    /// The use of `def` at `id`.
+    pub(super) fn record(&mut self, id: ExprId, def: Def) {
         self.uses.insert(id, def);
     }
 
-    /// `path`, as `resolve_path` finds it, noting a use of the prelude.
+    /// `path`, as `resolve_path` finds it.
     pub(super) fn path_def(&mut self, path: &[String], want: Want, line: usize) -> R<Def> {
-        let def = self.resolve_path(path, want, line)?;
-        self.reach(def, line);
-        Ok(def)
-    }
-
-    /// A name outside the prelude that reaches into it makes the prelude's
-    /// items part of the program (and, until the checker knows generics,
-    /// makes the program one it refuses).
-    pub(super) fn reach(&mut self, def: Def, line: usize) {
-        let item = match def {
-            Def::Fn(i)
-            | Def::Struct(i)
-            | Def::Enum(i)
-            | Def::Variant(i, _)
-            | Def::Const(i)
-            | Def::Static(i)
-            | Def::Method(i, _)
-            | Def::Trait(i)
-            | Def::AssocType(i, _)
-            | Def::TraitMethod(i, _)
-            | Def::TypeParam(i, _)
-            | Def::SelfTy(i) => i,
-            Def::Local(_) | Def::Builtin(_) | Def::Prim(_) => return,
-        };
-        if Some(self.item_mod[item.0]) == self.prelude
-            && Some(self.cur_mod) != self.prelude
-            && self.prelude_use.is_none()
-        {
-            self.prelude_use = Some(Error::new(
-                &self.file,
-                line,
-                format!(
-                    "`{}` is in the prelude, which is not supported yet (stage 2)",
-                    self.item_names[item.0]
-                ),
-            ));
-        }
+        self.resolve_path(path, want, line)
     }
 
     /// A path expression: a value, or the function a type parameter's
@@ -274,13 +230,13 @@ impl Resolver {
                 });
             if !own_type {
                 let def = self.assoc_item(base, &path[0], name, false, line)?;
-                self.record(id, def, line);
+                self.record(id, def);
                 self.assoc_of.insert(id, base);
                 return Ok(());
             }
         }
         let def = self.path_def(path, Want::Value, line)?;
-        self.record(id, def, line);
+        self.record(id, def);
         Ok(())
     }
 }

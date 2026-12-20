@@ -14,7 +14,7 @@ use crate::check::{Hold, LocalKind, Typed};
 use crate::flow::{Cfg, Event, Place, Set, Step, Use, graphs, steps_overlap};
 use crate::resolve::LocalId;
 use crate::syntax::Mode;
-use crate::types::{Ty, is_copy};
+use crate::types::Ty;
 
 /// What the move check tells later stages.
 #[derive(Debug, Default)]
@@ -276,7 +276,7 @@ impl Moves<'_> {
     /// not `Copy`.
     fn owns(&self, l: LocalId) -> bool {
         let local = &self.t.locals[l.0 as usize];
-        !is_copy(&local.ty)
+        !self.t.is_copy(&local.ty, self.g.def)
             && !matches!(local.kind, LocalKind::Param(Mode::Let | Mode::Inout))
             && !is_projection(&local.kind, &local.ty)
     }

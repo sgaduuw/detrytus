@@ -243,7 +243,8 @@ fn methods_resolve() {
          fn main() { let p = P { x: 0 }; p.origin(); }",
         "call it as `P::origin(..)`",
     );
-    refused("fn main() { let w = 3; w.abs(); }", "methods on primitives are not supported yet");
+    // Stage 2 has methods on primitives (tests/traits.rs); not this one.
+    refused("fn main() { let w = 3; w.magnitude(); }", "`Word` has no method `magnitude`");
 }
 
 #[test]
@@ -484,7 +485,7 @@ fn operators_take_their_types() {
     refused("fn f(a: Word, n: Tryte) -> Word { a << n }", "a shift count is a `Word`");
     refused("fn f(t: Trit) -> Trit { t + t }", "`+` does not take `Trit`");
     refused("fn f(b: bool) -> bool { -b }", "`-` takes a number or a Trit");
-    refused("struct S {}\nfn f(a: S, b: S) -> bool { a == b }", "compared by `match`");
+    refused("struct S {}\nfn f(a: S, b: S) -> bool { a == b }", "compare it by `match`");
     refused("fn f(a: bool, b: bool) -> bool { a < b }", "`<` does not take `bool`");
     checked("fn f(p: *const Word, q: *const Word) -> bool { p == q }");
     checked("fn f(a: [Word; 2]) -> Word { a[0] & a[1] | -a[0] }");

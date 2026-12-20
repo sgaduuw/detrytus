@@ -15,7 +15,9 @@ pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
         ExprKind::Path(_) => {
             matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
         }
-        ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => is_place(t, expr),
+        ExprKind::Field { expr, .. }
+        | ExprKind::TupleField { expr, .. }
+        | ExprKind::Index { expr, .. } => is_place(t, expr),
         ExprKind::Unary { op: UnOp::Deref, .. } => true,
         _ => false,
     }
@@ -83,7 +85,9 @@ impl Checker<'_> {
                     ),
                 ),
             },
-            ExprKind::Field { expr, .. } => self.mutable_place(expr, what),
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
+                self.mutable_place(expr, what)
+            }
             // A slice of a mutable place is one too: `f(inout a[1..3])`
             // (section 7). Assigning a whole slice is refused by `assign`.
             ExprKind::Index { expr, .. } => self.mutable_place(expr, what),
@@ -121,7 +125,7 @@ impl Checker<'_> {
                 Def::Static(_) => Hold::Shared,
                 _ => Hold::Owned,
             },
-            ExprKind::Field { expr, .. } => self.hold(expr),
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.hold(expr),
             // Nothing moves out of an element (R33), so an element of an
             // owned array is held shared: Copy parts copy, the rest are
             // read-only projections.

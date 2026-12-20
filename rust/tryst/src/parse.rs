@@ -47,11 +47,7 @@ fn reserved(word: &str) -> Option<&'static str> {
 
 // What the parser accepts and the later passes do not handle yet. The
 // loader refuses a file that uses one (`Module::unsupported`).
-const GENERICS: &str = "generics are not supported yet (stage 2)";
-const TRAITS: &str = "traits are not supported yet (stage 2)";
 const UNSAFE_IMPL: &str = "`unsafe impl` is not supported yet (stage 2)";
-const DERIVE: &str = "`#[derive]` is not supported yet (stage 2)";
-const TUPLES: &str = "tuples are not supported yet (stage 2)";
 const TRY: &str = "`?` is not supported yet (stage 2)";
 const IF_LET: &str = "`if let` is not supported yet (stage 2)";
 const WHILE_LET: &str = "`while let` is not supported yet (stage 2)";
@@ -433,7 +429,6 @@ impl<'a> Parser<'a> {
 
     /// `derive(Copy, Clone)`, after the attribute's name.
     fn derive_attr(&mut self) -> R<Attr> {
-        let line = self.line();
         self.expect_punct("(")?;
         let mut names = Vec::new();
         while !self.is_punct(")") {
@@ -451,7 +446,6 @@ impl<'a> Parser<'a> {
         if names.is_empty() {
             return self.err("`#[derive]` names at least one trait");
         }
-        self.later(DERIVE, line);
         Ok(Attr::Derive(names))
     }
 
@@ -479,7 +473,6 @@ impl<'a> Parser<'a> {
         if params.is_empty() {
             return Err(Error::new(self.file, line, "an empty type parameter list".into()));
         }
-        self.later(GENERICS, line);
         Ok(params)
     }
 
@@ -495,7 +488,6 @@ impl<'a> Parser<'a> {
     /// `where T: A + B, U: C`, if one is here.
     fn where_clause(&mut self) -> R<Vec<(TypeExpr, Vec<Path>)>> {
         let mut wheres = Vec::new();
-        let line = self.line();
         if !self.eat_kw("where") {
             return Ok(wheres);
         }
@@ -507,7 +499,6 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.later(GENERICS, line);
         Ok(wheres)
     }
 
@@ -710,7 +701,6 @@ impl<'a> Parser<'a> {
         let params = self.generic_params()?;
         let first = self.ty(false)?;
         let (trait_, self_ty) = if self.is_kw("for") {
-            self.later(TRAITS, self.line());
             self.bump();
             let TypeKind::Path(trait_path) = first.kind else {
                 return Err(Error::new(
@@ -742,7 +732,6 @@ impl<'a> Parser<'a> {
                 self.expect_punct("=")?;
                 let ty = self.ty(false)?;
                 self.expect_punct(";")?;
-                self.later(TRAITS, tline);
                 assoc_types.push(AssocTypeDef { name, ty, line: tline });
                 continue;
             }
@@ -766,7 +755,6 @@ impl<'a> Parser<'a> {
         if self.is_punct("<") || self.is_punct("[") {
             return self.err("a trait has no type parameters: use an associated type, `type Key;`");
         }
-        self.later(TRAITS, line);
         self.expect_punct("{")?;
         let mut items = Vec::new();
         while !self.is_punct("}") {
@@ -820,7 +808,6 @@ impl<'a> Parser<'a> {
                     TypeKind::Unit
                 } else {
                     let elems = self.tuple_elems(Self::ty_elem, "a tuple type")?;
-                    self.later(TUPLES, line);
                     TypeKind::Tuple(elems)
                 }
             }
@@ -857,7 +844,6 @@ impl<'a> Parser<'a> {
                 if in_cast {
                     TypeKind::Path(path)
                 } else if self.is_punct("[") {
-                    self.later(GENERICS, line);
                     TypeKind::Generic(path, self.type_args()?)
                 } else if self.is_punct("<") {
                     return self.err(ANGLE);
@@ -1175,7 +1161,6 @@ impl<'a> Parser<'a> {
                         "a tuple pattern has two or more elements: `(a, b)`, or `(a, ..)`".into(),
                     ));
                 }
-                self.later(TUPLES, line);
                 PatKind::Elems { pats, rest }
             }
             Some(Tok::Int(_) | Tok::Char(_) | Tok::Punct("-")) => {
@@ -1497,7 +1482,6 @@ impl<'a> Parser<'a> {
                     return self.err("a tuple has fewer elements than that");
                 };
                 self.bump();
-                self.later(TUPLES, line);
                 e = self.expr_node(ExprKind::TupleField { expr: Box::new(e), index }, line)?;
             } else if self.is_punct(".") {
                 self.bump();
@@ -1576,7 +1560,6 @@ impl<'a> Parser<'a> {
                 } else if args.is_empty() {
                     ExprKind::Path(path)
                 } else {
-                    self.later(GENERICS, line);
                     ExprKind::GenericPath { path, args }
                 }
             }
@@ -1591,7 +1574,6 @@ impl<'a> Parser<'a> {
                         return Ok(first);
                     }
                     let mut rest = self.nested(false, |p| p.tuple_rest(first))?;
-                    self.later(TUPLES, line);
                     ExprKind::Tuple(std::mem::take(&mut rest))
                 }
             }

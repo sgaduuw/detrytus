@@ -9919,44 +9919,78 @@ paths; the checker does not yet. The decisions that were not obvious:
    `Option` and `Result`) is in scope too, so the file says what is
    unqualified. A program may not name a module `prelude`. A program's own
    item of the same name hides the prelude's.
-2. **Its items are in the program only when something uses them.** Until
-   the checker knows generics, a stage 1 program must never see
-   `Option[T]`, so resolution drops the prelude's items (they are the
-   last ones) unless a name outside the prelude reached one, and then
-   `Program::unsupported` is that use, which `check` refuses as stage 2.
-   Task 4 removes the drop when the checker takes the prelude.
-3. **The refusal moved from `resolve` to `check`.** The parser still
+2. **The refusal moved from `resolve` to `check`.** The parser still
    notes the first stage 2 construct (`Module::unsupported`); resolution
    now accepts all of it and hands the note on in `Program::unsupported`.
    A name that does not resolve is the resolver's error, as in stage 1.
-4. **The compiler-known traits are empty traits in the prelude** (`Copy`,
+3. **The compiler-known traits are empty traits in the prelude** (`Copy`,
    `Clone`, `Eq`, `Ord`, `Sync`), so a bound can name them as a
    `Def::Trait`. Resolution refuses `impl Eq for T` and the others by
    pointing at `#[derive]`, and refuses `Sync` unless it is `unsafe impl`
    in the type's own module. A user trait of the same name hides them,
    like any prelude item.
-5. **Type parameters are numbered per item.** `Def::TypeParam(item, n)`:
+4. **Type parameters are numbered per item.** `Def::TypeParam(item, n)`:
    an `impl` or trait's own parameters first, then each method's in order,
    so `n` is unique in the item. `Program::type_params` has each one's
    name, bounds and method. A `where` bound on a parameter of its own
    generics is that parameter's bound; any other (`S::Key: Eq`, a
    method's word about its `impl`'s `T`) is in `Program::where_bounds`.
-6. **Projections** (`S::Key`, `Self::Key`, `T::zero`) resolve to the
+5. **Projections** (`S::Key`, `Self::Key`, `T::zero`) resolve to the
    trait's item (`Def::AssocType`, `Def::TraitMethod`, by index among the
    trait's items) and `Program::assoc_of` names the parameter or `Self`
    they project from. A trait impl's methods are not in the type's own
    function table: `Type::m` does not name them, `Trait::m(x)` does.
-7. **Coherence** is checked on names: a trait `impl` stands in the
+6. **Coherence** is checked on names: a trait `impl` stands in the
    module of the trait or of the type (a primitive, a tuple and a blanket
    `impl[T] Trait for T` have no module, so only the trait's), and an
    inherent `impl` on a prelude type stands in the prelude. That an
    `impl` gives each method and associated type its trait names, and no
    other, is checked here too; signatures, the second `impl` of one trait
    for one type, and the arity of type arguments are the checker's.
-8. **`Self` written as a type is refused as stage 2** until the checker
-   maps `Def::SelfTy` (Task 4): the parser notes nothing for it in an
-   inherent impl, so resolution notes the first one in
-   `Program::unsupported`. `Self::f` in an `impl` of a trait names the
+7. **`Self::f`** in an `impl` of a trait names the
    trait's function when the trait has one, as `T::f` does, and else the
    type's own function or variant. A `where` clause is read in two passes,
    bounds on its own parameters first, so its order does not matter.
+
+### 2026-12-20 · Tryst stage 2: generic code, traits and derive in the checker (Task 4)
+
+The checker (`rust/tryst/src/check/`) takes generics, traits, derive,
+tuples, `Self` as a type and the methods on primitives; the passes after
+it do not yet. The decisions that were not obvious:
+
+1. **A generic body is checked once, against its bounds.** A type
+   parameter is `Ty::Param(item, n)` and has what the bounds in scope give
+   it and nothing else ("`T` has no `+`"). No body is instantiated in the
+   checker; `Typed::calls` records each call's type arguments for
+   lowering, in the numbering of `Def::TypeParam` with a trait's `Self`
+   last.
+2. **Type arguments are inferred per use** (`check/infer.rs`): a
+   variable for each parameter the use leaves open, bound by the expected
+   result first (as a hint, undone if it does not fit) and then by the
+   arguments in order. A variable never outlives its use: one still open
+   at the end is an error naming the parameter, so no recorded type holds
+   one. Inference is local: `max(1, x)` with `x: Tryte` takes the first
+   argument's `Word`, as an untyped literal does elsewhere in stage 1.
+3. **Bounds are checked at the use**, with the caller's own bounds in
+   scope, and a bound that fails inside a type names the part that lacks
+   it (`Option[Pair[S, Word]]` names `S`). An `impl`'s own bounds apply
+   when it is used. A method's `where` on its `impl`'s parameter holds in
+   that method only (`WhereBound::method`). A bound on a type with no
+   parameter in it is checked where it is written.
+4. **The prelude is always in the program.** Task 3's drop of its items
+   is gone, and so is the refusal of `Self` as a type. Checked stage 2
+   code the later passes cannot take is noted in `Typed::not_lowered` (the
+   first by position in the program's own code, never the prelude's), and
+   `compile` refuses it after checking, by name ("generics are not
+   lowered yet"), before exhaustiveness, the flow checks or lowering see
+   it. `?`, `if let`, `while let`, `from` and `unsafe impl` are still the
+   parser's refusals.
+5. **A type that holds itself through a generic one has no size**
+   (`struct L { next: Option[L] }`): the walk follows fields at their
+   arguments, and a type met again inside itself at arguments that hold
+   its earlier ones (which a type that grows as it nests is) is refused,
+   so the walk ends.
+6. **Coherence between impls is checked by unification**: two impls of
+   one trait overlap when some type is both's, and the second is refused
+   naming the first. An impl's methods are compared with the trait's
+   after `Self` and the associated types are put in (ruling K).

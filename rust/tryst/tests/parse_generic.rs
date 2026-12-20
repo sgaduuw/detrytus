@@ -679,40 +679,11 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
     // construct, by position, names the refusal, and the line is the
     // construct's.
     let cases: &[(&[&str], &str, usize)] = &[
-        (&["fn max[T](a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
-        (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
-        (&["fn main() -> Word { 0 }", "fn f(a: Option[Word]) {}"], "generics", 2),
-        (&["fn f() where Word: Copy {}", "fn main() -> Word { 0 }"], "generics", 1),
-        (
-            &[
-                "fn main() -> Word { let a = max[Word](1, 2); 0 }",
-                "fn max[T](a: T, b: T) -> T { a }",
-            ],
-            "generics",
-            1,
-        ),
-        (&["trait T {}", "fn main() -> Word { 0 }"], "traits", 1),
-        (
-            &[
-                "struct S { a: Word }",
-                "impl Show for S {}",
-                "trait Show {}",
-                "fn main() -> Word { 0 }",
-            ],
-            "traits",
-            2,
-        ),
         (
             &["unsafe impl Sync for S {}", "struct S { a: Word }", "fn main() -> Word { 0 }"],
             "`unsafe impl`",
             1,
         ),
-        (&["#[derive(Copy)]", "struct S { a: Word }", "fn main() -> Word { 0 }"], "`#[derive]`", 1),
-        (&["fn f() -> (Word, Word) { 0 }", "fn main() -> Word { 0 }"], "tuples", 1),
-        (&["fn main() -> Word { let t = (1, 2); 0 }"], "tuples", 1),
-        (&["fn main() -> Word { let t = 0; let (a, b) = t; 0 }"], "tuples", 1),
-        (&["fn main() -> Word { let t = 0; t.0 }"], "tuples", 1),
-        (&["fn main() -> Word { let t = 0; match t { (a, b) => 0 } }"], "tuples", 1),
         (&["fn f(x: Word) -> Word { x? }", "fn main() -> Word { 0 }"], "`?`", 1),
         (
             &["fn main() -> Word { let o = 1;", " if let Some(v) = o { v } else { 0 } }"],
@@ -746,6 +717,49 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
 }
 
 #[test]
+fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
+    // The checker takes generics, traits, derive and tuples (Task 4); the
+    // passes after it do not yet, and the first such construct, by
+    // position, is named.
+    let cases: &[(&[&str], &str, usize)] = &[
+        (&["fn max[T](a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
+        (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
+        (&["fn main() -> Word { 0 }", "fn f(a: Option[Word]) {}"], "generics", 2),
+        (
+            &[
+                "fn main() -> Word { let a = max[Word](1, 2); 0 }",
+                "fn max[T](a: T, b: T) -> T { a }",
+            ],
+            "generics",
+            1,
+        ),
+        (&["trait T {}", "fn main() -> Word { 0 }"], "traits", 1),
+        (
+            &[
+                "struct S { a: Word }",
+                "impl Show for S {}",
+                "trait Show {}",
+                "fn main() -> Word { 0 }",
+            ],
+            "traits",
+            2,
+        ),
+        (&["#[derive(Copy)]", "struct S { a: Word }", "fn main() -> Word { 0 }"], "`#[derive]`", 2),
+        (&["fn f() -> (Word, Word) { (0, 0) }", "fn main() -> Word { 0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = (1, 2); 0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = (0, 1); let (a, b) = t; 0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = (0, 1); t.0 }"], "tuples", 1),
+        (&["fn main() -> Word { let t = (0, 1); match t { (a, b) => 0 } }"], "tuples", 1),
+    ];
+    for (lines, what, line) in cases {
+        let src = lines.join("\n");
+        let e = compile_error(&src);
+        assert!(e.contains(what) && e.contains("not lowered yet"), "{src:?}: {e}");
+        assert!(e.contains(&format!("main.tst:{line}:")), "{src:?}: wanted line {line}: {e}");
+    }
+}
+
+#[test]
 fn a_stage_1_program_records_nothing() {
     let m = parsed(
         "struct S { a: Word }
@@ -753,7 +767,7 @@ fn a_stage_1_program_records_nothing() {
          fn main() -> Word { let a = [1, 2]; a[1] + if a[0] < 2 { 1 } else { 0 } }",
     );
     assert_eq!(m.unsupported, None);
-    let m = parsed("fn main() -> Word { max[Word](1, 2) }");
+    let m = parsed("fn main() -> Word { let o = 1; o? }");
     let u = m.unsupported.expect("recorded");
     assert!(u.message.contains("stage 2"), "{u:?}");
     assert_eq!(u.line, 1);
@@ -764,9 +778,9 @@ fn a_stage_1_program_records_nothing() {
 fn the_first_construct_is_the_one_named() {
     let m = parsed(
         "fn main() -> Word { 0 }
-fn f() { let t = (1, 2); g[Word](x); y? }",
+fn f() { while let A = x { y? } }",
     );
     let u = m.unsupported.unwrap();
-    assert!(u.message.contains("tuples"), "{u:?}");
+    assert!(u.message.contains("`while let`"), "{u:?}");
     assert_eq!(u.line, 2);
 }

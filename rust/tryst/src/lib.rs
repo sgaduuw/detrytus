@@ -95,6 +95,11 @@ fn build(path: &Path, tests: bool) -> Result<Output, Failure> {
 
 fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
     let typed = check::check(load(path)?)?;
+    // Checked stage 2 code the passes after this cannot take yet is
+    // refused here, by name, before any of them sees it.
+    if let Some(e) = &typed.not_lowered {
+        return Err(e.clone().into());
+    }
     let warnings = exhaust::check_matches(&typed)?;
     let rest = || {
         // Stage 1 has no drops, so lowering needs nothing from the move

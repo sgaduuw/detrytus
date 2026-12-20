@@ -1,9 +1,11 @@
-//! Type checking (docs/tryst.md sections 3 to 7 and 9): every expression,
-//! pattern and written type gets its type, checked bidirectionally: an
-//! expected type flows into literals, and an integer literal with none
-//! is a `Word`. Mutable places, `unsafe` and constants are checked here
-//! too. Exhaustiveness (Task 6) and moves and exclusivity (Task 7) are
-//! not.
+//! Type checking (docs/tryst.md sections 3 to 7, 9 and 13 to 16): every
+//! expression, pattern and written type gets its type, checked
+//! bidirectionally: an expected type flows into literals and type
+//! arguments, and an integer literal with none is a `Word`. A generic body
+//! is checked once, against its bounds, and never instantiated here; each
+//! call infers its own type arguments. Mutable places, `unsafe`,
+//! constants, traits and derives are checked here too. Exhaustiveness,
+//! moves and exclusivity are not.
 //!
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
@@ -13,16 +15,23 @@ use std::collections::{HashMap, HashSet};
 use crate::Error;
 use crate::consts::fits;
 use crate::error::REFUSED_BEFORE_CHECK;
-use crate::resolve::{Def, ItemId, LocalId, Path, Program};
+use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
-use crate::types::{Adts, Field, MEMORY_TRYTES, TRYTE_TRITS, Ty, WORD_TRITS, is_copy, name};
+use crate::types::{
+    Adts, Derived, Field, MEMORY_TRYTES, TRYTE_TRITS, Ty, WORD_TRITS, is_generic, name, subst,
+};
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
 const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
+mod call;
+mod derive;
+mod infer;
 mod item;
+mod method;
 mod pattern;
 mod place;
+mod traits;
 
 pub(crate) use place::{constant_index, is_place};
 
@@ -77,6 +86,17 @@ pub struct Sig {
     pub external: bool,
 }
 
+/// What a call calls: a function, method, trait method or variant, and
+/// its type arguments, one for each type parameter of the item that
+/// declares it (in a trait, `Self` last). An argument may be a type
+/// parameter of the function the call is in; a parameter of another
+/// method of the callee's item is left as itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Callee {
+    pub item: Def,
+    pub type_args: Vec<Ty>,
+}
+
 /// A checked program: what later passes read.
 pub struct Typed {
     pub program: Program,
@@ -94,8 +114,37 @@ pub struct Typed {
     /// Each `static`'s type.
     pub statics: HashMap<ItemId, Ty>,
     /// The method each method call calls, by the call's id: a
-    /// `Def::Method`. `len` on an array or slice has no entry.
+    /// `Def::Method`, or a `Def::TraitMethod` for one a trait gives. `len`
+    /// on an array or slice, `clone` and the methods on primitives
+    /// (section 20) have no entry.
     pub methods: HashMap<ExprId, Def>,
+    /// Every call of a function, method or trait method, by the call's
+    /// id, with its type arguments.
+    pub calls: HashMap<ExprId, Callee>,
+    /// What each struct and enum derives, in the order written.
+    pub derives: HashMap<ItemId, Vec<Derived>>,
+    /// The prelude's compiler-known traits, by item.
+    pub known: HashMap<ItemId, Derived>,
+    /// The bounds each function's, method's and trait method's body may
+    /// use: a type parameter or projection, and a trait it has.
+    pub bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
+    /// Each `impl`'s type, written in the impl's own parameters.
+    pub impl_self: HashMap<ItemId, Ty>,
+    /// The first construct in the program's own code (not the prelude's)
+    /// that the passes after this one cannot handle yet: `compile`
+    /// refuses it once checking is done. The tasks that teach those passes
+    /// narrow it.
+    pub not_lowered: Option<Error>,
+}
+
+impl Typed {
+    /// Whether a value of `ty` is copied rather than moved in the body of
+    /// `within` (section 8), whose bounds may make a parameter `Copy`.
+    pub fn is_copy(&self, ty: &Ty, within: Def) -> bool {
+        let bounds = self.bounds.get(&within).map_or(&[][..], Vec::as_slice);
+        let bounded = |t: &Ty, d| traits::bounded(bounds, &self.known, t, d);
+        crate::types::is_copy(ty, &self.derives, &bounded)
+    }
 }
 
 type R<T> = Result<T, Error>;
@@ -103,8 +152,12 @@ type R<T> = Result<T, Error>;
 /// Where the walk is: the item being checked.
 #[derive(Default)]
 struct Body {
+    /// The item being checked.
+    item: Option<ItemId>,
     file: String,
     module: Path,
+    /// The bounds the code being checked may use (`Typed::bounds`).
+    bounds: Vec<(Ty, ItemId)>,
     /// The function's result type; `None` outside a function.
     ret: Option<Ty>,
     unsafe_depth: u32,
@@ -135,11 +188,34 @@ struct Checker<'p> {
     /// computed; types made before then wait in `to_size`.
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
+    calls: HashMap<ExprId, Callee>,
+    derives: HashMap<ItemId, Vec<Derived>>,
+    known: HashMap<ItemId, Derived>,
+    /// The prelude's `Sync`, which stage 2 does not check yet, and its
+    /// `Option`, which the methods on primitives give.
+    sync: Option<ItemId>,
+    option: Option<ItemId>,
+    bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
+    impl_self: HashMap<ItemId, Ty>,
+    /// Each trait `impl`'s associated types, by name.
+    impl_assoc: HashMap<ItemId, Vec<(String, Ty)>>,
+    /// The type variables of the calls being checked (crate::check::infer).
+    vars: Vec<Option<Ty>>,
+    not_lowered: Option<Error>,
 }
 
+/// What `Typed::not_lowered` names.
+const GENERICS_LATER: &str = "generics are not lowered yet";
+const TUPLES_LATER: &str = "tuples are not lowered yet";
+const TRAITS_LATER: &str = "traits are not lowered yet";
+const DERIVE_LATER: &str = "`#[derive]` is not lowered yet";
+const PRIMITIVE_METHODS_LATER: &str = "methods on primitives are not lowered yet";
+const CLONE_LATER: &str = "`clone` is not lowered yet";
+const COMPARE_LATER: &str = "comparing a struct, an enum, a tuple or an array is not lowered yet";
+
 pub fn check(p: Program) -> Result<Typed, Error> {
-    // Name resolution knows stage 2's generics, traits and prelude; this
-    // pass does not yet, so a program that uses one is refused here, by
+    // Name resolution knows all of stage 2's syntax; this pass not yet,
+    // so a program that uses what it does not know is refused here, by
     // name, before any type is made of it.
     if let Some(e) = &p.unsupported {
         return Err(e.clone());
@@ -158,11 +234,51 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         deferred: HashSet::new(),
         adts_ready: false,
         to_size: Vec::new(),
+        calls: HashMap::new(),
+        derives: HashMap::new(),
+        known: HashMap::new(),
+        sync: None,
+        option: None,
+        bounds: HashMap::new(),
+        impl_self: HashMap::new(),
+        impl_assoc: HashMap::new(),
+        vars: Vec::new(),
+        not_lowered: None,
     };
     c.program()?;
-    let Checker { types, locals, sigs, adts, consts, statics, methods, .. } = c;
+    let Checker {
+        types,
+        locals,
+        sigs,
+        adts,
+        consts,
+        statics,
+        methods,
+        calls,
+        derives,
+        known,
+        bounds,
+        impl_self,
+        not_lowered,
+        ..
+    } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
-    Ok(Typed { program: p, types, locals, sigs, adts, consts, statics, methods })
+    Ok(Typed {
+        program: p,
+        types,
+        locals,
+        sigs,
+        adts,
+        consts,
+        statics,
+        methods,
+        calls,
+        derives,
+        known,
+        bounds,
+        impl_self,
+        not_lowered,
+    })
 }
 
 // --- shared helpers ------------------------------------------------------
@@ -174,6 +290,29 @@ impl Checker<'_> {
 
     fn show(&self, ty: &Ty) -> String {
         name(ty, self.p)
+    }
+
+    /// Notes a construct the passes after this one cannot handle yet
+    /// (`Typed::not_lowered`); the first by position in the program's own
+    /// code is kept, as the parser keeps its first.
+    fn later(&mut self, what: &'static str, line: usize) {
+        if self.body.module == [PRELUDE] {
+            return;
+        }
+        let rank = |file: &str| self.p.meta.iter().position(|m| m.file == file);
+        let earlier = match &self.not_lowered {
+            None => true,
+            Some(e) => (rank(&self.body.file), line) < (rank(&e.file), e.line),
+        };
+        if earlier {
+            self.not_lowered = Some(Error::new(&self.body.file, line, what.into()));
+        }
+    }
+
+    /// Whether a value of `ty` is copied when used, with the bounds in
+    /// scope (section 8).
+    fn copy(&self, ty: &Ty) -> bool {
+        self.lacks_known(ty, Derived::Copy).is_none()
     }
 
     /// Runs `f` as the walk of item `id`, in its file and module.
@@ -189,13 +328,47 @@ impl Checker<'_> {
 
     fn ty(&mut self, t: &TypeExpr) -> R<Ty> {
         let ty = match &t.kind {
-            TypeKind::Generic(..) | TypeKind::Tuple(_) => unreachable!("{REFUSED_BEFORE_CHECK}"),
             TypeKind::Unit => Ty::Unit,
-            TypeKind::Path(_) => match self.p.uses[&t.id] {
+            TypeKind::Path(path) => match self.p.uses[&t.id] {
                 Def::Prim(p) => Ty::from_prim(p),
-                Def::Struct(id) | Def::Enum(id) => Ty::Adt(id, Vec::new()),
+                Def::Struct(id) | Def::Enum(id) => {
+                    self.type_args(id, &path.join("::"), &[], t.line)?;
+                    Ty::Adt(id, Vec::new())
+                }
+                Def::TypeParam(item, i) => Ty::Param(item, i),
+                Def::SelfTy(i) => self.self_ty(i),
+                Def::AssocType(tr, i) => {
+                    let base = match self.p.assoc_of[&t.id] {
+                        Def::TypeParam(item, n) => Ty::Param(item, n),
+                        Def::SelfTy(x) => self.self_ty(x),
+                        other => unreachable!("a projection of a parameter, not {other:?}"),
+                    };
+                    self.normalize(&Ty::Assoc(Box::new(base), tr, i))
+                }
                 other => unreachable!("the resolver gives a type, not {other:?}"),
             },
+            TypeKind::Generic(path, args) => {
+                let (Def::Struct(id) | Def::Enum(id)) = self.p.uses[&t.id] else {
+                    unreachable!("the resolver gives type arguments only to a struct or enum")
+                };
+                let mut tys = Vec::new();
+                for a in args {
+                    tys.push(self.ty(a)?);
+                }
+                self.type_args(id, &path.join("::"), &tys, t.line)?;
+                self.later(GENERICS_LATER, t.line);
+                Ty::Adt(id, tys)
+            }
+            TypeKind::Tuple(elems) => {
+                let mut tys = Vec::new();
+                for e in elems {
+                    let ty = self.ty(e)?;
+                    self.no_borrow(&ty, "a tuple element", e.line)?;
+                    tys.push(ty);
+                }
+                self.later(TUPLES_LATER, t.line);
+                Ty::Tuple(tys)
+            }
             TypeKind::Array(elem, len) => {
                 let el = self.ty(elem)?;
                 self.no_slice(&el, "an array's element", t.line)?;
@@ -227,6 +400,46 @@ impl Checker<'_> {
             return self.err(line, format!("a slice cannot be {what}"));
         }
         Ok(())
+    }
+
+    /// A slice is a borrow, which no value stores (section 13): not a
+    /// type argument, not a tuple element.
+    fn no_borrow(&self, ty: &Ty, what: &str, line: usize) -> R<()> {
+        if matches!(ty, Ty::Slice(_)) {
+            return self
+                .err(line, format!("a borrow cannot be {what}: `{}` is a slice", self.show(ty)));
+        }
+        Ok(())
+    }
+
+    /// `Self` as a type: an impl's type, or the parameter a trait has for
+    /// the type it is for.
+    fn self_ty(&self, item: ItemId) -> Ty {
+        match &self.p.items[item.0].1 {
+            Item::Trait(_) => self.trait_self(item),
+            _ => self.impl_self[&item].clone(),
+        }
+    }
+
+    /// `Self` in trait `tr`: its parameter after its methods' own.
+    fn trait_self(&self, tr: ItemId) -> Ty {
+        Ty::Param(tr, self.p.type_params.get(&tr).map_or(0, Vec::len) as u32)
+    }
+
+    /// Refuses `args` given to the struct or enum `id` unless there is one
+    /// for each of its parameters, and a borrow among them.
+    fn type_args(&self, id: ItemId, shown: &str, args: &[Ty], line: usize) -> R<()> {
+        let want = self.p.type_params.get(&id).map_or(0, Vec::len);
+        if want != args.len() {
+            let n = plural(want, "type argument");
+            let hint = if args.is_empty() {
+                format!(": write `{shown}[..]`")
+            } else {
+                format!(", but {} are given", args.len())
+            };
+            return self.err(line, format!("`{shown}` takes {n}{hint}"));
+        }
+        args.iter().try_for_each(|a| self.no_borrow(a, "a type argument", line))
     }
 
     fn coerce(&self, got: &Ty, want: &Ty, line: usize) -> R<()> {
@@ -267,7 +480,8 @@ impl Checker<'_> {
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
-        if self.adts.try_layout(ty).is_none() {
+        // A generic type's size is its instances' (lowering's).
+        if !is_generic(ty) && self.adts.try_layout(ty).is_none() {
             return Err(Error::new(
                 file,
                 line,
@@ -283,8 +497,8 @@ impl Checker<'_> {
     /// `if` or `match` moves its result in turn.
     fn no_move_by_index(&self, e: &Expr) -> R<()> {
         match &e.kind {
-            ExprKind::Index { .. } | ExprKind::Field { .. } => {
-                if through_index(e) && !is_copy(&self.types[&e.id]) {
+            ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::TupleField { .. } => {
+                if through_index(e) && !self.copy(&self.types[&e.id]) {
                     return self.err(
                         e.line,
                         format!(
@@ -333,19 +547,19 @@ impl Checker<'_> {
     fn expr_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
         let line = e.line;
         Ok(match &e.kind {
-            ExprKind::GenericPath { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::TupleField { .. }
-            | ExprKind::Try(_)
-            | ExprKind::IfLet { .. }
-            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
+            ExprKind::Try(_) | ExprKind::IfLet { .. } | ExprKind::WhileLet { .. } => {
+                unreachable!("{REFUSED_BEFORE_CHECK}")
+            }
+            ExprKind::GenericPath { path, args } => self.path(e, path, args, want)?,
+            ExprKind::Tuple(elems) => self.tuple(elems, want, line)?,
+            ExprKind::TupleField { expr, index } => self.tuple_field(expr, *index, line)?,
             ExprKind::Unit => Ty::Unit,
             ExprKind::Int(v) => self.int_literal(*v, want, line)?,
             ExprKind::Char(c) => self.int_literal(*c as i128, want, line)?,
             ExprKind::Float(_) => Ty::Float,
             ExprKind::Str(_) => Ty::Slice(Box::new(Ty::Tryte)),
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Path(p) => self.path(e, p)?,
+            ExprKind::Path(p) => self.path(e, p, &[], want)?,
             ExprKind::Unary { op, expr } => self.unary(*op, expr, want, line)?,
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, want, line)?,
             ExprKind::Assign { op, target, value } => {
@@ -353,16 +567,16 @@ impl Checker<'_> {
                 Ty::Unit
             }
             ExprKind::Cast { expr, ty } => self.cast(expr, ty, line)?,
-            ExprKind::Call { callee, args } => self.call(callee, args, line)?,
+            ExprKind::Call { callee, args } => self.call(e.id, callee, args, want, line)?,
             ExprKind::MethodCall { recv, name, args } => {
-                self.method_call(e.id, recv, name, args, line)?
+                self.method_call(e.id, recv, name, args, want, line)?
             }
             ExprKind::Field { expr, name } => self.field(expr, name, line)?,
             ExprKind::Index { expr, index } => self.index(expr, index)?,
             ExprKind::Range { .. } => {
                 return self.err(line, "a range is written only as a slice index or in a `for`");
             }
-            ExprKind::StructLit { path, fields } => self.struct_lit(e, path, fields)?,
+            ExprKind::StructLit { path, fields } => self.struct_lit(e, path, fields, want)?,
             ExprKind::Array(elems) => self.array(elems, want, line)?,
             ExprKind::Repeat { elem, count } => {
                 let n = self.length(count)?;
@@ -374,7 +588,7 @@ impl Checker<'_> {
                 if let Some(w) = want_elem {
                     self.coerce(&el, w, elem.line)?;
                 }
-                if !is_copy(&el) {
+                if !self.copy(&el) {
                     return self.err(
                         line,
                         format!(
@@ -475,42 +689,6 @@ impl Checker<'_> {
         Ok(ty)
     }
 
-    fn path(&mut self, e: &Expr, p: &[String]) -> R<Ty> {
-        let shown = p.join("::");
-        Ok(match self.p.uses[&e.id] {
-            Def::Local(l) => self.local(l).ty.clone(),
-            Def::Const(c) => self.const_ty(c)?,
-            Def::Static(s) => {
-                if let Item::Static(st) = &self.p.items[s.0].1
-                    && st.mutable
-                {
-                    self.need_unsafe(e.line, format!("reaching the `static mut` `{shown}`"))?;
-                }
-                self.static_ty(s)?
-            }
-            Def::Variant(t, i) => {
-                if self.variant_kind(t, i) != Some(true) {
-                    return self
-                        .err(e.line, format!("`{shown}` carries data: write `{shown}(..)`"));
-                }
-                Ty::Adt(t, Vec::new())
-            }
-            Def::Builtin(b) if b.starts_with("Trit::") => Ty::Trit,
-            Def::Builtin(_) => {
-                return self.err(e.line, format!("`{shown}` is called: write `{shown}(..)`"));
-            }
-            Def::Fn(_) | Def::Method(..) => {
-                return self.err(
-                    e.line,
-                    format!(
-                        "`{shown}` is a function: call it (function pointers are not supported yet)"
-                    ),
-                );
-            }
-            other => unreachable!("the resolver gives a value, not {other:?}"),
-        })
-    }
-
     /// Whether variant `i` of enum `t` is a unit variant (`Some(true)`), a
     /// tuple variant (`Some(false)`) or has named fields (`None`).
     fn variant_kind(&self, t: ItemId, i: usize) -> Option<bool> {
@@ -526,6 +704,15 @@ impl Checker<'_> {
         match op {
             UnOp::Neg => {
                 let t = self.expr(x, want)?;
+                if matches!(t, Ty::Param(..) | Ty::Assoc(..)) {
+                    return self.err(
+                        line,
+                        format!(
+                            "`{}` has no `-`: a type parameter has only what its bounds give",
+                            self.show(&t)
+                        ),
+                    );
+                }
                 if !(t.is_int() || matches!(t, Ty::Trit | Ty::Float | Ty::Never)) {
                     return self.err(
                         line,
@@ -590,7 +777,7 @@ impl Checker<'_> {
     }
 
     /// What `l op r` gives, or why it is refused (section 4).
-    fn operator(&self, op: BinOp, l: &Ty, r: &Ty, line: usize) -> R<Ty> {
+    fn operator(&mut self, op: BinOp, l: &Ty, r: &Ty, line: usize) -> R<Ty> {
         let sym = op_symbol(op);
         match op {
             BinOp::Shl | BinOp::Shr => {
@@ -647,17 +834,25 @@ impl Checker<'_> {
                 }
                 ty.is_int() || *ty == Ty::Trit
             }
-            BinOp::Cmp | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => number || *ty == Ty::Trit,
+            BinOp::Cmp | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                number || *ty == Ty::Trit || (!ty.is_primitive() && self.derived(op, ty, line)?)
+            }
+            // `Float` is not `Eq`, but has `==` (section 4).
             BinOp::Eq | BinOp::Ne => {
-                if matches!(ty, Ty::Adt(..)) {
-                    return self
-                        .err(line, "structs and enums are compared by `match`, or field by field");
-                }
-                ty.is_primitive() || matches!(ty, Ty::Ptr(..))
+                ty.is_primitive() || matches!(ty, Ty::Ptr(..)) || self.derived(op, ty, line)?
             }
             BinOp::Shl | BinOp::Shr | BinOp::LogAnd | BinOp::LogOr => unreachable!("handled above"),
         };
         if !ok && *ty != Ty::Never {
+            if matches!(ty, Ty::Param(..) | Ty::Assoc(..)) {
+                return self.err(
+                    line,
+                    format!(
+                        "`{}` has no `{sym}`: a type parameter has only what its bounds give",
+                        self.show(ty)
+                    ),
+                );
+            }
             return self.err(line, format!("`{sym}` does not take `{}`", self.show(ty)));
         }
         Ok(match op {
@@ -665,6 +860,48 @@ impl Checker<'_> {
             _ if compares(op) => Ty::Bool,
             _ => ty.clone(),
         })
+    }
+
+    /// Whether `ty`, not a primitive, has `op` from the trait it is
+    /// derived from (section 15): `==` and `!=` from `Eq`, the orderings
+    /// and `<=>` from `Ord`; refused when it lacks the trait.
+    fn derived(&mut self, op: BinOp, ty: &Ty, line: usize) -> R<bool> {
+        if *ty == Ty::Never {
+            return Ok(true);
+        }
+        let d = if matches!(op, BinOp::Eq | BinOp::Ne) { Derived::Eq } else { Derived::Ord };
+        if let Some(part) = self.lacks_known(ty, d) {
+            let sym = format!("`{}`", op_symbol(op));
+            return self.err(line, self.lacks_message(&sym, ty, &part, d));
+        }
+        if !matches!(ty, Ty::Param(..) | Ty::Assoc(..)) {
+            self.later(COMPARE_LATER, line);
+        }
+        Ok(true)
+    }
+
+    /// Why `what` (an operator or `clone`) is refused on `ty`, whose part
+    /// `part` lacks the compiler-known trait `d`.
+    fn lacks_message(&self, what: &str, ty: &Ty, part: &Ty, d: Derived) -> String {
+        let (t, p, dn) = (self.show(ty), self.show(part), d.name());
+        match part {
+            Ty::Param(..) | Ty::Assoc(..) if part == ty => {
+                format!("`{t}` has no {what}: bound it `{t}: {dn}`")
+            }
+            Ty::Adt(..) if part == ty => format!(
+                "`{t}` is not `{dn}`, so it has no {what}: derive `{dn}` on it{}",
+                if d == Derived::Eq { ", or compare it by `match` or field by field" } else { "" }
+            ),
+            _ if part == ty => format!("`{t}` is not `{dn}`, so it has no {what}"),
+            _ => format!(
+                "{what} needs `{t}` to be `{dn}`, and `{p}` is not `{dn}`{}",
+                if matches!(part, Ty::Param(..) | Ty::Assoc(..)) {
+                    format!(": bound it `{p}: {dn}`")
+                } else {
+                    String::new()
+                }
+            ),
+        }
     }
 
     fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr, line: usize) -> R<()> {
@@ -720,98 +957,6 @@ impl Checker<'_> {
             );
         }
         Ok(to)
-    }
-
-    fn call(&mut self, callee: &Expr, args: &[Arg], line: usize) -> R<Ty> {
-        let ExprKind::Path(path) = &callee.kind else {
-            return self.err(
-                line,
-                "only a function can be called (function pointers are not supported yet)",
-            );
-        };
-        let shown = path.join("::");
-        match self.p.uses[&callee.id] {
-            def @ (Def::Fn(_) | Def::Method(..)) => {
-                let sig = self.sigs[&def].clone();
-                if sig.receiver.is_some() {
-                    return self.err(
-                        line,
-                        format!("`{shown}` is a method: call it as `x.{}(..)`", sig.name),
-                    );
-                }
-                if sig.external {
-                    self.need_unsafe(line, format!("calling the `extern fn` `{shown}`"))?;
-                }
-                self.args(&shown, &sig.params, args, line)?;
-                Ok(sig.ret)
-            }
-            Def::Variant(t, i) => {
-                if self.variant_kind(t, i) != Some(false) {
-                    return self
-                        .err(line, format!("`{shown}` is not a variant with a list of values"));
-                }
-                let params: Vec<ParamTy> = self.adts.enums[&t][i]
-                    .iter()
-                    .map(|f| ParamTy {
-                        name: f.name.clone(),
-                        mode: Mode::Sink,
-                        mutable: false,
-                        ty: f.ty.clone(),
-                    })
-                    .collect();
-                self.args(&shown, &params, args, line)?;
-                Ok(Ty::Adt(t, Vec::new()))
-            }
-            Def::Builtin(b) => self.builtin(b, &shown, args, line),
-            _ => self.err(
-                line,
-                format!("`{shown}` is not a function (function pointers are not supported yet)"),
-            ),
-        }
-    }
-
-    fn args(&mut self, callee: &str, params: &[ParamTy], args: &[Arg], line: usize) -> R<()> {
-        if params.len() != args.len() {
-            return self.err(
-                line,
-                format!(
-                    "`{callee}` takes {} arguments, but {} are given",
-                    params.len(),
-                    args.len()
-                ),
-            );
-        }
-        for (p, a) in params.iter().zip(args) {
-            match (p.mode, a.inout) {
-                (Mode::Inout, false) => {
-                    return self.err(
-                        a.expr.line,
-                        format!(
-                            "`{callee}` takes `{}` inout: write `inout` before the argument",
-                            p.name
-                        ),
-                    );
-                }
-                (Mode::Let | Mode::Sink, true) => {
-                    return self.err(
-                        a.expr.line,
-                        format!(
-                            "`inout` marks an argument for an `inout` parameter, and `{}` is not one",
-                            p.name
-                        ),
-                    );
-                }
-                _ => {}
-            }
-            self.expect(&a.expr, &p.ty)?;
-            if p.mode == Mode::Sink {
-                self.no_move_by_index(&a.expr)?;
-            }
-            if a.inout {
-                self.mutable_place(&a.expr, "passed `inout`")?;
-            }
-        }
-        Ok(())
     }
 
     /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9).
@@ -922,67 +1067,10 @@ impl Checker<'_> {
         Ok(Ty::Word)
     }
 
-    fn method_call(
-        &mut self,
-        id: ExprId,
-        recv: &Expr,
-        name: &str,
-        args: &[Arg],
-        line: usize,
-    ) -> R<Ty> {
-        let rt = self.expr(recv, None)?;
-        let t = match rt {
-            Ty::Adt(t, _) => t,
-            Ty::Array(..) | Ty::Slice(_) if name == "len" => {
-                if !args.is_empty() {
-                    return self.err(line, "`len` takes no arguments");
-                }
-                return Ok(Ty::Word);
-            }
-            Ty::Array(..) | Ty::Slice(_) => {
-                return self.err(line, format!("`{}` has one method, `len`", self.show(&rt)));
-            }
-            _ => {
-                return self.err(
-                    line,
-                    format!(
-                        "`{}` has no methods: methods on primitives are not supported yet",
-                        self.show(&rt)
-                    ),
-                );
-            }
-        };
-        let ty_name = self.show(&rt);
-        let Some(def @ Def::Method(imp, idx)) = self.p.method(t, name) else {
-            return self.err(line, format!("`{ty_name}` has no method `{name}`"));
-        };
-        let Item::Impl(i) = &self.p.items[imp.0].1 else { unreachable!("a method's impl") };
-        if !self.visible(i.methods[idx].public, &self.p.meta[imp.0].module) {
-            return self.err(line, format!("`{ty_name}::{name}` is private"));
-        }
-        let sig = self.sigs[&def].clone();
-        let Some((mode, _)) = sig.receiver else {
-            return self.err(
-                line,
-                format!("`{name}` is an associated function: call it as `{ty_name}::{name}(..)`"),
-            );
-        };
-        if mode == Mode::Inout {
-            self.mutable_place(recv, "the receiver of an `inout self` method")?;
-        }
-        if mode == Mode::Sink {
-            // A `sink self` receiver moves in, as a sink argument does.
-            self.no_move_by_index(recv)?;
-        }
-        self.methods.insert(id, def);
-        self.args(&format!("{ty_name}::{name}"), &sig.params, args, line)?;
-        Ok(sig.ret)
-    }
-
     fn field(&mut self, x: &Expr, name: &str, line: usize) -> R<Ty> {
         let t = self.expr(x, None)?;
         match &t {
-            Ty::Adt(s, _) if self.adts.structs.contains_key(s) => {
+            Ty::Adt(s, args) if self.adts.structs.contains_key(s) => {
                 let s = *s;
                 let Some(f) = self.adts.structs[&s].iter().find(|f| f.name == name) else {
                     return self.err(line, format!("`{}` has no field `{name}`", self.show(&t)));
@@ -991,7 +1079,7 @@ impl Checker<'_> {
                     return self
                         .err(line, format!("field `{name}` of `{}` is private", self.show(&t)));
                 }
-                Ok(f.ty.clone())
+                Ok(self.normalize(&subst(&f.ty, args)))
             }
             Ty::Adt(..) => self.err(
                 line,
@@ -1025,34 +1113,40 @@ impl Checker<'_> {
         Ok(elem)
     }
 
-    fn struct_lit(&mut self, e: &Expr, path: &[String], inits: &[FieldInit]) -> R<Ty> {
-        let shown = path.join("::");
-        let (ty, fields, owner) = match self.p.uses[&e.id] {
-            Def::Struct(s) => (Ty::Adt(s, Vec::new()), self.adts.structs[&s].clone(), s),
-            Def::Variant(t, i) if self.variant_kind(t, i).is_none() => {
-                (Ty::Adt(t, Vec::new()), self.adts.enums[&t][i].clone(), t)
-            }
-            _ => return self.err(e.line, format!("`{shown}` has no named fields")),
+    /// `(a, b)`: each element takes the type expected of it, if any.
+    fn tuple(&mut self, elems: &[Expr], want: Option<&Ty>, line: usize) -> R<Ty> {
+        let wants = match want {
+            Some(Ty::Tuple(ts)) if ts.len() == elems.len() => Some(ts.clone()),
+            _ => None,
         };
-        let mut seen: Vec<&str> = Vec::new();
-        for init in inits {
-            let Some(f) = fields.iter().find(|f| f.name == init.name) else {
-                return self.err(init.line, format!("`{shown}` has no field `{}`", init.name));
-            };
-            if seen.contains(&init.name.as_str()) {
-                return self.err(init.line, format!("field `{}` is given twice", init.name));
-            }
-            seen.push(&init.name);
-            if !self.visible(f.public, &self.p.meta[owner.0].module) {
-                return self.err(init.line, format!("field `{}` of `{shown}` is private", f.name));
-            }
-            self.expect(&init.value, &f.ty)?;
-            self.no_move_by_index(&init.value)?;
+        let mut tys = Vec::new();
+        for (k, x) in elems.iter().enumerate() {
+            let t = self.expr(x, wants.as_ref().map(|ts| &ts[k]))?;
+            self.no_borrow(&t, "a tuple element", x.line)?;
+            self.no_move_by_index(x)?;
+            tys.push(t);
         }
-        if let Some(f) = fields.iter().find(|f| !seen.contains(&f.name.as_str())) {
-            return self.err(e.line, format!("field `{}` of `{shown}` is not given", f.name));
+        self.later(TUPLES_LATER, line);
+        Ok(Ty::Tuple(tys))
+    }
+
+    /// `t.0`.
+    fn tuple_field(&mut self, x: &Expr, index: u32, line: usize) -> R<Ty> {
+        let t = self.expr(x, None)?;
+        self.later(TUPLES_LATER, line);
+        match &t {
+            Ty::Tuple(ts) => match ts.get(index as usize) {
+                Some(e) => Ok(e.clone()),
+                None => self.err(
+                    line,
+                    format!("`{}` has no element {index}: it has {}", self.show(&t), ts.len()),
+                ),
+            },
+            _ => self.err(
+                line,
+                format!("`{}` is not a tuple, so it has no element {index}", self.show(&t)),
+            ),
         }
-        Ok(ty)
     }
 
     fn array(&mut self, elems: &[Expr], want: Option<&Ty>, line: usize) -> R<Ty> {
@@ -1151,7 +1245,20 @@ impl Checker<'_> {
                 Stmt::Let { id, name, mutable, ty, init, line } => {
                     self.let_stmt(*id, name, *mutable, ty.as_ref(), init.as_ref(), *line)?
                 }
-                Stmt::LetPat { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
+                Stmt::LetPat { pat, ty, init, line } => {
+                    let declared = ty.as_ref().map(|t| self.ty(t)).transpose()?;
+                    let t = match declared {
+                        Some(d) => {
+                            self.expect(init, &d)?;
+                            d
+                        }
+                        None => self.expr(init, None)?,
+                    };
+                    let hold = self.hold(init);
+                    self.pattern(pat, &t, hold)?;
+                    self.later(TUPLES_LATER, *line);
+                    self.types[&init.id].clone()
+                }
                 Stmt::Expr { expr, semi } => {
                     let t = self.expr(expr, if *semi { None } else { Some(&Ty::Unit) })?;
                     if !semi {
@@ -1259,6 +1366,11 @@ fn compares(op: BinOp) -> bool {
     op == BinOp::Cmp || op.is_comparison()
 }
 
+/// `n` of `what`: "1 type argument", "2 type arguments".
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
 fn op_symbol(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
@@ -1286,7 +1398,7 @@ fn op_symbol(op: BinOp) -> &'static str {
 /// `a[i].f`. A slice expression `a[i..j]` is a projection, not an element.
 fn through_index(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Field { expr, .. } => through_index(expr),
+        ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => through_index(expr),
         ExprKind::Index { index, .. } => !matches!(index.kind, ExprKind::Range { .. }),
         _ => false,
     }

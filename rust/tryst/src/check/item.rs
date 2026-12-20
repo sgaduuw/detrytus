@@ -4,42 +4,72 @@
 
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, eval_const};
+use crate::syntax::TraitItem;
+use crate::types::any_part;
 
 impl Checker<'_> {
-    fn in_item<T>(&mut self, id: ItemId, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    pub(super) fn in_item<T>(&mut self, id: ItemId, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let meta = &self.p.meta[id.0];
-        let fresh =
-            Body { file: meta.file.clone(), module: meta.module.clone(), ..Body::default() };
+        let fresh = Body {
+            item: Some(id),
+            file: meta.file.clone(),
+            module: meta.module.clone(),
+            ..Body::default()
+        };
         let saved = std::mem::replace(&mut self.body, fresh);
         let r = f(self);
         self.body = saved;
         r
     }
 
+    /// `in_item`, with the bounds the code of `id` (of its `method`) may
+    /// use: once every `where` clause's type is known.
+    fn in_scope<T>(
+        &mut self,
+        id: ItemId,
+        method: Option<usize>,
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        let bounds = self.scope_bounds(id, method);
+        self.in_item(id, |c| {
+            c.body.bounds = bounds;
+            f(c)
+        })
+    }
+
     pub(super) fn program(&mut self) -> R<()> {
+        self.known_items();
         let items = &self.p.items;
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.adt(ItemId(i)))?;
         }
         let mut done = vec![false; items.len()];
-        for i in 0..items.len() {
-            self.contains_itself(ItemId(i), &mut Vec::new(), &mut done)?;
+        for (i, (_, item)) in items.iter().enumerate() {
+            if matches!(item, Item::Struct(_) | Item::Enum(_)) {
+                self.contains_itself(&self.own_type(ItemId(i)), &mut Vec::new(), &mut done)?;
+            }
         }
         self.adts_ready = true;
         for (ty, file, line) in std::mem::take(&mut self.to_size) {
             self.fits_memory(&ty, &file, line)?;
         }
         for (i, (_, item)) in items.iter().enumerate() {
-            let ty = match item {
-                Item::Struct(_) | Item::Enum(_) => Ty::Adt(ItemId(i), Vec::new()),
-                _ => continue,
-            };
+            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
+                continue;
+            }
             let file = self.p.meta[i].file.clone();
-            self.fits_memory(&ty, &file, item_line(item))?;
+            self.fits_memory(&self.own_type(ItemId(i)), &file, item_line(item))?;
+        }
+        self.derive_all()?;
+        self.impl_types()?;
+        self.coherent()?;
+        for i in 0..items.len() {
+            self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
         for i in 0..items.len() {
-            self.in_item(ItemId(i), |c| c.signatures(ItemId(i)))?;
+            self.signatures(ItemId(i))?;
         }
+        self.impl_signatures()?;
         for (i, (_, item)) in items.iter().enumerate() {
             let id = ItemId(i);
             match item {
@@ -51,10 +81,27 @@ impl Checker<'_> {
                     }
                 }
                 Item::Static(s) => self.in_item(id, |c| c.static_item(id, s))?,
-                Item::Fn(f) => self.in_item(id, |c| c.function(Def::Fn(id), f))?,
+                Item::Fn(f) => self.in_scope(id, None, |c| {
+                    c.function(Def::Fn(id), f.receiver.as_ref(), &f.params, &f.body, f.line)
+                })?,
                 Item::Impl(imp) => {
                     for (idx, m) in imp.methods.iter().enumerate() {
-                        self.in_item(id, |c| c.function(Def::Method(id, idx), m))?;
+                        self.in_scope(id, Some(idx), |c| {
+                            let def = Def::Method(id, idx);
+                            c.function(def, m.receiver.as_ref(), &m.params, &m.body, m.line)
+                        })?;
+                    }
+                }
+                Item::Trait(t) => {
+                    for (j, it) in t.items.iter().enumerate() {
+                        if let TraitItem::Fn(m) = it
+                            && let Some(body) = &m.body
+                        {
+                            self.in_scope(id, Some(j), |c| {
+                                let def = Def::TraitMethod(id, j as u32);
+                                c.function(def, m.receiver.as_ref(), &m.params, body, m.line)
+                            })?;
+                        }
                     }
                 }
                 _ => {}
@@ -63,6 +110,76 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A struct or enum in its own type parameters: `P[A, B]` in `P`.
+    fn own_type(&self, id: ItemId) -> Ty {
+        let n = self.p.type_params.get(&id).map_or(0, Vec::len);
+        Ty::Adt(id, (0..n as u32).map(|i| Ty::Param(id, i)).collect())
+    }
+
+    /// The type each `where` clause bounds, for the bounds in scope, and
+    /// a `Sync` bound refused; a generic item or a trait is not lowered
+    /// yet.
+    fn where_types(&mut self, id: ItemId) -> R<()> {
+        let mut all: Vec<&Generics> = Vec::new();
+        let line = match &self.p.items[id.0].1 {
+            Item::Fn(f) => {
+                all.push(&f.generics);
+                f.line
+            }
+            Item::Struct(s) => {
+                all.push(&s.generics);
+                s.line
+            }
+            Item::Enum(e) => {
+                all.push(&e.generics);
+                e.line
+            }
+            Item::Impl(imp) => {
+                all.push(&imp.generics);
+                all.extend(imp.methods.iter().map(|m| &m.generics));
+                imp.line
+            }
+            Item::Trait(t) => {
+                all.extend(t.items.iter().filter_map(|it| match it {
+                    TraitItem::Fn(f) => Some(&f.generics),
+                    TraitItem::Type { .. } => None,
+                }));
+                self.later(TRAITS_LATER, t.line);
+                t.line
+            }
+            _ => return Ok(()),
+        };
+        for g in all {
+            for (lhs, _) in &g.wheres {
+                self.ty(lhs)?;
+            }
+        }
+        self.no_sync_bound(id, line)?;
+        // A bound on a type with no parameter in it holds or not here.
+        for wb in self.p.where_bounds.iter().filter(|w| w.owner == id) {
+            let ty = self.types[&wb.ty].clone();
+            if is_generic(&ty) {
+                continue;
+            }
+            for &tr in &wb.bounds {
+                if let Some((part, lacks)) = self.lacking(&ty, tr) {
+                    let (t, p) = (self.show(&ty), self.show(&part));
+                    return self.err(
+                        line,
+                        format!(
+                            "the bound `{t}: {}` does not hold: `{p}` is not `{}`",
+                            self.trait_name(tr),
+                            self.trait_name(lacks)
+                        ),
+                    );
+                }
+            }
+        }
+        if self.p.type_params.get(&id).is_some_and(|ps| !ps.is_empty()) {
+            self.later(GENERICS_LATER, line);
+        }
+        Ok(())
+    }
     /// A struct's fields or an enum's variants.
     fn adt(&mut self, id: ItemId) -> R<()> {
         match &self.p.items[id.0].1 {
@@ -114,13 +231,35 @@ impl Checker<'_> {
     }
 
     /// A struct or enum that holds itself, not through a pointer, has no
-    /// size. A depth-first walk over what holds what: `done` has the
-    /// items finished, `path` the walk to the current one.
-    fn contains_itself(&self, id: ItemId, path: &mut Vec<ItemId>, done: &mut Vec<bool>) -> R<()> {
-        if done[id.0] {
+    /// size: a depth-first walk over what holds what, generic types at
+    /// their arguments (`struct L { next: Option[L] }` holds itself).
+    /// `done` has the types without arguments finished, `path` the walk to
+    /// the current one.
+    fn contains_itself(&self, ty: &Ty, path: &mut Vec<Ty>, done: &mut Vec<bool>) -> R<()> {
+        let mut ty = ty;
+        while let Ty::Array(t, _) = ty {
+            ty = t;
+        }
+        let (id, args) = match ty {
+            Ty::Tuple(ts) => {
+                return ts.iter().try_for_each(|t| self.contains_itself(t, path, done));
+            }
+            Ty::Adt(id, args) => (*id, args),
+            _ => return Ok(()),
+        };
+        if args.is_empty() && done[id.0] {
             return Ok(());
         }
-        if path.contains(&id) {
+        // Met again inside itself, at its own arguments or at ones that
+        // hold them: a type that grows as it nests (`struct N[T] { n:
+        // Option[N[(T, T)]] }`) never repeats, and has no size either.
+        let again = |p: &Ty| match p {
+            Ty::Adt(i, before) if *i == id => {
+                before.iter().zip(args).all(|(b, a)| any_part(a, &|t| t == b))
+            }
+            _ => false,
+        };
+        if path.iter().any(again) {
             let n = self.p.items[id.0].0.join("::");
             return Err(Error::new(
                 &self.p.meta[id.0].file,
@@ -128,45 +267,58 @@ impl Checker<'_> {
                 format!("`{n}` contains itself, so it has no size"),
             ));
         }
-        let fields: Vec<&Field> = match (self.adts.structs.get(&id), self.adts.enums.get(&id)) {
-            (Some(f), _) => f.iter().collect(),
-            (_, Some(v)) => v.iter().flatten().collect(),
+        let fields: Vec<Ty> = match (self.adts.structs.get(&id), self.adts.enums.get(&id)) {
+            (Some(f), _) => f.iter().map(|f| subst(&f.ty, args)).collect(),
+            (_, Some(v)) => v.iter().flatten().map(|f| subst(&f.ty, args)).collect(),
             _ => Vec::new(),
         };
-        path.push(id);
-        for f in fields {
-            let mut ty = &f.ty;
-            while let Ty::Array(t, _) = ty {
-                ty = t;
-            }
-            if let Ty::Adt(t, _) = ty {
-                self.contains_itself(*t, path, done)?;
-            }
+        path.push(ty.clone());
+        for f in &fields {
+            self.contains_itself(f, path, done)?;
         }
         path.pop();
-        done[id.0] = true;
+        if args.is_empty() {
+            done[id.0] = true;
+        }
         Ok(())
     }
 
     fn signatures(&mut self, id: ItemId) -> R<()> {
         match &self.p.items[id.0].1 {
             Item::Fn(f) => {
-                let sig = self.sig(&f.name, None, &f.params, f.ret.as_ref(), false, f.line)?;
-                self.fn_rules(id, f, &sig)?;
+                let sig = self.in_scope(id, None, |c| {
+                    let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), false, f.line)?;
+                    c.fn_rules(id, f, &sig)?;
+                    Ok(sig)
+                })?;
                 self.sigs.insert(Def::Fn(id), sig);
             }
             Item::Extern(f) => {
-                let sig = self.sig(&f.name, None, &f.params, f.ret.as_ref(), true, f.line)?;
+                let sig = self.in_item(id, |c| {
+                    c.sig(&f.name, None, &f.params, f.ret.as_ref(), true, f.line)
+                })?;
                 self.sigs.insert(Def::Fn(id), sig);
             }
             Item::Impl(imp) => {
                 for (idx, m) in imp.methods.iter().enumerate() {
-                    if m.test {
-                        return self.err(m.line, "a test is a function, not a method");
-                    }
-                    let recv = m.receiver.as_ref().map(|r| (r.mode, r.mutable));
-                    let sig = self.sig(&m.name, recv, &m.params, m.ret.as_ref(), false, m.line)?;
+                    let sig = self.in_scope(id, Some(idx), |c| {
+                        if m.test {
+                            return c.err(m.line, "a test is a function, not a method");
+                        }
+                        let recv = m.receiver.as_ref().map(|r| (r.mode, r.mutable));
+                        c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false, m.line)
+                    })?;
                     self.sigs.insert(Def::Method(id, idx), sig);
+                }
+            }
+            Item::Trait(t) => {
+                for (j, it) in t.items.iter().enumerate() {
+                    let TraitItem::Fn(m) = it else { continue };
+                    let sig = self.in_scope(id, Some(j), |c| {
+                        let recv = m.receiver.as_ref().map(|r| (r.mode, r.mutable));
+                        c.sig(&m.name, recv, &m.params, m.ret.as_ref(), false, m.line)
+                    })?;
+                    self.sigs.insert(Def::TraitMethod(id, j as u32), sig);
                 }
             }
             _ => {}
@@ -206,10 +358,14 @@ impl Checker<'_> {
 
     /// `main` and tests have fixed signatures (sections 6 and 11).
     fn fn_rules(&self, id: ItemId, f: &FnDef, sig: &Sig) -> R<()> {
+        let root = self.p.meta[id.0].module.is_empty();
+        if !f.generics.params.is_empty() && (f.test || (root && f.name == "main")) {
+            let what = if f.test { "a test" } else { "`main`" };
+            return self.err(f.line, format!("{what} takes no type parameters"));
+        }
         if f.test && (!sig.params.is_empty() || sig.ret != Ty::Unit) {
             return self.err(f.line, "a test takes no parameters and gives no result");
         }
-        let root = self.p.meta[id.0].module.is_empty();
         if root
             && f.name == "main"
             && (!sig.params.is_empty() || !matches!(sig.ret, Ty::Unit | Ty::Word))
@@ -219,21 +375,32 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn function(&mut self, def: Def, f: &FnDef) -> R<()> {
+    fn function(
+        &mut self,
+        def: Def,
+        receiver: Option<&Receiver>,
+        params: &[Param],
+        body: &Block,
+        line: usize,
+    ) -> R<()> {
         let sig = self.sigs[&def].clone();
-        if let Some(r) = &f.receiver {
-            let Def::Method(imp, _) = def else { unreachable!("only a method has self") };
-            let ty = Ty::Adt(self.p.impl_type[&imp], Vec::new());
+        self.bounds.insert(def, self.body.bounds.clone());
+        if let Some(r) = receiver {
+            let ty = match def {
+                Def::Method(imp, _) => self.impl_self[&imp].clone(),
+                Def::TraitMethod(tr, _) => self.trait_self(tr),
+                _ => unreachable!("only a method has self"),
+            };
             self.param_local(r.id, r.mode, r.mutable, ty);
         }
-        for (p, pt) in f.params.iter().zip(&sig.params) {
+        for (p, pt) in params.iter().zip(&sig.params) {
             self.param_local(p.id, p.mode, p.mutable, pt.ty.clone());
         }
         self.body.ret = Some(sig.ret.clone());
-        let got = self.block(&f.body, Some(&sig.ret))?;
-        let line = f.body.tail.as_ref().map_or(f.line, |t| t.line);
+        let got = self.block(body, Some(&sig.ret))?;
+        let line = body.tail.as_ref().map_or(line, |t| t.line);
         self.coerce(&got, &sig.ret, line)?;
-        self.no_move_by_index_tail(&f.body)
+        self.no_move_by_index_tail(body)
     }
 
     fn param_local(&mut self, id: ExprId, mode: Mode, mutable: bool, ty: Ty) {

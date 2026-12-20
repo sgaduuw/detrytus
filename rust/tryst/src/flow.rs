@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::Error;
 use crate::check::Typed;
-use crate::resolve::LocalId;
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::Item;
 
 /// One step from a value into a part of it.
@@ -192,6 +192,8 @@ pub struct Node {
 /// One function body's graph. Node 0 is the entry.
 #[derive(Debug, Clone)]
 pub struct Cfg {
+    /// The function or method whose body it is.
+    pub def: Def,
     pub file: String,
     pub nodes: Vec<Node>,
     pub projs: Vec<Proj>,
@@ -225,10 +227,10 @@ pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
     for (idx, (_, item)) in t.program.items.iter().enumerate() {
         let file = &t.program.meta[idx].file;
         match item {
-            Item::Fn(f) => out.push(lower::lower(t, file, f)?),
+            Item::Fn(f) => out.push(lower::lower(t, Def::Fn(ItemId(idx)), file, f)?),
             Item::Impl(imp) => {
-                for m in &imp.methods {
-                    out.push(lower::lower(t, file, m)?);
+                for (k, m) in imp.methods.iter().enumerate() {
+                    out.push(lower::lower(t, Def::Method(ItemId(idx), k), file, m)?);
                 }
             }
             _ => {}

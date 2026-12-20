@@ -1,0 +1,190 @@
+//! Type arguments inferred at one use of a generic item (docs/tryst.md
+//! section 13): a variable for each parameter the use leaves to the
+//! checker, bound by unifying the item's parameter types with the
+//! arguments' and its result with the type expected of it. Variables live
+//! for one use: a use that leaves one open is an error naming the
+//! parameter, so no variable reaches a recorded type, and no body is
+//! instantiated here.
+
+use super::{Checker, R};
+use crate::resolve::ItemId;
+use crate::syntax::*;
+use crate::types::{Ty, any_part};
+
+/// One use of a generic item being checked: a call, a variant, a struct
+/// literal.
+pub(super) struct Inst {
+    /// The use as written, for messages.
+    pub shown: String,
+    /// The item whose type parameters `args` are for.
+    pub item: ItemId,
+    /// The method of `item` used, whose own parameters and bounds count.
+    pub method: Option<usize>,
+    /// One per parameter of `item` (in a trait, `Self` last): a variable
+    /// for those in `open`, the parameter itself for the rest.
+    pub args: Vec<Ty>,
+    pub open: Vec<u32>,
+    /// The variables before this use's, which `finish` drops back to.
+    mark: usize,
+}
+
+pub(super) fn has_vars(ty: &Ty) -> bool {
+    any_part(ty, &|t| matches!(t, Ty::Var(_)))
+}
+
+impl Checker<'_> {
+    /// A use of `item` (of its `method`) with a fresh variable for each
+    /// parameter the use gives: the item's own and the method's, and a
+    /// trait's `Self` when `trait_self`.
+    pub(super) fn begin(
+        &mut self,
+        shown: &str,
+        item: ItemId,
+        method: Option<usize>,
+        trait_self: bool,
+    ) -> Inst {
+        let mark = self.vars.len();
+        let params = self.p.type_params.get(&item).map_or(&[][..], Vec::as_slice);
+        let mut args: Vec<Ty> = (0..params.len() as u32).map(|i| Ty::Param(item, i)).collect();
+        let mut open = Vec::new();
+        for (i, info) in params.iter().enumerate() {
+            if info.method.is_none() || info.method == method {
+                args[i] = self.fresh();
+                open.push(i as u32);
+            }
+        }
+        if trait_self {
+            open.push(args.len() as u32);
+            let v = self.fresh();
+            args.push(v);
+        }
+        Inst { shown: shown.to_string(), item, method, args, open, mark }
+    }
+
+    fn fresh(&mut self) -> Ty {
+        self.vars.push(None);
+        Ty::Var(self.vars.len() as u32 - 1)
+    }
+
+    /// `ty` with every variable bound so far put in, and projections of
+    /// known types resolved.
+    pub(super) fn resolved(&self, ty: &Ty) -> Ty {
+        self.normalize(&self.zonk(ty))
+    }
+
+    fn zonk(&self, ty: &Ty) -> Ty {
+        let z = |t: &Ty| Box::new(self.zonk(t));
+        match ty {
+            Ty::Var(v) => match &self.vars[*v as usize] {
+                Some(t) => self.zonk(t),
+                None => ty.clone(),
+            },
+            Ty::Array(t, n) => Ty::Array(z(t), *n),
+            Ty::Slice(t) => Ty::Slice(z(t)),
+            Ty::Ptr(m, t) => Ty::Ptr(*m, z(t)),
+            Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.zonk(t)).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.zonk(t)).collect()),
+            Ty::Assoc(b, tr, i) => Ty::Assoc(z(b), *tr, *i),
+            _ => ty.clone(),
+        }
+    }
+
+    /// Makes `a` and `b` one type, binding variables; false when they
+    /// cannot be. `Never` fits any type and binds nothing.
+    pub(super) fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (a, b) = (self.resolved(a), self.resolved(b));
+        match (&a, &b) {
+            (Ty::Var(x), Ty::Var(y)) if x == y => true,
+            (Ty::Never, _) | (_, Ty::Never) => true,
+            (Ty::Var(x), t) | (t, Ty::Var(x)) => {
+                if any_part(t, &|p| p == &Ty::Var(*x)) {
+                    return false;
+                }
+                self.vars[*x as usize] = Some(t.clone());
+                true
+            }
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify(x, y),
+            (Ty::Slice(x), Ty::Slice(y)) => self.unify(x, y),
+            (Ty::Ptr(p, x), Ty::Ptr(q, y)) => p == q && self.unify(x, y),
+            (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && self.unify_all(xs, ys),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, ys),
+            (Ty::Assoc(x, t, i), Ty::Assoc(y, u, j)) => t == u && i == j && self.unify(x, y),
+            _ => a == b,
+        }
+    }
+
+    fn unify_all(&mut self, xs: &[Ty], ys: &[Ty]) -> bool {
+        xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| self.unify(x, y))
+    }
+
+    /// The type expected of a use's result, `want`, as a hint: it binds
+    /// what it can, and a mismatch is left for the caller to report.
+    pub(super) fn hint(&mut self, ty: &Ty, want: Option<&Ty>) {
+        if let Some(w) = want {
+            let saved = self.vars.clone();
+            if !self.unify(ty, w) {
+                self.vars = saved;
+            }
+        }
+    }
+
+    /// `e` as a value for a parameter of type `want`, which may hold the
+    /// variables of the use being checked: an expected type flows into `e`
+    /// once it holds none.
+    pub(super) fn arg_against(&mut self, e: &Expr, want: &Ty) -> R<()> {
+        let want = self.resolved(want);
+        if !has_vars(&want) {
+            return self.expect(e, &want);
+        }
+        let got = self.expr(e, None)?;
+        if self.unify(&want, &got) {
+            return Ok(());
+        }
+        let want = self.resolved(&want);
+        self.coerce(&got, &want, e.line)
+    }
+
+    /// The use's type arguments, each known: refused when one is still
+    /// open or is a borrow, or when a bound of the item does not hold of
+    /// it. Its variables go.
+    pub(super) fn finish(&mut self, inst: Inst, line: usize) -> R<Vec<Ty>> {
+        let args: Vec<Ty> = inst.args.iter().map(|a| self.resolved(a)).collect();
+        for &i in &inst.open {
+            let what = self.param_name(inst.item, i);
+            let arg = &args[i as usize];
+            if has_vars(arg) {
+                return self.err(
+                    line,
+                    format!(
+                        "`{}`: the type parameter `{what}` of `{}` is not known here: give it, or the type the result is expected to have",
+                        inst.shown,
+                        self.p.items[inst.item.0].0.last().expect("a named item"),
+                    ),
+                );
+            }
+            if any_part(arg, &|t| matches!(t, Ty::Slice(_))) {
+                return self.err(
+                    line,
+                    format!(
+                        "a borrow cannot be a type argument: `{what}` of `{}` would be `{}`",
+                        inst.shown,
+                        self.show(arg)
+                    ),
+                );
+            }
+        }
+        self.vars.truncate(inst.mark);
+        self.check_bounds(&inst, &args, line)?;
+        Ok(args)
+    }
+
+    /// The name of parameter `i` of `item`, as written; `Self` past a
+    /// trait's own.
+    pub(super) fn param_name(&self, item: ItemId, i: u32) -> String {
+        self.p
+            .type_params
+            .get(&item)
+            .and_then(|ps| ps.get(i as usize))
+            .map_or_else(|| "Self".to_string(), |info| info.name.clone())
+    }
+}

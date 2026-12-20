@@ -139,8 +139,8 @@ pub struct Program {
     pub assoc_of: HashMap<ExprId, Def>,
     /// The first construct a later pass cannot handle yet, which `check`
     /// refuses at once: stage 2 syntax the parser noted
-    /// (`Module::unsupported`), and a use of the prelude, whose types are
-    /// generic. Each pass that learns a construct stops noting it.
+    /// (`Module::unsupported`). Each pass that learns a construct stops
+    /// noting it.
     pub unsupported: Option<Error>,
 }
 
@@ -172,6 +172,9 @@ pub struct WhereBound {
     /// The bounded type, whose path `uses` has.
     pub ty: ExprId,
     pub bounds: Vec<ItemId>,
+    /// The method whose `where` it is, as in `TypeParamInfo::method`:
+    /// such a bound holds in that method's body only.
+    pub method: Option<usize>,
 }
 
 /// The path the prelude's module has, and its file.
@@ -319,13 +322,6 @@ struct Resolver {
     prelude: Option<usize>,
     /// The module of each item.
     item_mod: Vec<usize>,
-    /// The first use of the prelude from another module, if any: the
-    /// checker refuses it until it learns generics, and the prelude's
-    /// items are in the program only when something uses them.
-    prelude_use: Option<Error>,
-    /// The first `Self` written as a type, which the checker does not
-    /// know yet (it is refused as stage 2 beside `prelude_use`).
-    self_use: Option<Error>,
     /// What each trait declares, by item index (`Def::TraitMethod`,
     /// `Def::AssocType`).
     trait_members: HashMap<ItemId, Vec<TraitMember>>,
@@ -382,8 +378,6 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         scopes: Vec::new(),
         prelude: None,
         item_mod: Vec::new(),
-        prelude_use: None,
-        self_use: None,
         trait_members: HashMap::new(),
         tparams: Vec::new(),
         scope_bounds: Vec::new(),
@@ -411,21 +405,8 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
     r.import(&d.uses)?;
     let mut items = d.items;
     r.collect_impls(&mut items, &d.impls)?;
-    // The program's items, then the prelude's if anything used one: the
-    // prelude is generic, so a program that does not name it has no use
-    // for it in the passes after this one. Its items come last, since it
-    // is the last module loaded.
-    let own = r.item_mod.iter().take_while(|&&m| Some(m) != r.prelude).count();
-    for (i, (_, item)) in items.iter().enumerate().take(own) {
+    for (i, (_, item)) in items.iter().enumerate() {
         r.walk_item(ItemId(i), item)?;
-    }
-    if r.prelude_use.is_some() {
-        for (i, (_, item)) in items.iter().enumerate().skip(own) {
-            r.walk_item(ItemId(i), item)?;
-        }
-    } else {
-        items.truncate(own);
-        r.item_mod.truncate(own);
     }
     r.check_symbols(&items, &r.item_mod.clone())?;
     let meta = r
@@ -448,7 +429,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         type_params: r.type_params,
         where_bounds: r.where_bounds,
         assoc_of: r.assoc_of,
-        unsupported: unsupported.or(r.prelude_use).or(r.self_use),
+        unsupported,
     })
 }
 
@@ -1167,7 +1148,7 @@ impl Resolver {
                 if matches!(def, Def::Prim(_)) {
                     return self.err(t.line, format!("`{}` takes no type arguments", p.join("::")));
                 }
-                self.record(t.id, def, t.line);
+                self.record(t.id, def);
                 args.iter().try_for_each(|a| self.ty(a))?;
             }
             TypeKind::Tuple(elems) => elems.iter().try_for_each(|e| self.ty(e))?,
@@ -1285,7 +1266,7 @@ impl Resolver {
             }
             ExprKind::StructLit { path, fields } => {
                 let def = self.path_def(path, Want::Adt, e.line)?;
-                self.record(e.id, def, e.line);
+                self.record(e.id, def);
                 fields.iter().try_for_each(|f| self.expr(&f.value))?;
             }
             ExprKind::Array(elems) => elems.iter().try_for_each(|x| self.expr(x))?,
@@ -1351,11 +1332,11 @@ impl Resolver {
         if !shorthand && let Some(Cursor::Def(def)) = self.head_def(name, &[Ns::Value]) {
             match def {
                 Def::Const(_) => {
-                    self.record(p.id, def, p.line);
+                    self.record(p.id, def);
                     return Ok(());
                 }
                 Def::Variant(t, i) if self.enum_variants[&t][i].1 => {
-                    self.record(p.id, def, p.line);
+                    self.record(p.id, def);
                     return Ok(());
                 }
                 Def::Variant(..) => {
@@ -1399,16 +1380,16 @@ impl Resolver {
             PatKind::Bind(name) => self.bind_name(p, name, b, false)?,
             PatKind::Path(path) => {
                 let def = self.path_def(path, Want::UnitPattern, p.line)?;
-                self.record(p.id, def, p.line);
+                self.record(p.id, def);
             }
             PatKind::Tuple { path, pats, .. } => {
                 let def = self.path_def(path, Want::Variant, p.line)?;
-                self.record(p.id, def, p.line);
+                self.record(p.id, def);
                 pats.iter().try_for_each(|q| self.pattern(q, b))?;
             }
             PatKind::Struct { path, fields, .. } => {
                 let def = self.path_def(path, Want::Adt, p.line)?;
-                self.record(p.id, def, p.line);
+                self.record(p.id, def);
                 for f in fields {
                     // `Rect { w }` always binds `w`, as in Rust.
                     match &f.pat.kind {

@@ -821,9 +821,9 @@ fn f() -> Option { Option::Just(1) }
 fn g(o: Option) -> Word { match o { Option::Nothing => 0, Option::Just(n) => n } }");
     let (mine, _) = item(&p, "Option");
     assert_eq!(p.uses[&ret(func(&p, "f")).id], Def::Enum(mine));
-    // A stage 1 program that does not use the prelude has none of it in
-    // its items: the checker never sees it.
-    assert!(p.items.iter().all(|(path, _)| path[0] != "prelude"), "{:?}", p.items);
+    // The prelude's items are there too, after the program's own.
+    let (prelude, _) = item(&p, "prelude.Option");
+    assert!(prelude.0 > mine.0, "{:?}", p.items);
     // Hidden in a module, not in the others.
     let p = loaded(&[
         ("main.tst", "mod a; fn f() -> Option[Word] { None }"),
@@ -843,10 +843,11 @@ fn a_module_may_not_be_named_prelude() {
 }
 
 #[test]
-fn a_program_that_uses_the_prelude_is_refused_by_the_checker_as_stage_2() {
-    let path = project(&[("main.tst", "fn main() -> Word {\n    let o = None;\n    0\n}")]);
+fn a_program_that_uses_the_prelude_is_checked_and_refused_before_lowering() {
+    let src = "fn main() -> Word {\n    let o: Option[Word] = None;\n    0\n}";
+    let path = project(&[("main.tst", src)]);
     let e = detrytus_tryst::compile(&path).expect_err("not yet");
-    assert!(e.error.message.contains("prelude") && e.error.message.contains("stage 2"), "{e}");
+    assert!(e.error.message.contains("generics are not lowered yet"), "{e}");
     assert_eq!(e.error.line, 2);
 }
 
@@ -1153,13 +1154,14 @@ fn a_trait_has_its_items_once() {
 }
 
 #[test]
-fn generics_load_and_the_checker_refuses_them_as_stage_2() {
-    // Resolution accepts what this pass knows; a program that uses it is
-    // refused at the start of the checker, by name and stage, at its line.
+fn generics_load_and_are_checked_and_refused_before_lowering() {
+    // Resolution accepts what this pass knows; the checker checks it, and
+    // a program that uses it is refused before lowering, by name, at its
+    // line.
     let path = project(&[("main.tst", "fn main() -> Word {\n    0\n}\nfn id[T](x: T) -> T { x }")]);
     let e = detrytus_tryst::compile(&path).expect_err("not yet");
     assert_eq!(e.error.line, 4);
-    assert!(e.error.message.contains("generics") && e.error.message.contains("stage 2"), "{e}");
+    assert!(e.error.message.contains("generics are not lowered yet"), "{e}");
     // A name that resolves wrongly is still the resolver's error.
     let e = one_refused("fn id[T](x: U) -> T { x }");
     assert_eq!(e.message, "unknown name `U`");
@@ -1168,30 +1170,26 @@ fn generics_load_and_the_checker_refuses_them_as_stage_2() {
 // --- review round 1 ------------------------------------------------------------
 
 #[test]
-fn self_as_a_type_in_an_inherent_impl_is_checked_or_refused_as_stage_2() {
-    // `Self` is stage 2 (sections 13 and 14) and the parser does not note
-    // it, so resolution or the checker must handle it: a panic in the
-    // checker fails this test.
+fn self_as_a_type_in_an_inherent_impl_is_the_impls_type() {
+    // `Self` (sections 13 and 14) is the checker's: in an inherent impl
+    // of a type without parameters it compiles as that type.
     let path = project(&[(
         "main.tst",
-        "struct S { a: Word }\nimpl S {\n    fn me(self) -> Self { self }\n}\nfn main() -> Word { 0 }",
+        "struct S { a: Word }\nimpl S {\n    fn me(sink self) -> Self { self }\n}\nfn main() -> Word { 0 }",
     )]);
-    if let Err(e) = detrytus_tryst::compile(&path) {
-        assert_eq!(e.error.line, 3, "{e}");
-        assert!(e.error.message.contains("stage 2"), "{e}");
-    }
+    detrytus_tryst::compile(&path).unwrap_or_else(|e| panic!("refused: {e}"));
 }
 
 #[test]
-fn self_in_a_cast_or_a_let_type_is_refused_as_stage_2_too() {
-    for body in ["let x: Self = self; 0", "self.a as Self"] {
-        let src =
-            format!("struct S {{ a: Word }}\nimpl S {{\n    fn me(self) -> Word {{ {body} }}\n}}");
-        let path = project(&[("main.tst", &src)]);
-        let e = detrytus_tryst::compile(&path).expect_err("refused");
-        assert_eq!(e.error.line, 3, "{e}");
-        assert!(e.error.message.contains("`Self`") && e.error.message.contains("stage 2"), "{e}");
-    }
+fn self_in_a_let_type_or_a_cast_is_the_impls_type() {
+    let src = "struct S { a: Word }\nimpl S {\n    fn me(self) -> Word { let x: Self = S { a: self.a }; x.a }\n}\nfn main() -> Word { 0 }";
+    let path = project(&[("main.tst", src)]);
+    detrytus_tryst::compile(&path).unwrap_or_else(|e| panic!("refused: {e}"));
+    let src = "struct S { a: Word }\nimpl S {\n    fn me(self) -> Word { self.a as Self }\n}";
+    let path = project(&[("main.tst", src)]);
+    let e = detrytus_tryst::compile(&path).expect_err("refused");
+    assert_eq!(e.error.line, 3, "{e}");
+    assert!(e.error.message.contains("`S`"), "{e}");
 }
 
 #[test]
