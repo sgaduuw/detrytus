@@ -822,9 +822,20 @@ fn a_generic_program_gets_its_move_and_borrow_errors_before_lowering() {
         "fn sw[T](inout a: T, inout b: T) {}\nfn f[T](inout x: T) {\n sw(inout x, inout x);\n}\nfn main() -> Word { 0 }",
     );
     assert!(e.contains("main.tst:3: cannot pass `x` `inout`"), "{e}");
-    // A generic program with neither is still refused before lowering.
-    let e = compile_error("fn id[T](sink x: T) -> T { x }\nfn main() -> Word { 0 }");
-    assert!(e.contains("generics are not lowered yet"), "{e}");
+    // A generic program with neither compiles, and its unused generic
+    // emits nothing.
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-borrows-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.tst"), "fn id[T](sink x: T) -> T { x }\nfn main() -> Word { 0 }")
+        .unwrap();
+    let got = detrytus_tryst::compile(&dir.join("main.tst"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let asm = got.expect("compiles").assembly;
+    assert!(!asm.contains("id$"), "{asm}");
 }
 
 #[test]

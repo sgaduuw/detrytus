@@ -1,7 +1,7 @@
 //! Patterns (docs/tryst.md section 5): each checked against the type it
 //! matches, and the names it binds given their types and holds.
 
-use super::{Checker, Field, Hold, LocalKind, LocalTy, R, TUPLES_LATER};
+use super::{Checker, Field, Hold, LocalKind, LocalTy, R};
 use crate::consts::fits;
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
@@ -35,7 +35,6 @@ impl Checker<'_> {
                 for (q, t) in pats.iter().zip(elems) {
                     self.pattern(q, t, hold)?;
                 }
-                self.later(TUPLES_LATER, line);
             }
             PatKind::Wild => {}
             PatKind::Bind(name) => match self.p.uses.get(&p.id) {

@@ -6,7 +6,6 @@
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::is_place;
 use crate::consts::{FALSE, TRUE, pow3, wrap};
-use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::{TRYTE_TRITS, Ty, WORD_TRITS};
@@ -21,6 +20,7 @@ impl Lower<'_, '_> {
             && !matches!(
                 e.kind,
                 ExprKind::If { .. }
+                    | ExprKind::IfLet { .. }
                     | ExprKind::Match { .. }
                     | ExprKind::Block(_)
                     | ExprKind::Unsafe(_)
@@ -33,12 +33,6 @@ impl Lower<'_, '_> {
             return Ok(self.read(&loc, &ty));
         }
         Ok(match &e.kind {
-            ExprKind::GenericPath { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::TupleField { .. }
-            | ExprKind::Try(_)
-            | ExprKind::IfLet { .. }
-            | ExprKind::WhileLet { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
             ExprKind::Unit => Vec::new(),
             ExprKind::Int(v) => self.literal(*v, &ty),
             ExprKind::Char(c) => self.literal(i128::from(*c), &ty),
@@ -75,17 +69,32 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::Cast { expr, .. } => self.cast(expr, &ty)?,
-            ExprKind::Call { callee, args } => self.call(callee, args, None)?,
+            ExprKind::Call { callee, args } => self.call(e, callee, args, None)?,
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None)?,
-            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
                 // Their base is a temporary: a field or element of an
                 // aggregate value.
                 let loc = self.place(e)?;
                 self.read(&loc, &ty)
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
-            ExprKind::StructLit { .. } | ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+            ExprKind::StructLit { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::GenericPath { .. } => {
                 unreachable!("an aggregate, built in a temporary above")
+            }
+            ExprKind::Try(x) => match self.try_payload(x)? {
+                Some(part) => self.read(&part, &ty),
+                None => Vec::new(),
+            },
+            ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
+                self.if_let(e, pat, scrutinee, then, otherwise.as_ref())?
+            }
+            ExprKind::WhileLet { pat, scrutinee, body } => {
+                self.while_let(pat, scrutinee, body)?;
+                Vec::new()
             }
             ExprKind::If { links, otherwise } => self.if_chain(e, links, otherwise.as_ref())?,
             ExprKind::While { cond, body } => {
@@ -226,6 +235,10 @@ impl Lower<'_, '_> {
             }
             BinOp::Cmp => {
                 let opty = self.operand_ty(lhs, rhs);
+                if width(&opty).is_none() {
+                    let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
+                    return Ok(vec![self.three_way_at(&opty, a, b)]);
+                }
                 let a = self.value_as(lhs, &opty)?;
                 let b = self.value_as(rhs, &opty)?;
                 Ok(vec![self.three_way(&opty, &a, &b)])
@@ -381,6 +394,11 @@ impl Lower<'_, '_> {
             }
             ExprKind::Binary { op, lhs, rhs } if op.is_comparison() => {
                 let opty = self.operand_ty(lhs, rhs);
+                if width(&opty).is_none() {
+                    let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
+                    self.compare_at(*op, &opty, a, b, to, when);
+                    return Ok(());
+                }
                 let a = self.value_as(lhs, &opty)?;
                 let b = self.value_as(rhs, &opty)?;
                 self.compare(*op, &opty, &a, &b, to, when);

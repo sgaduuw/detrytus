@@ -696,10 +696,11 @@ fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
 }
 
 #[test]
-fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
-    // The checker takes generics, traits, derive and tuples (Task 4), and
-    // the move and exclusivity checks run on them (Task 6); lowering does
-    // not yet, and the first such construct, by position, is named.
+fn checked_stage_2_code_compiles() {
+    // The checker takes generics, traits, derive and tuples (Task 4), the
+    // move and exclusivity checks run on them (Task 6), and lowering
+    // takes them (Task 7). Each case names its construct and the line it
+    // is on.
     let cases: &[(&[&str], &str, usize)] = &[
         (&["fn max[T](sink a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
@@ -767,9 +768,8 @@ fn checked_stage_2_code_is_refused_before_lowering_naming_it() {
     ];
     for (lines, what, line) in cases {
         let src = lines.join("\n");
-        let e = compile_error(&src);
-        assert!(e.contains(what) && e.contains("not lowered yet"), "{src:?}: {e}");
-        assert!(e.contains(&format!("main.tst:{line}:")), "{src:?}: wanted line {line}: {e}");
+        with_file(&src, |p| compile(p))
+            .unwrap_or_else(|e| panic!("{what} on line {line}: {src:?}: {e}"));
     }
 }
 

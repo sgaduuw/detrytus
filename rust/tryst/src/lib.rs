@@ -97,8 +97,8 @@ fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
     let typed = check::check(load(path)?)?;
     let warnings = exhaust::check_matches(&typed)?;
     let rest = || {
-        // Stage 1 has no drops, so lowering needs nothing from the move
-        // check but its verdict.
+        // Stages 1 and 2 have no drops, so lowering needs nothing from the
+        // move check but its verdict.
         moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
         // Checked stage 2 code that lowering cannot take yet is refused

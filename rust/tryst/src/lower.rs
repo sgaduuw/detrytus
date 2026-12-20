@@ -5,7 +5,7 @@
 //! operators and conversions, `call` calls, builtins and panics,
 //! `place` where values live and how memory is reached, `aggregate`
 //! structs, enums and arrays in memory, `matching` the `match`
-//! expression.
+//! expression, `mono` the instances of generic code.
 //!
 //! Values are evaluated in the order `crate::flow` lowers them (R37 M6):
 //! operands and arguments left to right, the right side of an assignment
@@ -22,11 +22,14 @@
 
 mod aggregate;
 mod call;
+mod compare;
 mod dword;
 mod expr;
 mod matching;
+pub(crate) mod mono;
 mod place;
 
+pub(crate) use aggregate::{struct_fields, variant_fields};
 pub(crate) use dword::{DIV, helper};
 pub(crate) use expr::split_dword;
 
@@ -37,7 +40,6 @@ use detrytus_tc::alloc;
 use crate::Error;
 use crate::check::{Sig, Typed};
 use crate::emit::Data;
-use crate::error::REFUSED_BEFORE_CHECK;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::Ty;
@@ -151,6 +153,10 @@ const INLINE_MAX: usize = 4;
 pub(crate) struct Lower<'a, 'm> {
     t: &'a Typed,
     m: &'m mut Module<'a>,
+    /// The instance being lowered, whose types every checked type is
+    /// read at; none for a helper (`dword::helper`), which is no
+    /// function of the program's.
+    inst: Option<mono::Instance>,
     file: String,
     /// The function's assembly symbol.
     sym: String,
@@ -173,28 +179,30 @@ pub(crate) struct Lower<'a, 'm> {
     oob: Option<String>,
 }
 
-/// The function `f`, with signature `sig`, as the lines after its
-/// comment: its label and its code. `recv` is a method's receiver type.
+/// The instance `inst` as the lines after its comment: its label and its
+/// code.
 pub(crate) fn function(
     m: &mut Module,
     file: &str,
-    sym: &str,
-    f: &FnDef,
-    sig: &Sig,
-    recv: Option<Ty>,
+    inst: &mono::Instance,
     main: bool,
 ) -> R<Vec<String>> {
     let t = m.t;
+    let f = mono::body(t, inst.def).expect("an instance has a body");
+    let sig = mono::sig(t, inst);
+    let sym = mono::symbol(t, inst);
+    let sym = sym.as_str();
     let mut l = Lower {
         t,
         m,
+        inst: Some(inst.clone()),
         file: file.to_string(),
         sym: sym.to_string(),
         body: Vec::new(),
         labels: 0,
         slots: 0,
         locals: HashMap::new(),
-        addressed: addressed(t, f),
+        addressed: addressed(t, f.block),
         loops: Vec::new(),
         ret: sig.ret.clone(),
         unit_main: main && sig.ret == Ty::Unit,
@@ -202,17 +210,17 @@ pub(crate) fn function(
         oob: None,
     };
     let results = if l.unit_main { 1 } else { words(&sig.ret) };
-    let stack_params = l.params(f, sig, recv)?;
+    let stack_params = l.params(&f, &sig, mono::receiver(t, inst))?;
     let v = match l.ret_slot {
         // Built where the caller wants it.
         Some(slot) => {
-            l.stmts(&f.body)?;
-            if let Some(tail) = &f.body.tail {
+            l.stmts(f.block)?;
+            if let Some(tail) = &f.block.tail {
                 l.init_at(&Loc::Mem(slot, 0), &sig.ret, tail)?;
             }
             Vec::new()
         }
-        None => l.block(&f.body)?,
+        None => l.block(f.block)?,
     };
     l.set_results(&v);
     if let Some(oob) = l.oob.clone() {
@@ -280,10 +288,10 @@ fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
     out
 }
 
-/// The locals of `f` passed `inout` by name, which need an address.
-fn addressed(t: &Typed, f: &FnDef) -> HashSet<LocalId> {
+/// The locals of `body` passed `inout` by name, which need an address.
+fn addressed(t: &Typed, body: &Block) -> HashSet<LocalId> {
     let mut out = HashSet::new();
-    let _ = walk_body(&f.body, &mut |e: &Expr| -> Result<(), ()> {
+    let _ = walk_body(body, &mut |e: &Expr| -> Result<(), ()> {
         let args = match &e.kind {
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args,
             _ => return Ok(()),
@@ -326,14 +334,35 @@ impl<'a> Lower<'a, '_> {
         (0..n).map(|_| self.vreg()).collect()
     }
 
+    /// `e`'s type in this instance.
     fn ty(&self, e: &Expr) -> Ty {
-        self.t.types[&e.id].clone()
+        self.mono(&self.t.types[&e.id])
+    }
+
+    /// A checked type, written in the parameters of the instance's item,
+    /// at the instance's types.
+    fn mono(&self, ty: &Ty) -> Ty {
+        match &self.inst {
+            Some(inst) => mono::concrete(self.t, inst, ty),
+            None => ty.clone(),
+        }
+    }
+
+    /// The type of local `l` in this instance.
+    fn local_ty(&self, l: LocalId) -> Ty {
+        self.mono(&self.t.locals[l.0 as usize].ty)
     }
 
     /// Frame room for a value of `ty`: its place, from `s0` (abi.md 2.4:
     /// `ra` at -3, the caller's `s0` at -6, locals below), centred on a
     /// word when it is word-aligned and starting at the slot's lowest
     /// tryte otherwise (abi.md 1.2).
+    ///
+    /// A slot is never given to anything else for the rest of the
+    /// function. That keeps ruling V: a temporary lives until the
+    /// outermost call of its statement returns, so a view of one passed
+    /// straight to a call (`two(mk(1).words(), mk(50).words())`) reads
+    /// it intact. Reusing slots must keep that span.
     fn allocate(&mut self, ty: &Ty) -> Loc {
         let layout = self.t.adts.layout(ty);
         self.slots += (i128::from(layout.size) + 2) / 3;
@@ -357,10 +386,10 @@ impl<'a> Lower<'a, '_> {
     /// Binds the receiver and parameters from where the caller put them,
     /// after the hidden address of an aggregate result; whether any came
     /// on the stack.
-    fn params(&mut self, f: &FnDef, sig: &Sig, recv: Option<Ty>) -> R<bool> {
+    fn params(&mut self, f: &mono::Body, sig: &Sig, recv: Option<Ty>) -> R<bool> {
         let hidden = usize::from(width(&sig.ret).is_none());
         let mut params: Vec<(ExprId, Mode, Ty, usize)> = Vec::new();
-        if let (Some(r), Some(ty)) = (&f.receiver, recv) {
+        if let (Some(r), Some(ty)) = (f.receiver, recv) {
             params.push((r.id, r.mode, ty, r.line));
         }
         for (p, pt) in f.params.iter().zip(&sig.params) {
@@ -442,7 +471,7 @@ impl<'a> Lower<'a, '_> {
         for s in &b.stmts {
             match s {
                 Stmt::Let { id, init, .. } => self.let_stmt(*id, init.as_ref())?,
-                Stmt::LetPat { .. } => unreachable!("{REFUSED_BEFORE_CHECK}"),
+                Stmt::LetPat { pat, init, .. } => self.let_pattern(pat, init)?,
                 Stmt::Expr { expr, .. } => {
                     self.value(expr)?;
                 }
@@ -453,7 +482,7 @@ impl<'a> Lower<'a, '_> {
 
     fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>) -> R<()> {
         let local = self.t.program.bindings[&id];
-        let ty = self.t.locals[local.0 as usize].ty.clone();
+        let ty = self.local_ty(local);
         let loc = match width(&ty) {
             None => {
                 let loc = self.allocate(&ty);

@@ -8,11 +8,10 @@ mod statics;
 
 use crate::Error;
 use crate::check::Typed;
+use crate::lower::mono::{self, Instance};
 use crate::lower::{self, Module};
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
-use crate::types::Ty;
-use crate::walk::walk_body;
 
 /// The bare-machine start code (R5): `_start`, which calls `main` and
 /// powers off with its result, `putc` and `tryst_panic`.
@@ -108,50 +107,30 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
     ];
-    // Each function, in item order.
-    let mut fns: Vec<Fn<'_>> = Vec::new();
+    // The functions that are not generic, which are code as they stand,
+    // and the statics.
+    let mut roots = Vec::new();
     let mut statics = Vec::new();
     for (i, (_, item)) in t.program.items.iter().enumerate() {
         let id = ItemId(i);
-        let file = &t.program.meta[i].file;
-        let root = t.program.meta[i].module.is_empty();
         match item {
-            // A generic body becomes code only at its instances, which
-            // lowering does not make yet (Task 7). The not-lowered gate
-            // stops a program's own, so only the prelude's reach here.
-            Item::Fn(_) if t.generic_body(Def::Fn(id)) => {}
             // A normal build checks tests and leaves them out (section 11).
-            Item::Fn(f) if tests || !f.test => fns.push(Fn {
-                def: Def::Fn(id),
-                f,
-                file,
-                comment: format!("# fn {}, {file}:{}", f.name, f.line),
-                recv: None,
-                main: root && f.name == "main",
-            }),
+            Item::Fn(f) if !t.generic_body(Def::Fn(id)) && (tests || !f.test) => {
+                roots.push(Instance::plain(Def::Fn(id)));
+            }
             Item::Impl(imp) => {
-                for (idx, f) in imp.methods.iter().enumerate() {
-                    let def = Def::Method(id, idx);
-                    if t.generic_body(def) {
-                        continue;
-                    }
-                    let recv = Ty::Adt(t.program.impl_type[&id], Vec::new());
-                    fns.push(Fn {
-                        def,
-                        f,
-                        file,
-                        comment: format!("# fn {}, {file}:{}", symbol(t, def), f.line),
-                        recv: f.receiver.as_ref().map(|_| recv),
-                        main: false,
-                    });
-                }
+                let defs = (0..imp.methods.len()).map(|k| Def::Method(id, k));
+                roots.extend(defs.filter(|&d| !t.generic_body(d)).map(Instance::plain));
             }
             Item::Static(s) => statics.push((id, s)),
             _ => {}
         }
     }
+    // A generic body is code only at the instances the program's calls
+    // make of it; one no call makes emits nothing.
+    let nodes = mono::instances(t, roots)?;
     // Lowered callees first, so a small one is there to copy into its
-    // callers; written out in item order.
+    // callers.
     let mut m = Module {
         t,
         data: &mut data,
@@ -160,17 +139,20 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         inlined: 0,
         helpers: BTreeSet::new(),
     };
-    let mut lowered: Vec<Vec<String>> = vec![Vec::new(); fns.len()];
-    for i in callees_first(t, &fns) {
-        let u = &fns[i];
-        let sym = symbol(t, u.def);
-        lowered[i] =
-            lower::function(&mut m, u.file, &sym, u.f, &t.sigs[&u.def], u.recv.clone(), u.main)?;
+    let mut lowered: Vec<Vec<String>> = vec![Vec::new(); nodes.len()];
+    for i in callees_first(&nodes) {
+        let inst = &nodes[i].inst;
+        let file = &t.program.meta[mono::item_of(inst.def).0].file;
+        lowered[i] = lower::function(&mut m, file, inst, is_main(t, inst.def))?;
     }
-    for (u, lines) in fns.iter().zip(lowered) {
+    // Written out in item order, a generic item's instances where it
+    // stands, in the order they were made.
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    order.sort_by_key(|&i| place(nodes[i].inst.def));
+    for i in order {
         code.push(String::new());
-        code.push(u.comment.clone());
-        code.extend(lines);
+        code.push(comment(t, &nodes[i].inst));
+        code.extend(std::mem::take(&mut lowered[i]));
     }
     // The helpers the code calls, which call none.
     for sym in std::mem::take(&mut m.helpers) {
@@ -182,7 +164,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     code.push(String::new());
     if tests {
         code.push("# The tests, in source order".to_string());
-        code.extend(run_tests(t, &fns));
+        code.extend(run_tests(t));
     } else {
         code.push("# The entry".to_string());
         code.push(format!("{ENTRY}: j     main"));
@@ -203,7 +185,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
 /// The test runner, defined as the entry: for each test, in source order, `test NAME ... `,
 /// the test, then `ok`. A panic inside a test never returns, so the
 /// ones after it do not run. It gives 0, which `_start` powers off with.
-fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
+fn run_tests(t: &Typed) -> Vec<String> {
     let put = |text: &str, out: &mut Vec<String>| {
         for c in text.chars() {
             out.push(format!("        li    a0, {}", u32::from(c)));
@@ -218,20 +200,27 @@ fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
     // Where a test stands in the source: the lines of its modules' `mod`
     // items from the root down, then its own line. A module's tests
     // thus run where its `mod` item stands.
-    let place = |u: &Fn| {
-        let Def::Fn(id) = u.def else { unreachable!("a test is a function") };
+    let place = |(id, f): &(ItemId, &FnDef)| {
         let module = &t.program.meta[id.0].module;
         let mut at: Vec<usize> =
             (1..=module.len()).map(|n| t.program.mod_lines[&module[..n].to_vec()]).collect();
-        at.push(u.f.line);
+        at.push(f.line);
         at
     };
-    let mut tests: Vec<&Fn> = fns.iter().filter(|u| u.f.test).collect();
-    tests.sort_by_key(|u| place(u));
-    for u in tests {
-        let Def::Fn(id) = u.def else { unreachable!("a test is a function") };
+    let mut tests: Vec<(ItemId, &FnDef)> = t
+        .program
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, item))| match item {
+            Item::Fn(f) if f.test => Some((ItemId(i), f)),
+            _ => None,
+        })
+        .collect();
+    tests.sort_by_key(place);
+    for (id, _) in tests {
         put(&format!("test {} ... ", t.program.items[id.0].0.join("::")), &mut out);
-        out.push(format!("        call  {}", symbol(t, u.def)));
+        out.push(format!("        call  {}", symbol(t, Def::Fn(id))));
         put("ok\n", &mut out);
     }
     out.extend([
@@ -243,51 +232,51 @@ fn run_tests(t: &Typed, fns: &[Fn]) -> Vec<String> {
     out
 }
 
-/// A function or method to lower.
-struct Fn<'a> {
-    def: Def,
-    f: &'a FnDef,
-    file: &'a str,
-    comment: String,
-    recv: Option<Ty>,
-    main: bool,
+/// Whether `def` is the program's `main`, in its root module.
+fn is_main(t: &Typed, def: Def) -> bool {
+    let Def::Fn(id) = def else { return false };
+    t.program.meta[id.0].module.is_empty()
+        && matches!(&t.program.items[id.0].1, Item::Fn(f) if f.name == "main")
 }
 
-/// The indices of `fns` in an order where each function comes after the
+/// Where `def` stands in the source: its item, then its place there.
+fn place(def: Def) -> (usize, usize) {
+    match def {
+        Def::Fn(id) => (id.0, 0),
+        Def::Method(id, k) => (id.0, k),
+        Def::TraitMethod(id, j) => (id.0, j as usize),
+        other => unreachable!("a function, not {other:?}"),
+    }
+}
+
+/// The comment before an instance's code: its name, or its symbol when
+/// it is a method or generic, and where it is written.
+fn comment(t: &Typed, inst: &Instance) -> String {
+    let id = mono::item_of(inst.def);
+    let file = &t.program.meta[id.0].file;
+    let line = mono::body(t, inst.def).expect("an instance has a body").line;
+    match (&t.program.items[id.0].1, inst.types.is_empty()) {
+        (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),
+        _ => format!("# fn {}, {file}:{line}", mono::symbol(t, inst)),
+    }
+}
+
+/// The indices of `nodes` in an order where each instance comes after the
 /// ones it calls, unless they call it back (recursion). A depth-first
 /// walk of the calls with a stack of its own, so a long chain of calls
 /// costs no host stack.
-fn callees_first(t: &Typed, fns: &[Fn]) -> Vec<usize> {
-    let index: HashMap<Def, usize> = fns.iter().enumerate().map(|(i, u)| (u.def, i)).collect();
-    let calls: Vec<Vec<usize>> = fns
-        .iter()
-        .map(|u| {
-            let mut out = Vec::new();
-            let _ = walk_body(&u.f.body, &mut |e: &Expr| -> Result<(), ()> {
-                let def = match &e.kind {
-                    ExprKind::Call { callee, .. } => t.program.uses.get(&callee.id),
-                    ExprKind::MethodCall { .. } => t.methods.get(&e.id),
-                    _ => None,
-                };
-                if let Some(&i) = def.and_then(|d| index.get(d)) {
-                    out.push(i);
-                }
-                Ok(())
-            });
-            out
-        })
-        .collect();
-    let mut seen = vec![false; fns.len()];
-    let mut order = Vec::with_capacity(fns.len());
-    for start in 0..fns.len() {
+fn callees_first(nodes: &[mono::Node]) -> Vec<usize> {
+    let mut seen = vec![false; nodes.len()];
+    let mut order = Vec::with_capacity(nodes.len());
+    for start in 0..nodes.len() {
         if seen[start] {
             continue;
         }
         seen[start] = true;
-        // Each entry: a function and how many of its calls are walked.
+        // Each entry: an instance and how many of its calls are walked.
         let mut stack = vec![(start, 0)];
         while let Some((i, next)) = stack.last_mut() {
-            if let Some(&c) = calls[*i].get(*next) {
+            if let Some(&c) = nodes[*i].calls.get(*next) {
                 *next += 1;
                 if !seen[c] {
                     seen[c] = true;

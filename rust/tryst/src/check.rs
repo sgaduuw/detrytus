@@ -168,6 +168,11 @@ pub struct Typed {
     pub bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
     /// Each `impl`'s type, written in the impl's own parameters.
     pub impl_self: HashMap<ItemId, Ty>,
+    /// Each trait impl's associated types, by name.
+    pub impl_assoc: HashMap<ItemId, Vec<(String, Ty)>>,
+    /// The prelude's `Option` and `Result`, which `?` takes.
+    pub option: Option<ItemId>,
+    pub result: Option<ItemId>,
     /// The first construct in the program's own code (not the prelude's)
     /// that lowering cannot handle yet: `compile` refuses it once the
     /// checks are done. The tasks that teach lowering narrow it.
@@ -204,6 +209,11 @@ impl Typed {
     /// (`Sig::lends`).
     pub fn lends(&self, e: &Expr) -> Option<(usize, Mode)> {
         lends(&self.sigs, &self.calls, e)
+    }
+
+    /// Which `impl` gives a type a trait, and what a projection is.
+    pub(crate) fn impls(&self) -> traits::Impls<'_> {
+        traits::Impls { p: &self.program, impl_self: &self.impl_self, impl_assoc: &self.impl_assoc }
     }
 }
 
@@ -267,16 +277,7 @@ struct Checker<'p> {
 }
 
 /// What `Typed::not_lowered` names.
-const GENERICS_LATER: &str = "generics are not lowered yet";
-const TUPLES_LATER: &str = "tuples are not lowered yet";
-const TRAITS_LATER: &str = "traits are not lowered yet";
-const DERIVE_LATER: &str = "`#[derive]` is not lowered yet";
 const PRIMITIVE_METHODS_LATER: &str = "methods on primitives are not lowered yet";
-const CLONE_LATER: &str = "`clone` is not lowered yet";
-const COMPARE_LATER: &str = "comparing a struct, an enum, a tuple or an array is not lowered yet";
-const TRY_LATER: &str = "`?` is not lowered yet";
-const IF_LET_LATER: &str = "`if let` is not lowered yet";
-const WHILE_LET_LATER: &str = "`while let` is not lowered yet";
 
 pub fn check(p: Program) -> Result<Typed, Error> {
     // Name resolution knows all of stage 2's syntax; this pass not yet,
@@ -325,6 +326,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         known,
         bounds,
         impl_self,
+        impl_assoc,
+        option,
+        result,
         not_lowered,
         ..
     } = c;
@@ -343,6 +347,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         known,
         bounds,
         impl_self,
+        impl_assoc,
+        option,
+        result,
         not_lowered,
     })
 }
@@ -422,7 +429,6 @@ impl Checker<'_> {
                     tys.push(self.ty(a)?);
                 }
                 self.type_args(id, &path.join("::"), &tys, t.line)?;
-                self.later(GENERICS_LATER, t.line);
                 Ty::Adt(id, tys)
             }
             TypeKind::Tuple(elems) => {
@@ -432,7 +438,6 @@ impl Checker<'_> {
                     self.no_borrow(&ty, "a tuple element", e.line)?;
                     tys.push(ty);
                 }
-                self.later(TUPLES_LATER, t.line);
                 Ty::Tuple(tys)
             }
             TypeKind::Array(elem, len) => {
@@ -617,20 +622,13 @@ impl Checker<'_> {
     fn expr_kind(&mut self, e: &Expr, want: Option<&Ty>) -> R<Ty> {
         let line = e.line;
         Ok(match &e.kind {
-            ExprKind::Try(x) => {
-                self.later(TRY_LATER, line);
-                self.try_expr(x, want, line)?
-            }
+            ExprKind::Try(x) => self.try_expr(x, want, line)?,
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
-                self.later(IF_LET_LATER, line);
                 self.if_let(pat, scrutinee, then, otherwise.as_ref(), want)?
             }
-            ExprKind::WhileLet { pat, scrutinee, body } => {
-                self.later(WHILE_LET_LATER, line);
-                self.while_let(pat, scrutinee, body)?
-            }
+            ExprKind::WhileLet { pat, scrutinee, body } => self.while_let(pat, scrutinee, body)?,
             ExprKind::GenericPath { path, args } => self.path(e, path, args, want)?,
-            ExprKind::Tuple(elems) => self.tuple(elems, want, line)?,
+            ExprKind::Tuple(elems) => self.tuple(elems, want)?,
             ExprKind::TupleField { expr, index } => self.tuple_field(expr, *index, line)?,
             ExprKind::Unit => Ty::Unit,
             ExprKind::Int(v) => self.int_literal(*v, want, line)?,
@@ -953,9 +951,6 @@ impl Checker<'_> {
             let sym = format!("`{}`", op_symbol(op));
             return self.err(line, self.lacks_message(&sym, ty, &part, d));
         }
-        if !matches!(ty, Ty::Param(..) | Ty::Assoc(..)) {
-            self.later(COMPARE_LATER, line);
-        }
         Ok(true)
     }
 
@@ -1193,7 +1188,7 @@ impl Checker<'_> {
     }
 
     /// `(a, b)`: each element takes the type expected of it, if any.
-    fn tuple(&mut self, elems: &[Expr], want: Option<&Ty>, line: usize) -> R<Ty> {
+    fn tuple(&mut self, elems: &[Expr], want: Option<&Ty>) -> R<Ty> {
         let wants = match want {
             Some(Ty::Tuple(ts)) if ts.len() == elems.len() => Some(ts.clone()),
             _ => None,
@@ -1205,14 +1200,12 @@ impl Checker<'_> {
             self.no_move_by_index(x)?;
             tys.push(t);
         }
-        self.later(TUPLES_LATER, line);
         Ok(Ty::Tuple(tys))
     }
 
     /// `t.0`.
     fn tuple_field(&mut self, x: &Expr, index: u32, line: usize) -> R<Ty> {
         let t = self.expr(x, None)?;
-        self.later(TUPLES_LATER, line);
         match &t {
             Ty::Tuple(ts) => match ts.get(index as usize) {
                 Some(e) => Ok(e.clone()),
@@ -1324,7 +1317,7 @@ impl Checker<'_> {
                 Stmt::Let { id, name, mutable, ty, init, line } => {
                     self.let_stmt(*id, name, *mutable, ty.as_ref(), init.as_ref(), *line)?
                 }
-                Stmt::LetPat { pat, ty, init, line } => {
+                Stmt::LetPat { pat, ty, init, .. } => {
                     let declared = ty.as_ref().map(|t| self.ty(t)).transpose()?;
                     let t = match declared {
                         Some(d) => {
@@ -1335,7 +1328,6 @@ impl Checker<'_> {
                     };
                     let hold = self.hold(init);
                     self.pattern(pat, &t, hold)?;
-                    self.later(TUPLES_LATER, *line);
                     self.types[&init.id].clone()
                 }
                 Stmt::Expr { expr, semi } => {

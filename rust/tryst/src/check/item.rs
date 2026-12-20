@@ -120,8 +120,7 @@ impl Checker<'_> {
     }
 
     /// The type each `where` clause bounds, for the bounds in scope, and
-    /// a `Sync` bound refused; a generic item or a trait is not lowered
-    /// yet.
+    /// a `Sync` bound refused.
     fn where_types(&mut self, id: ItemId) -> R<()> {
         let mut all: Vec<&Generics> = Vec::new();
         let line = match &self.p.items[id.0].1 {
@@ -147,7 +146,6 @@ impl Checker<'_> {
                     TraitItem::Fn(f) => Some(&f.generics),
                     TraitItem::Type { .. } => None,
                 }));
-                self.later(TRAITS_LATER, t.line);
                 t.line
             }
             _ => return Ok(()),
@@ -158,9 +156,6 @@ impl Checker<'_> {
             }
         }
         self.no_sync_bound(id, line)?;
-        if self.p.type_params.get(&id).is_some_and(|ps| !ps.is_empty()) {
-            self.later(GENERICS_LATER, line);
-        }
         Ok(())
     }
 

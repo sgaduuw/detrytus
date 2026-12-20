@@ -262,6 +262,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<Str
     let mut l = Lower {
         t,
         m,
+        inst: None,
         file: file.to_string(),
         sym: sym.to_string(),
         body: Vec::new(),

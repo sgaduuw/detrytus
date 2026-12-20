@@ -49,9 +49,6 @@ impl Checker<'_> {
                 self.give(&mut inst, def, p, given, e.line)?;
                 self.hint(&Ty::Adt(t, inst.args.clone()), want);
                 let args = self.finish(inst, e.line)?;
-                if !args.is_empty() {
-                    self.later(GENERICS_LATER, e.line);
-                }
                 Ty::Adt(t, args)
             }
             Def::Builtin(b) if b.starts_with("Trit::") => Ty::Trit,
@@ -132,7 +129,6 @@ impl Checker<'_> {
                     params.push(ParamTy { name: "self".into(), mode, mutable, ty: me });
                 }
                 params.extend(sig.params.iter().cloned());
-                self.later(TRAITS_LATER, line);
                 let call = Call { record: Some((id, def)), params: &params, ret: &sig.ret };
                 self.call_with(call, inst, args, want, line)
             }
@@ -188,11 +184,7 @@ impl Checker<'_> {
         self.hint(&subst(ret, &inst.args), want);
         let shown = inst.shown.clone();
         self.args(&shown, &params, args, line)?;
-        let generic = !inst.open.is_empty();
         let type_args = self.finish(inst, line)?;
-        if generic {
-            self.later(GENERICS_LATER, line);
-        }
         if let Some((id, item)) = record {
             self.calls.insert(id, Callee { item, type_args: type_args.clone() });
         }
@@ -399,7 +391,6 @@ impl Checker<'_> {
                 let me = inst.args.last().expect("a trait's Self").clone();
                 self.unify(&me, &rt);
                 self.methods.insert(id, def);
-                self.later(TRAITS_LATER, line);
                 let call = Call { record: Some((id, def)), params: &sig.params, ret: &sig.ret };
                 self.call_with(call, inst, args, want, line)
             }
@@ -411,7 +402,6 @@ impl Checker<'_> {
                     return self
                         .err(line, self.lacks_message("`clone`", &rt, &part, Derived::Clone));
                 }
-                self.later(CLONE_LATER, line);
                 Ok(rt)
             }
             Found::Primitive(params, ret) => {
@@ -496,9 +486,6 @@ impl Checker<'_> {
             return self.err(e.line, format!("field `{}` of `{shown}` is not given", f.name));
         }
         let args = self.finish(inst, e.line)?;
-        if !args.is_empty() {
-            self.later(GENERICS_LATER, e.line);
-        }
         Ok(Ty::Adt(owner, args))
     }
 }

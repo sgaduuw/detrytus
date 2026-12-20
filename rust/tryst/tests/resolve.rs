@@ -843,12 +843,10 @@ fn a_module_may_not_be_named_prelude() {
 }
 
 #[test]
-fn a_program_that_uses_the_prelude_is_checked_and_refused_before_lowering() {
+fn a_program_that_uses_the_prelude_compiles() {
     let src = "fn main() -> Word {\n    let o: Option[Word] = None;\n    0\n}";
     let path = project(&[("main.tst", src)]);
-    let e = detrytus_tryst::compile(&path).expect_err("not yet");
-    assert!(e.error.message.contains("generics are not lowered yet"), "{e}");
-    assert_eq!(e.error.line, 2);
+    detrytus_tryst::compile(&path).expect("compiles");
 }
 
 #[test]
@@ -1155,15 +1153,13 @@ fn a_trait_has_its_items_once() {
 }
 
 #[test]
-fn generics_load_and_are_checked_and_refused_before_lowering() {
-    // Resolution accepts what this pass knows; the checker checks it, and
-    // a program that uses it is refused before lowering, by name, at its
-    // line.
+fn generics_load_and_are_checked_and_compile() {
+    // Resolution accepts what this pass knows, the checker checks it, and
+    // a generic no call instantiates emits nothing.
     let path =
         project(&[("main.tst", "fn main() -> Word {\n    0\n}\nfn id[T](sink x: T) -> T { x }")]);
-    let e = detrytus_tryst::compile(&path).expect_err("not yet");
-    assert_eq!(e.error.line, 4);
-    assert!(e.error.message.contains("generics are not lowered yet"), "{e}");
+    let asm = detrytus_tryst::compile(&path).expect("compiles").assembly;
+    assert!(!asm.contains("id$"), "{asm}");
     // A name that resolves wrongly is still the resolver's error.
     let e = one_refused("fn id[T](x: U) -> T { x }");
     assert_eq!(e.message, "unknown name `U`");

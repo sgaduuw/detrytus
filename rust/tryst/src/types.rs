@@ -303,9 +303,16 @@ impl Adts {
         (l.size <= MEMORY_TRYTES).then_some(l)
     }
 
-    /// A struct's field offsets from its address, and its layout.
-    pub fn struct_layout(&self, s: ItemId) -> (Vec<i64>, Layout) {
-        self.try_struct_layout(s, &[]).expect("the checker refuses a type larger than memory")
+    /// A struct's field offsets from its address, and its layout, at
+    /// type arguments `args` (none for a struct that is not generic).
+    pub fn struct_layout(&self, s: ItemId, args: &[Ty]) -> (Vec<i64>, Layout) {
+        self.try_struct_layout(s, args).expect("the checker refuses a type larger than memory")
+    }
+
+    /// A tuple's element offsets from its address, and its layout: a
+    /// struct's of the same fields (section 16).
+    pub fn tuple_layout(&self, elems: &[Ty]) -> (Vec<i64>, Layout) {
+        place(&elems.iter().map(|t| self.layout(t)).collect::<Vec<_>>())
     }
 
     fn try_struct_layout(&self, s: ItemId, args: &[Ty]) -> Option<(Vec<i64>, Layout)> {
@@ -316,11 +323,11 @@ impl Adts {
         Some(place(&fields))
     }
 
-    /// An enum's tag and each variant's payload offsets (abi.md 1.3):
-    /// the one place the enum layout is decided (R41), so a change to
-    /// abi.md's rule changes only this.
-    pub fn enum_layout(&self, e: ItemId) -> EnumLayout {
-        self.try_enum_layout(e, &[]).expect("the checker refuses a type larger than memory")
+    /// An enum's tag and each variant's payload offsets (abi.md 1.3) at
+    /// type arguments `args`: the one place the enum layout is decided
+    /// (R41), so a change to abi.md's rule changes only this.
+    pub fn enum_layout(&self, e: ItemId, args: &[Ty]) -> EnumLayout {
+        self.try_enum_layout(e, args).expect("the checker refuses a type larger than memory")
     }
 
     fn try_enum_layout(&self, e: ItemId, args: &[Ty]) -> Option<EnumLayout> {
@@ -407,7 +414,7 @@ mod tests {
         let mut adts = Adts::default();
         let s = ItemId(0);
         adts.structs.insert(s, [Ty::Word, Ty::Tryte, Ty::Tryte, Ty::Word].map(field).to_vec());
-        let (offsets, l) = adts.struct_layout(s);
+        let (offsets, l) = adts.struct_layout(s, &[]);
         assert_eq!(offsets, vec![0, 2, 3, 6]);
         assert_eq!(l, Layout { size: 9, word_aligned: true });
         assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Adt(s, vec![])), 2)).size, 18);
@@ -422,7 +429,7 @@ mod tests {
             shape,
             vec![vec![], vec![field(Ty::Word)], vec![field(Ty::Word), field(Ty::Tryte)]],
         );
-        let shape = adts.enum_layout(shape);
+        let shape = adts.enum_layout(shape, &[]);
         assert_eq!((shape.tag, shape.tag_offset), (WORD, 0));
         assert_eq!(shape.payloads, vec![vec![], vec![3], vec![3, 5]]);
         assert_eq!(shape.layout, Layout { size: 9, word_aligned: true });
@@ -432,7 +439,7 @@ mod tests {
             key,
             vec![vec![], vec![field(Ty::Tryte)], vec![field(Ty::Trit), field(Ty::Tryte)]],
         );
-        let key = adts.enum_layout(key);
+        let key = adts.enum_layout(key, &[]);
         assert_eq!((key.tag, key.tag_offset), (TRYTE, 0));
         assert_eq!(key.payloads, vec![vec![], vec![1], vec![1, 2]]);
         assert_eq!(key.layout, Layout { size: 3, word_aligned: false });

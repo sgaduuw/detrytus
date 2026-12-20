@@ -65,7 +65,6 @@ impl Checker<'_> {
                     );
                 }
                 if !list.is_empty() {
-                    c.later(DERIVE_LATER, line);
                     c.derives.insert(id, list);
                 }
                 Ok(())

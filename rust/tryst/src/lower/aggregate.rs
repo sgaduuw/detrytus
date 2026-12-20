@@ -1,12 +1,34 @@
-//! Structs, enums and arrays in memory (docs/tryst.md section 3, abi.md
-//! 1.2 and 1.3): built where they are wanted, field by field, and copied
-//! byte for byte, which is what a move is in stage 1 (it has no drops).
+//! Structs, enums, tuples and arrays in memory (docs/tryst.md sections 3
+//! and 16, abi.md 1.2 and 1.3): built where they are wanted, field by
+//! field, and copied byte for byte, which is what a move is in stage 1
+//! and 2 (they have no drops). A generic struct's or enum's fields are
+//! laid out at its type arguments.
 
 use super::{Loc, Lower, R, Reg, width};
-use crate::check::is_place;
-use crate::resolve::{Def, ItemId};
+use crate::check::{Typed, is_place};
+use crate::resolve::Def;
 use crate::syntax::*;
-use crate::types::Ty;
+use crate::types::{Field, Ty, subst};
+
+/// The fields of the struct `ty`, at its type arguments, and their
+/// offsets from its address.
+pub(crate) fn struct_fields(t: &Typed, ty: &Ty) -> (Vec<Field>, Vec<i64>) {
+    let Ty::Adt(s, args) = ty else { unreachable!("a struct, not {ty:?}") };
+    (at_args(t, &t.adts.structs[s], args), t.adts.struct_layout(*s, args).0)
+}
+
+/// The fields of variant `i` of the enum `ty`, at its type arguments, and
+/// their offsets from its address.
+pub(crate) fn variant_fields(t: &Typed, ty: &Ty, i: usize) -> (Vec<Field>, Vec<i64>) {
+    let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
+    (at_args(t, &t.adts.enums[e][i], args), t.adts.enum_layout(*e, args).payloads.swap_remove(i))
+}
+
+/// `fields`, written in their type's parameters, at `args`.
+fn at_args(t: &Typed, fields: &[Field], args: &[Ty]) -> Vec<Field> {
+    let impls = t.impls();
+    fields.iter().map(|f| Field { ty: impls.normalize(&subst(&f.ty, args)), ..f.clone() }).collect()
+}
 
 /// At most this many words, or trytes for an aggregate of trytes, are
 /// copied a load and a store at a time; more are one `tmove`, which
@@ -76,44 +98,54 @@ impl Lower<'_, '_> {
                 }
             }
             (ExprKind::StructLit { fields, .. }, _) => match self.t.program.uses[&e.id] {
-                Def::Struct(s) => {
-                    let offsets = self.t.adts.struct_layout(s).0;
-                    let defs = self.t.adts.structs[&s].clone();
+                Def::Struct(_) => {
+                    let (defs, offsets) = self.struct_fields(ty);
                     self.fields_at(base, off, &defs, &offsets, fields)?;
                 }
-                Def::Variant(t, i) => {
-                    let payload = self.tag_at(base, off, t, i);
-                    let defs = self.t.adts.enums[&t][i].clone();
+                Def::Variant(_, i) => {
+                    self.tag_at(base, off, ty, i);
+                    let (defs, payload) = self.variant_fields(ty, i);
                     self.fields_at(base, off, &defs, &payload, fields)?;
                 }
                 other => unreachable!("the checker gives a struct or variant, not {other:?}"),
             },
-            (ExprKind::Path(_), _) => {
-                let Def::Variant(t, i) = self.t.program.uses[&e.id] else {
+            (ExprKind::Path(_) | ExprKind::GenericPath { .. }, _) => {
+                let Def::Variant(_, i) = self.t.program.uses[&e.id] else {
                     unreachable!("an aggregate path that is not a place is a unit variant")
                 };
-                self.tag_at(base, off, t, i);
+                self.tag_at(base, off, ty, i);
             }
             (ExprKind::Call { callee, args }, _) => match self.t.program.uses[&callee.id] {
-                Def::Variant(t, i) => {
+                Def::Variant(_, i) => {
                     // Each value straight into its field, left to right.
-                    let payload = self.tag_at(base, off, t, i);
-                    let defs = self.t.adts.enums[&t][i].clone();
+                    self.tag_at(base, off, ty, i);
+                    let (defs, payload) = self.variant_fields(ty, i);
                     for ((a, f), at) in args.iter().zip(&defs).zip(&payload) {
                         self.init_at(&Loc::Mem(base, off + i128::from(*at)), &f.ty, &a.expr)?;
                     }
                 }
                 _ => {
                     let dest = self.address_of(loc);
-                    self.call(callee, args, Some(dest))?;
+                    self.call(e, callee, args, Some(dest))?;
                 }
             },
             (ExprKind::MethodCall { recv, args, .. }, _) => {
                 let dest = self.address_of(loc);
                 self.method_call(e, recv, args, Some(dest))?;
             }
+            (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
+                let offsets = self.t.adts.tuple_layout(ts).0;
+                for ((x, et), at) in elems.iter().zip(ts).zip(offsets) {
+                    self.init_at(&Loc::Mem(base, off + i128::from(at)), et, x)?;
+                }
+            }
+            (ExprKind::Try(x), _) => {
+                if let Some(part) = self.try_payload(x)? {
+                    self.copy(loc, &part, ty);
+                }
+            }
             // A field or element of a temporary.
-            (ExprKind::Field { .. } | ExprKind::Index { .. }, _) => {
+            (ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. }, _) => {
                 let src = self.place(e)?;
                 self.copy(loc, &src, ty);
             }
@@ -147,19 +179,27 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
-    /// Writes variant `i`'s tag into the enum `t` at `base + off`, and
-    /// gives the variant's field offsets.
-    fn tag_at(&mut self, base: Reg, off: i128, t: ItemId, i: usize) -> Vec<i64> {
-        let mut l = self.t.adts.enum_layout(t);
+    pub(super) fn struct_fields(&self, ty: &Ty) -> (Vec<Field>, Vec<i64>) {
+        struct_fields(self.t, ty)
+    }
+
+    pub(super) fn variant_fields(&self, ty: &Ty, i: usize) -> (Vec<Field>, Vec<i64>) {
+        variant_fields(self.t, ty, i)
+    }
+
+    /// Writes variant `i`'s tag into the enum `ty` at `base + off`.
+    pub(super) fn tag_at(&mut self, base: Reg, off: i128, ty: &Ty, i: usize) {
+        let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
+        let l = self.t.adts.enum_layout(*e, args);
         let k = self.int(i as i128);
         let op = if l.tag.word_aligned { "sw" } else { "st" };
         self.emit(format!("{op}    {k}, {}({base})", off + i128::from(l.tag_offset)));
-        std::mem::take(&mut l.payloads[i])
     }
 
-    /// The tag of the enum `t` at `base + off`, in a register.
-    pub(super) fn tag(&mut self, base: Reg, off: i128, t: ItemId) -> Reg {
-        let l = self.t.adts.enum_layout(t);
+    /// The tag of the enum `ty` at `base + off`, in a register.
+    pub(super) fn tag(&mut self, base: Reg, off: i128, ty: &Ty) -> Reg {
+        let Ty::Adt(e, args) = ty else { unreachable!("an enum, not {ty:?}") };
+        let l = self.t.adts.enum_layout(*e, args);
         let r = self.vreg();
         let op = if l.tag.word_aligned { "lw" } else { "lt" };
         self.emit(format!("{op}    {r}, {}({base})", off + i128::from(l.tag_offset)));

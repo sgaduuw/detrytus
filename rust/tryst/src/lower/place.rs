@@ -4,7 +4,7 @@
 //! `index out of bounds`.
 
 use super::{Loc, Lower, R, Reg, width};
-use crate::check::{Typed, constant_index, is_place};
+use crate::check::{constant_index, is_place};
 use crate::emit::symbol;
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -30,8 +30,14 @@ impl Lower<'_, '_> {
             }
             ExprKind::Field { expr, name } => {
                 let (b, o) = self.memory(expr)?;
-                let Ty::Adt(s, _) = self.ty(expr) else { unreachable!("only structs have fields") };
-                Ok(Loc::Mem(b, o + i128::from(field_offset(self.t, s, name))))
+                let (fields, offsets) = self.struct_fields(&self.ty(expr));
+                let i = fields.iter().position(|f| f.name == *name).expect("the checker's field");
+                Ok(Loc::Mem(b, o + i128::from(offsets[i])))
+            }
+            ExprKind::TupleField { expr, index } => {
+                let (b, o) = self.memory(expr)?;
+                let Ty::Tuple(ts) = self.ty(expr) else { unreachable!("only tuples have `.0`") };
+                Ok(Loc::Mem(b, o + i128::from(self.t.adts.tuple_layout(&ts).0[*index as usize])))
             }
             ExprKind::Index { expr, index } => self.index(expr, index),
             _ => unreachable!("only a place has a place"),
@@ -200,12 +206,6 @@ impl Lower<'_, '_> {
         self.emit(format!("add   {at}, {base}, {scaled}"));
         at
     }
-}
-
-/// The offset of struct `s`'s field `name` from its address.
-pub(super) fn field_offset(t: &Typed, s: crate::resolve::ItemId, name: &str) -> i64 {
-    let i = t.adts.structs[&s].iter().position(|f| f.name == name).expect("the checker's field");
-    t.adts.struct_layout(s).0[i]
 }
 
 /// Held in one tryte (abi.md 1.1): loaded with `lt`, stored with `st`.

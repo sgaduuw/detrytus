@@ -186,65 +186,21 @@ impl Checker<'_> {
 
     // --- impls -----------------------------------------------------------------
 
-    /// The `impl` of `tr` whose type `ty` is, and the impl's arguments
-    /// there; its own bounds are not checked (`lacking` does that).
+    /// The impls as lowering sees them too (`Impls`).
+    pub(super) fn impls(&self) -> Impls<'_> {
+        Impls { p: self.p, impl_self: &self.impl_self, impl_assoc: &self.impl_assoc }
+    }
+
     pub(super) fn impl_for(&self, tr: ItemId, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
-        self.p
-            .impls
-            .iter()
-            .filter(|i| i.trait_ == Some(tr))
-            .find_map(|i| Some((i.item, self.match_impl(i.item, ty)?)))
+        self.impls().impl_for(tr, ty)
     }
 
-    /// The arguments of `imp`'s own parameters at which its type is `ty`.
     pub(super) fn match_impl(&self, imp: ItemId, ty: &Ty) -> Option<Vec<Ty>> {
-        let pattern = self.impl_self.get(&imp)?;
-        let n = self.p.type_params.get(&imp).map_or(0, Vec::len);
-        let mut args = vec![None; n];
-        if !shape(pattern, ty, imp, &mut args) {
-            return None;
-        }
-        Some(
-            args.into_iter()
-                .enumerate()
-                .map(|(i, a)| a.unwrap_or(Ty::Param(imp, i as u32)))
-                .collect(),
-        )
+        self.impls().match_impl(imp, ty)
     }
 
-    /// `ty` with each projection of a known type made the type its `impl`
-    /// gives (`MemStore::Key` is `Word`); one of a parameter stays.
     pub(super) fn normalize(&self, ty: &Ty) -> Ty {
-        let n = |t: &Ty| Box::new(self.normalize(t));
-        match ty {
-            Ty::Assoc(base, tr, i) => {
-                let base = self.normalize(base);
-                if !matches!(base, Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_))
-                    && let Some((imp, args)) = self.impl_for(*tr, &base)
-                    && let Some((_, given)) = self
-                        .impl_assoc
-                        .get(&imp)
-                        .and_then(|v| v.iter().find(|(n, _)| *n == self.assoc_name(*tr, *i)))
-                {
-                    return self.normalize(&subst(given, &args));
-                }
-                Ty::Assoc(Box::new(base), *tr, *i)
-            }
-            Ty::Array(t, len) => Ty::Array(n(t), *len),
-            Ty::Slice(t) => Ty::Slice(n(t)),
-            Ty::Ptr(m, t) => Ty::Ptr(*m, n(t)),
-            Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
-            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
-            _ => ty.clone(),
-        }
-    }
-
-    fn assoc_name(&self, tr: ItemId, i: u32) -> &str {
-        let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
-        match &t.items[i as usize] {
-            TraitItem::Type { name, .. } => name,
-            TraitItem::Fn(f) => &f.name,
-        }
+        self.impls().normalize(ty)
     }
 
     /// Each `impl`'s type, in its own parameters, then each trait impl's
@@ -259,12 +215,6 @@ impl Checker<'_> {
         for (i, (_, item)) in self.p.items.iter().enumerate() {
             let Item::Impl(imp) = item else { continue };
             let id = ItemId(i);
-            if imp.trait_.is_some() {
-                self.in_item(id, |c| {
-                    c.later(TRAITS_LATER, imp.line);
-                    Ok(())
-                })?;
-            }
             let mut given = Vec::new();
             for a in &imp.assoc_types {
                 let ty = self.in_item(id, |c| {
@@ -449,6 +399,80 @@ impl Checker<'_> {
             ));
         }
         Ok(())
+    }
+}
+
+/// Which `impl` gives a type a trait, and what a projection of a known
+/// type is (section 14): what the checker asks while it checks, and
+/// lowering asks of each instance's types.
+pub(crate) struct Impls<'a> {
+    pub p: &'a Program,
+    /// Each `impl`'s type, in its own parameters.
+    pub impl_self: &'a HashMap<ItemId, Ty>,
+    /// Each trait impl's associated types, by name.
+    pub impl_assoc: &'a HashMap<ItemId, Vec<(String, Ty)>>,
+}
+
+impl Impls<'_> {
+    /// The `impl` of `tr` whose type `ty` is, and the impl's arguments
+    /// there; its own bounds are not checked (`lacking` does that).
+    pub(crate) fn impl_for(&self, tr: ItemId, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
+        self.p
+            .impls
+            .iter()
+            .filter(|i| i.trait_ == Some(tr))
+            .find_map(|i| Some((i.item, self.match_impl(i.item, ty)?)))
+    }
+
+    /// The arguments of `imp`'s own parameters at which its type is `ty`.
+    pub(crate) fn match_impl(&self, imp: ItemId, ty: &Ty) -> Option<Vec<Ty>> {
+        let pattern = self.impl_self.get(&imp)?;
+        let n = self.p.type_params.get(&imp).map_or(0, Vec::len);
+        let mut args = vec![None; n];
+        if !shape(pattern, ty, imp, &mut args) {
+            return None;
+        }
+        Some(
+            args.into_iter()
+                .enumerate()
+                .map(|(i, a)| a.unwrap_or(Ty::Param(imp, i as u32)))
+                .collect(),
+        )
+    }
+
+    /// `ty` with each projection of a known type made the type its `impl`
+    /// gives (`MemStore::Key` is `Word`); one of a parameter stays.
+    pub(crate) fn normalize(&self, ty: &Ty) -> Ty {
+        let n = |t: &Ty| Box::new(self.normalize(t));
+        match ty {
+            Ty::Assoc(base, tr, i) => {
+                let base = self.normalize(base);
+                if !matches!(base, Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_))
+                    && let Some((imp, args)) = self.impl_for(*tr, &base)
+                    && let Some((_, given)) = self
+                        .impl_assoc
+                        .get(&imp)
+                        .and_then(|v| v.iter().find(|(n, _)| *n == self.assoc_name(*tr, *i)))
+                {
+                    return self.normalize(&subst(given, &args));
+                }
+                Ty::Assoc(Box::new(base), *tr, *i)
+            }
+            Ty::Array(t, len) => Ty::Array(n(t), *len),
+            Ty::Slice(t) => Ty::Slice(n(t)),
+            Ty::Ptr(m, t) => Ty::Ptr(*m, n(t)),
+            Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
+            _ => ty.clone(),
+        }
+    }
+
+    fn assoc_name(&self, tr: ItemId, i: u32) -> &str {
+        let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
+        match &t.items[i as usize] {
+            TraitItem::Type { name, .. } => name,
+            TraitItem::Fn(f) => &f.name,
+        }
     }
 }
 

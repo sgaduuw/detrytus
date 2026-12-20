@@ -1,10 +1,11 @@
-//! Calls (docs/tryst.md sections 6, 7 and 9, abi.md 2): functions and
-//! `extern fn`s, builtins, and panics. Arguments are evaluated left to
-//! right (R37 M6) into registers of their own, then moved to `a0`..`a5`
-//! and the stack just before the call.
+//! Calls (docs/tryst.md sections 6, 7, 9 and 14, abi.md 2): functions,
+//! methods and trait methods at their instances, `extern fn`s, builtins,
+//! and panics. Arguments are evaluated left to right (R37 M6) into
+//! registers of their own, then moved to `a0`..`a5` and the stack just
+//! before the call.
 
-use super::{ARGS, ArgSlot, Lower, R, Reg, arg_slots, by_address, width, words};
-use crate::check::is_place;
+use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, width, words};
+use crate::check::{Sig, is_place};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
@@ -12,22 +13,43 @@ use crate::syntax::*;
 use crate::types::Ty;
 
 impl Lower<'_, '_> {
-    /// A call; `dest` is where an aggregate result goes, which is passed
-    /// as a hidden first argument (abi.md 2.3).
-    pub(super) fn call(&mut self, callee: &Expr, args: &[Arg], dest: Option<Reg>) -> R<Vec<Reg>> {
-        let def = self.t.program.uses[&callee.id];
-        match def {
-            Def::Fn(_) | Def::Method(..) => {
-                let sig = self.t.sigs[&def].clone();
+    /// The call `e` of `callee`; `dest` is where an aggregate result goes,
+    /// which is passed as a hidden first argument (abi.md 2.3).
+    pub(super) fn call(
+        &mut self,
+        e: &Expr,
+        callee: &Expr,
+        args: &[Arg],
+        dest: Option<Reg>,
+    ) -> R<Vec<Reg>> {
+        match self.t.program.uses[&callee.id] {
+            Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {
+                let (sym, sig) = self.callee(e);
                 let mut words = Vec::with_capacity(args.len() + 1);
                 words.extend(dest.map(|d| vec![d]));
-                for (p, a) in sig.params.iter().zip(args) {
-                    words.push(self.arg(p.mode, &p.ty, &a.expr, sig.external)?);
+                // A trait method called by path takes its receiver first.
+                let recv = sig.receiver.map(|(mode, _)| (mode, self.ty(&args[0].expr)));
+                let params =
+                    recv.into_iter().chain(sig.params.iter().map(|p| (p.mode, p.ty.clone())));
+                for ((mode, ty), a) in params.collect::<Vec<_>>().iter().zip(args) {
+                    words.push(self.arg(*mode, ty, &a.expr, sig.external)?);
                 }
-                Ok(self.finish_call(def, &sig.ret, &words, dest))
+                Ok(self.finish_call(&sym, &sig.ret, &words, dest))
             }
             Def::Builtin(b) => self.builtin(b, args),
             other => unreachable!("the checker calls functions, not {other:?}"),
+        }
+    }
+
+    /// The symbol and signature of what the call `e` calls, at the
+    /// instance its type arguments make here.
+    fn callee(&self, e: &Expr) -> (String, Sig) {
+        let c = &self.t.calls[&e.id];
+        let here = self.inst.as_ref().expect("only the program's functions make calls");
+        match mono::resolve(self.t, here, c) {
+            Some(inst) => (mono::symbol(self.t, &inst), mono::sig(self.t, &inst)),
+            // An `extern fn`, which is never generic.
+            None => (symbol(self.t, c.item), self.t.sigs[&c.item].clone()),
         }
     }
 
@@ -38,8 +60,8 @@ impl Lower<'_, '_> {
         args: &[Arg],
         dest: Option<Reg>,
     ) -> R<Vec<Reg>> {
-        if let Some(&def) = self.t.methods.get(&e.id) {
-            let sig = self.t.sigs[&def].clone();
+        if self.t.methods.contains_key(&e.id) {
+            let (sym, sig) = self.callee(e);
             let (mode, _) = sig.receiver.expect("a method has a receiver");
             let mut words = Vec::with_capacity(args.len() + 2);
             words.extend(dest.map(|d| vec![d]));
@@ -47,11 +69,25 @@ impl Lower<'_, '_> {
             for (p, a) in sig.params.iter().zip(args) {
                 words.push(self.arg(p.mode, &p.ty, &a.expr, false)?);
             }
-            return Ok(self.finish_call(def, &sig.ret, &words, dest));
+            return Ok(self.finish_call(&sym, &sig.ret, &words, dest));
+        }
+        debug_assert!(args.is_empty());
+        let ExprKind::MethodCall { name, .. } = &e.kind else { unreachable!("a method call") };
+        if name == "clone" {
+            // A derived `Clone` copies field by field, and with no drops
+            // and no heap (stage 2) that is the value's trytes.
+            let ty = self.ty(recv);
+            return match dest {
+                Some(d) => {
+                    let (b, o) = self.memory(recv)?;
+                    self.copy(&Loc::Mem(d, 0), &Loc::Mem(b, o), &ty);
+                    Ok(vec![d])
+                }
+                None => self.value_as(recv, &ty),
+            };
         }
         // `len`, of an array or a slice. The receiver is still evaluated,
         // for an index inside it and its bounds check.
-        debug_assert!(args.is_empty());
         match self.ty(recv) {
             Ty::Array(_, n) => {
                 self.memory(recv)?;
@@ -62,18 +98,18 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Calls `def` with `args` (the hidden result address first, if
+    /// Calls `sym` with `args` (the hidden result address first, if
     /// any) and gives its result: the result address for an aggregate.
     fn finish_call(
         &mut self,
-        def: Def,
+        sym: &str,
         ret: &Ty,
         args: &[Vec<Reg>],
         dest: Option<Reg>,
     ) -> Vec<Reg> {
         debug_assert_eq!(dest.is_some(), width(ret).is_none(), "a result address for an aggregate");
         let results = if dest.is_some() { 0 } else { words(ret) };
-        let out = self.emit_call(&symbol(self.t, def), args, results);
+        let out = self.emit_call(sym, args, results);
         dest.map_or(out, |d| vec![d])
     }
 

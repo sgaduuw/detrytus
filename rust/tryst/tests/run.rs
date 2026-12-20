@@ -952,3 +952,174 @@ fn projections_view_their_argument() {
         }";
     assert_eq!(exit(src), 10 + 90 * 1000 + 30 * 1_000_000 + 5 * 1_000_000_000);
 }
+
+// --- stage 2: generic code on the machine (Task 7) ----------------------------
+
+/// The symbols of the functions an image defines, in order.
+fn labels(asm: &str) -> Vec<&str> {
+    asm.lines().filter_map(|l| l.strip_suffix(':')).filter(|l| !l.starts_with(' ')).collect()
+}
+
+#[test]
+fn a_generic_function_is_one_function_per_type() {
+    let src = "
+        fn max[T: Ord + Copy](a: T, b: T) -> T { if a < b { b } else { a } }
+        fn unused[T](sink x: T) -> T { x }
+        fn main() -> Word {
+            let a = max(3, 9);
+            let b = max[Tryte](-4, -2) as Word;
+            let c = max(max(1, 5), 2);
+            a * 100 + b * 10 + c
+        }";
+    assert_eq!(exit(src), 900 - 20 + 5);
+    let asm = compiled(src).assembly;
+    let syms = labels(&asm);
+    assert!(syms.contains(&"max$Word") && syms.contains(&"max$Tryte"), "{syms:?}");
+    // One instance per set of type arguments, however often it is used;
+    // a generic item no one uses emits nothing.
+    assert_eq!(syms.iter().filter(|s| **s == "max$Word").count(), 1, "{syms:?}");
+    assert!(!asm.contains("unused"), "{asm}");
+}
+
+#[test]
+fn a_generic_struct_over_an_array() {
+    let src = "
+        struct Stack[T] { items: [T; 8], len: Word }
+        impl[T: Copy] Stack[T] {
+            fn push(inout self, x: T) -> bool {
+                if self.len == 8 { return false; }
+                self.items[self.len] = x;
+                self.len += 1;
+                true
+            }
+            fn pop(inout self) -> Option[T] {
+                if self.len == 0 { return None; }
+                self.len -= 1;
+                Some(self.items[self.len])
+            }
+        }
+        fn main() -> Word {
+            let mut w = Stack { items: [0; 8], len: 0 };
+            let mut t = Stack { items: [(0 as Tryte, false); 8], len: 0 };
+            for i in 0..10 { w.push(i); }
+            t.push((7, true));
+            t.push((-3, false));
+            let mut total = 0;
+            while let Some(x) = w.pop() { total += x; }
+            let mut odd = 0;
+            while let Some((v, flag)) = t.pop() {
+                if flag { odd += v as Word * 100; } else { odd += v as Word; }
+            }
+            total * 10000 + odd
+        }";
+    // 0 + 1 + ... + 7: the stack holds eight.
+    assert_eq!(exit(src), 28 * 10000 + 700 - 3);
+}
+
+#[test]
+fn tuples_are_returned_built_and_taken_apart() {
+    let src = "
+        fn split(w: Word) -> (Tryte, Word) { ((w % 100) as Tryte, w / 100) }
+        fn divmod(a: Word, b: Word) -> (Word, Word) { (a / b, a % b) }
+        fn swap[A, B](sink t: (A, B)) -> (B, A) { let (a, b) = t; (b, a) }
+        fn main() -> Word {
+            let (lo, hi) = split(12345);
+            let s = split(678);
+            let (q, r) = divmod(17, 5);
+            let t = (q, r > 1);
+            let m = match t { (3, true) => t.0 + 1, (_, _) => 0 };
+            let u = swap((true, 9 as Tryte));
+            lo as Word + hi * 100 + s.0 as Word * 1000000 + m * 100000000 + u.0 as Word * 1000000000
+        }";
+    assert_eq!(exit(src), 45 + 12300 + 78 * 1_000_000 + 4 * 100_000_000 + 9 * 1_000_000_000);
+}
+
+#[test]
+fn a_trait_default_method_runs_on_each_type() {
+    let src = "
+        trait Shape {
+            fn area(self) -> Word;
+            fn twice(self) -> Word { self.area() * 2 }
+        }
+        struct Sq { s: Word }
+        struct Rect { w: Word, h: Tryte }
+        struct Dot { x: Word }
+        impl Shape for Sq { fn area(self) -> Word { self.s * self.s } }
+        impl Shape for Rect { fn area(self) -> Word { self.w * self.h as Word } }
+        impl Shape for Dot {
+            fn area(self) -> Word { 0 }
+            fn twice(self) -> Word { 7 }
+        }
+        fn total[S: Shape](s: S) -> Word { s.twice() + Shape::area(s) }
+        fn main() -> Word {
+            let q = Sq { s: 3 };
+            let r = Rect { w: 2, h: 5 };
+            let d = Dot { x: 1 };
+            q.twice() + r.twice() * 100 + d.twice() * 10000 + total(Sq { s: 2 }) * 1000000
+        }";
+    assert_eq!(exit(src), 18 + 2000 + 70000 + 12_000_000);
+}
+
+#[test]
+fn an_associated_function_of_a_parameter() {
+    let src = "
+        trait Zero { fn origin() -> Self; fn is_zero(self) -> bool; }
+        impl Zero for Tryte { fn origin() -> Tryte { 0 } fn is_zero(self) -> bool { self == 0 } }
+        struct V { a: Word, b: Word }
+        impl Zero for V {
+            fn origin() -> V { V { a: 0, b: 0 } }
+            fn is_zero(self) -> bool { self.a == 0 && self.b == 0 }
+        }
+        fn count[T: Zero](sink x: T) -> Word {
+            let z = T::origin();
+            let mut n = 0;
+            if z.is_zero() { n += 1; }
+            if x.is_zero() { n += 10; }
+            n
+        }
+        fn main() -> Word { count(3 as Tryte) + count(V { a: 0, b: 0 }) * 100 }";
+    assert_eq!(exit(src), 1 + 1100);
+}
+
+#[test]
+fn endless_instantiation_is_refused() {
+    let src = "fn f[T: Copy](x: T) { f((x, x)); }\nfn main() { f(1); }";
+    assert_eq!(refused(src), "instantiating f goes deeper than 64 levels");
+}
+
+/// A chain of `n` generic functions, each calling the next.
+fn chain(n: usize) -> String {
+    let mut src = String::new();
+    for i in 0..n - 1 {
+        src.push_str(&format!("fn f{i}[T](sink x: T) -> T {{ f{}(x) }}\n", i + 1));
+    }
+    src.push_str(&format!("fn f{}[T](sink x: T) -> T {{ x }}\n", n - 1));
+    src.push_str("fn main() -> Word { f0(5) }\n");
+    src
+}
+
+#[test]
+fn instantiation_is_cut_off_below_64_levels() {
+    // 64 levels deep is the limit's own depth, and compiles.
+    assert_eq!(exit(&chain(64)), 5);
+    assert_eq!(refused(&chain(65)), "instantiating f64 goes deeper than 64 levels");
+}
+
+#[test]
+fn a_temporary_lives_until_its_statement_s_outermost_call_returns() {
+    // Ruling V: a view of a temporary passed straight to a call reads the
+    // temporary, which no later temporary of the statement overwrites.
+    let src = "
+        struct K { data: [Word; 4], len: Word }
+        impl K { fn words(self) -> [Word] from self { self.data[0..self.len] } }
+        fn mk(n: Word) -> K { K { data: [n, n + 1, n + 2, n + 3], len: 4 } }
+        fn make_k() -> K { mk(10) }
+        fn total(s: [Word]) -> Word {
+            let mut t = 0;
+            for i in 0..s.len() { t += s[i]; }
+            t
+        }
+        fn two(a: [Word], b: [Word]) -> Word { total(a) * 1000 + total(b) }
+        fn main() -> Word { total(make_k().words()) * 1000000 + two(mk(1).words(), mk(50).words()) }";
+    assert_eq!(exit(src), 46 * 1_000_000 + 10 * 1000 + 206);
+}

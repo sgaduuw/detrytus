@@ -25,7 +25,7 @@ pub(super) fn static_data(
     while let Ty::Array(e, _) = scalar {
         scalar = e;
     }
-    if matches!(scalar, Ty::Adt(..)) {
+    if matches!(scalar, Ty::Adt(..) | Ty::Tuple(_)) {
         return aggregate_data(t, id, s, data);
     }
     let directive = match scalar {
@@ -138,8 +138,11 @@ impl Image<'_> {
             }
             (ExprKind::StructLit { fields, .. }, _) => {
                 let (defs, offsets) = match self.t.program.uses[&e.id] {
-                    Def::Struct(s) => (adts.structs[&s].clone(), adts.struct_layout(s).0),
-                    Def::Variant(t, i) => (adts.enums[&t][i].clone(), self.tag(t, i, at)),
+                    Def::Struct(_) => lower::struct_fields(self.t, ty),
+                    Def::Variant(_, i) => {
+                        self.tag(ty, i, at);
+                        lower::variant_fields(self.t, ty, i)
+                    }
                     other => unreachable!("a struct or variant, not {other:?}"),
                 };
                 for init in fields {
@@ -148,20 +151,26 @@ impl Image<'_> {
                 }
             }
             (ExprKind::Call { callee, args }, Ty::Adt(..)) => {
-                let Def::Variant(t, i) = self.t.program.uses[&callee.id] else {
+                let Def::Variant(_, i) = self.t.program.uses[&callee.id] else {
                     unreachable!("the checker allows a variant's values in a static")
                 };
-                let offsets = self.tag(t, i, at);
-                let defs = adts.enums[&t][i].clone();
+                self.tag(ty, i, at);
+                let (defs, offsets) = lower::variant_fields(self.t, ty, i);
                 for ((a, f), off) in args.iter().zip(&defs).zip(offsets) {
                     self.put(&a.expr, &f.ty, offset(at, off))?;
                 }
             }
-            (ExprKind::Path(_), Ty::Adt(..)) => {
-                let Def::Variant(t, i) = self.t.program.uses[&e.id] else {
+            (ExprKind::Path(_) | ExprKind::GenericPath { .. }, Ty::Adt(..)) => {
+                let Def::Variant(_, i) = self.t.program.uses[&e.id] else {
                     unreachable!("a unit variant")
                 };
-                self.tag(t, i, at);
+                self.tag(ty, i, at);
+            }
+            (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
+                let offsets = adts.tuple_layout(ts).0;
+                for ((x, et), off) in elems.iter().zip(ts).zip(offsets) {
+                    self.put(x, et, offset(at, off))?;
+                }
             }
             (ExprKind::Unit, _) => {}
             (ExprKind::Float(text), _) => self.word(at, float(text)),
@@ -183,17 +192,16 @@ impl Image<'_> {
         Ok(())
     }
 
-    /// Writes variant `i`'s tag into the enum `t` at `at`, and gives its
-    /// field offsets.
-    fn tag(&mut self, t: ItemId, i: usize, at: usize) -> Vec<i64> {
-        let mut l = self.t.adts.enum_layout(t);
+    /// Writes variant `i`'s tag into the enum `ty` at `at`.
+    fn tag(&mut self, ty: &Ty, i: usize, at: usize) {
+        let Ty::Adt(e, args) = ty else { unreachable!("an enum") };
+        let l = self.t.adts.enum_layout(*e, args);
         let place = offset(at, l.tag_offset);
         if l.tag.word_aligned {
             self.word(place, i as i128);
         } else {
             self.trytes[place] = i as i128;
         }
-        std::mem::take(&mut l.payloads[i])
     }
 
     /// The word `v` centred on `at`, low trits first (isa.md 5.2).

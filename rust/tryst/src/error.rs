@@ -10,16 +10,6 @@ pub struct Error {
     pub message: String,
 }
 
-/// Why a match arm for stage 2 syntax cannot be reached: name resolution
-/// notes the first construct the checker cannot handle yet
-/// (`Program::unsupported`) and `check` refuses it before it looks at
-/// anything; what the checker and the checks after it take and lowering
-/// does not yet, the checker notes in `Typed::not_lowered`, which
-/// `compile` refuses before lowering. So no later pass sees one. The arms stay so the match is
-/// exhaustive and a construct a task teaches is found by the compiler,
-/// not by a test.
-pub(crate) const REFUSED_BEFORE_CHECK: &str = "stage 2 syntax reached a pass that cannot handle it, but check or the not-lowered gate refuses it first";
-
 impl Error {
     pub fn new(file: &str, line: usize, message: String) -> Self {
         Error { file: file.to_string(), line, message }
