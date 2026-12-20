@@ -125,7 +125,8 @@ low` in two words, low first (abi.md 1.1).
 
 A slice type `[T]` appears in only four places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
-expression or a string literal (section 7), as the type of a
+expression, a string literal or a call of a function that returns a
+projection (sections 7 and 19), as the type of a
 string literal itself (section 10), and as the result of a function
 that says which parameter it borrows from (`from`, section 19). It is
 never a field, a tuple element, a type argument, any other function's
@@ -218,9 +219,10 @@ a `bool` only; `&&` and `||` take `bool`s only.
 
 `==` and `!=` compare two values of one primitive type, or two raw
 pointers; the orderings and `<=>` compare numbers, `Trit`s and floats.
-Structs, enums and tuples are compared by `match`, or field by field,
-unless they derive `Eq` and `Ord` (section 15), which gives them `==`,
-`!=`, the orderings and `<=>`.
+Structs and enums are compared by `match`, or field by field, unless
+they derive `Eq` and `Ord` (section 15), which gives them `==`, `!=`,
+the orderings and `<=>`; a tuple has them when its elements do
+(section 16).
 
 **Blocks are expressions.** A block's value is its last expression when
 that has no `;`, and `()` otherwise; so are `if`/`else` and `match`.
@@ -355,14 +357,15 @@ extern fn putc(c: Word);                // defined in assembly
 - `fn name(params) -> T { ... }`; with no `->` it gives `()`. Items may
   be used before they appear.
 - `const NAME: T = e;`: `e` is a constant expression (literals,
-  constants and operators on them), computed at compile time with the
-  same wrapping as at run time. `T` is `bool`, `Trit`, an integer type
+  constants, calls of a `const fn` (section 22) and operators on them),
+  computed at compile time with the same wrapping as at run time. `T` is `bool`, `Trit`, an integer type
   or `Float`; a `Float` constant is a float literal or its negation,
   since stage 1 computes no floats at compile time.
 - `static NAME: T = e;` is data that never changes; `static mut` data
   may, and is read or written only in `unsafe` (section 9). The
   initialiser is a constant expression or a literal of an array,
-  struct or enum built from constant expressions.
+  struct or enum built from constant expressions, a call of a
+  `const fn` with constant arguments included.
 - `struct` and `enum`, as in section 3.
 - `impl Type { fn ... }` gives a struct or enum methods and associated
   functions. A method's first parameter is `self`, `inout self`,
@@ -435,6 +438,9 @@ in a local rather than a parameter:
 - a slice expression bound by `let`: `let v = a[i..j];` (or `a[..]`,
   of an array or of a slice) is a read-only view of those elements,
   not a copy;
+- a call of a function that returns a projection of one of its
+  arguments (section 19), bound by `let`: the same view, shared or
+  exclusive as the function's `from` parameter is;
 - a binding made by a pattern matching a borrowed place (section 5):
   every binding from an `inout` place, exclusive and writing through,
   and a binding to a non-`Copy` part of a `let` place, read-only.
@@ -763,8 +769,9 @@ argument. That is what keeps the rule that a reference cannot be stored
 
 **Instantiation.** The compiler emits one function, struct layout or
 enum layout per set of type arguments the program uses, and names it
-under the generic's symbol with the arguments appended (`max[Word]`);
-an instantiated function is an ordinary function under abi.md. Two
+under a symbol of the compiler's own spelling, which is always a legal
+assembly symbol and which this document does not fix (`max$Word` is
+one); an instantiated function is an ordinary function under abi.md. Two
 instantiations never share code or a symbol, so `Option[Tryte]`,
 `Option[[Word; 5]]` and `Option[Pair[Word, bool]]` are three layouts
 side by side. A bound that an instantiation fails is reported at the
@@ -817,7 +824,9 @@ write its own. `type Key;` declares an associated type, `type Key =
 Word;` in the `impl` gives it, and `S::Key` names it for a parameter `S`
 bounded by the trait (`Self::Key` inside the trait). An `impl` that
 leaves out a method with no default, gives an extra one, or changes a
-signature, is an error naming the trait and the method.
+signature, is an error naming the trait and the method. A method's
+signature is compared with the trait's after the `impl`'s associated
+types are substituted in it.
 
 **Calls resolve statically.** `x.m()` finds `m` among the methods of
 `x`'s type and, for a type parameter, among the traits its bounds name;
@@ -876,7 +885,7 @@ fn main() -> Word {
 - **`Ord`:** `<`, `<=`, `>`, `>=` and `<=>` (a `Trit`), comparing fields
   in declaration order, and for an enum the variants in declaration
   order first, then the fields of one variant. `Ord` needs `Eq` derived
-  too.
+  too, and a bound `T: Ord` implies `T: Eq`.
 
 For a generic type the derive is conditional: `Pair[A, B]` is `Eq` when
 `A` and `B` are, and a bound that asks for `Eq` on a `Pair[S, Word]`
@@ -912,8 +921,8 @@ fn main() -> Word {
 `(a, b)` builds a tuple, `(Word, bool)` is its type, `t.0` and `t.1`
 read an element, and a tuple pattern takes one apart in `let` and
 `match`, with `..` for the rest of the elements: `(first, ..)`. A tuple
-has two or more elements: `()` is the empty one (section 3), and
-`(a)` is `a` in parentheses. It is laid out as a struct whose fields are
+has two or more elements: `()` is the empty one (section 3), `(a)` is
+`a` in parentheses, and a one-element tuple `(a,)` is refused. It is laid out as a struct whose fields are
 the same types in the same order (abi.md 1.2), so it needs no layout of
 its own.
 
@@ -948,7 +957,8 @@ fn main() -> Word {
 What it holds:
 
 - **`Option[T]`**, `None` or `Some(T)`, and **`Result[T, E]`**, `Ok(T)` or
-  `Err(E)`. The variants are in scope by their own names, as well as
+  `Err(E)`. Each derives `Copy`, `Clone`, `Eq` and `Ord` (section 15),
+  holding when every type argument has it. The variants are in scope by their own names, as well as
   `Option::Some` and the rest.
 - **Methods on `Option[T]`:** `is_some(self)`, `is_none(self)`,
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T`,
@@ -958,7 +968,8 @@ What it holds:
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T` and
   `unwrap_or(sink self, default: T) -> T`.
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
-  memory ordering of an atomic operation (section 22).
+  memory ordering of an atomic operation (section 22); it derives
+  `Copy`, `Clone` and `Eq`.
 - **`UnsafeCell[T]`** and **`AtomicWord`** (section 22).
 
 `unwrap` on a `None` panics with `unwrap on None`, and on an `Err` with
@@ -1165,7 +1176,12 @@ responsibility.
 **Atomic builtins** act on a word in memory, `p: *mut Word`, with
 the address word aligned, and each is one instruction. All need
 `unsafe`, and the last argument `o` is an `Order` (section 17) that
-must be a constant, else it is an error naming the argument:
+must be a constant, else it is an error naming the argument. Any
+function may take an `Order` parameter on the same terms: it is a
+compile-time parameter, each call passes a constant `Order`, and the
+function is instantiated once per value, as a generic is per type.
+`AtomicWord`'s methods are such functions, passing `o` on to the
+builtins:
 
 | Builtin | Gives |
 |---------|-------|
@@ -1188,7 +1204,7 @@ borrow, so the compiler never assumes a `let` borrow of one stays fixed.
 address of its contents; using that pointer needs `unsafe`. It is the
 only way for a value to change through a shared borrow.
 
-**`AtomicWord`** wraps a `UnsafeCell[Word]` and is lock free for every
+**`AtomicWord`** wraps an `UnsafeCell[Word]` and is lock free for every
 operation and ordering. Its methods take `self` shared, since the cell
 does the changing, and need no `unsafe`:
 
@@ -1202,19 +1218,22 @@ does the changing, and need no `unsafe`:
 | `compare_exchange(self, expect: Word, new: Word, o: Order) -> Word` | `cas`: the old word, equal to `expect` when it stored |
 
 **`const fn`.** `const fn name(params) -> T { .. }` is a function whose
-body is one struct or enum literal of constants and parameters, and
-which is evaluated at compile time when called with constants. It is
-what lets `AtomicWord::new(0)` initialise a `static`: a call of a
-`const fn` with constant arguments is a constant expression (section 6). A body with
-anything else in it, a call with an argument that is not constant, or a
-`const fn` used where no constant is wanted and called at run time with
-a variable, is an error.
+body is one struct or enum literal whose fields are constants,
+parameters or calls of other `const fn`s. Called with constants where a
+constant is wanted, it is evaluated at compile time; that is what lets
+`AtomicWord::new(0)` initialise a `static`, where a call of a `const fn`
+with constant arguments is a constant expression (section 6). It may
+also be called at run time with any arguments, as an ordinary function.
+A body with anything else in it, or a call in a `static` initialiser or
+a `const` with an argument that is not constant, is an error.
 
 ## 23. Thread safety
 
 A type is `Sync` unless it holds an `UnsafeCell` or a raw pointer,
 directly, through its fields or through its type arguments, and has no
-`unsafe impl Sync for T {}`:
+`unsafe impl Sync for T {}`. The search for one stops at a field whose
+type has such an `unsafe impl`, so a struct holding an `AtomicWord` is
+`Sync`:
 
 ```rust
 struct Config { limit: Word }                 // Sync: plain data
