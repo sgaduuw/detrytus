@@ -173,9 +173,12 @@ impl Lower<'_, '_> {
             .collect();
         let stack = pairs.iter().filter(|(_, s)| matches!(s, ArgSlot::Stack(_))).count();
         if stack > 0 {
-            // The caller makes the room and owns it (abi.md 2.2).
+            // The caller makes the room and owns it (abi.md 2.2). Filled
+            // top down, so its first store is within a word of the
+            // caller's sp and an area of many pages cannot step over the
+            // stack's guard (docs/tryst.md section 9).
             self.emit(format!("addi  sp, sp, {}", -3 * stack as i128));
-            for (r, s) in &pairs {
+            for (r, s) in pairs.iter().rev() {
                 if let ArgSlot::Stack(j) = s {
                     self.emit(format!("sw    {r}, {}(sp)", 3 * j));
                 }

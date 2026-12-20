@@ -10193,10 +10193,14 @@ pc 66843). The decisions (tryst.md section 9):
    end's prologue (detrytus-tc `alloc`) stores, before `sp` moves, to the
    word just below it, then a page lower at a time, top down, then at
    the frame's bottom. The guarantee rests on the first probe being
-   within a word of `sp` and on every frame's saves sitting within a
-   word of its caller's `sp` (a frame under a page stores `ra` at its
-   top): then every `sp` the stack reaches has a store within a word of
-   it, no two stores are more than a page apart, and the first store
+   within a word of `sp`, on every frame's saves sitting within a word
+   of its caller's `sp` (a frame under a page stores its first save,
+   `ra` or in a leaf its first saved register, at its top), and on a
+   call's stack arguments being stored top down (review round 3: stored
+   bottom up, 16,400 of them stepped over the boot page and the run
+   ended in a clean exit through the power-off register): then every
+   `sp` the stack reaches has a store within a word of it, no two
+   stores are more than a page apart, and the first store
    below page 1 lands in the boot page. A first probe a whole page below
    `sp`, as in round 1, stepped over the boot page under a caller whose
    locals were written only after its call, leaving its lowest store

@@ -78,3 +78,36 @@ fn a_small_frame_then_a_frame_of_pages_stops_at_the_boot_page() {
         ));
     }
 }
+
+/// A call's stack arguments move sp too, by the caller, after a frame
+/// under a page whose locals are written only after the call: stored
+/// from the bottom up, the lowest ones skip the boot page and reach the
+/// console and power-off registers before any lands in the boot page,
+/// and the run ends with a clean exit. Stored from the top down, the
+/// first is within a word of the caller's sp, as a frame's first save
+/// is. The driver's sizes put the caller's sp low in page 1 at the
+/// overflow.
+#[test]
+fn stack_arguments_stop_at_the_boot_page() {
+    let s = 16400;
+    let params: Vec<String> = (0..s + 6).map(|i| format!("p{i}: Word")).collect();
+    let args = vec!["n"; s + 6].join(", ");
+    for d in [19391, 20388] {
+        assert_guarded(format!(
+            "fn leaf({params}) -> Word {{ p0 }}
+             fn edge(n: Word) -> Word {{
+                 let r = leaf({args});
+                 let buf: [Word; 6550] = [r; 6550];
+                 buf[6549]
+             }}
+             fn down(n: Word) -> Word {{
+                 let r = edge(n) + down(n + 1);
+                 let big: [Word; {d}] = [r; {d}];
+                 big[{last}]
+             }}
+             fn main() -> Word {{ down(65) }}",
+            params = params.join(", "),
+            last = d - 1
+        ));
+    }
+}

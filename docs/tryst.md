@@ -622,10 +622,12 @@ data or the device pages below the boot page. A frame of a page or more
 could step over the boot page in one move, so the back end probes it
 before `sp` moves: a store to the word just below `sp`, then one a page
 lower at a time, top down, then one at the frame's bottom. The guard
-rests on two facts: a frame under a page stores its first save, `ra`,
-within a word of its caller's `sp`, and a larger frame's first probe is
-within a word of `sp` too, with no two stores more than a page apart
-after it. So a store lands within a word of every `sp` the stack
+rests on three facts: a frame under a page stores its first save (`ra`,
+or in a leaf its first saved register) within a word of its caller's
+`sp`; a larger frame's first probe is within a word of `sp` too, with no
+two stores more than a page apart after it; and a call's stack
+arguments are stored top down, the first within a word of the caller's
+`sp`. So a store lands within a word of every `sp` the stack
 reaches, and the stack cannot pass the boot page without storing into
 it, even under a caller whose own locals, not yet written, leave its
 lowest store most of a page above `sp`. The probes cost one instruction

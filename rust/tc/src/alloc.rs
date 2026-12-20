@@ -1454,9 +1454,10 @@ const PAGE: i128 = 19683;
 /// (the boot page, for Tryst's bare machine, docs/tryst.md section 9)
 /// and faults there, where a frame of a page or more could otherwise
 /// step over it. Memory below sp is free (abi.md 2.4), so the stores
-/// change nothing. A smaller frame needs none: its first save, `ra`, is
-/// within a word of the caller's sp. (A frame with no frame pointer holds
-/// only `ra` and the saved registers, never a page.)
+/// change nothing. A smaller frame needs none: its first save (`ra`, or
+/// in a leaf its first saved register) is within a word of the caller's
+/// sp. (A frame with no frame pointer holds only `ra` and the saved
+/// registers, never a page.)
 fn probes(frame: i128) -> Vec<String> {
     if frame < PAGE {
         return Vec::new();
