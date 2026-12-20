@@ -146,7 +146,8 @@ fn each_operator_and_compound_assignment_traps_on_each_integer_type() {
 
 #[test]
 fn what_wraps_in_every_build_does_not_trap() {
-    // The wrapping methods, `as`, shifts, `/`, `%` and unary `-`.
+    // The wrapping methods, `as`, shifts, `/` and `%` wrap in every
+    // build; unary `-` never overflows, a balanced range being symmetric.
     let src = "#[test] fn t() {
         let max: Word = 3812798742493;
         assert_eq(max.wrapping_add(1), -max);

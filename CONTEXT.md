@@ -10151,11 +10151,15 @@ decisions that were not obvious:
    nests through its 128-level limit. So in resolution, checking, the
    flow graph and lowering, the chain kinds stay in the recursive
    function and the rest move to one `#[inline(never)]` function beside
-   it, which leaves 1 to 5 KB a level: a 1,000-level chain takes at most
-   about 5 MB in any pass, and the worst mixes of 128 nested blocks,
-   arrays or arguments with chains between them about 4.5 MB
-   (tests/deep.rs). The 1,000 cap and its message stay; the explicit
-   stacks the issue also lists were not needed.
+   it, which leaves 1 to 7 KB a level. Most 1,000-level chains take at
+   most about 5 MB in any pass, and the worst mixes of 128 nested blocks,
+   arrays or arguments with chains between them about 4.5 MB. The
+   costliest found is a chain of user methods returning a struct
+   (`s.f().f()...`, a call and an aggregate result a level): 998 levels
+   overflow 6 MB and pass in 7 MB, so 8 MB leaves 1 to 2 MB of margin
+   (tests/deep.rs holds it, plain and through a generic impl). The 1,000
+   cap and its message stay; the explicit stacks the issue also lists
+   were not needed.
 6. **An array literal was checked twice a level.** With no expected type
    its first element gave the element type and was then checked again,
    which doubled the work at each level of nested arrays (`[[1][0]][0]`):

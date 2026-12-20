@@ -70,7 +70,7 @@ impl Lower<'_, '_> {
             // An integer's `clone` is a derived trait's, as any type's.
             self.primitive_method(e, name, recv, args, dest)
         } else {
-            self.known_method(name, recv, dest)
+            self.known_method(name, recv, args, dest)
         }
     }
 
@@ -94,7 +94,14 @@ impl Lower<'_, '_> {
     }
 
     /// `clone`, and `len` of an array or a slice.
-    fn known_method(&mut self, name: &str, recv: &Expr, dest: Option<Reg>) -> R<Vec<Reg>> {
+    fn known_method(
+        &mut self,
+        name: &str,
+        recv: &Expr,
+        args: &[Arg],
+        dest: Option<Reg>,
+    ) -> R<Vec<Reg>> {
+        debug_assert!(args.is_empty());
         if name == "clone" {
             // A derived `Clone` copies field by field, and with no drops
             // and no heap (stage 2) that is the value's trytes.
