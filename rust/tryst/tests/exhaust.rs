@@ -382,3 +382,20 @@ fn a_let_pattern_must_match_every_value() {
         "a `let` pattern must match every value: (_, false) is not covered",
     );
 }
+
+#[test]
+fn a_trait_default_body_is_checked_generically() {
+    // The default body is checked once, in the trait's `Self`, whether or
+    // not any impl uses it.
+    refused(
+        "trait Pick { fn on(self) -> bool; fn pick(self) -> Word { match self.on() { true => 1 } } }",
+        "false not covered",
+    );
+    refused(
+        "trait Wrap { fn get(self) -> Option[Self]; fn at(self) -> Word { match self.get() { Some(_) => 1 } } }",
+        "None not covered",
+    );
+    ok(
+        "trait Pick { fn on(self) -> bool; fn pick(self) -> Word { match self.on() { true => 1, false => 0 } } }",
+    );
+}

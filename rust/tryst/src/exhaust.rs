@@ -32,6 +32,16 @@ pub fn check_matches(t: &Typed) -> Result<Vec<String>, Error> {
         let bodies: Vec<&Block> = match item {
             Item::Fn(f) => vec![&f.body],
             Item::Impl(imp) => imp.methods.iter().map(|m| &m.body).collect(),
+            // A trait's default bodies, checked once in its `Self` as
+            // every generic body is.
+            Item::Trait(tr) => tr
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    TraitItem::Fn(m) => m.body.as_ref(),
+                    TraitItem::Type { .. } => None,
+                })
+                .collect(),
             _ => continue,
         };
         for body in bodies {
