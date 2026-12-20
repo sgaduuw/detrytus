@@ -179,7 +179,7 @@ impl Matches<'_> {
         match ty {
             Ty::Bool => (if i == 1 { "true" } else { "false" }).into(),
             Ty::Trit => ["Trit::Neg", "Trit::Zero", "Trit::Pos"][i].into(),
-            Ty::Enum(id) => {
+            Ty::Adt(id, _) if self.t.adts.enums.contains_key(id) => {
                 let Item::Enum(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("an enum")
                 };
@@ -188,7 +188,7 @@ impl Matches<'_> {
                 let named = matches!(v.kind, VariantKind::Struct(_));
                 format!("{}::{}{}", def.name, v.name, self.fields(subs, fields, named))
             }
-            Ty::Struct(id) => {
+            Ty::Adt(id, _) => {
                 let Item::Struct(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("a struct")
                 };

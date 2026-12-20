@@ -193,8 +193,7 @@ impl Checker<'_> {
             TypeKind::Unit => Ty::Unit,
             TypeKind::Path(_) => match self.p.uses[&t.id] {
                 Def::Prim(p) => Ty::from_prim(p),
-                Def::Struct(s) => Ty::Struct(s),
-                Def::Enum(e) => Ty::Enum(e),
+                Def::Struct(id) | Def::Enum(id) => Ty::Adt(id, Vec::new()),
                 other => unreachable!("the resolver gives a type, not {other:?}"),
             },
             TypeKind::Array(elem, len) => {
@@ -494,7 +493,7 @@ impl Checker<'_> {
                     return self
                         .err(e.line, format!("`{shown}` carries data: write `{shown}(..)`"));
                 }
-                Ty::Enum(t)
+                Ty::Adt(t, Vec::new())
             }
             Def::Builtin(b) if b.starts_with("Trit::") => Ty::Trit,
             Def::Builtin(_) => {
@@ -650,7 +649,7 @@ impl Checker<'_> {
             }
             BinOp::Cmp | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => number || *ty == Ty::Trit,
             BinOp::Eq | BinOp::Ne => {
-                if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
+                if matches!(ty, Ty::Adt(..)) {
                     return self
                         .err(line, "structs and enums are compared by `match`, or field by field");
                 }
@@ -761,7 +760,7 @@ impl Checker<'_> {
                     })
                     .collect();
                 self.args(&shown, &params, args, line)?;
-                Ok(Ty::Enum(t))
+                Ok(Ty::Adt(t, Vec::new()))
             }
             Def::Builtin(b) => self.builtin(b, &shown, args, line),
             _ => self.err(
@@ -933,7 +932,7 @@ impl Checker<'_> {
     ) -> R<Ty> {
         let rt = self.expr(recv, None)?;
         let t = match rt {
-            Ty::Struct(t) | Ty::Enum(t) => t,
+            Ty::Adt(t, _) => t,
             Ty::Array(..) | Ty::Slice(_) if name == "len" => {
                 if !args.is_empty() {
                     return self.err(line, "`len` takes no arguments");
@@ -983,7 +982,7 @@ impl Checker<'_> {
     fn field(&mut self, x: &Expr, name: &str, line: usize) -> R<Ty> {
         let t = self.expr(x, None)?;
         match &t {
-            Ty::Struct(s) => {
+            Ty::Adt(s, _) if self.adts.structs.contains_key(s) => {
                 let s = *s;
                 let Some(f) = self.adts.structs[&s].iter().find(|f| f.name == name) else {
                     return self.err(line, format!("`{}` has no field `{name}`", self.show(&t)));
@@ -994,7 +993,7 @@ impl Checker<'_> {
                 }
                 Ok(f.ty.clone())
             }
-            Ty::Enum(_) => self.err(
+            Ty::Adt(..) => self.err(
                 line,
                 format!("`{}` is an enum: match on it to reach its fields", self.show(&t)),
             ),
@@ -1029,9 +1028,9 @@ impl Checker<'_> {
     fn struct_lit(&mut self, e: &Expr, path: &[String], inits: &[FieldInit]) -> R<Ty> {
         let shown = path.join("::");
         let (ty, fields, owner) = match self.p.uses[&e.id] {
-            Def::Struct(s) => (Ty::Struct(s), self.adts.structs[&s].clone(), s),
+            Def::Struct(s) => (Ty::Adt(s, Vec::new()), self.adts.structs[&s].clone(), s),
             Def::Variant(t, i) if self.variant_kind(t, i).is_none() => {
-                (Ty::Enum(t), self.adts.enums[&t][i].clone(), t)
+                (Ty::Adt(t, Vec::new()), self.adts.enums[&t][i].clone(), t)
             }
             _ => return self.err(e.line, format!("`{shown}` has no named fields")),
         };

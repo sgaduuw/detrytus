@@ -31,8 +31,7 @@ impl Checker<'_> {
         }
         for (i, (_, item)) in items.iter().enumerate() {
             let ty = match item {
-                Item::Struct(_) => Ty::Struct(ItemId(i)),
-                Item::Enum(_) => Ty::Enum(ItemId(i)),
+                Item::Struct(_) | Item::Enum(_) => Ty::Adt(ItemId(i), Vec::new()),
                 _ => continue,
             };
             let file = self.p.meta[i].file.clone();
@@ -140,7 +139,7 @@ impl Checker<'_> {
             while let Ty::Array(t, _) = ty {
                 ty = t;
             }
-            if let Ty::Struct(t) | Ty::Enum(t) = ty {
+            if let Ty::Adt(t, _) = ty {
                 self.contains_itself(*t, path, done)?;
             }
         }
@@ -224,10 +223,7 @@ impl Checker<'_> {
         let sig = self.sigs[&def].clone();
         if let Some(r) = &f.receiver {
             let Def::Method(imp, _) = def else { unreachable!("only a method has self") };
-            let ty = match self.p.items[self.p.impl_type[&imp].0].1 {
-                Item::Enum(_) => Ty::Enum(self.p.impl_type[&imp]),
-                _ => Ty::Struct(self.p.impl_type[&imp]),
-            };
+            let ty = Ty::Adt(self.p.impl_type[&imp], Vec::new());
             self.param_local(r.id, r.mode, r.mutable, ty);
         }
         for (p, pt) in f.params.iter().zip(&sig.params) {

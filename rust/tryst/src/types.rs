@@ -23,8 +23,9 @@ pub enum Ty {
     Slice(Box<Ty>),
     /// `*mut T` when true, `*const T` when false.
     Ptr(bool, Box<Ty>),
-    Struct(ItemId),
-    Enum(ItemId),
+    /// A struct or an enum, with its type arguments: none for one that is
+    /// not generic.
+    Adt(ItemId, Vec<Ty>),
     /// What `return`, `break`, `continue` and `panic` give: no value,
     /// so it fits where any type is expected.
     Never,
@@ -83,7 +84,7 @@ pub fn is_copy(ty: &Ty) -> bool {
         | Ty::Ptr(..)
         | Ty::Never => true,
         Ty::Array(t, _) => is_copy(t),
-        Ty::Slice(_) | Ty::Struct(_) | Ty::Enum(_) => false,
+        Ty::Slice(_) | Ty::Adt(..) => false,
     }
 }
 
@@ -101,7 +102,7 @@ pub fn name(ty: &Ty, p: &Program) -> String {
         Ty::Slice(t) => format!("[{}]", name(t, p)),
         Ty::Ptr(true, t) => format!("*mut {}", name(t, p)),
         Ty::Ptr(false, t) => format!("*const {}", name(t, p)),
-        Ty::Struct(id) | Ty::Enum(id) => p.items[id.0].0.join("::"),
+        Ty::Adt(id, _) => p.items[id.0].0.join("::"),
         Ty::Never => "!".into(),
     }
 }
@@ -158,8 +159,8 @@ impl Adts {
                 let e = self.try_layout(t)?;
                 Layout { size: e.size.checked_mul(*n)?, word_aligned: e.word_aligned }
             }
-            Ty::Struct(s) => self.try_struct_layout(*s)?.1,
-            Ty::Enum(e) => self.try_enum_layout(*e)?.layout,
+            Ty::Adt(id, _) if self.enums.contains_key(id) => self.try_enum_layout(*id)?.layout,
+            Ty::Adt(id, _) => self.try_struct_layout(*id)?.1,
         };
         (l.size <= MEMORY_TRYTES).then_some(l)
     }
@@ -267,7 +268,7 @@ mod tests {
         let (offsets, l) = adts.struct_layout(s);
         assert_eq!(offsets, vec![0, 2, 3, 6]);
         assert_eq!(l, Layout { size: 9, word_aligned: true });
-        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Struct(s)), 2)).size, 18);
+        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Adt(s, vec![])), 2)).size, 18);
     }
 
     #[test]
@@ -296,15 +297,15 @@ mod tests {
         // A fieldless enum is its tag alone.
         let unit = ItemId(2);
         adts.enums.insert(unit, vec![vec![], vec![]]);
-        assert_eq!(adts.layout(&Ty::Enum(unit)), TRYTE);
+        assert_eq!(adts.layout(&Ty::Adt(unit, vec![])), TRYTE);
     }
 
     #[test]
     fn copy_types() {
         assert!(is_copy(&Ty::Array(Box::new(Ty::Ptr(false, Box::new(Ty::Word))), 3)));
-        assert!(!is_copy(&Ty::Array(Box::new(Ty::Struct(ItemId(0))), 3)));
+        assert!(!is_copy(&Ty::Array(Box::new(Ty::Adt(ItemId(0), vec![])), 3)));
         assert!(!is_copy(&Ty::Slice(Box::new(Ty::Word))));
-        assert!(!is_copy(&Ty::Enum(ItemId(0))));
+        assert!(!is_copy(&Ty::Adt(ItemId(0), vec![])));
     }
 
     #[test]

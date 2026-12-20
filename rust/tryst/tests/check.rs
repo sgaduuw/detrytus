@@ -550,7 +550,7 @@ fn statics_are_built_from_constants() {
          static mut COUNT: Word = 0;",
     );
     let ps = item(&t, "PS");
-    assert_eq!(t.statics[&ps], Ty::Array(Box::new(Ty::Struct(item(&t, "P"))), 2));
+    assert_eq!(t.statics[&ps], Ty::Array(Box::new(Ty::Adt(item(&t, "P"), vec![])), 2));
     refused("static A: Word = 1;\nstatic B: Word = A;", "`A` is not a constant");
     refused("fn f() -> Word { 1 }\nstatic B: Word = f();", "not a constant expression");
     refused("static B: Word = 1 / 0;", "division by zero");

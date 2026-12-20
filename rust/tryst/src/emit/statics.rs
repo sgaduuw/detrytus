@@ -25,7 +25,7 @@ pub(super) fn static_data(
     while let Ty::Array(e, _) = scalar {
         scalar = e;
     }
-    if matches!(scalar, Ty::Struct(_) | Ty::Enum(_)) {
+    if matches!(scalar, Ty::Adt(..)) {
         return aggregate_data(t, id, s, data);
     }
     let directive = match scalar {
@@ -147,7 +147,7 @@ impl Image<'_> {
                     self.put(&init.value, &defs[k].ty, offset(at, offsets[k]))?;
                 }
             }
-            (ExprKind::Call { callee, args }, Ty::Enum(_)) => {
+            (ExprKind::Call { callee, args }, Ty::Adt(..)) => {
                 let Def::Variant(t, i) = self.t.program.uses[&callee.id] else {
                     unreachable!("the checker allows a variant's values in a static")
                 };
@@ -157,7 +157,7 @@ impl Image<'_> {
                     self.put(&a.expr, &f.ty, offset(at, off))?;
                 }
             }
-            (ExprKind::Path(_), Ty::Enum(_)) => {
+            (ExprKind::Path(_), Ty::Adt(..)) => {
                 let Def::Variant(t, i) = self.t.program.uses[&e.id] else {
                     unreachable!("a unit variant")
                 };

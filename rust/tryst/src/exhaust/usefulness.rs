@@ -49,8 +49,7 @@ impl Space<'_> {
         match ty {
             Ty::Bool => Some(2),
             Ty::Trit => Some(3),
-            Ty::Enum(id) => Some(self.t.adts.enums[id].len()),
-            Ty::Struct(_) => Some(1),
+            Ty::Adt(id, _) => Some(self.t.adts.enums.get(id).map_or(1, Vec::len)),
             _ => None,
         }
     }
@@ -58,10 +57,10 @@ impl Space<'_> {
     /// The types of a constructor's fields.
     pub fn fields(&self, ty: &Ty, c: Ctor) -> Vec<Ty> {
         match (ty, c) {
-            (Ty::Enum(id), Ctor::Variant(i)) => {
+            (Ty::Adt(id, _), Ctor::Variant(i)) if self.t.adts.enums.contains_key(id) => {
                 self.t.adts.enums[id][i].iter().map(|f| f.ty.clone()).collect()
             }
-            (Ty::Struct(id), Ctor::Variant(_)) => {
+            (Ty::Adt(id, _), Ctor::Variant(_)) => {
                 self.t.adts.structs[id].iter().map(|f| f.ty.clone()).collect()
             }
             _ => Vec::new(),

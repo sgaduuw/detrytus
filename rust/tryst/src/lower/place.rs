@@ -30,7 +30,7 @@ impl Lower<'_, '_> {
             }
             ExprKind::Field { expr, name } => {
                 let (b, o) = self.memory(expr)?;
-                let Ty::Struct(s) = self.ty(expr) else { unreachable!("only structs have fields") };
+                let Ty::Adt(s, _) = self.ty(expr) else { unreachable!("only structs have fields") };
                 Ok(Loc::Mem(b, o + i128::from(field_offset(self.t, s, name))))
             }
             ExprKind::Index { expr, index } => self.index(expr, index),

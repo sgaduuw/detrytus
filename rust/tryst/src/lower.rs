@@ -67,7 +67,7 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::Float | Ty::Ptr(..) => Some(1),
         Ty::DWord | Ty::Slice(_) => Some(2),
         Ty::Unit | Ty::Never => Some(0),
-        Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => None,
+        Ty::Array(..) | Ty::Adt(..) => None,
     }
 }
 

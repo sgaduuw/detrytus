@@ -127,10 +127,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
             }),
             Item::Impl(imp) => {
                 let ty_id = t.program.impl_type[&id];
-                let recv = match t.program.items[ty_id.0].1 {
-                    Item::Enum(_) => Ty::Enum(ty_id),
-                    _ => Ty::Struct(ty_id),
-                };
+                let recv = Ty::Adt(ty_id, Vec::new());
                 for (idx, f) in imp.methods.iter().enumerate() {
                     let def = Def::Method(id, idx);
                     fns.push(Fn {

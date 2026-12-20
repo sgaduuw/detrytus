@@ -35,7 +35,7 @@ impl Checker<'_> {
                     self.const_value(*c)?;
                 }
                 Some(Def::Variant(t, _)) => {
-                    if *ty != Ty::Enum(*t) {
+                    if *ty != Ty::Adt(*t, Vec::new()) {
                         return mismatch(self, &format!("`{name}`"));
                     }
                 }
@@ -80,7 +80,7 @@ impl Checker<'_> {
             }
             PatKind::Path(path) => match self.p.uses[&p.id] {
                 Def::Variant(t, i) => {
-                    if *ty != Ty::Enum(t) {
+                    if *ty != Ty::Adt(t, Vec::new()) {
                         return mismatch(self, &format!("`{}`", path.join("::")));
                     }
                     if self.variant_kind(t, i) != Some(true) {
@@ -98,7 +98,7 @@ impl Checker<'_> {
             PatKind::Tuple { path, pats, rest } => {
                 let shown = path.join("::");
                 let Def::Variant(t, i) = self.p.uses[&p.id] else { unreachable!("a variant") };
-                if *ty != Ty::Enum(t) {
+                if *ty != Ty::Adt(t, Vec::new()) {
                     return mismatch(self, &format!("`{shown}`"));
                 }
                 if self.variant_kind(t, i) != Some(false) {
@@ -123,9 +123,9 @@ impl Checker<'_> {
             PatKind::Struct { path, fields, rest } => {
                 let shown = path.join("::");
                 let (want, defs, owner) = match self.p.uses[&p.id] {
-                    Def::Struct(s) => (Ty::Struct(s), self.adts.structs[&s].clone(), s),
+                    Def::Struct(s) => (Ty::Adt(s, Vec::new()), self.adts.structs[&s].clone(), s),
                     Def::Variant(t, i) if self.variant_kind(t, i).is_none() => {
-                        (Ty::Enum(t), self.adts.enums[&t][i].clone(), t)
+                        (Ty::Adt(t, Vec::new()), self.adts.enums[&t][i].clone(), t)
                     }
                     _ => return self.err(line, format!("`{shown}` has no named fields")),
                 };
