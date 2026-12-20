@@ -56,7 +56,7 @@
 **Files:** Modify `docs/tryst.md` (version 0.3), `docs/superpowers/specs/2026-12-13-native-language-design.md` (stage 2 line: "Proven on tryfs", `binary.rs` withdrawn, `Drop` to stage 3).
 
 - [ ] **Step 1:** Write the decisions above into tryst.md as new sections (generics, traits and derive, tuples, the prelude, `?` and `if let`, projections, primitive methods, overflow in test builds, atomics and `Sync`), each with an example like section 1's; update section 12 (what is still missing, with stages; `Drop` to stage 3) and 12.1.
-- [ ] **Step 2:** Check: `grep -c -- '—' docs/tryst.md` prints 0; every example parses as the later tasks will accept (Task 2 adds them as parse tests).
+- [ ] **Step 2:** Check: tryst.md has no em-dash or double hyphen in prose; every example parses as the later tasks will accept (Task 2 adds them as parse tests).
 - [ ] **Step 3: Commit** `docs: tryst.md 0.3, stage 2's language`.
 
 ### Task 2: Syntax
