@@ -1235,3 +1235,17 @@ enum E { A }
 impl T for E { fn f(self) { let a = Self::A; } }");
     assert!(p.uses.values().any(|d| matches!(d, Def::Variant(..))));
 }
+
+#[test]
+fn self_variant_in_a_trait_impl_is_not_hidden_by_a_same_named_associated_type() {
+    // A trait's associated type `Key` lives in the type namespace; the
+    // variant `Key` is a value. `Self::Key` in an expression names the
+    // variant, as it did before `Self::m` learned the trait's functions.
+    let p = one("trait T { type Key; fn f(self); }
+enum E { Key }
+impl T for E {
+    type Key = Word;
+    fn f(self) { let a = Self::Key; }
+}");
+    assert!(p.uses.values().any(|d| matches!(d, Def::Variant(..))));
+}

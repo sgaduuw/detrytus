@@ -263,13 +263,15 @@ impl Resolver {
         if let (Some(base), [_, name]) = (base, path) {
             // `T::f` and `Self::f` in a trait name what the bounds give. In
             // an `impl` of a trait, `Self::f` names the trait's function
-            // when it has one, and else falls to the type's own.
+            // when it has one, and else falls to the type's own. Only the
+            // trait's functions count: an associated type is not a value.
             let own_type = matches!(base, Def::SelfTy(_))
                 && matches!(self.self_ctx, Some(SelfCtx::Impl(_)))
-                && self
-                    .bounding_traits(base)
-                    .iter()
-                    .all(|t| !self.trait_members[t].iter().any(|m| m.name == *name));
+                && self.bounding_traits(base).iter().all(|t| {
+                    !self.trait_members[t]
+                        .iter()
+                        .any(|m| m.name == *name && matches!(m.def, Def::TraitMethod(..)))
+                });
             if !own_type {
                 let def = self.assoc_item(base, &path[0], name, false, line)?;
                 self.record(id, def, line);
