@@ -1119,8 +1119,9 @@ What it holds:
   A default or an error moves into the result, so it is `sink`, as the
   receiver is (section 7).
 - **`Iterator`**, and the iterators `Range`, `Copied[T]` and
-  `Indices`, with the adapters on `Iterator` (section 25); and the
-  methods of `[T]` that take closures.
+  `Indices`, with the adapters on `Iterator` (section 25); `Sum`,
+  which `sum` needs, implemented for `Word`; and the methods of `[T]`
+  that take closures.
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
   memory ordering of an atomic operation (section 22); it derives
   `Copy`, `Clone` and `Eq`.
