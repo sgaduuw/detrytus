@@ -214,6 +214,20 @@ const BUILTINS: &[&str] = &[
     "amomax", "amotlut", "load", "store", "addr", "addr_mut",
 ];
 
+/// The refusal of a register name where a name goes (section 2): a root
+/// item's name is its assembly symbol, and a crate's begins its symbols.
+pub(crate) fn register_name(name: &str) -> Option<String> {
+    // Exact case, as Trice's rule is: `Zero` and `S1` are names.
+    (name.bytes().all(|b| !b.is_ascii_uppercase()) && Operands::reg(name).is_ok())
+        .then(|| format!("`{name}` is a register name, so it cannot name anything"))
+}
+
+/// Whether `name` is in scope everywhere, in either namespace, without
+/// the prelude: a primitive type or a panicking function.
+pub(crate) fn is_built_in(name: &str) -> bool {
+    built_in(name, Ns::Type).is_some() || built_in(name, Ns::Value).is_some()
+}
+
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9). The library written in Tryst
 /// (section 17) is the module `prelude`, below these.
@@ -460,10 +474,8 @@ impl Resolver {
     /// Identifiers may not be register names: a root item's name is its
     /// assembly symbol (section 2).
     fn check_ident(&self, name: &str, line: usize) -> R<()> {
-        // Exact case, as Trice's rule is: `Zero` and `S1` are names.
-        if name.bytes().all(|b| !b.is_ascii_uppercase()) && Operands::reg(name).is_ok() {
-            return self
-                .err(line, format!("`{name}` is a register name, so it cannot name anything"));
+        if let Some(refusal) = register_name(name) {
+            return self.err(line, refusal);
         }
         Ok(())
     }

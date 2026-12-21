@@ -72,7 +72,8 @@ pub struct Options {
     /// The test image (section 11): its start runs each `#[test]`
     /// function in source order and `main` is not needed.
     pub tests: bool,
-    /// `--section PREFIX`: the assembly as a section of a host program.
+    /// `--section PREFIX`: the assembly as a section of a host program
+    /// (section 28). Refused by name until it is built.
     pub section: Option<String>,
 }
 
@@ -95,6 +96,11 @@ pub fn compile_with(
     crates: &[(String, PathBuf)],
     opts: &Options,
 ) -> Result<Output, Failure> {
+    if opts.section.is_some() {
+        let file = path.display().to_string();
+        let refusal = error::not_yet("a server section", error::STAGE_3);
+        return Err(Failure::from(Error::new(&file, 0, refusal)));
+    }
     let owned = path.to_path_buf();
     let crates = crates.to_vec();
     let tests = opts.tests;

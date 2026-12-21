@@ -246,3 +246,66 @@ fn only_the_programs_tests_run() {
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 0, .. }));
     assert_eq!(machine.bus.console.text(), "test mine ... ok\n");
 }
+
+/// A crate's symbols are its own (section 27): one named `tryst` must not
+/// meet the compiler's own `tryst$` labels. Refused where the name enters,
+/// or compiled, assembled and run, never a duplicate symbol.
+#[test]
+fn a_crate_named_tryst_keeps_its_symbols_apart() {
+    let files = [
+        ("main.tst", "fn main() -> Word { tryst::entry() + tryst::end }"),
+        ("t/lib.tst", "pub fn entry() -> Word { 3 }\npub static end: Word = 4;"),
+    ];
+    match build(&files, &[("tryst", "t/lib.tst")], false) {
+        Err(e) => assert!(e.error.to_string().contains("`tryst`"), "{e}"),
+        Ok(out) => {
+            let image = detrytus_asm::assemble(&out.assembly, Some("main.s"))
+                .unwrap_or_else(|e| panic!("does not assemble: {e}"));
+            assert!(matches!(machine(image).run(STEPS), Outcome::Exit { code: 7, .. }));
+        }
+    }
+}
+
+/// A path whose first name is a crate's reaches that crate (section 27):
+/// a crate named like a prelude name means the same by `use` and by path
+/// (both compile), or is refused where the name enters (both refused alike).
+#[test]
+fn a_crate_named_like_a_prelude_name_means_one_thing() {
+    let lib = "pub fn seven() -> Word { 7 }";
+    let crates = [("Option", "o/lib.tst")];
+    let by_use = "use Option::seven;\nfn main() -> Word { seven() }";
+    let by_path = "fn main() -> Word { Option::seven() }";
+    let outcome =
+        |main: &str| match build(&[("main.tst", main), ("o/lib.tst", lib)], &crates, false) {
+            Ok(_) => "compiles".to_string(),
+            Err(e) => e.error.to_string(),
+        };
+    let (u, p) = (outcome(by_use), outcome(by_path));
+    assert_eq!(u, p, "a crate named `Option` by `use` and by path");
+}
+
+/// `NAME` is an identifier (sections 2 and 27): not `_`, not a register name.
+#[test]
+fn a_crate_name_is_an_identifier() {
+    let files = [("main.tst", "fn main() {}"), ("lib.tst", "")];
+    for name in ["_", "a0", "sp"] {
+        let got = refusal(&files, &[(name, "lib.tst")]);
+        assert!(got.contains(&format!("`{name}`")), "{name}: {got}");
+    }
+}
+
+/// `--section` is not built yet: asking for one is refused by name, never
+/// answered with a program's assembly.
+#[test]
+fn a_section_is_refused_until_it_is_built() {
+    let files = [("main.tst", "pub fn serve() {}\nfn main() {}")];
+    let opts = Options { tests: false, section: Some("fs".into()) };
+    let got = with_files(&files, |root| compile_with(root, &[], &opts));
+    match got {
+        Ok(_) => panic!("compiled, but should not have"),
+        Err(e) => {
+            let e = e.error.to_string();
+            assert!(e.contains("a server section is not supported yet (stage 3)"), "{e}");
+        }
+    }
+}

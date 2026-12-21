@@ -34,11 +34,18 @@ pub fn load_with(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Program,
 
 /// A crate's name: an identifier, not one the compiler gives a meaning,
 /// and given once. Checked where the names enter, so that a module's path
-/// is told from a crate's by its first name alone.
-fn check_crate_names(root: &str, crates: &[(String, PathBuf)]) -> Result<(), Error> {
-    let fail = |message: String| Err(Error::new(root, 0, message));
+/// is told from a crate's by its first name alone, a crate's symbols
+/// (`NAME$..`) meet none of the compiler's (`tryst$..`), and naming a crate
+/// never changes what a name in scope means.
+fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
+    // The name comes from the command line, not from a file.
+    let fail = |message: String| Err(Error::new("--crate", 0, message));
+    let prelude = if crates.is_empty() { Vec::new() } else { prelude_names()? };
     for (i, (name, _)) in crates.iter().enumerate() {
-        match tokens(name, root).ok().as_deref() {
+        if name == "_" {
+            return fail("`_` is not a name, so it cannot name a crate".into());
+        }
+        match tokens(name, "--crate").ok().as_deref() {
             Some([t]) if matches!(&t.tok, Tok::Ident(n) if n == name) => {}
             Some([t]) if matches!(t.tok, Tok::Keyword(_)) => {
                 return fail(format!("`{name}` is a keyword, so it cannot name a crate"));
@@ -53,6 +60,23 @@ fn check_crate_names(root: &str, crates: &[(String, PathBuf)]) -> Result<(), Err
         if name == "builtin" {
             return fail("`builtin` names the builtins and may not name a crate".into());
         }
+        if name == "tryst" {
+            return fail(
+                "`tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name"
+                    .into(),
+            );
+        }
+        if let Some(refusal) = resolve::register_name(name) {
+            return fail(refusal);
+        }
+        if resolve::is_built_in(name) {
+            return fail(format!("`{name}` is a built-in name, so it cannot name a crate"));
+        }
+        if prelude.contains(name) {
+            return fail(format!(
+                "`{name}` is a name of the prelude (section 17), so it cannot name a crate"
+            ));
+        }
         if crates[..i].iter().any(|(n, _)| n == name) {
             return fail(format!("the crate `{name}` is named twice"));
         }
@@ -60,22 +84,33 @@ fn check_crate_names(root: &str, crates: &[(String, PathBuf)]) -> Result<(), Err
     Ok(())
 }
 
+/// The names the prelude declares, which a crate may not take.
+fn prelude_names() -> Result<Vec<String>, Error> {
+    let ast = parse_from(&tokens(PRELUDE_SOURCE, PRELUDE_FILE)?, PRELUDE_FILE, 0)?;
+    Ok(ast.items.iter().filter_map(|item| item_name(item).map(|(n, _)| n.clone())).collect())
+}
+
+/// An item's name and line; `None` for an `impl`, which has none. A
+/// `use` names what it brings in.
+fn item_name(item: &Item) -> Option<(&String, usize)> {
+    Some(match item {
+        Item::Trait(t) => (&t.name, t.line),
+        Item::Fn(f) => (&f.name, f.line),
+        Item::Extern(f) => (&f.name, f.line),
+        Item::Struct(s) => (&s.name, s.line),
+        Item::Enum(e) => (&e.name, e.line),
+        Item::Const(c) => (&c.name, c.line),
+        Item::Static(s) => (&s.name, s.line),
+        Item::Mod { name, line, .. } => (name, *line),
+        Item::Use { path, line } => (path.last().expect("a use path has a segment"), *line),
+        Item::Impl(_) => return None,
+    })
+}
+
 /// A name of the root module that is also a crate's: a path that starts
 /// at it would mean either (section 27).
 fn check_root_names(file: &str, ast: &Module, crates: &[(String, PathBuf)]) -> Result<(), Error> {
-    for item in &ast.items {
-        let (name, line) = match item {
-            Item::Trait(t) => (&t.name, t.line),
-            Item::Fn(f) => (&f.name, f.line),
-            Item::Extern(f) => (&f.name, f.line),
-            Item::Struct(s) => (&s.name, s.line),
-            Item::Enum(e) => (&e.name, e.line),
-            Item::Const(c) => (&c.name, c.line),
-            Item::Static(s) => (&s.name, s.line),
-            Item::Mod { name, line, .. } => (name, *line),
-            Item::Use { path, line } => (path.last().expect("a use path has a segment"), *line),
-            Item::Impl(_) => continue,
-        };
+    for (name, line) in ast.items.iter().filter_map(item_name) {
         if let Some((_, path)) = crates.iter().find(|(n, _)| n == name) {
             return Err(Error::new(
                 file,
@@ -106,7 +141,7 @@ struct Pending {
 /// then each crate's the same way. Expression ids run on from one file to
 /// the next, so each is unique in the program.
 fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<LoadedModule>, Error> {
-    check_crate_names(&root.display().to_string(), crates)?;
+    check_crate_names(crates)?;
     let mut loaded: Vec<LoadedModule> = Vec::new();
     let mut seen: HashMap<PathBuf, Path> = HashMap::new();
     let mut pending = vec![Pending { fs: root.to_path_buf(), module: Vec::new(), origin: None }];
