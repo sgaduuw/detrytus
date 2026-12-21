@@ -703,9 +703,15 @@ overflow (section 21).
 A program that uses one of these is refused, never approximated. The
 error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN`
 is the stage that brings it or, where the design names no stage, what
-it waits on: `a closure is not supported yet (stage 3)`. A name is
-refused only when the program leaves it unknown: a program's own `Vec`
-or `Add` is its own, as with the prelude's names (section 17).
+it waits on: `a closure is not supported yet (stage 3)`. A closure, a
+match guard, `Drop`, `Send`, a `Sync` bound, `Vec`, `Box`, `String`, an
+operator trait, a macro, another crate and a function pointer type are
+refused in that form; the rest, `for` over anything but a range, a
+call of something that is not a function, a pointer to a slice and a
+tuple in a `static`, are refused in words of their own, as each item
+says. A name is refused only when the program leaves it unknown: a
+program's own `Vec` or `Add` is its own, as with the prelude's names
+(section 17).
 
 - closures and iterators, so `for` runs only over `Word` ranges
   (stage 3): a closure, `|x| ..`, is refused in that form, and a `for`
@@ -734,8 +740,11 @@ or `Add` is its own, as with the prelude's names (section 17).
   moves. A `use` whose first name the root module does not have, `use
   std::mem;`, is refused as perhaps another crate's, and so is a path
   in code or a type that starts at `std`, `core` or `alloc`;
-- function pointers and a raw pointer to a slice, `*const [T]`, refused
-  naming them, with no stage planned;
+- function pointers, with no stage planned: a type `fn(Word) -> Word`
+  is refused in the form, and calling a value that is not a function
+  says function pointers are not supported yet;
+- a raw pointer to a slice, `*const [T]`, refused naming it, with no
+  stage planned;
 - a tuple literal in a `static`'s initialiser (section 6), refused as
   not a constant expression.
 
@@ -863,9 +872,9 @@ instance, and each is a limit of this compiler, not of the language:
 - a chain of instantiations deeper than 64: `instantiating f goes
   deeper than 64 levels`;
 - a loop of calls whose type arguments grow each time round, which
-  would never end (`fn f[T](x: T) { f((x, x)); }`), refused as soon as
-  the loop closes: `instantiating f never ends: its type arguments grow
-  each time round`;
+  would never end (`fn f[T: Copy](x: T) { f((x, x)); }`), refused as
+  soon as the loop closes: `instantiating f never ends: its type
+  arguments grow each time round`;
 - an instance whose type arguments come to more than 65,536 parts
   (each type a type is made of, itself included): `instantiating f
   makes types of more than 65536 parts`. This is the backstop for a
@@ -928,7 +937,7 @@ types are substituted in it.
 instantiation, so a trait costs nothing at run time and there is no
 `dyn` (section 12). A method name found in two traits for one type is an
 error that asks for `Trait::m(x)`. An associated function of a
-parameter is called `T::zero()`.
+parameter is called `T::empty()`.
 
 **Coherence.** `impl Trait for Type` and a generic `impl[T] Trait for
 Type[T]` must stand in the module that declares the trait or the module
@@ -1056,7 +1065,7 @@ fn find(a: [Word], x: Word) -> Option[Word] {
 
 fn main() -> Word {
     let r: Result[Word, Word] = Ok(4);
-    find([1, 2, 3], 2).unwrap_or(-1) + r.unwrap()
+    find([1, 2, 3][..], 2).unwrap_or(-1) + r.unwrap()
 }
 ```
 
@@ -1187,7 +1196,7 @@ fn total(r: Run) -> Word {
     t
 }
 
-fn zero(inout r: Run) {
+fn clear(inout r: Run) {
     let w = r.words_mut();
     for i in 0..w.len() { w[i] = 0; }
 }
@@ -1200,7 +1209,7 @@ the list, or a result that is not a slice is an error. The result is a
 block-local borrow of the argument for `p` (section 7): read only when
 `p` is `let`, exclusive and writable when it is `inout`. The call's
 caller sees the argument as borrowed, as for any projection, for as long
-as the result lives, to its last use in the block, so `zero` above may
+as the result lives, to its last use in the block, so `clear` above may
 not touch `r` between `words_mut()` and the last use of `w`. The body
 must return a slice of `p`, `p` itself if `p` is a slice, or one of its
 arrays or slices, or a call of another function that returns a
@@ -1208,8 +1217,9 @@ projection of `p`.
 
 The result cannot be returned out of a block, put in a struct, enum,
 tuple or array, or used as a type argument, as any projection: `let t =
-(r.words(), 1);` and `Some(r.words())` are errors saying a borrow cannot
-be stored. Passing it straight to a call is fine, borrowed for the call:
+(r.words(), 1);` is an error saying a borrow cannot be a tuple element,
+and `Some(r.words())` one saying it cannot be a type argument. Passing
+it straight to a call is fine, borrowed for the call:
 `total_of(r.words())`.
 
 ## 20. Methods on primitives

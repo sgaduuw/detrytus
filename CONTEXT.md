@@ -10367,7 +10367,26 @@ have no entry of their own, and the calls that cross tasks.
     A name is refused only when the program leaves it unknown (the
     resolver asks after the program's own names), so a program's own
     `Vec` or module `std` works. Match guards and operator traits had
-    no stage in the design; ruling AN gives them stage 3.
+    no stage in the design; ruling AN gives them stage 3. A function
+    pointer type, `fn(Word) -> Word`, takes the form with "no stage
+    planned", as tryst.md 12 has function pointers.
+12. **A tuple has two or more elements** (ruling D). `(a,)` is refused
+    and `(a)` is `a` in parentheses. A one-element tuple buys nothing
+    the port needs, and a struct of one field says the same more
+    plainly; it is easy to add later, where taking it away would not
+    be.
+13. **Nested copies keep their labels apart** (review of this entry,
+    ruling AP). The back end (`detrytus-tc` `alloc::inline`) renamed
+    only the labels under a callee's own name when it copied the callee
+    into a caller, so the labels of copies the callee held of its own
+    callees (`mx$1_1`) came along unchanged. Tryst keeps every
+    function's own code, so `big`'s code and its copy in `main` both
+    defined `mx$1_1`, and the program failed to assemble: section 13's
+    own example did, and the reviewer found it on main at c88dd64 too. Trice drops a function
+    that is copied wherever it is called, which hid the fault there; one
+    that something else names (an `asm` block) stays, and met it too.
+    Every label the copied body defines is renamed now. No golden
+    moved.
 
 **Deferred, still**
 
@@ -10386,10 +10405,22 @@ have no entry of their own, and the calls that cross tasks.
   overflow (Task 9) holds for Tryst only.
 - A reserved static of zeros has no label, so the debugger's `where`
   shows its addresses unnamed.
+- `t.01` is read as `t.1`.
+- `impl Tr for [Word] {}` is accepted, though a slice cannot be a
+  receiver anyone calls it on.
+- Two blanket impls that need each other give no cycle message.
+- A view of a `static mut` is not tracked by the exclusivity check: it
+  is reached only in `unsafe`, the program's to answer for.
+- A call's bound errors are reported after its argument errors, so an
+  argument error can hide the bound that caused it.
+- A generic struct literal as an argument is not typed from the rest of
+  the call, as a literal or a variant is (ruling Q).
 
 **Still refused without the form**
 
 - A tuple literal in a static's initialiser says "this is not a
-  constant expression"; function pointers and a pointer to a slice are
-  named with no stage; `Iterator` and the other traits of stage 3's
-  library are unknown names.
+  constant expression"; calling a value that is not a function says
+  function pointers are not supported yet, and a pointer to a slice is
+  named, both with no stage; `for` over anything but a range says
+  iterators come with stage 3; `Iterator` and the other traits of
+  stage 3's library are unknown names.

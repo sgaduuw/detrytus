@@ -639,6 +639,22 @@ fn small_functions_are_copied_into_their_callers() {
     assert!(compile(src).unwrap().assembly.contains("fact:"));
 }
 
+/// A copy of `big` brings the labels of the copies of `mx` that `big`
+/// holds. When `big`'s own code stays in the program too (here `asm`
+/// names it), both define those labels unless the copy renames them.
+#[test]
+fn copies_inside_a_copy_keep_their_labels_apart() {
+    let src = "
+        int mx(int a, int b) { if (a < b) return b; return a; }
+        int big(int a, int b, int c) { return mx(mx(a, b), c); }
+        int main() { asm {\n la t0, big\n} return big(1, 5, 2); }";
+    assert_eq!(exit(src), 5);
+    let out = compile(src).unwrap();
+    assert!(out.assembly.contains("\nbig:"), "big's own code stays:\n{}", out.assembly);
+    let main = out.assembly.split("\nmain:").nth(1).expect("main");
+    assert!(!main.contains("call"), "big is copied into main:\n{main}");
+}
+
 #[test]
 fn reading_a_variable_waits_for_earlier_arguments() {
     let src = "

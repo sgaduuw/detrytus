@@ -21,6 +21,7 @@ impl Error {
 pub const STAGE_3: &str = "stage 3";
 pub const MACROS_LATER: &str = "whether macros come at all is a later decision";
 pub const CRATES_LATER: &str = "until a second crate moves";
+pub const NO_STAGE: &str = "no stage planned";
 
 /// The refusal of a feature Tryst does not have yet, in the one form
 /// section 12 gives: `WHAT is not supported yet (WHEN)`.
@@ -67,8 +68,8 @@ pub fn missing_name(name: &str) -> Option<String> {
     })
 }
 
-/// A path that starts at a name not found `place` (the root module, for
-/// a `use`), which may be another crate's.
+/// A path that starts at a name not found in `place` (the root module,
+/// for a `use`), which may be another crate's.
 pub fn another_crate(name: &str, place: &str) -> String {
     format!(
         "`{name}`: there is no `{name}` {place}, and {}",

@@ -1753,7 +1753,18 @@ pub fn inline(
             }
         }
 
+        // The copy's labels are its own: those under the callee's name
+        // (its return label among them, defined after the copy) and every
+        // other label the body defines, such as those of copies the
+        // callee holds of its own callees, which a caller's own copies
+        // could otherwise repeat.
         let prefix = format!("{name}$");
+        let defined: BTreeSet<&str> = callee
+            .body
+            .iter()
+            .filter(|l| !l.starts_with(' '))
+            .filter_map(|l| l.strip_suffix(':'))
+            .collect();
         let mut regs: BTreeMap<String, &'static str> = BTreeMap::new();
         let mut params = true;
         for l in &callee.body {
@@ -1768,7 +1779,7 @@ pub fn inline(
             out.push(retoken(l, &mut |w| {
                 if w.starts_with('%') {
                     Some(regs.entry(w.to_string()).or_insert_with(&mut *fresh).to_string())
-                } else if w.starts_with(&prefix) {
+                } else if w.starts_with(&prefix) || defined.contains(w) {
                     Some(format!("{w}_{k}"))
                 } else if params {
                     args.get(w).map(|v| v.to_string())
@@ -1812,6 +1823,65 @@ mod tests {
         assert_eq!(labels, ["num.abs$1_1:", "num.abs$ret_1:", "num.abs$1_2:", "num.abs$ret_2:"]);
         assert!(out.iter().any(|l| l.ends_with("num.abs$1_2")), "{out:#?}");
         assert!(!out.iter().any(|l| l.contains("call")), "{out:#?}");
+    }
+
+    /// A callee that holds a copy of another function brings that copy's
+    /// labels (`mx$1_1`, `mx$ret_1`) with it. The callee's own code may
+    /// stay in the program beside the copy (Tryst keeps every function;
+    /// Trice keeps one something else names), and it defines those
+    /// labels too, so every label the copied body defines is renamed,
+    /// not only those under the callee's own name.
+    #[test]
+    fn inlining_renames_the_labels_of_copies_inside_a_copy() {
+        // `big` as it stands once its own call of `mx` was copied in, as
+        // the first copy the program made.
+        let big = Inline {
+            body: vec![
+                format!("        mv    {}, a0", vreg(1)),
+                format!("        bgez  {}, mx$1_1", vreg(1)),
+                format!("        neg   {}, {}", vreg(1), vreg(1)),
+                "mx$1_1:".to_string(),
+                "mx$ret_1:".to_string(),
+                format!("        beqz  {}, big$1", vreg(1)),
+                "        j     mx$ret_1".to_string(),
+                "big$1:".to_string(),
+                format!("        mv    a0, {}", vreg(1)),
+            ],
+        };
+        let own: Vec<String> = big
+            .body
+            .iter()
+            .filter_map(|l| l.strip_suffix(':'))
+            .filter(|l| !l.starts_with(' '))
+            .map(str::to_string)
+            .collect();
+        let callees = BTreeMap::from([("big".to_string(), big)]);
+        let body = vec!["        call  big, 1".to_string()];
+        // The program's count of copies goes on from `big`'s own.
+        let (mut count, mut n) = (1, 100);
+        let out = inline(body, &callees, &mut count, &mut || {
+            n += 1;
+            vreg(n)
+        });
+        let labels: Vec<&str> = out
+            .iter()
+            .filter_map(|l| l.strip_suffix(':'))
+            .filter(|l| !l.starts_with(' '))
+            .collect();
+        let mut unique = labels.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), labels.len(), "a label defined twice: {labels:?}");
+        // None is one `big`'s own code defines.
+        for l in &own {
+            assert!(!labels.contains(&l.as_str()), "{l} is big's own: {labels:?}");
+        }
+        // Each branch in the copy of `big` reaches a label of that copy.
+        assert!(labels.contains(&"big$ret_2"), "{labels:?}");
+        for target in ["mx$1_1_2", "mx$ret_1_2", "big$1_2"] {
+            assert!(labels.contains(&target), "{target} not defined: {labels:?}");
+            assert!(out.iter().any(|l| l.ends_with(&format!(" {target}"))), "{out:#?}");
+        }
     }
 
     /// core's `fmt_inner` for u128 as `detrytus ll` lowered it inside one

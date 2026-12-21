@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{MACROS_LATER, STAGE_3, not_yet};
+use crate::error::{MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -815,6 +815,7 @@ impl<'a> Parser<'a> {
     fn ty_inner(&mut self, in_cast: bool) -> R<TypeExpr> {
         let line = self.line();
         let kind = match self.peek() {
+            Some(Tok::Keyword("fn")) => return self.err(not_yet("a function pointer", NO_STAGE)),
             Some(Tok::Punct("(")) => {
                 self.bump();
                 if self.eat_punct(")") {

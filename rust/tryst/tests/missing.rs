@@ -84,6 +84,13 @@ fn another_crate_waits_for_a_second_one() {
 }
 
 #[test]
+fn a_function_pointer_type() {
+    let want = "a function pointer is not supported yet (no stage planned)";
+    says("fn f(g: fn(Word) -> Word) {} fn main() {}", want);
+    says("struct S { g: fn() } fn main() {}", want);
+}
+
+#[test]
 fn dyn_is_not_planned() {
     says("fn f(x: dyn Foo) {} fn main() {}", "`dyn` is not planned for Tryst");
 }
