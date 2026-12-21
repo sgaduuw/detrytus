@@ -361,7 +361,7 @@ fn main() -> Word {{
 
 /// An `Order` parameter on a method with a receiver, and on a trait
 /// method called as `x.m(..)` and as `Trait::m(x, ..)`, in an impl and
-/// in a default body: each value makes its own instance, as Task 11's
+/// in a default body: each value makes its own instance, as
 /// `AtomicWord` needs.
 #[test]
 fn order_parameters_on_methods_and_trait_methods() {
@@ -424,7 +424,7 @@ fn a_bad_table_is_reported_where_it_is_written() {
     assert_eq!(e.line, 6, "{}", e.message);
 }
 
-// --- Task 11: `UnsafeCell`, `addr`, `Sync` and `AtomicWord` --------------------
+// --- `UnsafeCell`, `addr`, `Sync` and `AtomicWord` ----------------------------
 
 /// A `static` `AtomicWord` counts across calls, and a `let` parameter
 /// borrows the static itself, never a copy: two `fetch_add`s through one
@@ -608,7 +608,7 @@ fn a_program_without_atomics_has_none_of_their_code() {
     assert!(!asm.contains("UnsafeCell"), "{asm}");
 }
 
-// --- review round 1 -----------------------------------------------------------
+// --- addresses of bindings, and statics of atomics -----------------------------
 
 /// A word bound by a plain pattern straight from a scalar scrutinee
 /// (`match w { v => .. }`, `if let v = w`) has a home in memory when its
@@ -679,7 +679,22 @@ fn main() -> Word {
     assert_eq!(run(src).0, 1 + 111 * 1000 + 211 * 1000000);
 }
 
-/// The reviewer's g3: a static read, bumped by a call that is never
+/// A cell, or a type that holds one, cannot be cloned: deriving `Clone`
+/// would not help, since a copy of a cell is a second cell.
+#[test]
+fn a_type_holding_a_cell_cannot_be_cloned() {
+    let cases = [
+        ("AtomicWord::new(0)", "`AtomicWord` holds a cell, so it cannot be cloned"),
+        ("UnsafeCell::new(0)", "`UnsafeCell[Word]` is a cell, so it cannot be cloned"),
+    ];
+    for (init, want) in cases {
+        let got = refused(&format!("fn main() {{ let a = {init}; let b = a.clone(); }}"));
+        assert!(got.contains(want), "want: {want}\ngot:  {got}");
+        assert!(!got.contains("derive"), "{got}");
+    }
+}
+
+/// A static read, bumped by a call that is never
 /// copied into its caller (it recurses), and read again.
 #[test]
 fn a_static_read_around_a_recursive_call() {
@@ -692,4 +707,23 @@ fn main() -> Word {
     a * 10 + b
 }";
     assert_eq!(run(src).0, 34);
+}
+
+/// An `extern fn` taking an `Order` gets it at run time, as any enum
+/// argument (docs/tryst.md section 22): the address of a copy of its
+/// one-tryte tag, 0 for `Relaxed` to 4 for `SeqCst`, whether the call
+/// passes a variant or an `Order` parameter of an instanced caller.
+#[test]
+fn an_extern_fn_receives_an_order_as_its_tag() {
+    let src = "
+        extern fn tag(o: Order) -> Word;
+        fn pass(o: Order) -> Word { unsafe { tag(o) } }
+        fn twice[T: Copy](x: T, o: Order) -> Word { pass(o) * 10 + unsafe { tag(o) } }
+        fn main() -> Word {
+            let a = unsafe { tag(Order::Relaxed) };
+            a + pass(Order::SeqCst) * 100 + unsafe { tag(Order::Release) } * 1000
+                + twice(true, Order::AcqRel) * 10000
+        }";
+    let tag = "tag:    lt    a0, 0(a0)\n        ret\n";
+    assert_eq!(run_with(src, tag).0, 400 + 2000 + 330_000);
 }

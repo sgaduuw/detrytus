@@ -545,7 +545,7 @@ fn trice_unit(src: &str) -> String {
     .assembly
 }
 
-// --- stage 2: generic layouts and derived comparisons (Task 7) -----------------
+// --- stage 2: generic layouts and derived comparisons ---------------------------
 
 /// Review Focus: one generic enum at three layouts in one program, each
 /// built, returned and matched by code of its own.

@@ -302,7 +302,7 @@ fn a_stage_1_program_compiles_and_runs_with_the_whole_prelude_present() {
     assert!(!asm.contains("unwrap"), "a prelude method was lowered:\n{asm}");
 }
 
-// --- on the machine (Task 7) ---------------------------------------------------
+// --- on the machine -----------------------------------------------------------
 
 #[test]
 fn try_propagates_through_three_calls() {

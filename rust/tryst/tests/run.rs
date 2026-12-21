@@ -949,7 +949,7 @@ fn projections_view_their_argument() {
     assert_eq!(exit(src), 10 + 90 * 1000 + 30 * 1_000_000 + 5 * 1_000_000_000);
 }
 
-// --- stage 2: generic code on the machine (Task 7) ----------------------------
+// --- stage 2: generic code on the machine --------------------------------------
 
 /// The symbols of the functions an image defines, in order.
 fn labels(asm: &str) -> Vec<&str> {
@@ -1120,7 +1120,7 @@ fn a_temporary_lives_until_its_statement_s_outermost_call_returns() {
     assert_eq!(exit(src), 46 * 1_000_000 + 10 * 1000 + 206);
 }
 
-// --- review round 1: instantiation refused, not hung or panicked on --------------
+// --- instantiation refused, not hung or panicked on ----------------------------
 
 /// The compile error of `src`, or what went wrong instead: a panic, or no
 /// answer within `secs` seconds.

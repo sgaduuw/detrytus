@@ -602,6 +602,9 @@ impl Resolver {
                     Cursor::Module(m) if i == 0 => {
                         match self.lookup_in_module(m, seg, Ns::Type, &shown, *line)? {
                             Some(c) => c,
+                            None if seg == PRELUDE => {
+                                return self.err(*line, crate::error::PRELUDE_UNNAMED);
+                            }
                             None => {
                                 let refusal =
                                     crate::error::another_crate(seg, "in the root module");

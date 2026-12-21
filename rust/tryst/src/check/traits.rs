@@ -222,6 +222,30 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether `ty` is or holds an `UnsafeCell`, in place: in a field, an
+    /// element or a variant, not behind a pointer. Such a type is never
+    /// `Clone`, since a copy of a cell is a second cell.
+    pub(super) fn holds_cell(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(t, _) | Ty::Slice(t) => self.holds_cell(t),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.holds_cell(t)),
+            Ty::Adt(id, args) => {
+                if Some(*id) == self.unsafe_cell {
+                    return true;
+                }
+                let variants = match self.adts.structs.get(id) {
+                    Some(fields) => std::slice::from_ref(fields),
+                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+                };
+                variants
+                    .iter()
+                    .flatten()
+                    .any(|f| self.holds_cell(&self.normalize(&subst(&f.ty, args))))
+            }
+            _ => false,
+        }
+    }
+
     // --- impls -----------------------------------------------------------------
 
     /// The impls as lowering sees them too (`Impls`).

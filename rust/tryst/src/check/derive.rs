@@ -34,7 +34,7 @@ impl Checker<'_> {
     }
 
     /// What each struct and enum derives, each name once, `Ord` only with
-    /// `Eq` (ruling J); then that its fields have it, assuming its own type
+    /// `Eq`, since an order needs equality; then that its fields have it, assuming its own type
     /// parameters do (a generic type's derive holds when its arguments
     /// have it).
     pub(super) fn derive_all(&mut self) -> R<()> {
@@ -114,12 +114,13 @@ impl Checker<'_> {
                 } else {
                     format!("and `{}` is not `{}`", self.show(&part), d.name())
                 };
+                let shown = self.show(&f.ty);
+                let a = if shown.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
                 return self.err(
                     line,
                     format!(
-                        "`{n}` cannot derive `{}`: field {what} is a `{}`, {why}",
-                        d.name(),
-                        self.show(&f.ty)
+                        "`{n}` cannot derive `{}`: field {what} is {a} `{shown}`, {why}",
+                        d.name()
                     ),
                 );
             }

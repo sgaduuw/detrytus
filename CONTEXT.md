@@ -10359,8 +10359,9 @@ have no entry of their own, and the calls that cross tasks.
       or `macro_rules!`, as the stage 2 design says of macros;
     - "until a second crate moves": a `use` whose first name the root
       module does not have (the message keeps saying so, as a `use`
-      path starts at the root), and a path from `std`, `core` or
-      `alloc`, as the design says of crate imports;
+      path starts at the root), a path from `std`, `core` or
+      `alloc`, and `extern crate foo;`, as the design says of crate
+      imports;
     - `dyn`, `async` and `await` keep "not planned for Tryst", as the
       design has them; `&x` and `&mut x` point to `inout x`,
       `builtin::addr` and `addr_mut`, since they are not later features.
@@ -10369,24 +10370,28 @@ have no entry of their own, and the calls that cross tasks.
     `Vec` or module `std` works. Match guards and operator traits had
     no stage in the design; ruling AN gives them stage 3. A function
     pointer type, `fn(Word) -> Word`, takes the form with "no stage
-    planned", as tryst.md 12 has function pointers.
+    planned", as tryst.md 12 has function pointers, and so does a type
+    alias, `type X = Y;`, which no design names. tryfs has three
+    (`Error`, `Result[T]`, `Slot`); the port writes the types out until
+    the owner gives aliases a stage. A path from `prelude` is refused
+    as the prelude's names need none, and a program's own `Order` or
+    `Sync` is told from the prelude's in the message.
 12. **A tuple has two or more elements** (ruling D). `(a,)` is refused
     and `(a)` is `a` in parentheses. A one-element tuple buys nothing
     the port needs, and a struct of one field says the same more
     plainly; it is easy to add later, where taking it away would not
     be.
-13. **Nested copies keep their labels apart** (review of this entry,
-    ruling AP). The back end (`detrytus-tc` `alloc::inline`) renamed
-    only the labels under a callee's own name when it copied the callee
-    into a caller, so the labels of copies the callee held of its own
-    callees (`mx$1_1`) came along unchanged. Tryst keeps every
-    function's own code, so `big`'s code and its copy in `main` both
-    defined `mx$1_1`, and the program failed to assemble: section 13's
-    own example did, and the reviewer found it on main at c88dd64 too. Trice drops a function
-    that is copied wherever it is called, which hid the fault there; one
-    that something else names (an `asm` block) stays, and met it too.
-    Every label the copied body defines is renamed now. No golden
-    moved.
+13. **Nested copies keep their labels apart** (ruling AP). The back
+    end (`detrytus-tc` `alloc::inline`) renamed only the labels under a
+    callee's own name when it copied the callee into a caller, so the
+    labels of copies the callee held of its own callees (`mx$1_1`) came
+    along unchanged. Tryst keeps every function's own code, so `big`'s
+    code and its copy in `main` both defined `mx$1_1`, and the program
+    failed to assemble: section 13's own example did, and review found
+    the fault on main at c88dd64 too. Trice drops a function that is
+    copied wherever it is called, which hid the fault there; one that
+    something else names (an `asm` block) stays, and met it too. Every
+    label the copied body defines is renamed now. No golden moved.
 
 **Deferred, still**
 
@@ -10399,7 +10404,10 @@ have no entry of their own, and the calls that cross tasks.
 - Compile time is roughly cubic in the depth of an instance chain,
   which the 64-level limit bounds.
 - Exhaustiveness (`exhaust.rs`, `usefulness.rs`) substitutes a generic
-  type's fields without normalising projections in them.
+  type's fields without normalising projections in them, so a match
+  that covers every variant of a field typed `T::K` is falsely refused
+  as not covering `W { .. }`. `exhaust.rs` holds the case, ignored
+  until it is fixed.
 - Trice's `long_call` and `detrytus ll`'s lowering store a call's stack
   arguments bottom up, so the boot page's guard against a stack
   overflow (Task 9) holds for Tryst only.

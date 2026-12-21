@@ -84,6 +84,26 @@ fn another_crate_waits_for_a_second_one() {
 }
 
 #[test]
+fn a_type_alias() {
+    says(
+        "type Slot = Word; fn main() {}",
+        "a type alias, `type Slot = ..`, is not supported yet (no stage planned)",
+    );
+    says(
+        "pub type Res[T] = Result[T, Word]; fn main() {}",
+        "a type alias, `type Res = ..`, is not supported yet (no stage planned)",
+    );
+}
+
+#[test]
+fn extern_crate() {
+    says(
+        "extern crate tryfs; fn main() {}",
+        "`extern crate tryfs`: using another crate is not supported yet (until a second crate moves)",
+    );
+}
+
+#[test]
 fn a_function_pointer_type() {
     let want = "a function pointer is not supported yet (no stage planned)";
     says("fn f(g: fn(Word) -> Word) {} fn main() {}", want);

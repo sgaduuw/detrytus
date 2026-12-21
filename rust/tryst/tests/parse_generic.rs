@@ -468,7 +468,7 @@ fn tuple_types_expressions_and_fields() {
     assert_eq!(ty(&f.params[0].ty), "((Word, bool), [Word; 2])");
 }
 
-/// A tuple has two or more elements (controller ruling D): `(a,)` is
+/// A tuple has two or more elements (ruling D): `(a,)` is
 /// refused, `(a)` is `a` in parentheses and `()` is the unit.
 #[test]
 fn a_tuple_has_two_or_more_elements() {
@@ -669,10 +669,9 @@ fn deep_nesting_cases() {
 
 #[test]
 fn checked_stage_2_code_compiles() {
-    // The checker takes generics, traits, derive and tuples (Task 4), the
-    // move and exclusivity checks run on them (Task 6), and lowering
-    // takes them (Task 7). Each case names its construct and the line it
-    // is on.
+    // The checker takes generics, traits, derive and tuples, the move
+    // and exclusivity checks run on them, and lowering takes them. Each
+    // case names its construct and the line it is on.
     let cases: &[(&[&str], &str, usize)] = &[
         (&["fn max[T](sink a: T) -> T { a }", "fn main() -> Word { 0 }"], "generics", 1),
         (&["struct S[T] { a: T }", "fn main() -> Word { 0 }"], "generics", 1),
@@ -706,7 +705,7 @@ fn checked_stage_2_code_compiles() {
         (&["fn main() -> Word { let t = (0, 1); let (a, b) = t; 0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (0, 1); t.0 }"], "tuples", 1),
         (&["fn main() -> Word { let t = (0, 1); match t { (a, b) => 0 } }"], "tuples", 1),
-        // `?`, `if let` and `while let` are checked (Task 5); a `?` needs
+        // `?`, `if let` and `while let` are checked; a `?` needs
         // an `Option` or a `Result`, whose generics come first.
         (
             &[
@@ -737,7 +736,7 @@ fn checked_stage_2_code_compiles() {
             "generics",
             1,
         ),
-        // `unsafe impl` and `const fn` are checked and lowered (Task 11).
+        // `unsafe impl` and `const fn` are checked and lowered.
         (
             &["unsafe impl Sync for S {}", "struct S { a: Word }", "fn main() -> Word { 0 }"],
             "`unsafe impl`",

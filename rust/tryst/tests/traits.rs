@@ -114,7 +114,8 @@ fn generic_body_checked_once() {
     refused("fn f[T](x: T) -> T { x + x }", "`T` has no `+`");
     refused("fn f[T](x: T) -> bool { x == x }", "`T` has no `==`");
     refused("fn f[T: Eq](x: T) -> bool { x < x }", "`T` has no `<`");
-    // What the bounds give, a body may use; `Ord` gives `==` too (ruling J).
+    // What the bounds give, a body may use; `Ord` gives `==` too, as an order
+    // needs equality.
     checked("fn f[T: Eq](x: T, y: T) -> bool { x == y && x != y }");
     checked("fn f[T: Ord](x: T, y: T) -> Trit { if x == y { x <=> y } else { Trit::Pos } }");
     checked("fn max[T: Ord + Copy](a: T, b: T) -> T { if a < b { b } else { a } }");
@@ -166,7 +167,7 @@ fn main() { let w = W { v: S {} };
 
 #[test]
 fn bound_allows_method() {
-    // `?` is Task 5's; the call itself is what this checks.
+    // `?` is checked elsewhere; the call itself is what this checks.
     let t = checked(&format!(
         "{STORE}fn g[S: Store](inout s: S) -> Result[Word, Error] {{ s.load(1) }}"
     ));
@@ -306,6 +307,19 @@ fn hand_written_eq_refused() {
     assert!(e.message.contains("#[derive(Eq)]"), "{e}");
 }
 
+/// The article before a field's type is the one its name takes.
+#[test]
+fn a_field_that_cannot_be_derived_names_its_type_with_its_article() {
+    refused(
+        "#[derive(Copy, Clone)] struct S { a: AtomicWord }",
+        "field `a` is an `AtomicWord`, which is not `Copy`",
+    );
+    refused(
+        "#[derive(Copy, Clone)] struct S { a: Word, b: P } struct P { x: Word }",
+        "field `b` is a `P`, which is not `Copy`",
+    );
+}
+
 #[test]
 fn a_sync_bound_is_stage_3() {
     refused("fn f[T: Sync](x: T) {}", "a `Sync` bound is not supported yet (stage 3)");
@@ -437,7 +451,8 @@ struct Pair[A, B] { first: A, second: B }
 ";
     checked(&format!("{src}fn f(a: Pair[Word, Tryte]) -> bool {{ a == a }}"));
     refused(&format!("{src}fn f(a: Pair[Word, Float]) -> bool {{ a == a }}"), "`Float`");
-    // The prelude's derive (ruling G).
+    // The prelude derives `Copy`, `Clone`, `Eq` and `Ord` for `Option` and
+    // `Result`, holding when every type argument has it.
     checked("fn f(a: Option[Word]) -> bool { a < a }");
     refused("fn f(a: Option[Float]) -> bool { a == a }", "`Float` is not `Eq`");
     checked("fn f(a: Result[Word, Tryte]) -> [Result[Word, Tryte]; 2] { [a; 2] }");
@@ -517,13 +532,13 @@ fn a_checked_generic_program_compiles_not_panicked_on() {
 
 #[test]
 fn what_later_tasks_owned_is_checked() {
-    // `?` (Task 5), projections (Task 6) and `unsafe impl` (Task 11).
+    // `?`, projections and `unsafe impl`.
     checked("fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }");
     checked("struct R { d: [Word; 2] }\nimpl R { fn w(self) -> [Word] from self { self.d[..] } }");
     checked("struct S {}\nunsafe impl Sync for S {}");
 }
 
-// --- review round 1 (rulings Q and R; carried from the review probes) -------------
+// --- inference and Clone (rulings Q and R) -------------------------------------
 
 // --- ruling Q -------------------------------------------------------------------
 
@@ -566,7 +581,8 @@ fn derive_copy_needs_clone() {
 #[test]
 fn a_concrete_where_bound_may_lean_on_an_impl_declared_after_it() {
     // `P[Word]: Show` holds: the impl's own bound `Option[Word]: Copy`
-    // does (ruling G). The impl comes after the function that asks.
+    // does, as the prelude derives it. The impl comes after the function
+    // that asks.
     checked(
         "fn f() where P[Word]: Show {}
 trait Show {}

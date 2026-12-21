@@ -1165,7 +1165,7 @@ fn generics_load_and_are_checked_and_compile() {
     assert_eq!(e.message, "unknown name `U`");
 }
 
-// --- review round 1 ------------------------------------------------------------
+// --- `Self`, projections and associated items in impls ------------------------
 
 #[test]
 fn self_as_a_type_in_an_inherent_impl_is_the_impls_type() {

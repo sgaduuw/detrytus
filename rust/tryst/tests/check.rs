@@ -758,7 +758,7 @@ fn break_in_a_while_condition_is_refused() {
     checked("fn main() { loop { while true { break; } break; } }");
 }
 
-// --- Task 11: `Sync`, `addr` and `const fn` (sections 22 and 23) ---------------
+// --- `Sync`, `addr` and `const fn` (sections 22 and 23) -----------------------
 
 const SYNC: &str = "a static shared between threads must be Sync";
 

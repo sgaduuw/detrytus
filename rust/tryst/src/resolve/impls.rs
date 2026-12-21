@@ -129,6 +129,13 @@ impl Resolver {
                     ),
                 );
             }
+            // A program's own `Sync` is an ordinary trait.
+            None if imp.unsafe_ && tname == "Sync" => {
+                return self.err(
+                    line,
+                    "an `unsafe impl` is only for the prelude's `Sync`, and this `Sync` is the program's own trait",
+                );
+            }
             None if imp.unsafe_ => return self.err(line, ONLY_SYNC),
             None => {}
         }

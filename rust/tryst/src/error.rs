@@ -64,9 +64,14 @@ pub fn missing_name(name: &str) -> Option<String> {
             not_yet(&format!("the operator trait `{name}`"), STAGE_3)
         }
         "std" | "core" | "alloc" => another_crate(name, "in scope"),
+        "prelude" => PRELUDE_UNNAMED.to_string(),
         _ => return None,
     })
 }
+
+/// A path that starts at `prelude`: the loader names the prelude's
+/// module so, but a program reaches its names without it (section 17).
+pub const PRELUDE_UNNAMED: &str = "`prelude` is not a module a program names: the prelude's names are in scope without a `use` or a path (section 17)";
 
 /// A path that starts at a name not found in `place` (the root module,
 /// for a `use`), which may be another crate's.

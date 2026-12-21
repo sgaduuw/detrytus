@@ -9,6 +9,9 @@ use detrytus_tryst::check::check;
 use detrytus_tryst::exhaust::check_matches;
 use detrytus_tryst::load;
 
+mod common;
+use common::exit;
+
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn project(src: &str) -> PathBuf {
@@ -398,4 +401,26 @@ fn a_trait_default_body_is_checked_generically() {
     ok(
         "trait Pick { fn on(self) -> bool; fn pick(self) -> Word { match self.on() { true => 1, false => 0 } } }",
     );
+}
+
+/// A match that covers every variant reached through an associated
+/// type is exhaustive, as the same match on the type itself is.
+#[test]
+#[ignore = "deferred: exhaustiveness does not normalise projections (CONTEXT, Tryst stage 2)"]
+fn a_match_through_an_associated_type_field_covers_its_variants() {
+    let src = "
+        enum E { A, B, C }
+        trait Tr { type K; }
+        struct S {}
+        impl Tr for S { type K = E; }
+        struct W[T: Tr] { k: T::K, n: Word }
+        fn f(w: W[S]) -> Word {
+            match w {
+                W { k: E::A, n: _ } => 1,
+                W { k: E::B, n: _ } => 2,
+                W { k: E::C, n: _ } => 3,
+            }
+        }
+        fn main() -> Word { f(W { k: E::C, n: 0 }) }";
+    assert_eq!(exit(src), 3);
 }

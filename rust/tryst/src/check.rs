@@ -573,7 +573,25 @@ impl Checker<'_> {
             }
             _ => "",
         };
-        self.err(line, format!("expected `{}`, found `{}`{hint}", self.show(want), self.show(got)))
+        let (want_shown, got_shown) = self.show_apart(want, got);
+        self.err(line, format!("expected {want_shown}, found {got_shown}{hint}"))
+    }
+
+    /// Two types quoted for an error, told apart when they are shown
+    /// alike: a program's own `Order` beside the prelude's, which is then
+    /// called the prelude's.
+    fn show_apart(&self, a: &Ty, b: &Ty) -> (String, String) {
+        let (sa, sb) = (format!("`{}`", self.show(a)), format!("`{}`", self.show(b)));
+        if sa != sb {
+            return (sa, sb);
+        }
+        let mark = |t: &Ty, s: String| match t {
+            Ty::Adt(id, _) if self.p.items[id.0].0[0] == crate::resolve::PRELUDE => {
+                format!("the prelude's {s}")
+            }
+            _ => s,
+        };
+        (mark(a, sa), mark(b, sb))
     }
 
     /// Is the module being walked allowed to see something private to
@@ -1031,6 +1049,13 @@ impl Checker<'_> {
     /// `part` lacks the compiler-known trait `d`.
     fn lacks_message(&self, what: &str, ty: &Ty, part: &Ty, d: Derived) -> String {
         let (t, p, dn) = (self.show(ty), self.show(part), d.name());
+        if d == Derived::Clone && self.holds_cell(ty) {
+            let is = match ty {
+                Ty::Adt(id, _) if Some(*id) == self.unsafe_cell => "is",
+                _ => "holds",
+            };
+            return format!("`{t}` {is} a cell, so it cannot be cloned");
+        }
         match part {
             Ty::Param(..) | Ty::Assoc(..) if part == ty => {
                 format!("`{t}` has no {what}: bound it `{t}: {dn}`")

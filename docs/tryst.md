@@ -705,11 +705,11 @@ error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN`
 is the stage that brings it or, where the design names no stage, what
 it waits on: `a closure is not supported yet (stage 3)`. A closure, a
 match guard, `Drop`, `Send`, a `Sync` bound, `Vec`, `Box`, `String`, an
-operator trait, a macro, another crate and a function pointer type are
-refused in that form; the rest, `for` over anything but a range, a
-call of something that is not a function, a pointer to a slice and a
-tuple in a `static`, are refused in words of their own, as each item
-says. A name is refused only when the program leaves it unknown: a
+operator trait, a macro, another crate, a type alias and a function
+pointer type are refused in that form; the rest, `for` over anything
+but a range, a call of something that is not a function, a pointer to
+a slice and a tuple in a `static`, are refused in words of their own,
+as each item says. A name is refused only when the program leaves it unknown: a
 program's own `Vec` or `Add` is its own, as with the prelude's names
 (section 17).
 
@@ -739,7 +739,12 @@ program's own `Vec` or `Add` is its own, as with the prelude's names
   the prelude (section 17), and nothing else, until a second crate
   moves. A `use` whose first name the root module does not have, `use
   std::mem;`, is refused as perhaps another crate's, and so is a path
-  in code or a type that starts at `std`, `core` or `alloc`;
+  in code or a type that starts at `std`, `core` or `alloc`, and
+  `extern crate foo;`. A path that starts at `prelude` is refused as
+  well: the prelude's names are in scope without one;
+- type aliases, `type Slot = Word;`, with no stage planned, refused in
+  the form: write the type itself, or a struct of one field where a
+  name of its own matters;
 - function pointers, with no stage planned: a type `fn(Word) -> Word`
   is refused in the form, and calling a value that is not a function
   says function pointers are not supported yet;

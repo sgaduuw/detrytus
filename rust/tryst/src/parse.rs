@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
+use crate::error::{CRATES_LATER, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -200,6 +200,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(s)
             }
+            // A keyword the reader may not know is one: `from` (section
+            // 19) is a name in Rust.
+            Some(Tok::Keyword(k)) if reserved(k).is_none() => {
+                let k = *k;
+                Err(self.error(format!(
+                    "expected {what}, found `{k}`: `{k}` is a keyword, so it cannot name anything"
+                )))
+            }
             _ => Err(self.unexpected(what)),
         }
     }
@@ -367,6 +375,12 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 self.bump();
+                if matches!(self.peek(), Some(Tok::Ident(c)) if c == "crate") {
+                    self.bump();
+                    let name = self.ident()?;
+                    let refusal = not_yet("using another crate", CRATES_LATER);
+                    return self.err(format!("`extern crate {name}`: {refusal}"));
+                }
                 self.expect_kw("fn")?;
                 Item::Extern(self.extern_fn(public, line)?)
             }
@@ -376,6 +390,11 @@ impl<'a> Parser<'a> {
                     attr_line,
                     "`#[test]` applies to a function".into(),
                 ));
+            }
+            Some(Tok::Keyword("type")) => {
+                self.bump();
+                let name = self.ident()?;
+                return self.err(not_yet(&format!("a type alias, `type {name} = ..`,"), NO_STAGE));
             }
             Some(Tok::Keyword("struct")) => Item::Struct(self.struct_def(public, attrs, line)?),
             Some(Tok::Keyword("enum")) => Item::Enum(self.enum_def(public, attrs, line)?),
@@ -2166,7 +2185,7 @@ mod tests {
     #[test]
     fn reserved_words_are_refused_by_name() {
         let e = refused("\n\ntype T = Word;");
-        assert!(e.message.contains("an item") && e.message.contains("`type`"), "{e}");
+        assert!(e.message.contains("a type alias, `type T = ..`"), "{e}");
         assert_eq!(e.line, 3);
         assert!(refused("dyn T {}").message.contains("dyn"));
         assert!(refused("async fn f() {}").message.contains("async"));
