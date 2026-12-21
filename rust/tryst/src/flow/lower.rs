@@ -314,10 +314,7 @@ impl Lower<'_> {
         if is_place(self.t, e) || !holds {
             return Ok(());
         }
-        match self.sources(e) {
-            Ok(srcs) => self.outlived(&self.who(e), self.is_closure(e), &srcs, e.line),
-            Err(_) => Ok(()),
-        }
+        self.outlived(&self.who(e), self.is_closure(e), &self.lasting_sources(e), e.line)
     }
 
     /// Whether `l` is declared in a scope still open.
@@ -341,11 +338,23 @@ impl Lower<'_> {
     /// line of a view of a temporary, which ends with its statement.
     fn sources(&self, e: &Expr) -> Result<Vec<Held>, usize> {
         let mut out = Vec::new();
-        self.sources_into(e, &mut out)?;
+        self.sources_into(e, &mut out, false)?;
         Ok(out)
     }
 
-    fn sources_into(&self, e: &Expr, out: &mut Vec<Held>) -> Result<(), usize> {
+    /// The borrows a value of `e` holds that outlast its statement: a
+    /// view of a temporary lasts the statement (a call, a loop), so it
+    /// is left out, and every other source is kept.
+    fn lasting_sources(&self, e: &Expr) -> Vec<Held> {
+        let mut out = Vec::new();
+        let walked = self.sources_into(e, &mut out, true);
+        debug_assert!(walked.is_ok(), "a walk that skips temporaries finds no error");
+        out
+    }
+
+    /// `skip_temps`: a view of a temporary gives nothing rather than
+    /// `Err`, and the walk goes on to the other sources.
+    fn sources_into(&self, e: &Expr, out: &mut Vec<Held>, skip_temps: bool) -> Result<(), usize> {
         let Some(ty) = self.t.types.get(&e.id) else { return Ok(()) };
         if !self.t.holds_borrow(ty) {
             return Ok(());
@@ -363,6 +372,7 @@ impl Lower<'_> {
         if let Some((_, mode)) = self.t.lends(e) {
             match self.view_of(e) {
                 Root::Local(p) => out.push((p, view_kind(mode))),
+                Root::Temp if skip_temps => {}
                 Root::Temp => return Err(e.line),
                 Root::Static(_) | Root::Deref => {}
             }
@@ -381,7 +391,7 @@ impl Lower<'_> {
                 };
                 for (a, sink) in args.iter().zip(sinks) {
                     if sink {
-                        self.sources_into(&a.expr, out)?;
+                        self.sources_into(&a.expr, out, skip_temps)?;
                     }
                 }
             }
@@ -392,13 +402,13 @@ impl Lower<'_> {
                     std::iter::once(&**recv).chain(args.iter().map(|a| &a.expr)).zip(sinks)
                 {
                     if sink {
-                        self.sources_into(x, out)?;
+                        self.sources_into(x, out, skip_temps)?;
                     }
                 }
             }
             ExprKind::StructLit { fields, .. } => {
                 for f in fields {
-                    self.sources_into(&f.value, out)?;
+                    self.sources_into(&f.value, out, skip_temps)?;
                 }
             }
             // A closure holds what it borrows, and what the values it
@@ -417,31 +427,31 @@ impl Lower<'_> {
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for x in items {
-                    self.sources_into(x, out)?;
+                    self.sources_into(x, out, skip_temps)?;
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => {
                 if let Some(t) = tail(b) {
-                    self.sources_into(t, out)?;
+                    self.sources_into(t, out, skip_temps)?;
                 }
             }
             ExprKind::If { links, otherwise } => {
                 for b in links.iter().map(|l| &l.then).chain(otherwise) {
                     if let Some(t) = tail(b) {
-                        self.sources_into(t, out)?;
+                        self.sources_into(t, out, skip_temps)?;
                     }
                 }
             }
             ExprKind::IfLet { then, otherwise, .. } => {
                 for b in std::iter::once(then).chain(otherwise) {
                     if let Some(t) = tail(b) {
-                        self.sources_into(t, out)?;
+                        self.sources_into(t, out, skip_temps)?;
                     }
                 }
             }
             ExprKind::Match { arms, .. } => {
                 for a in arms {
-                    self.sources_into(&a.body, out)?;
+                    self.sources_into(&a.body, out, skip_temps)?;
                 }
             }
             // A slice of a value that is not a place views what that value
@@ -450,14 +460,14 @@ impl Lower<'_> {
             // its statement (section 7).
             ExprKind::Index { expr: x, index } if matches!(index.kind, ExprKind::Range { .. }) => {
                 if !matches!(self.t.types.get(&x.id), Some(Ty::Slice(_))) {
-                    return Err(e.line);
+                    return if skip_temps { Ok(()) } else { Err(e.line) };
                 }
-                self.sources_into(x, out)?;
+                self.sources_into(x, out, skip_temps)?;
             }
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
             | ExprKind::TupleField { expr: x, .. }
-            | ExprKind::Index { expr: x, .. } => self.sources_into(x, out)?,
+            | ExprKind::Index { expr: x, .. } => self.sources_into(x, out, skip_temps)?,
             _ => {}
         }
         Ok(())
@@ -808,7 +818,7 @@ impl Lower<'_> {
             }
             self.temp_outlived(iter)?;
             // A view of a temporary lasts the statement, which the loop is.
-            let srcs = self.sources(iter).unwrap_or_default();
+            let srcs = self.lasting_sources(iter);
             return Ok(self.loop_holds(srcs, line));
         }
         let root = if is_place(self.t, iter) {
@@ -1274,8 +1284,7 @@ impl Lower<'_> {
         if is_place(self.t, e) || !self.holds(e) {
             return Ok(());
         }
-        let Ok(srcs) = self.sources(e) else { return Ok(()) };
-        for (place, kind) in srcs {
+        for (place, kind) in self.lasting_sources(e) {
             self.arg_borrow(place, kind, e.line);
         }
         Ok(())

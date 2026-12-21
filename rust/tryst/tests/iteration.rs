@@ -575,3 +575,80 @@ fn a_named_function_with_a_let_parameter_of_a_moved_type_does_not_meet_a_sink_bo
     ));
     assert!(msg.contains("`id_of` is `fn(Dev) -> Word`"), "{msg}");
 }
+
+/// An iterator whose sources include a view of a temporary still keeps
+/// its other borrows for the loop: the temporary's view lasts the loop,
+/// and what the closure captures is the loop's too.
+#[test]
+fn a_for_over_an_iterator_of_a_temporary_keeps_its_closures_inout_borrow() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut n = 0;
+            let mut t = 0;
+            for x in [1, 2, 3][..].copied().map(fn(i) { n += 1; i }) { n = 100; t += x; }
+            t + n
+        }",
+    );
+    assert!(msg.contains("cannot assign to `n`"), "{msg}");
+}
+
+#[test]
+fn a_for_over_an_iterator_of_a_temporary_keeps_its_closures_let_borrow() {
+    let msg = refused(
+        "struct B { v: Word }
+        fn main() -> Word {
+            let mut b = B { v: 5 };
+            let mut t = 0;
+            for x in [1, 2, 3][..].copied().filter(fn(z) z < b.v) { b.v = 2; t += x; }
+            t
+        }",
+    );
+    assert!(msg.contains("cannot assign to `b.v`"), "{msg}");
+}
+
+/// What it still allows: reading the captured place in the body, and
+/// writing it once the loop is over.
+#[test]
+fn a_for_over_an_iterator_of_a_temporary_allows_reads_and_use_after() {
+    let src = "
+        struct B { v: Word }
+        fn main() -> Word {
+            let mut b = B { v: 5 };
+            let mut t = 0;
+            for x in [1, 2, 3][..].copied().filter(fn(z) z < b.v) { t += x + b.v; }
+            b.v = 2;
+            t + b.v
+        }";
+    assert_eq!(exit(src), 6 + 15 + 2);
+}
+
+/// A call's argument that holds a view of a temporary keeps its other
+/// borrows for the call: the closure's `inout` capture is not free to
+/// be passed `inout` beside it.
+#[test]
+fn a_call_argument_of_a_temporary_keeps_its_closures_inout_borrow() {
+    let msg = refused(
+        "fn run[I: Iterator](sink it: I, inout n: Word) {}
+        fn main() -> Word {
+            let mut n = 0;
+            run([1, 2, 3][..].copied().map(fn(i) { n += 1; i }), inout n);
+            n
+        }",
+    );
+    assert!(msg.contains("`n`"), "{msg}");
+}
+
+/// A block's value that views a temporary and captures one of the
+/// block's own bindings is still refused for the binding: the
+/// temporary's view does not hide it.
+#[test]
+fn a_block_value_of_a_temporary_still_cannot_outlive_its_bindings() {
+    let msg = refused(
+        "struct B { v: Word }
+        fn run[I: Iterator](sink it: I) -> Word { it.count() }
+        fn main() -> Word {
+            run({ let b = B { v: 1 }; [3, 4][..].copied().map(fn(i) i + b.v) })
+        }",
+    );
+    assert!(msg.contains("holds a borrow of `b`, which cannot outlive its block"), "{msg}");
+}
