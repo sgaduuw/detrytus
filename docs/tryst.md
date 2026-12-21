@@ -196,7 +196,7 @@ group left to right. Comparisons, ranges and assignments do not chain:
 | `==` `!=` `<` `<=` `>` `>=` | comparison, giving `bool` |
 | `&&` | AND on `bool`, skipping its right side when the left is `false` |
 | `\|\|` | OR on `bool`, skipping its right side when the left is `true` |
-| `a..b` `a..` `..b` `..` | a range of `Word`s, only in a slice index and a `for` (section 5) |
+| `a..b` `a..` `..b` `..` | a range of `Word`s, only in a slice index, a `for` (section 5) and as a method's receiver (section 25) |
 | `=` `+=` `-=` `*=` `/=` `%=` `<<=` `>>=` `&=` `\|=` | assignment, giving `()` |
 
 **Arithmetic wraps.** `+ - * / %` and `<<` on a `Tryte`, `Word` or
@@ -976,13 +976,13 @@ when the `impl` is used.
 
 **Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` are empty
 traits in the prelude (section 17), whose meaning is the compiler's.
+Those four may be named in bounds, but are only derived (section 15),
+never written with `impl`: a hand-written one would be an operator
+trait (section 12), which stage 2 does not have, and `impl[T: Eq] Eq
+for Pair[T]` is refused with an error that points to `#[derive]`.
 `Fn`, `FnMut` and `FnOnce` are known the same way, and are written
-only in bounds, with arguments (section 24).
-They may be named in bounds, but are only derived (section 15), never
-written with `impl`: a hand-written one would be an operator trait
-(section 12), which stage 2 does not have, and `impl[T: Eq] Eq for
-Pair[T]` is refused with an error that points to `#[derive]`. `Sync` is
-marked, not implemented, and a bound may not name it yet (section 23).
+only in bounds, with arguments (section 24). `Sync` is marked, not
+implemented, and a bound may not name it yet (section 23).
 
 ## 15. Derive
 
@@ -1727,7 +1727,7 @@ of it:
 | `filter(f)` | `Option` | borrows `T` | `Option[T]`, `None` unless `f` holds |
 | `unwrap_or_else(f)` | both | takes nothing, or the `E` | the payload or the closure's value |
 | `ok_or_else(f)` | `Option` | takes nothing | `Result[T, E]` |
-| `map_err(f)` | `Result` | takes `E` | `Result[T, F]` |
+| `map_err(f)` | `Result` | takes `E` | `Result[T, E2]` |
 
 ```rust
 fn lookup(v: [Word], x: Word) -> Option[Word] {
@@ -1917,7 +1917,9 @@ way: it says so with `from`, as section 19 does for a slice, and
 the result is a block-local borrow of that parameter:
 
 ```text
-fn copied[T: Copy](v: [T]) -> Copied[T] from v   // the prelude's
+impl[T: Copy] [T] {                    // the prelude's v.copied()
+    fn copied(self) -> Copied[T] from self
+}
 ```
 
 A value that arrives through a `sink` parameter and is returned inside a

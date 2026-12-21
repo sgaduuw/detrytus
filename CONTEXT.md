@@ -10537,8 +10537,7 @@ entry records why the language came out as written, so that part 2
    `extern fn` and `extern static` names as written, and keeps the root
    `pub fn`s as entries. fsd stays a section of the boot image, so its
    symbols must not clash with the host's and its entries must survive
-   without callers. `extern
-   static` is new: a section reaches the host's buffers by name, read
+   without callers. `extern static` is new: a section reaches the host's buffers by name, read
    and written only in `unsafe` like a `static mut`. `-S` is the
    assembly output the command gives today without `-o FILE.dti`, made
    a flag that `--section` can require, and refused with a `.dti`
