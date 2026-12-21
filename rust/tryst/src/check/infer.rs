@@ -155,8 +155,14 @@ impl Checker<'_> {
     /// in the call gives the type.
     pub(super) fn args_against(&mut self, params: &[ParamTy], args: &[Arg]) -> R<()> {
         let mut late = Vec::new();
+        // A closure whose parameters are read from its bound waits for the
+        // rest of the call, which may fix the types the bound names.
+        let mut closures = Vec::new();
         for (p, a) in params.iter().zip(args) {
-            if self.typed_by_use(&a.expr) {
+            if matches!(&a.expr.kind, ExprKind::Closure { params, .. } if params.iter().any(|q| q.ty.is_none()))
+            {
+                closures.push((&p.ty, &a.expr));
+            } else if self.typed_by_use(&a.expr) {
                 late.push((&p.ty, &a.expr));
             } else {
                 self.arg_against(&a.expr, &p.ty)?;
@@ -169,6 +175,9 @@ impl Checker<'_> {
                 .or_else(|| late.iter().position(|(_, e)| flexible(e)))
                 .unwrap_or(0);
             let (want, e) = late.remove(k);
+            self.arg_against(e, want)?;
+        }
+        for (want, e) in closures {
             self.arg_against(e, want)?;
         }
         Ok(())
@@ -243,8 +252,13 @@ impl Checker<'_> {
         }
         self.close_open_closures();
         self.vars.truncate(inst.mark);
-        self.check_bounds(&inst, &args, line)?;
+        // `Fn` bounds first, which give a closure its parameters; then a
+        // closure the use holds in a type argument (`H[closure]`), whose
+        // parameters are written, is checked, so it can meet an impl's
+        // `Fn` bound behind a trait bound.
         self.check_fn_bounds(&inst, &args, line)?;
+        self.force_written(&args)?;
+        self.check_bounds(&inst, &args, line)?;
         Ok(args)
     }
 

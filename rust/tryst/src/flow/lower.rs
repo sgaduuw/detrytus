@@ -368,7 +368,12 @@ impl Lower<'_> {
         match &e.kind {
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } if matches!(ty, Ty::Slice(_)) => {}
             ExprKind::Call { callee, args } => {
-                let sinks = self.sinks(self.t.program.uses.get(&callee.id).copied(), args.len());
+                // A value call's `sink` arguments are its signature's;
+                // the value called is no argument (section 24).
+                let sinks = match self.t.value_calls.get(&e.id) {
+                    Some(sig) => sig.params.iter().map(|(m, _)| *m == Mode::Sink).collect(),
+                    None => self.sinks(self.t.program.uses.get(&callee.id).copied(), args.len()),
+                };
                 for (a, sink) in args.iter().zip(sinks) {
                     if sink {
                         self.sources_into(&a.expr, out)?;
@@ -401,7 +406,7 @@ impl Lower<'_> {
                         CaptureMode::Inout => {
                             out.push((Place::local(k.place), ProjKind::Exclusive))
                         }
-                        CaptureMode::Move => out.extend(self.held_by(k.place)),
+                        CaptureMode::Copy | CaptureMode::Move => out.extend(self.held_by(k.place)),
                     }
                 }
             }
@@ -1226,7 +1231,7 @@ impl Lower<'_> {
         for k in &self.t.adts.closures[c.0 as usize].captures {
             let how = match k.mode {
                 CaptureMode::Move => Use::Move(Site::Literal),
-                CaptureMode::Let | CaptureMode::Inout => Use::Read,
+                CaptureMode::Let | CaptureMode::Copy | CaptureMode::Inout => Use::Read,
             };
             self.emit(Event::Use { place: Place::local(k.place), how, line: e.line });
         }

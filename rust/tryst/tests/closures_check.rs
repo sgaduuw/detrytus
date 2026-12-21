@@ -63,7 +63,13 @@ fn with_apply(body: &str) -> String {
 #[test]
 fn a_closure_meets_fn() {
     let t = ok(&with_apply("fn main() -> Word {\n    let k = 5;\n    apply(fn(x) x + k, 10)\n}\n"));
-    assert_eq!(captures(&t), (vec![("k".to_string(), CaptureMode::Let)], FnKind::Fn));
+    // A `Copy` value read is copied in.
+    assert_eq!(captures(&t), (vec![("k".to_string(), CaptureMode::Copy)], FnKind::Fn));
+    // A value that is not `Copy` is borrowed.
+    let t = ok(&with_apply(
+        "struct P { k: Word }\nfn main() -> Word {\n    let p = P { k: 5 };\n    apply(fn(x) x + p.k, 10)\n}\n",
+    ));
+    assert_eq!(captures(&t), (vec![("p".to_string(), CaptureMode::Let)], FnKind::Fn));
     // A closure that captures nothing is `Fn` too, and so is one with a
     // block body and a written type.
     let t = ok(&with_apply("fn main() -> Word { apply(fn(x: Word) { x * x }, 4) }\n"));
@@ -211,19 +217,20 @@ fn params_are_inferred_from_the_bound() {
 
 #[test]
 fn an_escaping_closure_cannot_capture_a_borrow() {
+    // `P` is not `Copy`, so a closure that reads it borrows it.
     refused(
-        "fn main() {\n    let k = 1;\n    let fs = [fn() k + 1];\n}\n",
-        3,
+        "struct P { x: Word }\nfn main() {\n    let k = P { x: 1 };\n    let fs = [fn() k.x + 1];\n}\n",
+        4,
         "a closure that escapes cannot capture `k`, a borrow",
     );
     // A block's value cannot hold a borrow of the block's own binding.
     refused(
-        "fn main() {\n    let k = 1;\n    let c = {\n        let w = k;\n        fn() w\n    };\n}\n",
+        "struct P { x: Word }\nfn main() {\n    let c = {\n        let w = P { x: 1 };\n        fn() w.x\n    };\n}\n",
         3,
         "a closure that escapes cannot capture `w`, a borrow",
     );
     refused(
-        "struct Holder[F] { f: F }\nfn main() {\n    let k = 1;\n    let h = {\n        let w = k;\n        Holder { f: fn() w }\n    };\n}\n",
+        "struct P { x: Word }\nstruct Holder[F] { f: F }\nfn main() {\n    let h = {\n        let w = P { x: 1 };\n        Holder { f: fn() w.x }\n    };\n}\n",
         4,
         "`h` holds a borrow of `w`, which cannot outlive its block",
     );
@@ -233,17 +240,45 @@ fn an_escaping_closure_cannot_capture_a_borrow() {
     // A closure that captures a borrow may be passed to any parameter,
     // `sink` included, and put in a borrow-holding value.
     ok("fn keep[F: Fn() -> Word](sink f: F) -> Word { f() }\n\
-        struct Holder[F] { f: F }\n\
-        fn main() -> Word {\n    let k = 1;\n    let h = Holder { f: fn() k };\n    keep(fn() k + 1) + (h.f)()\n}\n");
+        struct Holder[F] { f: F }\nstruct P { x: Word }\n\
+        fn main() -> Word {\n    let k = P { x: 1 };\n    let h = Holder { f: fn() k.x };\n    keep(fn() k.x + 1) + (h.f)()\n}\n");
     // Returned through a generic function's `sink` parameter, it keeps
     // its borrow, and its result holds it.
     refused(
-        "fn id[F](sink f: F) -> F { f }\nfn main() {\n    let k = 1;\n    let g = {\n        let w = k;\n        id(fn() w)\n    };\n}\n",
+        "fn id[F](sink f: F) -> F { f }\nstruct P { x: Word }\nfn main() {\n    let g = {\n        let w = P { x: 1 };\n        id(fn() w.x)\n    };\n}\n",
         4,
         "a closure that escapes cannot capture `w`, a borrow",
     );
     ok(
-        "fn id[F](sink f: F) -> F { f }\nfn main() -> Word {\n    let k = 1;\n    let g = id(fn() k);\n    g()\n}\n",
+        "fn id[F](sink f: F) -> F { f }\nstruct P { x: Word }\nfn main() -> Word {\n    let k = P { x: 1 };\n    let g = id(fn() k.x);\n    g()\n}\n",
+    );
+}
+
+/// A closure's read of a `Copy` value copies it in, so the closure holds
+/// no borrow of it: it may leave the block, and the place stays free.
+#[test]
+fn a_closure_copies_what_it_reads_of_a_copy_value() {
+    ok("fn main() {\n    let k = 1;\n    let fs = [fn() k + 1];\n}\n");
+    ok(
+        "fn id[F](sink f: F) -> F { f }\nfn main() -> Word {\n    let g = {\n        let w = 5;\n        id(fn() w + 1)\n    };\n    g()\n}\n",
+    );
+    // The value is the one at the closure's making: a later change of the
+    // place is no conflict (what the call sees is lowering's to show).
+    let t = ok(
+        "fn main() -> Word {\n    let mut n = 1;\n    let f = fn() n + 1;\n    n = 2;\n    f() + n\n}\n",
+    );
+    assert_eq!(captures(&t), (vec![("n".to_string(), CaptureMode::Copy)], FnKind::Fn));
+    // A change of a `Copy` capture is still a borrow.
+    let t = ok(
+        "fn main() -> Word {\n    let mut n = 1;\n    let mut f = fn() { n += 1; };\n    f();\n    n\n}\n",
+    );
+    assert_eq!(captures(&t), (vec![("n".to_string(), CaptureMode::Inout)], FnKind::FnMut));
+    // A read of a value that is not `Copy` is still a borrow, even of a
+    // `Copy` part of it.
+    refused(
+        "fn id[F](sink f: F) -> F { f }\nstruct P { x: Word }\nfn main() -> Word {\n    let g = {\n        let w = P { x: 5 };\n        id(fn() w.x + 1)\n    };\n    g()\n}\n",
+        4,
+        "a closure that escapes cannot capture `w`, a borrow",
     );
 }
 
@@ -260,11 +295,13 @@ fn a_capture_keeps_its_place_borrowed() {
     );
     // A shared capture keeps writes out, not reads.
     refused(
-        "fn main() -> Word {\n    let mut n = 0;\n    let c = fn() n;\n    n += 1;\n    c()\n}\n",
-        4,
-        "`c` (line 3) borrows `n` and is used later",
+        "struct P { x: Word }\nfn main() -> Word {\n    let mut n = P { x: 0 };\n    let c = fn() n.x;\n    n.x += 1;\n    c()\n}\n",
+        5,
+        "`c` (line 4) borrows `n` and is used later",
     );
-    ok("fn main() -> Word {\n    let n = 2;\n    let c = fn() n;\n    n + c()\n}\n");
+    ok(
+        "struct P { x: Word }\nfn main() -> Word {\n    let n = P { x: 2 };\n    let c = fn() n.x;\n    n.x + c()\n}\n",
+    );
 }
 
 /// Review focus: misuse names the closure and the trait, and a closure
@@ -273,9 +310,9 @@ fn a_capture_keeps_its_place_borrowed() {
 #[test]
 fn a_changing_capture_of_a_borrowed_place_is_refused() {
     refused(
-        "fn main() {\n    let mut n = 0;\n    let r = fn() n;\n    let mut w = fn() { n += 1; };\n    w();\n    r();\n}\n",
-        4,
-        "`r` (line 3) borrows `n` and is used later",
+        "struct P { x: Word }\nfn main() {\n    let mut n = P { x: 0 };\n    let r = fn() n.x;\n    let mut w = fn() { n.x += 1; };\n    w();\n    r();\n}\n",
+        5,
+        "`r` (line 4) borrows `n` and is used later",
     );
     // A closure passed to a call keeps its captures borrowed for the call.
     refused(
@@ -286,9 +323,9 @@ fn a_changing_capture_of_a_borrowed_place_is_refused() {
     );
     // So the closure first: what it borrows stays borrowed for the call.
     refused(
-        "fn both[F: Fn() -> Word](f: F, inout x: Word) { x = f(); }\n\
-         fn main() {\n    let mut n = 0;\n    both(fn() n + 1, inout n);\n}\n",
-        4,
+        "fn both[F: Fn() -> Word](f: F, inout x: P) { x.x = f(); }\nstruct P { x: Word }\n\
+         fn main() {\n    let mut n = P { x: 0 };\n    both(fn() n.x + 1, inout n);\n}\n",
+        5,
         "cannot pass `n` `inout`: `n` is borrowed by this call",
     );
 }
@@ -367,4 +404,119 @@ fn an_impl_keeps_a_trait_method_s_fn_bound() {
         6,
         "`F` is bounded otherwise than the trait's `F`",
     );
+}
+
+/// A closure's parameters are read from its bound once the rest of the
+/// call has fixed the types the bound names.
+#[test]
+fn a_closure_argument_waits_for_the_others() {
+    // Only `t`, after the closure, fixes `T`: nothing around the call does.
+    ok("fn map1[T, F: Fn(T) -> T](f: F, x: T) -> T { f(x) }\n\
+        fn main() {\n    let t: Tryte = 2;\n    let r = map1(fn(x) x + 1, t);\n}\n");
+    ok(
+        "fn map1[T, F: Fn(T) -> T](f: F, x: T) -> T { f(x) }\nfn main() -> Word { map1(fn(x) x + 1, 2) }\n",
+    );
+}
+
+/// Two closures are two types, and the error says why.
+#[test]
+fn two_closures_are_two_types() {
+    refused(
+        "fn main() {\n    let mut f = fn() 1;\n    f = fn() 1;\n}\n",
+        3,
+        "expected `closure`, found `closure`: each closure has a type of its own",
+    );
+}
+
+/// A function whose result views a parameter meets no `Fn` bound.
+#[test]
+fn a_function_with_from_is_no_closure() {
+    refused(
+        "struct Window { rows: [Word], at: Word }\n\
+         fn mk(v: [Word]) -> Window from v { Window { rows: v, at: 0 } }\n\
+         fn use_it[F: Fn([Word]) -> Window](f: F) {}\n\
+         fn main() {\n    use_it(mk);\n}\n",
+        5,
+        "`mk` returns a view (`from`), which an `Fn` bound cannot say: pass a closure",
+    );
+}
+
+/// A value call's result keeps the borrows its `sink` arguments hold, as
+/// a named function's result does (section 26): a closure, or a value
+/// with an `Fn` bound, passed a borrow-holding value through a `sink`
+/// parameter may hand it back.
+#[test]
+fn a_value_call_s_result_keeps_what_its_sink_arguments_borrow() {
+    let window = "struct Window { rows: [Word], at: Word }\n";
+    // A closure in a local, returned from.
+    refused(
+        &format!(
+            "{window}fn leak() -> Window {{\n    let a = [1, 2, 3];\n    let c = fn(sink w: Window) w;\n    c(Window {{ rows: a[..], at: 0 }})\n}}\nfn main() {{}}\n"
+        ),
+        5,
+        "a borrow of `a`",
+    );
+    // A value with an `Fn` bound.
+    refused(
+        &format!(
+            "{window}fn run[F: FnOnce(sink Window) -> Window](sink f: F) -> Window {{\n    let a = [1, 2, 3];\n    f(Window {{ rows: a[..], at: 0 }})\n}}\nfn main() {{}}\n"
+        ),
+        4,
+        "a borrow of `a`",
+    );
+    // A `let` argument's borrows cannot reach the result: the closure
+    // that would hand it back is refused in its own body.
+    refused(
+        &format!(
+            "{window}fn run[F: FnOnce(Window) -> Window](sink f: F) -> Word {{\n    let a = [1, 2, 3];\n    f(Window {{ rows: a[..], at: 0 }}).at\n}}\nfn main() -> Word {{\n    run(fn(w) w)\n}}\n"
+        ),
+        7,
+        "`w` holds a borrow its caller gave it, so it cannot be returned",
+    );
+    // Kept past the block of what it borrows.
+    refused(
+        &format!(
+            "{window}fn main() -> Word {{\n    let c = fn(sink w: Window) w;\n    let h = {{\n        let a = [1, 2, 3];\n        c(Window {{ rows: a[..], at: 0 }})\n    }};\n    h.rows[0]\n}}\n"
+        ),
+        4,
+        "a borrow of `a`",
+    );
+}
+
+/// A function whose result views a parameter (`from`, section 19) passed
+/// where an `Fn` bound takes it: the bound has no `from`, so the generic
+/// code that calls it cannot see the borrow. Refused, by whichever check.
+#[test]
+fn a_function_returning_a_view_does_not_leak_through_a_bound() {
+    let src = "struct Window { rows: [Word], at: Word }\n\
+               fn mk(v: [Word]) -> Window from v { Window { rows: v, at: 0 } }\n\
+               fn leak[F: Fn([Word]) -> Window](f: F) -> Window {\n    let a = [1, 2, 3];\n    f(a[..])\n}\n\
+               fn main() -> Word { leak(mk).rows[0] }\n";
+    assert!(run(src).is_err(), "accepted, but `leak` returns a view of its own `a`:\n{src}");
+}
+
+/// Calling an `FnMut` value changes it, so an element of a `let` borrow
+/// is no more callable that way than a `let` local is.
+#[test]
+fn an_fnmut_element_of_a_let_borrow_cannot_be_called() {
+    refused(
+        "fn g[F: FnMut()](fs: [F; 2]) {\n    (fs[0])();\n}\nfn main() {}\n",
+        2,
+        "cannot be called as `FnMut`",
+    );
+    refused(
+        "fn g[F: FnMut()](fs: [F]) {\n    (fs[0])();\n}\nfn main() {}\n",
+        2,
+        "cannot be called as `FnMut`",
+    );
+}
+
+/// A closure with its parameters written meets a trait impl's `Fn` bound
+/// (section 24: a bound is met by every closure at least as capable).
+#[test]
+fn a_closure_meets_a_trait_impl_s_fn_bound() {
+    ok("trait Run { fn run(self) -> Word; }\nstruct H[F] { f: F }\n\
+        impl[F: Fn(Word) -> Word] Run for H[F] {\n    fn run(self) -> Word { (self.f)(1) }\n}\n\
+        fn go[R: Run](r: R) -> Word { r.run() }\n\
+        fn main() -> Word { go(H { f: fn(j: Word) j + 1 }) }\n");
 }

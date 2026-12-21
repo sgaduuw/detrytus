@@ -1526,7 +1526,10 @@ calling something that is not a function or a closure stays an error
 **What a closure captures** follows how it uses each name it takes from
 the enclosing function: a read borrows it as `let`, a change borrows it
 `inout`, and a move moves it, so the closure is `Fn`, `FnMut` or
-`FnOnce` by its body. The borrows are those of section 7: a captured
+`FnOnce` by its body. A read of a `Copy` value copies it instead, when
+the closure is made: the closure holds no borrow of it, and a later
+change of the place is not seen by the closure. A read of a part of a
+value that is not `Copy` still borrows the whole value. The borrows are those of section 7: a captured
 `inout` borrow is exclusive, so the place it covers is out of reach
 until the closure's last use, as for a projection.
 
@@ -1563,8 +1566,8 @@ cannot be returned (except by a `from` projection or by passing it
 through a `sink` parameter, as an adapter does), put in a collection or
 a field of a type that is not borrow-holding, or kept past its block.
 Those places are what "escapes" means: `a closure that escapes cannot
-capture `v`, a borrow`. A closure that captures only by move holds no
-borrow and may go anywhere. A function
+capture `v`, a borrow`. A closure that captures only by move or by
+copy holds no borrow and may go anywhere. A function
 cannot return a closure, since its type cannot be written.
 
 ```rust

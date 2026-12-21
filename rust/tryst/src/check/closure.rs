@@ -369,6 +369,16 @@ impl<'p> Checker<'p> {
                 ),
             );
         }
+        // A bound has no `from`, so the code that calls the function
+        // through it could not see what its result views (section 19).
+        if sig.from.is_some() {
+            return self.err(
+                e.line,
+                format!(
+                    "`{shown}` returns a view (`from`), which an `Fn` bound cannot say: pass a closure"
+                ),
+            );
+        }
         let (item, method) = match def {
             Def::Fn(f) => (f, None),
             Def::Method(imp, k) => (imp, Some(k)),
@@ -444,7 +454,10 @@ impl<'p> Checker<'p> {
         };
         let place = matches!(
             callee.kind,
-            ExprKind::Path(_) | ExprKind::Field { .. } | ExprKind::TupleField { .. }
+            ExprKind::Path(_)
+                | ExprKind::Field { .. }
+                | ExprKind::TupleField { .. }
+                | ExprKind::Index { .. }
         );
         match sig.kind {
             FnKind::FnMut if place => self.mutable_place(callee, "called as `FnMut`")?,
@@ -518,6 +531,26 @@ impl<'p> Checker<'p> {
         if let Some(k) = self.pending.iter().position(|p| p.id == id) {
             let p = self.pending.remove(k);
             self.closure_body(p, hint)?;
+        }
+        Ok(())
+    }
+
+    /// Checks each waiting closure in `tys`, at any depth, whose
+    /// parameters' types are all written: nothing is left to read from a
+    /// bound but their modes, which are then `let`.
+    pub(super) fn force_written(&mut self, tys: &[Ty]) -> R<()> {
+        let mut found = Vec::new();
+        for t in tys {
+            closures_in(t, &mut found);
+        }
+        for c in found {
+            let Some(p) = self.pending.iter().find(|p| p.id == c) else { continue };
+            let info = &self.adts.closures[p.id.0 as usize];
+            let e = self.find_closure(info.within, info.expr);
+            let ExprKind::Closure { params, .. } = &e.kind else { unreachable!("a closure") };
+            if params.iter().all(|q| q.ty.is_some()) {
+                self.force(c, None)?;
+            }
         }
         Ok(())
     }
@@ -744,12 +777,13 @@ impl<'p> Checker<'p> {
             ExprKind::Path(_) => {
                 if let Some(Def::Local(l)) = self.p.uses.get(&e.id) {
                     let ty = &self.local(*l).ty;
+                    // A `Copy` value read is copied in: the closure holds no
+                    // borrow of it. A slice is a view, borrowed as it is.
                     let mode = match how {
-                        How::Read => CaptureMode::Let,
                         How::Change => CaptureMode::Inout,
-                        How::Move if self.copy(ty) || matches!(ty, Ty::Slice(_)) => {
-                            CaptureMode::Let
-                        }
+                        How::Read | How::Move if self.copy(ty) => CaptureMode::Copy,
+                        How::Read => CaptureMode::Let,
+                        How::Move if matches!(ty, Ty::Slice(_)) => CaptureMode::Let,
                         How::Move => CaptureMode::Move,
                     };
                     caps.add(*l, mode);
@@ -932,6 +966,18 @@ fn by_mode(m: Mode) -> How {
         Mode::Let => How::Read,
         Mode::Inout => How::Change,
         Mode::Sink => How::Move,
+    }
+}
+
+/// Each closure type in `ty`.
+fn closures_in(ty: &Ty, out: &mut Vec<ClosureId>) {
+    match ty {
+        Ty::Closure(c) => out.push(*c),
+        Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => closures_in(t, out),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) => {
+            ts.iter().for_each(|t| closures_in(t, out))
+        }
+        _ => {}
     }
 }
 

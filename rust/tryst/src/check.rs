@@ -631,6 +631,11 @@ impl Checker<'_> {
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => {
                 ": write `x[..]` to pass an array as a slice"
             }
+            // Two closures, or two types alike but for the closures in
+            // them, are told apart by why (section 24).
+            _ if self.show(got) == self.show(want) && self.show(got).contains("closure") => {
+                ": each closure has a type of its own"
+            }
             _ => "",
         };
         let (want_shown, got_shown) = self.show_apart(want, got);

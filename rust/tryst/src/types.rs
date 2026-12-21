@@ -59,11 +59,15 @@ pub enum Ty {
 pub struct ClosureId(pub u32);
 
 /// How a closure holds a name it takes from the function around it, by
-/// how its body uses the name (section 24): a read borrows it, a change
-/// borrows it exclusively, a move takes it.
+/// how its body uses the name (section 24): a read borrows it, or copies
+/// it when its type is `Copy`; a change borrows it exclusively; a move
+/// takes it. Ordered weakest first: the strongest use is the capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CaptureMode {
     Let,
+    /// A `Copy` value read: the closure keeps its own copy, made when the
+    /// closure is, and holds no borrow of the place.
+    Copy,
     Inout,
     Move,
 }
@@ -106,9 +110,12 @@ pub struct ClosureInfo {
 
 impl ClosureInfo {
     /// Whether the closure holds a borrow (section 26): it borrows a
-    /// capture, or moves in one that holds a borrow.
+    /// capture, or copies or moves in one that holds a borrow.
     fn holds_borrow(&self, adts: &Adts, norm: Norm) -> bool {
-        self.captures.iter().any(|c| c.mode != CaptureMode::Move || holds_borrow(&c.ty, adts, norm))
+        self.captures.iter().any(|c| match c.mode {
+            CaptureMode::Let | CaptureMode::Inout => true,
+            CaptureMode::Copy | CaptureMode::Move => holds_borrow(&c.ty, adts, norm),
+        })
     }
 }
 

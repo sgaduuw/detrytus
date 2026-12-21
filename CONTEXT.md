@@ -10491,8 +10491,17 @@ entry records why the language came out as written, so that part 2
    draft made a closure passed to `sink`, or stored in a field, capture
    by move only; that would have refused every adapter and
    `Option::map` over a borrowed slice, and contradicted the design's
-   block-local rule, so the one rule won. Since a read is a borrow even
-   of a `Copy` value, `fn(x) x + k` holds `k`, and is borrow-holding.
+   block-local rule, so the one rule won. A read of a `Copy` value is
+   the exception, settled while the checker was built: it copies the
+   value in when the closure is made, so `fn(x) x + k` holds no borrow
+   of `k`, may leave `k`'s block, and leaves `k` free to change (the
+   closure keeps the old value). The first text made such a read a
+   borrow too, which refused a closure over a counter or a constant in
+   every place a borrow cannot go, for no safety it bought: a `Copy`
+   value holds no slice. A change of a `Copy` local is still an `inout`
+   borrow, since the change must reach the place, and a read of a value
+   that is not `Copy`, or of a `Copy` part of one, is still a `let`
+   borrow of the whole.
 5. **Borrow-holding types are inferred, never written.** A struct, enum,
    tuple or closure that holds a slice, or a value that does, is
    borrow-holding, as `Sync` is inferred (section 23): no new syntax,
