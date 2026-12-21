@@ -18,7 +18,7 @@ pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
 
 /// `is_place`, by what each name stands for: the checker's view, before
 /// there is a `Typed`.
-fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
+pub(super) fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path(_) => matches!(uses.get(&e.id), Some(Def::Local(_) | Def::Static(_))),
         ExprKind::Field { expr, .. }

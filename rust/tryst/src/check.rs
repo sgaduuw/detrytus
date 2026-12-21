@@ -17,8 +17,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty, WORD_TRITS,
-    holds_borrow, is_generic, name, subst,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty,
+    WORD_TRITS, holds_borrow, is_generic, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -26,6 +26,7 @@ const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
 pub(crate) mod atomic;
 mod call;
+mod closure;
 mod derive;
 mod infer;
 mod item;
@@ -35,6 +36,7 @@ mod place;
 pub(crate) mod traits;
 mod try_let;
 
+pub use closure::{FnBoundTy, FnSig};
 pub(crate) use place::{constant_index, is_place};
 
 /// How a callee or a binding holds its value (sections 5 and 7).
@@ -217,6 +219,16 @@ pub struct Typed {
     /// The prelude's `Order`, a function parameter of which is a
     /// compile-time constant (ruling E).
     pub order: Option<ItemId>,
+    /// Every `Fn` bound (section 24), with its types.
+    pub fn_bounds: Vec<FnBoundTy>,
+    /// Each call of a value (a closure, a function passed as one, or a
+    /// parameter with an `Fn` bound), by the call's id: the signature the
+    /// call has, and the trait that says how it uses the value.
+    pub value_calls: HashMap<ExprId, FnSig>,
+    /// Where the program first makes a closure, passes a function as
+    /// one, or calls a value: code is not made for these yet, so lowering
+    /// refuses such a program here.
+    pub unlowered: Option<(String, usize)>,
 }
 
 impl Typed {
@@ -311,10 +323,15 @@ type R<T> = Result<T, Error>;
 struct Body {
     /// The item being checked.
     item: Option<ItemId>,
+    /// The function, method or trait default whose body is being
+    /// checked; `None` outside a body.
+    def: Option<Def>,
     file: String,
     module: Path,
     /// The bounds the code being checked may use (`Typed::bounds`).
     bounds: Vec<(Ty, ItemId)>,
+    /// The `Fn` bounds it may use: a type parameter, and how it is called.
+    fn_bounds: Vec<(Ty, FnSig)>,
     /// The function's result type; `None` outside a function.
     ret: Option<Ty>,
     unsafe_depth: u32,
@@ -364,6 +381,20 @@ struct Checker<'p> {
     impl_assoc: HashMap<ItemId, Vec<(String, Ty)>>,
     /// The type variables of the calls being checked (crate::check::infer).
     vars: Vec<Option<Ty>>,
+    fn_bounds: Vec<FnBoundTy>,
+    /// The `Fn` bound a closure or a function passed as an argument
+    /// meets, by the argument's id, set by the call before its arguments
+    /// are checked: a closure reads its parameters from it.
+    fn_hints: HashMap<ExprId, FnSig>,
+    /// Closures whose bodies wait for the bound they meet (section 24),
+    /// in the order made: checked when a bound or a call needs them, and
+    /// at the latest when their function's body is done.
+    pending: Vec<closure::Pending>,
+    /// Closures whose signatures may still hold the variables of a use
+    /// being checked, put in when that use is finished.
+    open_closures: Vec<ClosureId>,
+    value_calls: HashMap<ExprId, FnSig>,
+    unlowered: Option<(String, usize)>,
 }
 
 pub fn check(p: Program) -> Result<Typed, Error> {
@@ -394,6 +425,12 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
         vars: Vec::new(),
+        fn_bounds: Vec::new(),
+        fn_hints: HashMap::new(),
+        pending: Vec::new(),
+        open_closures: Vec::new(),
+        value_calls: HashMap::new(),
+        unlowered: None,
     };
     c.program()?;
     let Checker {
@@ -413,6 +450,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        fn_bounds,
+        value_calls,
+        unlowered,
         ..
     } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
@@ -434,6 +474,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        fn_bounds,
+        value_calls,
+        unlowered,
     })
 }
 
@@ -779,7 +822,7 @@ impl Checker<'_> {
                 self.assign(*op, target, value, line)?;
                 Ty::Unit
             }
-            ExprKind::Closure { .. } => unreachable!("the resolver refuses a closure for now"),
+            ExprKind::Closure { .. } => self.closure(e)?,
             ExprKind::Range { .. } => {
                 return self.err(line, "a range is written only as a slice index or in a `for`");
             }
@@ -851,8 +894,9 @@ impl Checker<'_> {
                     return self.err(line, "`return` outside a function");
                 };
                 match v {
+                    // A closure's result may wait for its body (section 24).
                     Some(x) => {
-                        self.expect(x, &ret)?;
+                        self.arg_against(x, &ret)?;
                         self.no_move_by_index(x)?;
                     }
                     None if ret != Ty::Unit => {

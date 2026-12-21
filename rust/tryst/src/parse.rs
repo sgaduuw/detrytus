@@ -1713,6 +1713,10 @@ impl<'a> Parser<'a> {
     /// gives what is left out.
     fn closure(&mut self) -> R<ExprKind> {
         self.bump();
+        // A name after `fn` is an item, which a block does not hold.
+        if matches!(self.peek(), Some(Tok::Ident(_))) {
+            return self.err("a `fn` item is not allowed inside a block: put it at module level");
+        }
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.is_punct(")") {

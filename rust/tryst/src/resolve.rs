@@ -142,6 +142,28 @@ pub struct Program {
     /// have paths that begin with its name, which no name of the root
     /// module may be, so a path's first name tells a crate's item.
     pub crates: Vec<String>,
+    /// The `Fn` bounds (section 24), inline and in `where` clauses.
+    pub fn_bounds: Vec<FnBoundInfo>,
+    /// The locals each closure declares, its parameters and every binding
+    /// in its body, by the closure expression's id: those from the first
+    /// to the one before the second. Locals are numbered as the walk
+    /// meets them, so any other local a closure's body names is one it
+    /// captures from the function around it.
+    pub closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
+}
+
+/// `F: Fn(Word) -> bool`: an `Fn` bound on a type parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnBoundInfo {
+    /// The item whose generics or `where` clause holds the bound, and
+    /// its method, as in `WhereBound`: the bound holds in that code.
+    pub owner: ItemId,
+    pub method: Option<usize>,
+    /// The bounded parameter, `Def::TypeParam`: the owner's own, or (in a
+    /// method's `where`) its `impl`'s.
+    pub param: Def,
+    /// As written; the types in it are resolved, under their ids.
+    pub bound: FnBound,
 }
 
 /// An `impl` block.
@@ -374,6 +396,8 @@ struct Resolver {
     type_params: HashMap<ItemId, Vec<TypeParamInfo>>,
     where_bounds: Vec<WhereBound>,
     assoc_of: HashMap<ExprId, Def>,
+    fn_bounds: Vec<FnBoundInfo>,
+    closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
 }
 
 /// One item of a trait.
@@ -425,6 +449,8 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         type_params: HashMap::new(),
         where_bounds: Vec::new(),
         assoc_of: HashMap::new(),
+        fn_bounds: Vec::new(),
+        closure_locals: HashMap::new(),
     };
     r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
     for name in &crates {
@@ -463,6 +489,8 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         where_bounds: r.where_bounds,
         assoc_of: r.assoc_of,
         crates,
+        fn_bounds: r.fn_bounds,
+        closure_locals: r.closure_locals,
     })
 }
 
@@ -1371,9 +1399,7 @@ impl Resolver {
                 self.block(body)?;
             }
             ExprKind::Loop { body } => self.block(body)?,
-            ExprKind::Closure { .. } => {
-                return self.err(e.line, not_yet("a closure", STAGE_3));
-            }
+            ExprKind::Closure { params, body } => self.closure(e.id, params, body)?,
             ExprKind::For { mode: Mode::Inout, .. } => {
                 return self.err(e.line, not_yet("`for inout`", STAGE_3));
             }
@@ -1407,6 +1433,24 @@ impl Resolver {
             | ExprKind::Field { .. } => unreachable!("a chain's kind, which `expr` takes"),
         }
         Ok(())
+    }
+
+    /// A closure (section 24): its parameters in scope over its body,
+    /// which sees the names of the function around it too.
+    fn closure(&mut self, id: ExprId, params: &[ClosureParam], body: &Expr) -> R<()> {
+        self.check_unique("parameter", params.iter().map(|p| (p.name.as_str(), p.line)))?;
+        for t in params.iter().filter_map(|p| p.ty.as_ref()) {
+            self.ty(t)?;
+        }
+        let (mark, first) = (self.scopes.len(), self.locals.len() as u32);
+        for p in params {
+            let l = self.bind(&p.name, p.id, p.line)?;
+            self.scopes.push((p.name.clone(), l));
+        }
+        let r = self.expr(body);
+        self.scopes.truncate(mark);
+        self.closure_locals.insert(id, (LocalId(first), LocalId(self.locals.len() as u32)));
+        r
     }
 
     /// `f` with the names `pat` binds in scope: a `match` arm, or the

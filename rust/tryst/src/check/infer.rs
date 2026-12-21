@@ -61,7 +61,7 @@ impl Checker<'_> {
         Inst { shown: shown.to_string(), item, method, args, open, mark }
     }
 
-    fn fresh(&mut self) -> Ty {
+    pub(super) fn fresh(&mut self) -> Ty {
         self.vars.push(None);
         Ty::Var(self.vars.len() as u32 - 1)
     }
@@ -85,6 +85,7 @@ impl Checker<'_> {
             Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.zonk(t)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.zonk(t)).collect()),
             Ty::Assoc(b, tr, i) => Ty::Assoc(z(b), *tr, *i),
+            Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.zonk(t)).collect()),
             _ => ty.clone(),
         }
     }
@@ -109,6 +110,7 @@ impl Checker<'_> {
             (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && self.unify_all(xs, ys),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, ys),
             (Ty::Assoc(x, t, i), Ty::Assoc(y, u, j)) => t == u && i == j && self.unify(x, y),
+            (Ty::FnItem(d, xs), Ty::FnItem(e, ys)) => d == e && self.unify_all(xs, ys),
             _ => a == b,
         }
     }
@@ -239,8 +241,10 @@ impl Checker<'_> {
                 );
             }
         }
+        self.close_open_closures();
         self.vars.truncate(inst.mark);
         self.check_bounds(&inst, &args, line)?;
+        self.check_fn_bounds(&inst, &args, line)?;
         Ok(args)
     }
 

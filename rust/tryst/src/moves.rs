@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::Error;
 use crate::check::{Hold, LocalKind, Typed};
-use crate::flow::{Cfg, Event, Place, Set, Step, Use, graphs, steps_overlap};
+use crate::flow::{Cfg, Event, Place, Set, Site, Step, Use, graphs, steps_overlap};
 use crate::resolve::LocalId;
 use crate::syntax::Mode;
 use crate::types::Ty;
@@ -44,8 +44,9 @@ type Moved = (LocalId, Vec<Step>);
 struct State {
     may_init: BTreeSet<LocalId>,
     must_init: BTreeSet<LocalId>,
-    /// Each part that may be moved, with the line of a move.
-    may_moved: BTreeMap<Moved, usize>,
+    /// Each part that may be moved, with the line of a move and whether
+    /// it was a call of an `FnOnce` value, which uses the value up.
+    may_moved: BTreeMap<Moved, (usize, bool)>,
     must_moved: BTreeSet<Moved>,
 }
 
@@ -53,9 +54,9 @@ impl State {
     fn join(&mut self, o: &State) {
         self.may_init.extend(o.may_init.iter().copied());
         self.must_init.retain(|l| o.must_init.contains(l));
-        for (k, &line) in &o.may_moved {
-            let at = self.may_moved.entry(k.clone()).or_insert(line);
-            *at = (*at).min(line);
+        for (k, &m) in &o.may_moved {
+            let at = self.may_moved.entry(k.clone()).or_insert(m);
+            *at = (*at).min(m);
         }
         self.must_moved.retain(|k| o.must_moved.contains(k));
     }
@@ -161,9 +162,9 @@ impl Moves<'_> {
             Event::Set { place, how: Set::Assign, line } => self.assign(st, place, *line, &mut out),
             Event::Use { place, how, line } => {
                 self.read(st, place, *line, &mut out);
-                if let Use::Move(_) = how {
+                if let Use::Move(site) = how {
                     let key = (place.root, place.steps.clone());
-                    st.may_moved.entry(key.clone()).or_insert(*line);
+                    st.may_moved.entry(key.clone()).or_insert((*line, *site == Site::Call));
                     st.must_moved.insert(key);
                 }
             }
@@ -191,11 +192,13 @@ impl Moves<'_> {
         }
         let moved =
             st.may_moved.iter().find(|((r, s), _)| *r == l && steps_overlap(s, &place.steps));
-        if let Some(((_, steps), &at)) = moved {
+        if let Some(((_, steps), &(at, called))) = moved {
             let used = place.show(self.t);
             let gone = Place { root: l, steps: steps.clone() }.show(self.t);
             let what = if gone == used { "it was".to_string() } else { format!("`{gone}` was") };
-            self.err(out, line, format!("`{used}` is used after {what} moved on line {at}"));
+            // Section 24: an `FnOnce` value is called once.
+            let why = if called { ": it is `FnOnce`, and a call uses it up" } else { "" };
+            self.err(out, line, format!("`{used}` is used after {what} moved on line {at}{why}"));
         }
     }
 
@@ -228,7 +231,7 @@ impl Moves<'_> {
                     place.show(self.t)
                 ),
             );
-        } else if let Some(((_, steps), at)) = st.may_moved.iter().find(|((r, s), _)| {
+        } else if let Some(((_, steps), (at, _))) = st.may_moved.iter().find(|((r, s), _)| {
             *r == l && place.steps.starts_with(s) && s.len() < place.steps.len()
         }) {
             let gone = Place { root: l, steps: steps.clone() }.show(self.t);

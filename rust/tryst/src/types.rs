@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 
-use crate::resolve::{ItemId, PRELUDE, Prim, Program};
-use crate::syntax::{Item, TraitItem};
+use crate::check::Sig;
+use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Prim, Program};
+use crate::syntax::{ExprId, FnKind, Item, TraitItem};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -44,6 +45,71 @@ pub enum Ty {
     /// What `return`, `break`, `continue` and `panic` give: no value,
     /// so it fits where any type is expected.
     Never,
+    /// A closure's own type, which cannot be written (section 24): one
+    /// per closure expression, described by `Adts::closures`.
+    Closure(ClosureId),
+    /// A named function or method passed where an `Fn` bound takes it
+    /// (section 24), at its type arguments: a function is no value
+    /// otherwise, so this type is met only as such an argument.
+    FnItem(Def, Vec<Ty>),
+}
+
+/// A closure, by its index in `Adts::closures`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClosureId(pub u32);
+
+/// How a closure holds a name it takes from the function around it, by
+/// how its body uses the name (section 24): a read borrows it, a change
+/// borrows it exclusively, a move takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CaptureMode {
+    Let,
+    Inout,
+    Move,
+}
+
+/// One name a closure captures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capture {
+    /// The captured local, whole: a closure captures by name, not by
+    /// field (section 24), so a change to one field borrows all of it.
+    pub place: LocalId,
+    pub mode: CaptureMode,
+    /// The local's type, as the closure's code sees it: the value for a
+    /// move, the borrowed place's type otherwise. Kept here so what the
+    /// closure holds is known without the function's locals.
+    pub ty: Ty,
+}
+
+/// What a closure is, once its body is checked: what lowering reads to
+/// make its value and its code, and what the checks read to keep its
+/// captures borrowed while it lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureInfo {
+    /// In the order each name is first used in the body.
+    pub captures: Vec<Capture>,
+    /// The least capable trait the closure meets, by its body: `FnOnce`
+    /// if it moves a capture, else `FnMut` if it changes one, else `Fn`.
+    pub kind: FnKind,
+    /// Its parameters (modes and types read from the bound it meets
+    /// when not written) and result. No receiver, never `from`: a
+    /// closure returns no view.
+    pub sig: Sig,
+    /// The closure expression, whose body is the closure's code.
+    pub expr: ExprId,
+    /// The function, method or trait default it is written in: its type
+    /// parameters are the ones the captures' and signature's types may
+    /// name, made at each instance of that function.
+    pub within: Def,
+    pub line: usize,
+}
+
+impl ClosureInfo {
+    /// Whether the closure holds a borrow (section 26): it borrows a
+    /// capture, or moves in one that holds a borrow.
+    fn holds_borrow(&self, adts: &Adts, norm: Norm) -> bool {
+        self.captures.iter().any(|c| c.mode != CaptureMode::Move || holds_borrow(&c.ty, adts, norm))
+    }
 }
 
 /// Trits in a `Tryte`, a `Word` and a `DWord`.
@@ -130,7 +196,9 @@ pub fn missing(
         Ty::Bool | Ty::Unit | Ty::Ptr(..) => d != Derived::Ord,
         // Its `==` has a NaN (section 4).
         Ty::Float => matches!(d, Derived::Copy | Derived::Clone),
-        Ty::Slice(_) | Ty::Var(_) => false,
+        // A closure is none of them; a function item is a name, copied.
+        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(_) => false,
+        Ty::FnItem(..) => matches!(d, Derived::Copy | Derived::Clone),
         Ty::Array(t, _) => return missing(t, d, derives, bounded),
         Ty::Tuple(ts) => return ts.iter().find_map(|t| missing(t, d, derives, bounded)),
         Ty::Adt(id, args) => {
@@ -171,6 +239,7 @@ pub(crate) fn map_params(ty: &Ty, f: &dyn Fn(ItemId, u32) -> Option<Ty>) -> Ty {
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| map_params(a, f)).collect()),
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| map_params(t, f)).collect()),
         Ty::Assoc(base, tr, i) => Ty::Assoc(m(base), *tr, *i),
+        Ty::FnItem(def, args) => Ty::FnItem(*def, args.iter().map(|a| map_params(a, f)).collect()),
         _ => ty.clone(),
     }
 }
@@ -180,7 +249,7 @@ pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
     f(ty)
         || match ty {
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => any_part(t, f),
-            Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().any(|t| any_part(t, f)),
+            Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) => ts.iter().any(|t| any_part(t, f)),
             _ => false,
         }
 }
@@ -208,6 +277,7 @@ pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
                     .flatten()
                     .any(|f| holds_borrow(&norm(&subst(&f.ty, args)), adts, norm))
         }
+        Ty::Closure(c) => adts.closures[c.0 as usize].holds_borrow(adts, norm),
         _ => false,
     }
 }
@@ -280,6 +350,33 @@ pub fn name(ty: &Ty, p: &Program) -> String {
         }
         Ty::Var(_) => "_".into(),
         Ty::Never => "!".into(),
+        Ty::Closure(_) => "closure".into(),
+        Ty::FnItem(def, _) => fn_name(*def, p),
+    }
+}
+
+/// A function's or method's path as a program writes it: `double`,
+/// `Dev::twice`.
+pub fn fn_name(def: Def, p: &Program) -> String {
+    let own = |id: ItemId| {
+        let path = &p.items[id.0].0;
+        let path = if path[0] == PRELUDE { &path[1..] } else { &path[..] };
+        path.join("::")
+    };
+    match def {
+        Def::Method(imp, k) => match &p.items[imp.0].1 {
+            Item::Impl(i) => format!("{}::{}", own(imp), i.methods[k].name),
+            _ => unreachable!("a method's impl"),
+        },
+        Def::TraitMethod(tr, j) => match &p.items[tr.0].1 {
+            Item::Trait(t) => match &t.items[j as usize] {
+                TraitItem::Fn(f) => format!("{}::{}", own(tr), f.name),
+                TraitItem::Type { name, .. } => format!("{}::{name}", own(tr)),
+            },
+            _ => unreachable!("a trait"),
+        },
+        Def::Fn(id) => own(id),
+        other => unreachable!("a function, not {other:?}"),
     }
 }
 
@@ -302,6 +399,8 @@ pub struct Adts {
     pub structs: HashMap<ItemId, Vec<Field>>,
     /// Each variant's fields, in declaration order.
     pub enums: HashMap<ItemId, Vec<Vec<Field>>>,
+    /// Every closure, by `ClosureId`: an anonymous type, of its captures.
+    pub closures: Vec<ClosureInfo>,
 }
 
 /// How much room a value takes, and whether it is centred on a word.
@@ -369,6 +468,9 @@ impl Adts {
             // Laid out as a struct of the same fields (section 16).
             Ty::Tuple(ts) => place(&self.try_layouts(ts.iter(), norm)?).1,
             Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => return Err(NoLayout::Generic),
+            // How a closure and a function passed as one are laid out is
+            // decided where their code is made; nothing lowers them yet.
+            Ty::Closure(_) | Ty::FnItem(..) => return Err(NoLayout::Generic),
         };
         if l.size <= MEMORY_TRYTES { Ok(l) } else { Err(NoLayout::LargerThanMemory) }
     }

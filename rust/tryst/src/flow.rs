@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use crate::Error;
 use crate::check::Typed;
 use crate::resolve::{Def, ItemId, LocalId};
-use crate::syntax::{Item, TraitItem};
+use crate::syntax::{Block, ExprKind, Item, TraitItem};
+use crate::types::Ty;
+use crate::walk::walk_body;
 
 /// One step from a value into a part of it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -103,6 +105,9 @@ pub enum Site {
     Bind,
     /// An expression statement's value, or a temporary.
     Temp,
+    /// The value called, by a call of an `FnOnce` value (section 24):
+    /// the call uses it up.
+    Call,
 }
 
 impl Site {
@@ -225,7 +230,7 @@ impl Cfg {
 }
 
 /// The graph of every function, method and trait default body in the
-/// program, in load order.
+/// program, in load order, each followed by its closures' bodies.
 pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
     let mut out = Vec::new();
     for (idx, (_, item)) in t.program.items.iter().enumerate() {
@@ -235,11 +240,13 @@ pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
             Item::Fn(f) => {
                 let def = Def::Fn(id);
                 out.push(lower::lower(t, def, file, f.receiver.as_ref(), &f.params, &f.body)?);
+                closures(t, file, &f.body, &mut out)?;
             }
             Item::Impl(imp) => {
                 for (k, m) in imp.methods.iter().enumerate() {
                     let def = Def::Method(id, k);
                     out.push(lower::lower(t, def, file, m.receiver.as_ref(), &m.params, &m.body)?);
+                    closures(t, file, &m.body, &mut out)?;
                 }
             }
             // A trait's default bodies, in its `Self` (section 14).
@@ -250,6 +257,7 @@ pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
                     {
                         let def = Def::TraitMethod(id, j as u32);
                         out.push(lower::lower(t, def, file, m.receiver.as_ref(), &m.params, body)?);
+                        closures(t, file, body, &mut out)?;
                     }
                 }
             }
@@ -257,6 +265,22 @@ pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
         }
     }
     Ok(out)
+}
+
+/// The graph of each closure's body in `body`, nested ones included
+/// (section 24): its own code, which the function's graph sees only as
+/// the closure's making, which takes its captures.
+fn closures(t: &Typed, file: &str, body: &Block, out: &mut Vec<Cfg>) -> Result<(), Error> {
+    walk_body(body, &mut |e| {
+        if let ExprKind::Closure { params, body } = &e.kind {
+            let Some(Ty::Closure(c)) = t.types.get(&e.id) else {
+                unreachable!("the checker gives a closure its type")
+            };
+            let info = &t.adts.closures[c.0 as usize];
+            out.push(lower::lower_closure(t, info, file, params, body)?);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

@@ -101,6 +101,15 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     if !has_main && !tests {
         return Err(Error::new(root, 0, "a program needs `fn main()` in its root module".into()));
     }
+    // The checker takes closures and values called (section 24); their
+    // code comes later.
+    if let Some((file, line)) = &t.unlowered {
+        return Err(Error::new(
+            file,
+            *line,
+            crate::error::not_yet("compiling a closure", crate::error::STAGE_3),
+        ));
+    }
     let mut data = Data::default();
     let mut vregs = 0;
     let mut code = vec![

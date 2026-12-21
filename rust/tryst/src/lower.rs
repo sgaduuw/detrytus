@@ -75,6 +75,7 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
         Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
             unreachable!("generic code is refused before lowering")
         }
+        Ty::Closure(_) | Ty::FnItem(..) => unreachable!("closures are refused before lowering"),
     }
 }
 

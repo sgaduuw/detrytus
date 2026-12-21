@@ -31,8 +31,10 @@ impl Checker<'_> {
         f: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
         let bounds = self.scope_bounds(id, method);
+        let fn_bounds = self.scope_fn_bounds(id, method);
         self.in_item(id, |c| {
             c.body.bounds = bounds;
+            c.body.fn_bounds = fn_bounds;
             f(c)
         })
     }
@@ -69,6 +71,7 @@ impl Checker<'_> {
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
+        self.fn_bound_types()?;
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.concrete_bounds(ItemId(i)))?;
         }
@@ -452,6 +455,7 @@ impl Checker<'_> {
     ) -> R<()> {
         let sig = self.sigs[&def].clone();
         self.bounds.insert(def, self.body.bounds.clone());
+        self.body.def = Some(def);
         if let Some(r) = receiver {
             let ty = match def {
                 Def::Method(imp, _) => self.impl_self[&imp].clone(),
@@ -467,7 +471,10 @@ impl Checker<'_> {
         let got = self.block(body, Some(&sig.ret))?;
         let line = body.tail.as_ref().map_or(line, |t| t.line);
         self.coerce(&got, &sig.ret, line)?;
-        self.no_move_by_index_tail(body)
+        self.no_move_by_index_tail(body)?;
+        // A closure no bound has met by now meets none: its parameters
+        // are as written.
+        self.settle_pending()
     }
 
     fn param_local(&mut self, id: ExprId, mode: Mode, mutable: bool, ty: Ty) {

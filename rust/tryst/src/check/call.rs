@@ -26,6 +26,10 @@ impl Checker<'_> {
     ) -> R<Ty> {
         let shown = p.join("::");
         let def = self.p.uses[&e.id];
+        // A function where an `Fn` bound takes it (section 24).
+        if let Some(hint) = self.fn_hints.remove(&e.id) {
+            return self.fn_item(e, def, p, given, &hint);
+        }
         if !given.is_empty() && !matches!(def, Def::Variant(..)) {
             return self.err(e.line, format!("`{shown}` takes no type arguments here"));
         }
@@ -78,16 +82,13 @@ impl Checker<'_> {
         let (path, given) = match &callee.kind {
             ExprKind::Path(p) => (p, &[][..]),
             ExprKind::GenericPath { path, args } => (path, &args[..]),
-            _ => {
-                return self.err(
-                    line,
-                    "only a function can be called (function pointers are not supported yet)",
-                );
-            }
+            // `(self.f)(x)`: a value (section 24).
+            _ => return self.value_call(id, callee, args, line),
         };
         let shown = path.join("::");
         let def = self.p.uses[&callee.id];
         match def {
+            Def::Local(_) if given.is_empty() => self.value_call(id, callee, args, line),
             Def::Fn(_) | Def::Method(..) => {
                 let sig = self.sigs[&def].clone();
                 if sig.receiver.is_some() {
@@ -185,6 +186,7 @@ impl Checker<'_> {
             .collect();
         self.hint(&subst(ret, &inst.args), want);
         let shown = inst.shown.clone();
+        self.hint_fns(&inst, declared.iter().map(|p| &p.ty).zip(args.iter().map(|a| &a.expr)));
         self.args(&shown, &params, args, line)?;
         let type_args = self.finish(inst, line)?;
         if let Some((id, item)) = record {
@@ -222,7 +224,7 @@ impl Checker<'_> {
     /// (`max[Tryte]`), or after the type of a variant or associated
     /// function (`Option[Word]::None`). `Self::` in an impl names the
     /// impl's type.
-    fn give(
+    pub(super) fn give(
         &mut self,
         inst: &mut Inst,
         def: Def,
@@ -348,7 +350,15 @@ impl Checker<'_> {
     /// Refuses `inout` where the parameter has another mode, and its lack
     /// where it is `inout`.
     fn arg_mode(&self, callee: &str, p: &ParamTy, a: &Arg) -> R<()> {
+        // A closure or a function passed for an `inout` parameter is a
+        // temporary the callee may change (section 24): no `inout`.
+        let temporary = matches!(a.expr.kind, ExprKind::Closure { .. })
+            || matches!(
+                self.p.uses.get(&a.expr.id),
+                Some(Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..))
+            );
         match (p.mode, a.inout) {
+            (Mode::Inout, false) if temporary => Ok(()),
             (Mode::Inout, false) => self.err(
                 a.expr.line,
                 format!("`{callee}` takes `{}` inout: write `inout` before the argument", p.name),
@@ -493,6 +503,11 @@ impl Checker<'_> {
             self.unify(&me, &written);
         }
         self.hint(&me, want);
+        let given: Vec<(&Ty, &Expr)> = inits
+            .iter()
+            .filter_map(|i| Some((&fields.iter().find(|f| f.name == i.name)?.ty, &i.value)))
+            .collect();
+        self.hint_fns(&inst, given.into_iter());
         let mut seen: Vec<&str> = Vec::new();
         for init in inits {
             let Some(f) = fields.iter().find(|f| f.name == init.name) else {

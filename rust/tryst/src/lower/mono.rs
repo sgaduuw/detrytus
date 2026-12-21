@@ -381,6 +381,7 @@ fn spell(t: &Typed, ty: &Ty, s: &mut String) {
         Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
             unreachable!("an instance's types are known")
         }
+        Ty::Closure(_) | Ty::FnItem(..) => unreachable!("closures are refused before lowering"),
     }
 }
 

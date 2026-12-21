@@ -85,6 +85,10 @@ impl Checker<'_> {
             _ if depth > BOUND_DEPTH => Some((ty.clone(), tr)),
             _ => match self.impl_for(tr, ty) {
                 None => Some((ty.clone(), tr)),
+                // An impl's `Fn` bounds hold, or it gives `ty` nothing.
+                Some((imp, args)) if !self.impl_fn_bounds_hold(imp, &args) => {
+                    Some((ty.clone(), tr))
+                }
                 Some((imp, args)) => self.impl_lacking(imp, &args, depth + 1),
             },
         }
@@ -391,7 +395,9 @@ impl Checker<'_> {
             let set = |item: ItemId, i: usize| -> HashSet<ItemId> {
                 self.p.type_params[&item][i].bounds.iter().copied().collect()
             };
-            if set(tr, a) != set(imp, b) {
+            if set(tr, a) != set(imp, b)
+                || !self.same_fn_bounds((tr, j as usize, a), (imp, k, b), &args)
+            {
                 return fail(format!(
                     "`{}` is bounded otherwise than the trait's `{}`",
                     self.param_name(imp, b as u32),
@@ -537,6 +543,7 @@ impl Impls<'_> {
             Ty::Ptr(m, t) => Ty::Ptr(*m, n(t)),
             Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.normalize(t)).collect()),
             _ => ty.clone(),
         }
     }
