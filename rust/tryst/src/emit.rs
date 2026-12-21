@@ -130,6 +130,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     // does not use.
     let mut roots = Vec::new();
     let mut statics = Vec::new();
+    let mut entries = 0;
     for (i, (_, item)) in t.program.items.iter().enumerate() {
         let id = ItemId(i);
         let own = t.program.meta[i].module != [PRELUDE] && !t.program.in_crate(id);
@@ -139,7 +140,16 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
             // call is code (section 28).
             Item::Fn(f) if section => {
                 let entry = own && f.public && t.program.meta[i].module.is_empty() && !f.test;
-                if entry && as_written(t, Def::Fn(id)) {
+                if entry && !as_written(t, Def::Fn(id)) {
+                    let file = &t.program.meta[i].file;
+                    let message = format!(
+                        "`{}` is a `pub fn` entry of a section, which cannot be generic: the host calls it by its symbol",
+                        f.name
+                    );
+                    return Err(Error::new(file, f.line, message));
+                }
+                if entry {
+                    entries += 1;
                     roots.push(Instance::plain(Def::Fn(id)));
                 }
             }
@@ -155,6 +165,9 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
             Item::Static(s) if s.init.is_some() => statics.push((id, s)),
             _ => {}
         }
+    }
+    if section && entries == 0 {
+        return Err(Error::new(root, 0, "a section has no entry: no `pub fn` at its root".into()));
     }
     // A generic body is code only at the instances the program's calls
     // make of it; one no call makes emits nothing.

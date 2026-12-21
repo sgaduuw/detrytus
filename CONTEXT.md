@@ -10672,7 +10672,12 @@ How section 28 of docs/tryst.md is built, where it leaves the way open.
    program every function that is not generic is code, and `main` is
    needed; a section needs no `main`, keeps the root's `pub fn`s and
    what they call, and emits no method or other function that no entry
-   reaches.
+   reaches. An entry cannot be generic (the host
+   links to its symbol, and a generic body has none until it is
+   instanced), so a generic root `pub fn` is an error rather than a
+   quiet omission, and a section with no entry at all is one too: the
+   command has no warnings channel a host's build would read. The prefix
+   `tryst` is refused as a crate's name is.
 5. **`extern static` is a `static mut` without data.** It parses to a
    static whose initialiser is absent and which is mutable, so `unsafe`
    and the place rules are the ones `static mut` has; the checker

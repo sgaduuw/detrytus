@@ -27,13 +27,16 @@ fn section(src: &str, prefix: &str) -> String {
     build(&[("main.tst", src)], &[], prefix).unwrap_or_else(|e| panic!("does not compile: {e}"))
 }
 
-/// The labels `asm` defines: a name at the start of a line, then `:`.
+/// The labels `asm` defines: a name, then `:`, at the start of a line or
+/// after its indentation (the emitted code puts them at column 0, but a
+/// label that moved would still be seen).
 fn labels(asm: &str) -> Vec<String> {
     asm.lines()
-        .filter(|l| !l.starts_with(char::is_whitespace) && !l.starts_with('#'))
+        .map(str::trim_start)
+        .filter(|l| !l.starts_with('#'))
         .filter_map(|l| l.split_once(':'))
         .map(|(name, _)| name.to_string())
-        .filter(|n| !n.is_empty() && !n.contains(' '))
+        .filter(|n| !n.is_empty() && !n.contains(char::is_whitespace) && !n.contains(','))
         .collect()
 }
 
@@ -209,4 +212,114 @@ fn a_section_is_not_a_test_image() {
     let got = with_file("pub fn f() {}", |root| compile_with(root, &[], &opts));
     let e = got.expect_err("compiled").error.to_string();
     assert!(e.contains("--section") && e.contains("--test"), "{e}");
+}
+
+#[test]
+fn a_generic_root_pub_fn_is_refused_not_dropped_from_a_section() {
+    let src = "pub fn ident[T: Copy](x: T) -> T { x }\npub fn serve() -> Word { 2 }";
+    let opts = Options { tests: false, section: Some("fs".into()) };
+    let got = with_file(src, |root| compile_with(root, &[], &opts));
+    match got {
+        Ok(out) => panic!(
+            "compiled; the entry `ident` is silently absent (the host would not link):\n{}",
+            out.assembly
+        ),
+        Err(e) => {
+            let e = e.error.to_string();
+            assert!(e.contains("`ident`") && e.contains("generic"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn a_section_without_an_entry_is_refused() {
+    for src in ["fn main() {}", "fn helper() {}\nmod m;", "pub fn f[T](x: T) {}"] {
+        let got = build(&[("main.tst", src), ("m.tst", "pub fn g() {}")], &[], "fs");
+        let e = got.expect_err("compiled").error.to_string();
+        assert!(e.contains("no `pub fn`") || e.contains("generic"), "{src}: {e}");
+    }
+    // A `pub fn` in a module is not the root's.
+    let got = build(&[("main.tst", "mod m;"), ("m.tst", "pub fn g() {}")], &[], "fs");
+    let e = got.expect_err("compiled").error.to_string();
+    assert!(e.contains("a section has no entry: no `pub fn` at its root"), "{e}");
+}
+
+#[test]
+fn the_compilers_prefix_is_not_a_section_prefix() {
+    let e = build(&[("main.tst", "pub fn f() {}")], &[], "tryst").expect_err("compiled");
+    let e = e.error.to_string();
+    assert!(e.contains("`tryst`") && e.contains("--section"), "{e}");
+}
+
+/// Every label a section defines is under the prefix, whatever the
+/// program holds: a crate, a closure, an iterator chain, a float, a
+/// generic function at two types, a method, a string and statics.
+#[test]
+fn every_label_of_a_wide_program_is_under_the_prefix() {
+    let main = r#"
+use lib::twice;
+fn pick[T: Copy](a: T, b: T, first: bool) -> T { if first { a } else { b } }
+struct Acc { n: Word }
+impl Acc { fn add(inout self, d: Word) { self.n += d; } }
+static NAMES: [Tryte; 2] = [1 as Tryte, 2 as Tryte];
+pub fn serve(v: [Word]) -> Word {
+    let k = twice(2);
+    let total = v.copied().map(fn(x) x + k).sum();
+    let mut a = Acc { n: 0 };
+    a.add(total);
+    let f = pick(1.5, 2.5, a.n > 3);
+    if f > 2.0 { panic("big"); }
+    pick(a.n, 0, true)
+}
+"#;
+    let files = [("main.tst", main), ("lib.tst", "pub fn twice(x: Word) -> Word { x + x }")];
+    let asm = build(&files, &[("lib", "lib.tst")], "fs").unwrap_or_else(|e| panic!("{e}"));
+    let defined = labels(&asm);
+    assert!(defined.len() > 8, "{defined:?}");
+    for label in &defined {
+        let name = label.strip_prefix('.').unwrap_or(label);
+        assert!(name.starts_with("fs$"), "`{label}` is not under the prefix:\n{asm}");
+    }
+    // The host calls `serve`, not `entry`; it only has to assemble.
+    let host = format!("{}\n{asm}\n", HOST.replace("fs$entry", "fs$serve"));
+    detrytus_asm::assemble(&host, Some("host.s")).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+}
+
+/// Statics of zeros are stored in a section: a tryte, a `DWord` and a
+/// struct each name what they should, and the host reads zeros.
+#[test]
+fn zero_statics_of_each_kind_are_stored_and_read_as_zeros() {
+    let src = "
+struct P { a: Word, b: Tryte }
+static mut T: Tryte = 0 as Tryte;
+static mut D: DWord = 0 as DWord;
+static mut S: P = P { a: 0, b: 0 as Tryte };
+static mut W: Word = 0;
+pub fn entry() -> Word {
+    unsafe {
+        S.a = 3;
+        D = D + (4 as DWord);
+        T = (T as Word + 1) as Tryte;
+        W = 1;
+        S.a + S.b as Word + (D as Word) + (T as Word) + W
+    }
+}";
+    let asm = section(src, "fs");
+    let defined = labels(&asm);
+    for l in ["fs$T", "fs$D", "fs$S", "fs$W"] {
+        assert!(defined.iter().any(|d| d == l), "no {l}: {defined:?}\n{asm}");
+    }
+    let assembly = format!("{HOST}\n{asm}\n");
+    let image = detrytus_asm::assemble(&assembly, Some("host.s"))
+        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
+    // Each label is where its type wants it: words at a multiple of 3.
+    for (l, aligned) in [("fs$D", true), ("fs$S", true), ("fs$W", true), ("fs$T", false)] {
+        let at = image.symbols[l];
+        assert!(!aligned || at % 3 == 0, "{l} is at {at}");
+    }
+    let mut m = machine(image);
+    match m.run(STEPS) {
+        Outcome::Exit { code, .. } => assert_eq!(code, 3 + 4 + 1 + 1, "{assembly}"),
+        other => panic!("{other:?}\n{assembly}"),
+    }
 }

@@ -2023,7 +2023,9 @@ differs from a program's assembly in four ways:
   written, since they are the host's;
 - the `pub fn` items of the root module are kept even when nothing
   calls them, since they are the section's entries: with the prefix
-  `fs`, a root `pub fn serve(..)` is the symbol `fs$serve`. A function
+  `fs`, a root `pub fn serve(..)` is the symbol `fs$serve`. An entry cannot be generic, since the host calls it by its symbol: a
+  generic root `pub fn` is an error, and so is a section with no root
+  `pub fn` at all. A function
   that is not `pub`, and a prelude function nothing calls, is code only
   where it is called, as in a program.
 

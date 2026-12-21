@@ -128,6 +128,11 @@ fn section_prefix(path: &Path, prefix: &str, tests: bool) -> Result<String, Fail
             "--section needs a name (letters, digits and `_`, not starting with a digit), not `{prefix}`"
         )));
     }
+    if prefix == "tryst" {
+        return Err(fail(
+            "--section: `tryst` begins the compiler's own symbols (`tryst$ddiv`): a section may not take its name".into(),
+        ));
+    }
     if tests {
         return Err(fail(
             "--section and --test do not go together: a test image needs start code".into(),
