@@ -131,15 +131,17 @@ sizes are `Word`s. There is no binary integer type; binary data is
 `Word`s handled by builtins (section 9). A `DWord` holds `high × 3²⁷ +
 low` in two words, low first (abi.md 1.1).
 
-A slice type `[T]` appears in only four places: as the type of a
+A slice type `[T]` appears in only five places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
 expression, a string literal or a call of a function that returns a
-projection (sections 7 and 19), as the type of a
-string literal itself (section 10), and as the result of a function
-that says which parameter it borrows from (`from`, section 19). It is
-never a field, a tuple element, a type argument, any other function's
-result, a `static`, a `sink` parameter or an array's element, and a
-slice cannot be copied out of the block that made it.
+projection (sections 7 and 19), as the type of a string literal itself
+(section 10), as the result of a function that says which parameter it
+borrows from (`from`, section 19), and as a field of a struct, a
+variant's payload or a tuple element, which makes that type
+borrow-holding and the field read-only (section 26). It is never a type
+argument, any other function's result, a `static`, a `sink` parameter
+or an array's element, and a slice cannot be copied out of the block
+that made it.
 
 `bool` has two values and is what `if`, `while`, `&&`, `||` and `!`
 take and comparisons give. `Trit` is three-valued data, not a truth
@@ -158,6 +160,12 @@ A struct's fields are named; an enum's variant carries nothing, a list
 of values, or named fields. Fields are private to the module that
 declares them unless marked `pub` (section 6); the variants of an enum
 are as visible as the enum.
+
+A field may be a slice, which makes the struct borrow-holding (section
+26). A slice held in a field is read-only, whatever holds it: `w.rows[0]
+= 5` and `clear(inout w.rows)` are refused, since the field's type does
+not say whether the view it came from may be written. The struct's other
+fields are its own and change as any field does.
 
 **Literals take the type expected of them.** An integer literal whose
 type is not otherwise fixed is a `Word`. `let t: Tryte = 9841;` is
@@ -1937,8 +1945,9 @@ A value that arrives through a `sink` parameter and is returned inside a
 new one carries its borrows with it, which is how an adapter returns
 the iterator it was given: `map(sink self, f)` gives a `Map` that holds
 `self` and `f`. The caller sees a borrow-holding result, and the same
-rules bind it. The errors name the type and the borrow it holds:
-`Window holds a borrow of v, which cannot outlive its block`.
+rules bind it. The errors name the value and the borrow it holds:
+`Window` holds a borrow of `v`, so it cannot be returned, and `w` holds
+a borrow of `a`, which cannot outlive its block.
 
 ## 27. Crates
 
@@ -1955,12 +1964,12 @@ detrytus tryst main.tst --crate tryfs=tryfs/lib.tst \
 a keyword and not a name the root module has: a root `mod tryfs;` and
 a crate `tryfs` together are an error naming both. Nor is it `_`, a
 register name, `Self`, `tryst` (which begins the compiler's own
-symbols), `prelude`, `builtin`, a built-in name such as `Word`, or a name the
-prelude declares such as `Option`, so that naming a crate never changes
-what a name means. The path is the
-crate's root file. The command names every crate once, and a crate
-names the ones it uses with `use`, so `fsd` above may say `use
-tryfs::fs::Fs;` while `main.tst` need not.
+symbols), `prelude`, `builtin`, a built-in name such as `Word`, or a
+name the prelude declares such as `Option`, so that naming a crate never
+changes what a name means. The path is the crate's root file. The
+command names every crate once, and a crate names the ones it uses with
+`use`, so `fsd` above may say `use tryfs::fs::Fs;` while `main.tst` need
+not.
 
 ```text
 // in main.tst, or in fsd's own files
@@ -1971,15 +1980,14 @@ fn open(inout fs: Fs) -> Word {
 }
 ```
 
-A path whose first name is a crate's reaches that crate's `pub`
-items from its root, `NAME::module::item`; a crate's own `use`s and
-paths start at its own root, as the program's start at its own.
-`pub` is the boundary between crates as between modules: a private
-item or field is out of reach, and an `impl` with no trait stands in
-its type's own crate. Coherence (section 14) holds across
-them: an `impl` stands in the module that declares the trait or the
-type, so a crate cannot give another crate's type another crate's
-trait.
+A path whose first name is a crate's reaches that crate's `pub` items
+from its root, `NAME::module::item`; a crate's own `use`s and paths
+start at its own root, as the program's start at its own. `pub` is the
+boundary between crates as between modules: a private item or field is
+out of reach, and an `impl` with no trait stands in its type's own
+crate. Coherence (section 14) holds across them: an `impl` stands in the
+module that declares the trait or the type, so a crate cannot give
+another crate's type another crate's trait.
 
 **Symbols.** Every symbol a crate defines is prefixed with its name and
 `$`, so `tryfs$fs.Fs.new` is the function `Fs::new` of module `fs` in
@@ -2023,21 +2031,21 @@ differs from a program's assembly in four ways:
   written, since they are the host's;
 - the `pub fn` items of the root module are kept even when nothing
   calls them, since they are the section's entries: with the prefix
-  `fs`, a root `pub fn serve(..)` is the symbol `fs$serve`. An entry cannot be generic, since the host calls it by its symbol: a
-  generic root `pub fn` is an error, and so is a section with no root
-  `pub fn` at all. A function
-  that is not `pub`, and a prelude function nothing calls, is code only
-  where it is called, as in a program.
+  `fs`, a root `pub fn serve(..)` is the symbol `fs$serve`. An entry
+  cannot be generic, since the host calls it by its symbol: a generic
+  root `pub fn` is an error, and so is a section with no root `pub fn`
+  at all. A function that is not `pub`, and a prelude function nothing
+  calls, is code only where it is called, as in a program.
 
 Statics go in the section's data, as they do in a program, except that
 a static of zeros is stored in the section too (a `.zero` of its size),
-since the host owns the memory map and has no room set aside for it. The
-compiler's own labels are under the prefix as well: a `DWord` division's
-helper is `fs$tryst$ddiv`, a string literal's data `.fs$tryst$str$1`. A
-section needs the host to define `tryst_panic` (and the `extern` names it
-declares) and to set `sp` before it calls an entry; abi.md's calling
-convention does the rest. An `extern static` is how a section reaches data
-that the host defines:
+since the host owns the memory map and has no room set aside for it.
+The compiler's own labels are under the prefix as well: a `DWord`
+division's helper is `fs$tryst$ddiv`, a string literal's data
+`.fs$tryst$str$1`. A section needs the host to define `tryst_panic` (and
+the `extern` names it declares) and to set `sp` before it calls an
+entry; abi.md's calling convention does the rest. An `extern static` is
+how a section reaches data that the host defines:
 
 ```text
 extern fn syscall(n: Word, a: Word, b: Word) -> Word;

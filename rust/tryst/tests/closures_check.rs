@@ -304,9 +304,8 @@ fn a_capture_keeps_its_place_borrowed() {
     );
 }
 
-/// Review focus: misuse names the closure and the trait, and a closure
-/// that changes a capture while the place is borrowed elsewhere is an
-/// exclusivity error.
+/// Misuse names the closure and the trait, and a closure that changes a
+/// capture while the place is borrowed elsewhere is an exclusivity error.
 #[test]
 fn a_changing_capture_of_a_borrowed_place_is_refused() {
     refused(
