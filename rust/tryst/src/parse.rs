@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{CRATES_LATER, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
+use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -379,8 +379,9 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek(), Some(Tok::Ident(c)) if c == "crate") {
                     self.bump();
                     let name = self.ident()?;
-                    let refusal = not_yet("using another crate", CRATES_LATER);
-                    return self.err(format!("`extern crate {name}`: {refusal}"));
+                    return self.err(format!(
+                        "`extern crate {name}`: {CRATE_NAMED}, not declared in the program"
+                    ));
                 }
                 self.expect_kw("fn")?;
                 Item::Extern(self.extern_fn(public, line)?)

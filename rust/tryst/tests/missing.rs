@@ -84,16 +84,18 @@ fn macros_wait_on_a_decision() {
     says("macro_rules! m { () => {} } fn main() {}", &format!("the macro `macro_rules!` {later}"));
 }
 
+/// A crate is named on the command line (section 27); one that is not
+/// is a plain error that says so.
 #[test]
-fn another_crate_waits_for_a_second_one() {
-    let later = "using another crate is not supported yet (until a second crate moves)";
+fn a_crate_that_is_not_named() {
+    let named = "a crate is named with `--crate NAME=PATH`";
     says(
         "use std::mem; fn main() {}",
-        &format!("`std`: there is no `std` in the root module, and {later}"),
+        &format!("`std`: there is no `std` in the root module, and no crate named `std`; {named}"),
     );
     says(
         "fn main() -> Word { core::cmp::max(1, 2) }",
-        &format!("`core`: there is no `core` in scope, and {later}"),
+        &format!("`core`: there is no `core` in scope, and no crate named `core`; {named}"),
     );
 }
 
@@ -113,7 +115,7 @@ fn a_type_alias() {
 fn extern_crate() {
     says(
         "extern crate tryfs; fn main() {}",
-        "`extern crate tryfs`: using another crate is not supported yet (until a second crate moves)",
+        "`extern crate tryfs`: a crate is named with `--crate NAME=PATH`, not declared in the program",
     );
 }
 

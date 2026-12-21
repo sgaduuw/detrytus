@@ -68,3 +68,100 @@ stdout = ''
 stderr = '''
 detrytus: /nonexistent/hello.s: No such file or directory
 '''
+
+[[case]]
+name = "a program uses a crate named with --crate"
+setup = [["tryst", "{here}/programs/crates/main.tst", "--crate", "greet={here}/programs/crates/greet/lib.tst", "-o", "{tmp}/crates.dti"]]
+args = ["run", "{tmp}/crates.dti"]
+status = 0
+stdout = '''
+hi
+'''
+stderr = ''
+
+[[case]]
+name = "a crate that is not named is an error that says how to name one"
+args = ["tryst", "{here}/programs/crates/main.tst"]
+status = 65
+stdout = ''
+stderr = '''
+detrytus: {here}/programs/crates/main.tst:2: `greet`: there is no `greet` in the root module, and no crate named `greet`; a crate is named with `--crate NAME=PATH`
+'''
+
+[[case]]
+name = "--crate needs a value"
+args = ["tryst", "{here}/programs/crates/main.tst", "--crate"]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --crate needs NAME=PATH
+'''
+
+[[case]]
+name = "--crate needs a name and a path"
+args = ["tryst", "{here}/programs/crates/main.tst", "--crate", "greet"]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --crate needs NAME=PATH
+'''
+
+[[case]]
+name = "--crate needs a path after its name"
+args = ["tryst", "{here}/programs/crates/main.tst", "--crate", "greet="]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --crate needs NAME=PATH
+'''

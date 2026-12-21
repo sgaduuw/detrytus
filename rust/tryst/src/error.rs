@@ -20,7 +20,6 @@ impl Error {
 /// the design waits on where it names no stage.
 pub const STAGE_3: &str = "stage 3";
 pub const MACROS_LATER: &str = "whether macros come at all is a later decision";
-pub const CRATES_LATER: &str = "until a second crate moves";
 pub const NO_STAGE: &str = "no stage planned";
 
 /// The refusal of a feature Tryst does not have yet, in the one form
@@ -73,13 +72,14 @@ pub fn missing_name(name: &str) -> Option<String> {
 /// module so, but a program reaches its names without it (section 17).
 pub const PRELUDE_UNNAMED: &str = "`prelude` is not a module a program names: the prelude's names are in scope without a `use` or a path (section 17)";
 
-/// A path that starts at a name not found in `place` (the root module,
-/// for a `use`), which may be another crate's.
+/// What a refusal of a crate that is not named says (section 27): a
+/// program does not declare its crates, the command names them.
+pub const CRATE_NAMED: &str = "a crate is named with `--crate NAME=PATH`";
+
+/// A path that starts at a name not found in `place` (a crate's root
+/// module, for a `use`) and not the name of a crate given to the compiler.
 pub fn another_crate(name: &str, place: &str) -> String {
-    format!(
-        "`{name}`: there is no `{name}` {place}, and {}",
-        not_yet("using another crate", CRATES_LATER)
-    )
+    format!("`{name}`: there is no `{name}` {place}, and no crate named `{name}`; {CRATE_NAMED}")
 }
 
 impl fmt::Display for Error {

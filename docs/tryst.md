@@ -1961,7 +1961,8 @@ A path whose first name is a crate's reaches that crate's `pub`
 items from its root, `NAME::module::item`; a crate's own `use`s and
 paths start at its own root, as the program's start at its own.
 `pub` is the boundary between crates as between modules: a private
-item or field is out of reach. Coherence (section 14) holds across
+item or field is out of reach, and an `impl` with no trait stands in
+its type's own crate. Coherence (section 14) holds across
 them: an `impl` stands in the module that declares the trait or the
 type, so a crate cannot give another crate's type another crate's
 trait.
@@ -1974,7 +1975,9 @@ crates, or a crate and the program, may therefore define one name:
 a `fn find`, a `struct Node` and a `static` of the same name in each
 link, and each call reaches its own. An `extern fn` is the assembly
 symbol it names whichever crate says it, so two crates declaring one
-`extern fn` declare one function.
+`extern fn` declare one function. A crate's functions, as the
+prelude's (section 17), are code only where something calls them, and
+its tests run only when it is itself the program compiled.
 
 **What stays refused.** `extern crate foo;`, a path from `std`, `core`
 or `alloc`, and a `use` whose first name is neither a module of the

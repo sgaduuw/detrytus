@@ -138,6 +138,10 @@ pub struct Program {
     /// names it: `S::Key` is `Def::AssocType` in `uses` and the parameter
     /// `S` (or `Self`) here; `T::zero` is `Def::TraitMethod` and `T`.
     pub assoc_of: HashMap<ExprId, Def>,
+    /// The crates named to the compiler (section 27). Each one's modules
+    /// have paths that begin with its name, which no name of the root
+    /// module may be, so a path's first name tells a crate's item.
+    pub crates: Vec<String>,
 }
 
 /// An `impl` block.
@@ -180,6 +184,23 @@ impl Program {
     /// The method or associated function `name` of a struct or enum.
     pub fn method(&self, ty: ItemId, name: &str) -> Option<Def> {
         self.methods.get(&(ty, name.to_string())).copied()
+    }
+
+    /// Whether item `id` is a crate's, not the program's or the prelude's.
+    pub fn in_crate(&self, id: ItemId) -> bool {
+        self.meta[id.0].module.first().is_some_and(|m| self.crates.contains(m))
+    }
+
+    /// An item's path as a symbol spells it (sections 6 and 27): its names
+    /// joined by `.`, except that a crate's name, first, is followed by
+    /// `crate_mark`.
+    pub fn spelled(&self, path: &[String], crate_mark: &str) -> String {
+        match path.split_first() {
+            Some((first, rest)) if self.crates.contains(first) => {
+                format!("{first}{crate_mark}{}", rest.join("."))
+            }
+            _ => path.join("."),
+        }
     }
 }
 
@@ -255,6 +276,9 @@ struct Decl {
 struct ModuleScope {
     path: Path,
     file: String,
+    /// The root module of its crate, where its `use` paths start: the
+    /// program's (0), a crate's, or the prelude, which is its own.
+    root: usize,
     /// Items and submodules the module declares: what a path through
     /// the module reaches.
     names: HashMap<(Ns, String), Decl>,
@@ -317,6 +341,8 @@ struct Resolver {
     /// The prelude's module, which every other module reads below its own
     /// names and imports (section 17).
     prelude: Option<usize>,
+    /// Each crate named to the compiler, and its root module (section 27).
+    crates: HashMap<String, usize>,
     /// The module of each item.
     item_mod: Vec<usize>,
     /// What each trait declares, by item index (`Def::TraitMethod`,
@@ -359,7 +385,7 @@ struct Declared {
     impls: Vec<(ItemId, usize)>,
 }
 
-pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
+pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Program> {
     let mut r = Resolver {
         mods: Vec::new(),
         item_names: Vec::new(),
@@ -374,6 +400,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         file: String::new(),
         scopes: Vec::new(),
         prelude: None,
+        crates: HashMap::new(),
         item_mod: Vec::new(),
         trait_members: HashMap::new(),
         tparams: Vec::new(),
@@ -386,6 +413,10 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         assoc_of: HashMap::new(),
     };
     r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
+    for name in &crates {
+        let root = modules.iter().position(|m| m.path == [name.as_str()]);
+        r.crates.insert(name.clone(), root.expect("the loader loads each crate's root"));
+    }
     let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
@@ -417,6 +448,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         type_params: r.type_params,
         where_bounds: r.where_bounds,
         assoc_of: r.assoc_of,
+        crates,
     })
 }
 
@@ -470,9 +502,15 @@ impl Resolver {
         let index: HashMap<Path, usize> =
             modules.iter().enumerate().map(|(i, m)| (m.path.clone(), i)).collect();
         for m in &modules {
+            let root = match m.path.first() {
+                Some(first) if first == PRELUDE => index[&m.path],
+                Some(first) => self.crates.get(first).copied().unwrap_or(0),
+                None => 0,
+            };
             self.mods.push(ModuleScope {
                 path: m.path.clone(),
                 file: m.file.clone(),
+                root,
                 ..Default::default()
             });
         }
@@ -593,24 +631,29 @@ impl Resolver {
             self.cur_mod = *mi;
             self.file = self.mods[*mi].file.clone();
             let (name, init) = path.split_last().expect("a use path has a segment");
-            // A path starts at the root; the prelude's own start at itself.
-            let mut cur = Cursor::Module(if Some(*mi) == self.prelude { *mi } else { 0 });
+            // A path starts at its crate's root: the program's, a crate's,
+            // or the prelude's, which is its own.
+            let start = self.mods[*mi].root;
+            let mut cur = Cursor::Module(start);
             for (i, seg) in init.iter().enumerate() {
                 let shown = path[..=i].join("::");
                 cur = match cur {
-                    // A first segment the root does not have may name
-                    // another crate, which section 12 refuses by name.
+                    // A first segment the root does not have may name a
+                    // crate given to the compiler (section 27).
                     Cursor::Module(m) if i == 0 => {
                         match self.lookup_in_module(m, seg, Ns::Type, &shown, *line)? {
                             Some(c) => c,
                             None if seg == PRELUDE => {
                                 return self.err(*line, crate::error::PRELUDE_UNNAMED);
                             }
-                            None => {
-                                let refusal =
-                                    crate::error::another_crate(seg, "in the root module");
-                                return self.err(*line, refusal);
-                            }
+                            None => match self.crates.get(seg) {
+                                Some(&root) => Cursor::Module(root),
+                                None => {
+                                    let place = format!("in {}", self.module_name(start));
+                                    let refusal = crate::error::another_crate(seg, &place);
+                                    return self.err(*line, refusal);
+                                }
+                            },
                         }
                     }
                     Cursor::Module(m) => self.in_module(m, seg, Ns::Type, &shown, *line)?,
@@ -690,10 +733,14 @@ impl Resolver {
     // --- paths ---------------------------------------------------------------
 
     fn module_name(&self, m: usize) -> String {
-        if m == 0 {
-            "the root module".into()
-        } else {
-            format!("module `{}`", self.mods[m].path.join("::"))
+        let path = &self.mods[m].path;
+        match path.split_first() {
+            None => "the root module".into(),
+            Some((c, [])) if self.crates.contains_key(c) => format!("crate `{c}`"),
+            Some((c, inner)) if self.crates.contains_key(c) => {
+                format!("module `{}` of crate `{c}`", inner.join("::"))
+            }
+            Some(_) => format!("module `{}`", path.join("::")),
         }
     }
 
@@ -772,6 +819,13 @@ impl Resolver {
                     Target::Module(m) => Cursor::Module(m),
                     Target::Def(d) => Cursor::Def(d),
                 });
+            }
+            // A crate given to the compiler, below every other name, so
+            // that naming one never changes what a program's names mean.
+            if ns == Ns::Type
+                && let Some(&root) = self.crates.get(name)
+            {
+                return Some(Cursor::Module(root));
             }
         }
         None

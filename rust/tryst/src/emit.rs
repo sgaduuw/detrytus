@@ -71,16 +71,17 @@ impl Data {
 /// The assembly symbol of a function, method, `extern fn` or static
 /// (section 6): its module path and name joined by `.` (a root item's
 /// name alone), a method under its type's path, an `extern fn` the
-/// symbol it names.
+/// symbol it names. A crate's begin with its name and `$` (section 27).
 pub(crate) fn symbol(t: &Typed, def: Def) -> String {
+    let p = &t.program;
     match def {
-        Def::Fn(id) | Def::Static(id) => match &t.program.items[id.0].1 {
+        Def::Fn(id) | Def::Static(id) => match &p.items[id.0].1 {
             Item::Extern(f) => f.name.clone(),
-            _ => t.program.items[id.0].0.join("."),
+            _ => p.spelled(&p.items[id.0].0, "$"),
         },
         Def::Method(imp, idx) => {
-            let Item::Impl(i) = &t.program.items[imp.0].1 else { unreachable!("an impl") };
-            format!("{}.{}", t.program.items[imp.0].0.join("."), i.methods[idx].name)
+            let Item::Impl(i) = &p.items[imp.0].1 else { unreachable!("an impl") };
+            format!("{}.{}", p.spelled(&p.items[imp.0].0, "$"), i.methods[idx].name)
         }
         other => unreachable!("only functions and statics have symbols, not {other:?}"),
     }
@@ -111,13 +112,14 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         "        .compress".to_string(),
     ];
     // The program's functions that are not generic, which are code as
-    // they stand, and the statics. The prelude's are code only where the
-    // program calls them, so a program pays for none it does not use.
+    // they stand, and the statics. The prelude's and the crates' are code
+    // only where the program calls them, so a program pays for none it
+    // does not use.
     let mut roots = Vec::new();
     let mut statics = Vec::new();
     for (i, (_, item)) in t.program.items.iter().enumerate() {
         let id = ItemId(i);
-        let own = t.program.meta[i].module != [PRELUDE];
+        let own = t.program.meta[i].module != [PRELUDE] && !t.program.in_crate(id);
         match item {
             // A normal build checks tests and leaves them out (section 11).
             Item::Fn(f) if own && as_written(t, Def::Fn(id)) && (tests || !f.test) => {
@@ -230,8 +232,9 @@ fn run_tests(t: &Typed) -> Vec<String> {
         .items
         .iter()
         .enumerate()
+        // A crate's tests are its own, run when it is the program.
         .filter_map(|(i, (_, item))| match item {
-            Item::Fn(f) if f.test => Some((ItemId(i), f)),
+            Item::Fn(f) if f.test && !t.program.in_crate(ItemId(i)) => Some((ItemId(i), f)),
             _ => None,
         })
         .collect();

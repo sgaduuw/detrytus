@@ -1,7 +1,7 @@
 //! The Tryst compiler (docs/tryst.md): Tryst source to detrytus
 //! assembly that follows docs/abi.md.
 //!
-//! `compile` and `compile_tests` are the interface, and run every pass
+//! `compile`, `compile_tests` and `compile_with` are the interface, and run every pass
 //! on a stack large enough for the deepest expression. The public
 //! modules are public only so the integration tests (tests/) can run a
 //! pass on its own; they are internal and may change.
@@ -23,7 +23,7 @@ pub mod syntax;
 pub mod types;
 pub(crate) mod walk;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use emit::START;
 pub use error::Error;
@@ -65,25 +65,43 @@ impl From<Error> for Failure {
 /// through keep their frames small (tests/deep.rs). Public for that test.
 pub const STACK: usize = 8 << 20;
 
+/// How to compile: a test image or a program, and (for a server's code,
+/// docs/tryst.md section 28) the section's prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The test image (section 11): its start runs each `#[test]`
+    /// function in source order and `main` is not needed.
+    pub tests: bool,
+    /// `--section PREFIX`: the assembly as a section of a host program.
+    pub section: Option<String>,
+}
+
 /// Compiles the program whose root module is the file at `path`, for
 /// the bare machine: load, check, exhaustiveness, moves, exclusivity,
 /// then lowering, on a thread with room for the deepest expression.
 pub fn compile(path: &Path) -> Result<Output, Failure> {
-    build(path, false)
+    compile_with(path, &[], &Options::default())
 }
 
-/// The same program as a test image (section 11): its start runs each
-/// `#[test]` function in source order and `main` is not needed.
+/// The same program as a test image (section 11).
 pub fn compile_tests(path: &Path) -> Result<Output, Failure> {
-    build(path, true)
+    compile_with(path, &[], &Options { tests: true, section: None })
 }
 
-fn build(path: &Path, tests: bool) -> Result<Output, Failure> {
+/// Compiles the program at `path` with the crates `crates` names (each
+/// a name and its root file, section 27), as `opts` asks.
+pub fn compile_with(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    opts: &Options,
+) -> Result<Output, Failure> {
     let owned = path.to_path_buf();
+    let crates = crates.to_vec();
+    let tests = opts.tests;
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, tests))
+        .spawn(move || pipeline(&owned, &crates, tests))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))
@@ -91,8 +109,8 @@ fn build(path: &Path, tests: bool) -> Result<Output, Failure> {
     worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
-    let typed = check::check(load(path)?)?;
+fn pipeline(path: &Path, crates: &[(String, PathBuf)], tests: bool) -> Result<Output, Failure> {
+    let typed = check::check(load::load_with(path, crates)?)?;
     let warnings = exhaust::check_matches(&typed)?;
     let rest = || {
         // Stages 1 and 2 have no drops, so lowering needs nothing from the

@@ -1,5 +1,6 @@
 //! Loading a program's files: the root, and a file for each `mod name;`
-//! (docs/tryst.md section 6).
+//! (docs/tryst.md section 6), then each crate named to the compiler, its
+//! root and its `mod`s likewise (section 27).
 //!
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
@@ -7,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 
-use crate::lex::tokens;
+use crate::lex::{Tok, tokens};
 use crate::parse::parse_from;
 use crate::resolve::{self, PRELUDE, Path, Program};
 use crate::syntax::{Item, Module};
@@ -21,7 +22,72 @@ const PRELUDE_FILE: &str = "prelude.tst";
 /// Reads the root file and every file it reaches with `mod name;`, then
 /// resolves the names in them, the prelude's too.
 pub fn load(root: &FsPath) -> Result<Program, Error> {
-    resolve::resolve(load_modules(root)?)
+    load_with(root, &[])
+}
+
+/// The same with the crates `crates` names, each a name and its root file
+/// (section 27). A crate's modules have paths that begin with its name.
+pub fn load_with(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Program, Error> {
+    let names: Vec<String> = crates.iter().map(|(name, _)| name.clone()).collect();
+    resolve::resolve(load_modules(root, crates)?, names)
+}
+
+/// A crate's name: an identifier, not one the compiler gives a meaning,
+/// and given once. Checked where the names enter, so that a module's path
+/// is told from a crate's by its first name alone.
+fn check_crate_names(root: &str, crates: &[(String, PathBuf)]) -> Result<(), Error> {
+    let fail = |message: String| Err(Error::new(root, 0, message));
+    for (i, (name, _)) in crates.iter().enumerate() {
+        match tokens(name, root).ok().as_deref() {
+            Some([t]) if matches!(&t.tok, Tok::Ident(n) if n == name) => {}
+            Some([t]) if matches!(t.tok, Tok::Keyword(_)) => {
+                return fail(format!("`{name}` is a keyword, so it cannot name a crate"));
+            }
+            _ => return fail(format!("`{name}` is not a name, so it cannot name a crate")),
+        }
+        if name == PRELUDE {
+            return fail(format!(
+                "`{PRELUDE}` is the library that ships with the compiler: a crate may not take its name"
+            ));
+        }
+        if name == "builtin" {
+            return fail("`builtin` names the builtins and may not name a crate".into());
+        }
+        if crates[..i].iter().any(|(n, _)| n == name) {
+            return fail(format!("the crate `{name}` is named twice"));
+        }
+    }
+    Ok(())
+}
+
+/// A name of the root module that is also a crate's: a path that starts
+/// at it would mean either (section 27).
+fn check_root_names(file: &str, ast: &Module, crates: &[(String, PathBuf)]) -> Result<(), Error> {
+    for item in &ast.items {
+        let (name, line) = match item {
+            Item::Trait(t) => (&t.name, t.line),
+            Item::Fn(f) => (&f.name, f.line),
+            Item::Extern(f) => (&f.name, f.line),
+            Item::Struct(s) => (&s.name, s.line),
+            Item::Enum(e) => (&e.name, e.line),
+            Item::Const(c) => (&c.name, c.line),
+            Item::Static(s) => (&s.name, s.line),
+            Item::Mod { name, line, .. } => (name, *line),
+            Item::Use { path, line } => (path.last().expect("a use path has a segment"), *line),
+            Item::Impl(_) => continue,
+        };
+        if let Some((_, path)) = crates.iter().find(|(n, _)| n == name) {
+            return Err(Error::new(
+                file,
+                line,
+                format!(
+                    "`{name}` names both this item and the crate given as `--crate {name}={}`; a crate's name may not be a name of the root module",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Where a file's module is declared, for an error about the file.
@@ -36,13 +102,19 @@ struct Pending {
     origin: Option<Origin>,
 }
 
-/// Every file, the root first, then in the order `mod` items name them.
-/// Expression ids run on from one file to the next, so each is unique in
-/// the program.
-fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
+/// Every file, the root first, then in the order `mod` items name them,
+/// then each crate's the same way. Expression ids run on from one file to
+/// the next, so each is unique in the program.
+fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<LoadedModule>, Error> {
+    check_crate_names(&root.display().to_string(), crates)?;
     let mut loaded: Vec<LoadedModule> = Vec::new();
     let mut seen: HashMap<PathBuf, Path> = HashMap::new();
     let mut pending = vec![Pending { fs: root.to_path_buf(), module: Vec::new(), origin: None }];
+    pending.extend(crates.iter().map(|(name, fs)| Pending {
+        fs: fs.clone(),
+        module: vec![name.clone()],
+        origin: None,
+    }));
     let mut next_id = 0;
     let mut at = 0;
     while at < pending.len() {
@@ -55,10 +127,11 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
         let source = read(&fs, &file, &module, origin.as_ref())?;
         let canonical = std::fs::canonicalize(&fs).unwrap_or_else(|_| fs.clone());
         if let Some(first) = seen.get(&canonical) {
-            let o = origin.as_ref().expect("the root is first");
+            // A crate's root has no `mod` item to name: the error is the file's.
+            let (at, line) = origin.as_ref().map_or((&file, 0), |o| (&o.file, o.line));
             return Err(Error::new(
-                &o.file,
-                o.line,
+                at,
+                line,
                 format!(
                     "{file} is already loaded as {}: each file is one module",
                     if first.is_empty() {
@@ -72,6 +145,9 @@ fn load_modules(root: &FsPath) -> Result<Vec<LoadedModule>, Error> {
         seen.insert(canonical, module.clone());
         let ast: Module = parse_from(&tokens(&source, &file)?, &file, next_id)?;
         next_id = ast.next_expr_id;
+        if module.is_empty() {
+            check_root_names(&file, &ast, crates)?;
+        }
         let dir = fs.parent().map(FsPath::to_path_buf).unwrap_or_default();
         let mut declared: HashMap<&str, usize> = HashMap::new();
         for item in &ast.items {

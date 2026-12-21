@@ -96,6 +96,18 @@ impl Resolver {
                     format!("an impl belongs with its type: `{label}` is declared in the prelude"),
                 );
             }
+            // `pub` is the boundary between crates (section 27): a crate's
+            // type has the methods the crate gives it.
+            let home = self.mods[self.item_mod[t.0]].root;
+            if home != self.mods[self.cur_mod].root {
+                return self.err(
+                    line,
+                    format!(
+                        "an impl belongs with its type: `{label}` is declared in {}",
+                        self.module_name(home)
+                    ),
+                );
+            }
             return Ok(());
         };
         let tname = &self.item_names[tr.0];

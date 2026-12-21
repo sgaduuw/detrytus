@@ -285,7 +285,7 @@ fn impl_trait(t: &Typed, imp: ItemId) -> Option<ItemId> {
 pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
     let p = &t.program;
     let in_trait = |tr: ItemId, name: &str, me: &Ty| {
-        let mut s = format!("{}.{name}$", p.items[tr.0].0.join("."));
+        let mut s = format!("{}.{name}$", p.spelled(&p.items[tr.0].0, "$"));
         spell(t, me, &mut s);
         s
     };
@@ -329,9 +329,10 @@ fn own_params(t: &Typed, item: ItemId, m: usize) -> Vec<usize> {
 /// A type as `types::name` writes it, with a struct's or enum's whole
 /// path joined by `.`, no spaces, and each other character an assembly
 /// symbol cannot hold made `$` and a digit: `(` 0, `)` 1, `[` 2, `]` 3,
-/// `;` 4, `,` 5, `*` 6, `!` 7. A spelling never begins with a digit, so a
-/// `$` and a digit is one of these and any other `$` starts the next
-/// argument: two instances never share a symbol.
+/// `;` 4, `,` 5, `*` 6, `!` 7, and a crate's `$` (section 27) 8. A
+/// spelling never begins with a digit, so a `$` and a digit is one of
+/// these and any other `$` starts the next argument: two instances never
+/// share a symbol.
 fn spell(t: &Typed, ty: &Ty, s: &mut String) {
     let list = |tys: &[Ty], s: &mut String| {
         for (i, x) in tys.iter().enumerate() {
@@ -365,7 +366,7 @@ fn spell(t: &Typed, ty: &Ty, s: &mut String) {
             spell(t, e, s);
         }
         Ty::Adt(id, args) => {
-            s.push_str(&t.program.items[id.0].0.join("."));
+            s.push_str(&t.program.spelled(&t.program.items[id.0].0, "$8"));
             if !args.is_empty() {
                 s.push_str("$2");
                 list(args, s);
