@@ -700,38 +700,51 @@ overflow (section 21).
 
 ## 12. What is still missing
 
-A program that uses one of these is refused, never approximated. Most
-refusals name the feature, and the stage that brings it where one is
-planned (closures, `dyn`, a pointer to a slice); a name the language
-does not have yet (`Drop`, `Send`, `Vec`) is an unknown name, and a
-match guard or a macro call is a syntax error:
+A program that uses one of these is refused, never approximated. The
+error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN`
+is the stage that brings it or, where the design names no stage, what
+it waits on: `a closure is not supported yet (stage 3)`. A name is
+refused only when the program leaves it unknown: a program's own `Vec`
+or `Add` is its own, as with the prelude's names (section 17).
 
 - closures and iterators, so `for` runs only over `Word` ranges
-  (stage 3);
+  (stage 3): a closure, `|x| ..`, is refused in that form, and a `for`
+  over anything but a range says iterators come with stage 3;
 - destructors, `Drop` (stage 3, with the heap), which will read the
   moved states section 8 tracks;
-- the heap: `Vec`, `String`, `Box` (stage 3), and with the string
-  type, checked character boundaries (stage 3);
+- the heap: `Vec`, `String` and `Box` (stage 3), each refused as
+  needing the heap, and with the string type, checked character
+  boundaries (stage 3);
 - `Send`, and with it moving a value into another thread (stage 3, with
-  closures and `spawn`); stage 2's thread-safety rule is `Sync` alone
+  closures and `spawn`), and a bound that names `Sync`, `T: Sync`
+  (stage 3); stage 2's thread-safety rule is `Sync` for statics alone
   (section 23);
-- operator traits: `+` and the other operators stay on primitives, and a
-  library type gets methods (`add`, `band`). A hand-written `Eq`, `Ord`,
-  `Copy` or `Clone` is refused for the same reason; they are derived
-  (section 15);
-- `match` guards, function pointers, and a raw pointer to a slice,
-  `*const [T]`;
-- a bound that names `Sync`, `T: Sync` (section 23), with no stage
-  planned yet;
-- a tuple literal in a `static`'s initialiser (section 6);
+- operator traits (stage 3): `+` and the other operators stay on
+  primitives, and a library type gets methods (`add`, `band`). `Add`,
+  `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, `Shl`, `Shr`, `BitAnd`,
+  `BitOr`, `Index`, `IndexMut` and the `Assign` forms of the binary
+  ones are refused naming the trait. A hand-written `Eq`, `Ord`, `Copy`
+  or `Clone` is refused for the same reason, with an error that points
+  to `#[derive]` (section 15);
+- `match` guards, `x if c => ..` (stage 3);
+- macros, a call `m!(..)` or `macro_rules!`: whether they come at all
+  is a later decision, and the error says so;
 - one crate using another: `use` reaches the program's own modules and
   the prelude (section 17), and nothing else, until a second crate
-  moves;
-- macros: whether `macro_rules!`-style macros come at all is a later
-  decision.
+  moves. A `use` whose first name the root module does not have, `use
+  std::mem;`, is refused as perhaps another crate's, and so is a path
+  in code or a type that starts at `std`, `core` or `alloc`;
+- function pointers and a raw pointer to a slice, `*const [T]`, refused
+  naming them, with no stage planned;
+- a tuple literal in a `static`'s initialiser (section 6), refused as
+  not a constant expression.
 
 Some are not planned at all: lifetimes, `dyn`, `async` and `await`,
-unions and procedural macros. The design says why.
+unions and procedural macros. The design says why. `dyn`, `async` and
+`await` are reserved words (section 2), and using one says it is not
+planned for Tryst. `&x` and `&mut x` are not Tryst either (section
+12.1): the error points to `inout x` for an argument, and to
+`builtin::addr` and `addr_mut` for an address (section 22).
 
 What stage 1 listed as missing and stage 2 brings: generics, traits,
 `where` and `type` (sections 13 and 14); `Option`, `Result` and `?`

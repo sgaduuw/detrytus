@@ -169,8 +169,9 @@ impl Checker<'_> {
         self.p.items[tr.0].0.last().expect("a named trait").clone()
     }
 
-    /// Refuses a bound that names `Sync`, which a later task checks; one
-    /// in a `where` clause on a projection is reported at `line`.
+    /// Refuses a bound that names `Sync`, which stage 3 brings (tryst.md
+    /// section 12); one in a `where` clause on a projection is reported
+    /// at `line`.
     pub(super) fn no_sync_bound(&self, item: ItemId, line: usize) -> R<()> {
         let Some(sync) = self.sync else { return Ok(()) };
         let params = self.p.type_params.get(&item).into_iter().flatten();
@@ -179,7 +180,9 @@ impl Checker<'_> {
             w.any(|w| w.owner == item && w.bounds.contains(&sync)).then_some(line)
         });
         match at {
-            Some(line) => self.err(line, "`Sync` is not supported yet (stage 2)"),
+            Some(line) => {
+                self.err(line, crate::error::not_yet("a `Sync` bound", crate::error::STAGE_3))
+            }
             None => Ok(()),
         }
     }

@@ -307,8 +307,8 @@ fn hand_written_eq_refused() {
 }
 
 #[test]
-fn a_sync_bound_is_stage_2_still() {
-    refused("fn f[T: Sync](x: T) {}", "`Sync` is not supported yet (stage 2)");
+fn a_sync_bound_is_stage_3() {
+    refused("fn f[T: Sync](x: T) {}", "a `Sync` bound is not supported yet (stage 3)");
 }
 
 // --- calls: inferred and given type arguments ----------------------------------

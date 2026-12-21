@@ -10249,8 +10249,8 @@ have no entry of their own, and the calls that cross tasks.
    `Clone`; and the bare machine's memory map is new. The docs pass also
    found section 6 saying a `const` may call a `const fn`, which none
    can (a `const fn` gives a struct or enum, a `const` is a scalar), and
-   that the refusals of `Drop`, `Send`, the heap's types, macros, match
-   guards and crate imports name no feature (below).
+   that several missing features were refused without naming them
+   (item 11).
 2. **One instance per set of type arguments and `Order` values**
    (`lower/mono.rs`). The worklist starts from the program's own
    functions that are neither generic nor take an `Order` (the
@@ -10344,10 +10344,34 @@ have no entry of their own, and the calls that cross tasks.
     it open). Not built, as the design said: stage 2's proof needs no
     lock. Tryst has no `wrs` builtin either.
 
+11. **What stage 2 lacks is refused by name, in one form** (ruling AN):
+    `WHAT is not supported yet (WHEN)`, from `error::not_yet`, where
+    `WHEN` is the stage or, where the design names none, what it waits
+    on. The docs pass found `Drop`, `Send`, `Vec`, `Box`, `String` and
+    the operator traits refused as unknown names, a match guard and a
+    macro call as syntax errors, `use std::..` as a missing module and
+    `&x` with no pointer to `builtin::addr`, against the plan's rule
+    that each be refused naming it and its stage. Now:
+    - stage 3: a closure, a match guard, `Drop`, `Send`, a `Sync`
+      bound, `Vec`, `Box` and `String` (as needing the heap), and the
+      operator traits (`Add` to `IndexMut` and the `Assign` forms);
+    - "whether macros come at all is a later decision": a call `m!(..)`
+      or `macro_rules!`, as the stage 2 design says of macros;
+    - "until a second crate moves": a `use` whose first name the root
+      module does not have (the message keeps saying so, as a `use`
+      path starts at the root), and a path from `std`, `core` or
+      `alloc`, as the design says of crate imports;
+    - `dyn`, `async` and `await` keep "not planned for Tryst", as the
+      design has them; `&x` and `&mut x` point to `inout x`,
+      `builtin::addr` and `addr_mut`, since they are not later features.
+    A name is refused only when the program leaves it unknown (the
+    resolver asks after the program's own names), so a program's own
+    `Vec` or module `std` works. Match guards and operator traits had
+    no stage in the design; ruling AN gives them stage 3.
+
 **Deferred, still**
 
-- A bound naming `Sync` (`T: Sync`) is refused, and its message says
-  "(stage 2)", the stage that is now built.
+- A bound naming `Sync` (`T: Sync`) is refused (stage 3).
 - A call of an `Order`-instanced function stores the constant `Order`
   argument, which the instance does not read: a dead store per call.
 - A tuple literal is not a constant, so a `static` cannot hold one.
@@ -10363,12 +10387,9 @@ have no entry of their own, and the calls that cross tasks.
 - A reserved static of zeros has no label, so the debugger's `where`
   shows its addresses unnamed.
 
-**Open, found in the docs pass**
+**Still refused without the form**
 
-- The plan asked that what stage 2 lacks be refused with an error
-  naming it and its stage. Closures, `dyn`, `async`, a pointer to a
-  slice and function pointers are; `Drop`, `Send`, `Vec`, `Box` and
-  `String` are unknown names, a match guard and a macro call are syntax
-  errors, `use std::...` finds no `std`, and `&x` says taking an
-  address is not supported without naming `builtin::addr`. tryst.md 12
-  now says so; making them name the feature is the owner's call.
+- A tuple literal in a static's initialiser says "this is not a
+  constant expression"; function pointers and a pointer to a slice are
+  named with no stage; `Iterator` and the other traits of stage 3's
+  library are unknown names.

@@ -597,6 +597,18 @@ impl Resolver {
             for (i, seg) in init.iter().enumerate() {
                 let shown = path[..=i].join("::");
                 cur = match cur {
+                    // A first segment the root does not have may name
+                    // another crate, which section 12 refuses by name.
+                    Cursor::Module(m) if i == 0 => {
+                        match self.lookup_in_module(m, seg, Ns::Type, &shown, *line)? {
+                            Some(c) => c,
+                            None => {
+                                let refusal =
+                                    crate::error::another_crate(seg, "in the root module");
+                                return self.err(*line, refusal);
+                            }
+                        }
+                    }
                     Cursor::Module(m) => self.in_module(m, seg, Ns::Type, &shown, *line)?,
                     Cursor::Def(_) => {
                         return self.err(
@@ -819,6 +831,11 @@ impl Resolver {
         let Some(mut cur) = self.head_def(&path[0], first_nss) else {
             if path[0] == "Self" {
                 return self.err(line, SELF_OUTSIDE);
+            }
+            // A feature section 12 lists, when the program has no item
+            // of the name itself.
+            if let Some(refusal) = crate::error::missing_name(&path[0]) {
+                return self.err(line, refusal);
             }
             return self.err(line, format!("unknown name `{}`", path[0]));
         };

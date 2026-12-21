@@ -6,6 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
+use crate::error::{MACROS_LATER, STAGE_3, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -151,6 +152,17 @@ impl<'a> Parser<'a> {
 
     fn is_kw(&self, k: &str) -> bool {
         matches!(self.peek(), Some(Tok::Keyword(q)) if *q == k)
+    }
+
+    /// The refusal of a macro, when one is named here: a name and `!`,
+    /// which nothing else in Tryst is (`!=` is one token).
+    fn macro_ahead(&self) -> Option<String> {
+        match (self.peek(), self.peek_at(1)) {
+            (Some(Tok::Ident(name)), Some(Tok::Punct("!"))) => {
+                Some(not_yet(&format!("the macro `{name}!`"), MACROS_LATER))
+            }
+            _ => None,
+        }
     }
 
     fn eat_punct(&mut self, p: &str) -> bool {
@@ -412,7 +424,11 @@ impl<'a> Parser<'a> {
             Some(Tok::Keyword("unsafe")) => {
                 return self.err("`unsafe fn` is not supported; use an `unsafe` block");
             }
-            _ => return Err(self.unexpected("an item")),
+            _ => match self.macro_ahead() {
+                // `macro_rules! m { .. }`, or a macro called as an item.
+                Some(refusal) => return self.err(refusal),
+                None => return Err(self.unexpected("an item")),
+            },
         };
         Ok(item)
     }
@@ -1086,6 +1102,9 @@ impl<'a> Parser<'a> {
             while !p.is_punct("}") {
                 let line = p.line();
                 let pat = p.pattern()?;
+                if p.is_kw("if") {
+                    return p.err(not_yet("a match guard", STAGE_3));
+                }
                 p.expect_punct("=>")?;
                 // As a statement ends at its closing brace, so does a
                 // block-like arm, and the next pattern may begin with `-`.
@@ -1434,10 +1453,14 @@ impl<'a> Parser<'a> {
                 return self.err("`inout` marks only a call argument: `f(inout x)`");
             }
             Some(Tok::Punct("&" | "&&")) => {
+                // Not a later feature: a borrow is a parameter mode, and
+                // an address is a builtin's (tryst.md 12.1 and 22).
                 return self.err(if self.is_kw_at(1, "mut") {
-                    "an `inout` argument is written `inout x`, not `&mut x`"
+                    "`&mut x` is not Tryst: an `inout` argument is written `inout x`, \
+                     and `builtin::addr_mut(x)` takes an address, in `unsafe`"
                 } else {
-                    "taking the address of a place is not supported"
+                    "`&x` is not Tryst: a parameter borrows its argument (section 7), \
+                     and `builtin::addr(x)` takes an address, in `unsafe`"
                 });
             }
             _ => return self.postfix(),
@@ -1542,6 +1565,9 @@ impl<'a> Parser<'a> {
                 ExprKind::Path(vec!["self".into()])
             }
             Some(Tok::Ident(_)) => {
+                if let Some(refusal) = self.macro_ahead() {
+                    return self.err(refusal);
+                }
                 let (path, args) = self.expr_path()?;
                 if self.is_punct("{") && self.struct_lit_ahead()? {
                     if !args.is_empty() {
@@ -1576,7 +1602,7 @@ impl<'a> Parser<'a> {
                 self.nested(false, |p| p.array())?
             }
             Some(Tok::Punct("|" | "||")) => {
-                return self.err("closures are not supported yet (stage 3)");
+                return self.err(not_yet("a closure", STAGE_3));
             }
             _ if self.block_like_ahead() => return self.block_like(),
             Some(Tok::Keyword("return")) => {
@@ -2149,8 +2175,8 @@ mod tests {
 
     #[test]
     fn other_unsupported_forms_are_named() {
-        assert!(ex_err("let f = |x| x;").message.contains("closures"));
-        assert!(ex_err("let f = || 1;").message.contains("closures"));
+        assert!(ex_err("let f = |x| x;").message.contains("a closure"));
+        assert!(ex_err("let f = || 1;").message.contains("a closure"));
         assert!(refused("struct S;").message.contains("braces"));
         assert!(refused("struct S(Word);").message.contains("braces"));
         assert!(refused("mod m { }").message.contains("mod m;"));
