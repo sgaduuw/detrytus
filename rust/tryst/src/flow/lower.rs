@@ -230,16 +230,8 @@ impl Lower<'_> {
     /// while `l` is used. One a parameter holds is the caller's, and
     /// nothing here can reach it.
     fn hold(&mut self, l: LocalId, srcs: Vec<Held>, line: usize) -> R<()> {
-        // A value given out by a block that views the block's own binding
-        // would outlive what it views.
-        if let Some((p, _)) = srcs.iter().find(|(p, _)| !self.in_scope(self.origin(p.root))) {
-            let x = &self.t.program.locals[l.0 as usize].name;
-            let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
-            return self.err(
-                line,
-                format!("`{x}` holds a borrow of `{y}`, which cannot outlive its block"),
-            );
-        }
+        let x = self.t.program.locals[l.0 as usize].name.clone();
+        self.outlived(&x, &srcs, line)?;
         for (place, kind) in srcs {
             let root = &self.t.locals[place.root.0 as usize];
             let callers = matches!(root.kind, LocalKind::Param(_)) && self.holder(&root.ty);
@@ -259,6 +251,33 @@ impl Lower<'_> {
             self.held.entry(l).or_default().push((place, kind));
         }
         Ok(())
+    }
+
+    /// Refuses `x`, which holds `srcs`, when one of them views a binding
+    /// of a block that has ended: a block gave out a view of its own.
+    fn outlived(&self, x: &str, srcs: &[Held], line: usize) -> R<()> {
+        if let Some((p, _)) = srcs.iter().find(|(p, _)| !self.in_scope(self.origin(p.root))) {
+            let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
+            return self.err(
+                line,
+                format!("`{x}` holds a borrow of `{y}`, which cannot outlive its block"),
+            );
+        }
+        Ok(())
+    }
+
+    /// A call's argument, or receiver, that is not a place: a block's
+    /// value is used by the call after the block ends, so it cannot view
+    /// the block's own bindings. A view of a temporary lasts the call.
+    fn arg_outlived(&self, e: &Expr) -> R<()> {
+        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
+        if is_place(self.t, e) || !holds {
+            return Ok(());
+        }
+        match self.sources(e) {
+            Ok(srcs) => self.outlived(&self.who(e), &srcs, e.line),
+            Err(_) => Ok(()),
+        }
     }
 
     /// Whether `l` is declared in a scope still open.
@@ -309,6 +328,7 @@ impl Lower<'_> {
             }
         }
         match &e.kind {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } if matches!(ty, Ty::Slice(_)) => {}
             ExprKind::Call { callee, args } => {
                 let sinks = self.sinks(self.t.program.uses.get(&callee.id).copied(), args.len());
                 for (a, sink) in args.iter().zip(sinks) {
@@ -362,10 +382,15 @@ impl Lower<'_> {
                     self.sources_into(&a.body, out)?;
                 }
             }
-            // A slice of a value that is not a place views a temporary,
-            // which ends with its statement (section 7).
-            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => {
-                return Err(e.line);
+            // A slice of a value that is not a place views what that value
+            // does when it is a slice (a string literal's static data, or a
+            // returned view), and otherwise a temporary, which ends with
+            // its statement (section 7).
+            ExprKind::Index { expr: x, index } if matches!(index.kind, ExprKind::Range { .. }) => {
+                if !matches!(self.t.types.get(&x.id), Some(Ty::Slice(_))) {
+                    return Err(e.line);
+                }
+                self.sources_into(x, out)?;
             }
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
@@ -478,15 +503,14 @@ impl Lower<'_> {
                 Root::Local(p) => Some((p, ProjKind::Shared, false)),
                 _ => None,
             },
-            // `make()[..]`: the view would outlive the value it views.
+            // `make()[..]` would outlive the value it views; `"abc"[1..]`
+            // views static data, and `mid(a[..])[1..]` what `mid` views.
             Some(e) if slice && is_range_index(e) => {
-                let n = &self.t.program.locals[local.0 as usize].name;
-                return self.err(
-                    line,
-                    format!(
-                        "`{n}` would view a temporary, which ends with its statement: bind the value to a local first"
-                    ),
-                );
+                self.value(e, Site::Let)?;
+                let n = self.t.program.locals[local.0 as usize].name.clone();
+                let srcs = self.sources_for(e, &n)?;
+                self.outlived(&n, &srcs, line)?;
+                srcs.into_iter().next().map(|(p, kind)| (p, kind, true))
             }
             // `let w = k.words();` views the call's argument (section 19),
             // some part of it the place does not name.
@@ -941,8 +965,9 @@ impl Lower<'_> {
         };
         // A parameter outlives the call, and its caller cannot see what
         // is put in it.
+        // A binding matched out of a parameter writes through to it.
         let into_param = matches!(root, Root::Local(p)
-            if matches!(self.t.locals[p.root.0 as usize].kind, LocalKind::Param(_)));
+            if matches!(self.t.locals[self.origin(p.root).0 as usize].kind, LocalKind::Param(_)));
         if !srcs.is_empty() && into_param {
             return self.escapes(value.line, &x, &srcs, "be assigned to a parameter");
         }
@@ -1011,6 +1036,7 @@ impl Lower<'_> {
                     Mode::Inout => self.operand(recv, Usage::Exclusive(ProjKind::Reserved))?,
                     Mode::Sink => self.operand(recv, Usage::Value(Site::Sink))?,
                 }
+                self.arg_outlived(recv)?;
                 sig.params.iter().map(|p| p.mode).collect()
             }
             // `len` on an array or slice, `clone`, and the methods on
@@ -1029,10 +1055,11 @@ impl Lower<'_> {
 
     fn arg(&mut self, e: &Expr, m: Mode, site: Site) -> R<()> {
         match m {
-            Mode::Let => self.operand(e, Usage::Borrow),
-            Mode::Inout => self.operand(e, Usage::Exclusive(ProjKind::Exclusive)),
-            Mode::Sink => self.value(e, site),
+            Mode::Let => self.operand(e, Usage::Borrow)?,
+            Mode::Inout => self.operand(e, Usage::Exclusive(ProjKind::Exclusive))?,
+            Mode::Sink => self.value(e, site)?,
         }
+        self.arg_outlived(e)
     }
 
     fn finish_call(&mut self, e: &Expr) -> R<()> {

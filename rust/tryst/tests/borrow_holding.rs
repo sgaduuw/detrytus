@@ -462,3 +462,33 @@ fn a_slice_bound_by_let_does_not_view_a_temporary() {
         7
     );
 }
+
+#[test]
+fn a_block_does_not_hand_a_call_a_view_of_its_own_binding() {
+    // Passed straight to a call, the value is still used after the block
+    // that made it, and what it views, ends.
+    refused_at(
+        &with_window(
+            "fn g(w: Window) -> Word { w.get() }\nfn main() -> Word {\n    g({ let a = [1, 2]; Window { rows: a[..], at: 1 } })\n}\n",
+        ),
+        7,
+        "holds a borrow of `a`, which cannot outlive its block",
+    );
+    refused_at(
+        "fn first(v: [Word]) -> Word { v[0] }\nfn main() -> Word {\n    first({ let a = [1, 2]; a[..] })\n}\n",
+        3,
+        "holds a borrow of `a`, which cannot outlive its block",
+    );
+    refused_at(
+        &with_iter(
+            "fn main() -> Word {\n    let h = wrap({ let b = [4, 5]; iter(b[..]) });\n    h.n\n}\n",
+        ),
+        13,
+        "holds a borrow of `b`, which cannot outlive its block",
+    );
+    // A block that views an outer binding may hand it on.
+    let ok = with_window(
+        "fn g(w: Window) -> Word { w.get() }\nfn main() -> Word {\n    let a = [1, 2];\n    g({ let i = 1; Window { rows: a[..], at: i } })\n}\n",
+    );
+    assert_eq!(exit(&ok), 2);
+}

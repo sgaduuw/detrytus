@@ -172,3 +172,50 @@ fn main() -> Word {{
         &["would view a temporary"],
     );
 }
+
+#[test]
+fn a_sink_value_does_not_go_into_an_inout_holder_through_a_binding() {
+    // A binding matched out of an `inout` parameter writes through to it,
+    // so it outlives the call as the parameter does.
+    let caller = "fn main() -> Word {
+    let a = [1, 2, 3];
+    let mut o = Some(wrap(iter(a[..])));
+    let mut b = [4, 5];
+    put(inout o, iter(b[..]));
+    b[0] = 9;
+    let mut h = o.unwrap();
+    h.it.next().unwrap()
+}
+";
+    refused_saying(
+        &format!(
+            "{ITER}fn put(inout o: Option[Holder], sink it: Iter) {{ if let Some(h) = o {{ h.it = it; }} }}\n{caller}"
+        ),
+        &["borrow"],
+    );
+    refused_saying(
+        &format!(
+            "{ITER}fn put(inout o: Option[Holder], sink it: Iter) {{ match o {{ Some(h) => {{ h.it = it; }}, None => {{}} }} }}\n{caller}"
+        ),
+        &["borrow"],
+    );
+}
+
+#[test]
+fn a_slice_of_static_data_or_of_a_view_is_not_a_temporary() {
+    // A string literal is static data; a slice of a returned view views
+    // what that view does.
+    assert_eq!(exit("fn main() -> Word {\n    let s = \"abc\"[1..];\n    s.len()\n}\n"), 2);
+    assert_eq!(
+        exit(
+            "fn mid(v: [Word]) -> [Word] from v { v[1..] }\nfn main() -> Word {\n    let a = [1, 2, 3, 4];\n    let s = mid(a[..])[1..];\n    s[0]\n}\n"
+        ),
+        3
+    );
+    assert_eq!(
+        exit(
+            "struct Text { s: [Tryte] }\nfn main() -> Word {\n    let t = Text { s: \"abcd\"[1..] };\n    t.s.len()\n}\n"
+        ),
+        3
+    );
+}
