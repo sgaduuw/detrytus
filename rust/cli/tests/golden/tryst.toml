@@ -165,3 +165,12 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
 '''
+
+[[case]]
+name = "a crate name that would clash is refused where it enters"
+args = ["tryst", "{here}/programs/crates/main.tst", "--crate", "tryst={here}/programs/crates/greet/lib.tst"]
+status = 65
+stdout = ''
+stderr = '''
+detrytus: --crate: `tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name
+'''

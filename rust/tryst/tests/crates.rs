@@ -309,3 +309,21 @@ fn a_section_is_refused_until_it_is_built() {
         }
     }
 }
+
+/// `Self` in an impl names its type (section 14): a crate named `Self`
+/// means the same there by `use` and by path (both compile), or is refused
+/// where the name enters (both refused alike).
+#[test]
+fn a_crate_named_self_means_one_thing() {
+    let lib = "pub fn s() -> Word { 1 }";
+    let crates = [("Self", "o/lib.tst")];
+    let by_use = "use Self::s;\nstruct P { v: Word }\nimpl P { fn f() -> Word { s() } }\nfn main() -> Word { P::f() }";
+    let by_path = "struct P { v: Word }\nimpl P { fn f() -> Word { Self::s() } }\nfn main() -> Word { P::f() }";
+    let outcome =
+        |main: &str| match build(&[("main.tst", main), ("o/lib.tst", lib)], &crates, false) {
+            Ok(_) => "compiles".to_string(),
+            Err(e) => e.error.to_string(),
+        };
+    let (u, p) = (outcome(by_use), outcome(by_path));
+    assert_eq!(u, p, "a crate named `Self` by `use` and by path");
+}

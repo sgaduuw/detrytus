@@ -1944,8 +1944,8 @@ detrytus tryst main.tst --crate tryfs=tryfs/lib.tst \
 `--crate NAME=PATH` is repeatable. `NAME` is an identifier that is not
 a keyword and not a name the root module has: a root `mod tryfs;` and
 a crate `tryfs` together are an error naming both. Nor is it `_`, a
-register name, `tryst` (which begins the compiler's own symbols),
-`prelude`, `builtin`, a built-in name such as `Word`, or a name the
+register name, `Self`, `tryst` (which begins the compiler's own
+symbols), `prelude`, `builtin`, a built-in name such as `Word`, or a name the
 prelude declares such as `Option`, so that naming a crate never changes
 what a name means. The path is the
 crate's root file. The command names every crate once, and a crate

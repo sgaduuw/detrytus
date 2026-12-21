@@ -60,6 +60,12 @@ fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
         if name == "builtin" {
             return fail("`builtin` names the builtins and may not name a crate".into());
         }
+        if name == "Self" {
+            return fail(
+                "`Self` names the type of the trait or impl it is written in (section 14), so it cannot name a crate"
+                    .into(),
+            );
+        }
         if name == "tryst" {
             return fail(
                 "`tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name"
