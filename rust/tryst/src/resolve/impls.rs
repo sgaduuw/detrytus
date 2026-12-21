@@ -94,6 +94,12 @@ impl Resolver {
             if adt.is_none() && slice && in_prelude(self.cur_mod) {
                 return Ok(());
             }
+            if adt.is_none() && slice {
+                return self.err(
+                    line,
+                    "a slice's methods are the prelude's: a program cannot add to them",
+                );
+            }
             let Some(t) = adt else {
                 return self.err(
                     line,

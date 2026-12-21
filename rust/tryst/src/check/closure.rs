@@ -277,7 +277,16 @@ impl<'p> Checker<'p> {
             }
             Ty::FnItem(def, args) => {
                 let have = self.item_fn(*def, args);
-                if fits(&have) {
+                // A `let` parameter of a `Copy` type takes what a `sink` one
+                // would: the copy is passed, and nothing tells them apart.
+                let copies = |a: &(Mode, Ty), b: &(Mode, Ty)| {
+                    a.1 == b.1
+                        && (a.0 == b.0 || (a.0, b.0) == (Mode::Let, Mode::Sink) && self.copy(&a.1))
+                };
+                let named_fits = have.params.len() == want.params.len()
+                    && have.params.iter().zip(&want.params).all(|(a, b)| copies(a, b))
+                    && have.ret == want.ret;
+                if named_fits {
                     Ok(())
                 } else {
                     let name = fn_name(*def, self.p);

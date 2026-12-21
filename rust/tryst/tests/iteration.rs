@@ -420,3 +420,158 @@ fn a_copied_iterator_cannot_be_returned() {
     );
     assert!(msg.contains("holds a borrow"), "{msg}");
 }
+
+/// A `for` over an iterator that holds a borrow keeps it for the whole
+/// loop, as a `for` over a slice does (sections 25 and 26): the body
+/// cannot write what the iterator reads.
+#[test]
+fn a_for_over_a_borrowing_iterator_refuses_a_write_to_its_source() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut a = [1, 2, 3];
+            let mut t = 0;
+            for x in a[..].copied() { a[2] = 100; t += x; }
+            t
+        }",
+    );
+    assert!(msg.contains("cannot assign to `a[2]`"), "{msg}");
+}
+
+/// The same when the iterator was bound first: moving it into the loop
+/// does not end the borrows it holds.
+#[test]
+fn a_for_over_a_bound_borrowing_iterator_refuses_a_write_to_its_source() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut a = [1, 2, 3];
+            let mut t = 0;
+            let it = a[..].copied();
+            for x in it { a[2] = 100; t += x; }
+            t
+        }",
+    );
+    assert!(msg.contains("cannot assign to `a[2]`"), "{msg}");
+}
+
+#[test]
+fn a_for_over_a_borrowing_iterator_refuses_an_inout_borrow_of_its_source() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut a = [1, 2, 3];
+            let mut t = 0;
+            for x in a[..].copied() { for inout y in a[..] { y += 1; } t += x; }
+            t
+        }",
+    );
+    assert!(msg.contains("borrow"), "{msg}");
+}
+
+/// An adapter's closure that changes a capture holds it `inout` for as
+/// long as the loop runs the adapter: the body can neither write nor
+/// read it (section 7).
+#[test]
+fn a_for_over_an_adapter_refuses_a_write_to_what_its_closure_changes() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut n = 0;
+            let mut t = 0;
+            for x in (0..3).map(fn(i) { n += 1; i }) { n = 100; t += x; }
+            n + t
+        }",
+    );
+    assert!(msg.contains("cannot assign to `n`"), "{msg}");
+}
+
+#[test]
+fn a_for_over_an_adapter_refuses_a_read_of_what_its_closure_changes() {
+    let msg = refused(
+        "fn main() -> Word {
+            let mut n = 0;
+            let mut t = 0;
+            for x in (0..3).map(fn(i) { n += 1; i }) { t += n + x; }
+            t
+        }",
+    );
+    assert!(msg.contains("cannot read `n`"), "{msg}");
+}
+
+/// What the loop's borrows allow: a shared read of the source in the
+/// body, and the captured place once the loop is over.
+#[test]
+fn a_for_over_a_borrowing_iterator_allows_reads_and_use_after() {
+    let src = "
+        fn main() -> Word {
+            let mut a = [1, 2, 3];
+            let mut n = 0;
+            let mut t = 0;
+            for x in a[..].copied() { t += a[0] + x; }
+            for x in (0..3).map(fn(i) { n += 1; i }) { t += x; }
+            a[0] = 10;
+            t + n + a[0]
+        }";
+    assert_eq!(exit(src), 9 + 3 + 3 + 10);
+}
+
+/// An iterator a caller gave holds the caller's borrows, which nothing
+/// in the function can reach: the loop over it keeps none of its own.
+#[test]
+fn a_for_over_an_iterator_parameter_that_holds_a_borrow() {
+    let src = "
+        fn total(sink it: Copied[Word]) -> Word {
+            let mut t = 0;
+            for x in it { t += x; }
+            t
+        }
+        fn main() -> Word {
+            let a = [4, 5, 6];
+            total(a[..].copied())
+        }";
+    assert_eq!(exit(src), 15);
+}
+
+#[test]
+fn a_program_cannot_add_methods_to_a_slice() {
+    let msg = refused(
+        "impl[T] [T] { fn second(self) -> Word { 2 } }
+        fn main() {}",
+    );
+    assert!(
+        msg.contains("a slice's methods are the prelude's: a program cannot add to them"),
+        "{msg}"
+    );
+}
+
+/// A named function taking a `Copy` value by `let` meets a bound that
+/// asks for it by `sink`: the copy is what is passed (section 24).
+#[test]
+fn a_named_function_with_a_let_copy_parameter_meets_a_sink_bound() {
+    let src = "
+        fn double(x: Word) -> Word { x * 2 }
+        fn main() -> Word {
+            let a = (0..4).map(double).sum();
+            let b = Some(5).map(double).unwrap_or(0);
+            a + b
+        }";
+    assert_eq!(exit(src), 12 + 10);
+}
+
+#[test]
+fn an_inout_self_adapter_on_a_temporary_says_to_bind_it() {
+    let msg = refused(
+        "fn main() -> Word {
+            if (0..4).all(fn(i) i < 4) { 1 } else { 0 }
+        }",
+    );
+    assert!(msg.contains("bind it with `let mut` first"), "{msg}");
+}
+
+/// Not so for a type that is not `Copy`: `sink` moves it in, and a
+/// `let` parameter would only borrow it.
+#[test]
+fn a_named_function_with_a_let_parameter_of_a_moved_type_does_not_meet_a_sink_bound() {
+    let msg = refused(&with_dev(
+        "fn id_of(d: Dev) -> Word { d.id }
+        fn main() -> Word { Some(Dev { id: 3, free: true }).map(id_of).unwrap_or(0) }",
+    ));
+    assert!(msg.contains("`id_of` is `fn(Dev) -> Word`"), "{msg}");
+}

@@ -1523,7 +1523,9 @@ there is no `dyn`.
 
 **A function as a closure.** A named function, or a method by its path
 (`Dev::is_free`, `Self::is_free`), meets any bound its signature fits,
-as in `apply(double, 4)` above. A function is not a value otherwise:
+as in `apply(double, 4)` above; a `let` parameter of a `Copy` type
+fits where the bound asks for `sink`, since the copy is what is passed.
+A function is not a value otherwise:
 calling something that is not a function or a closure stays an error
 (section 12).
 

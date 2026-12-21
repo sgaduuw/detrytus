@@ -313,6 +313,12 @@ impl<'a> Exclusive<'a> {
         let proj = &self.g.projs[p];
         let held = proj.place.show(self.t);
         let why = match (proj.local, proj.kind) {
+            _ if proj.looped && proj.local.is_none() => {
+                format!(
+                    "`{held}` is borrowed by the iterator of the `for` loop on line {}",
+                    proj.line
+                )
+            }
             _ if proj.looped => {
                 let lp = if proj.kind == ProjKind::Exclusive { "for inout" } else { "for" };
                 format!("`{held}` is borrowed by the `{lp}` loop on line {}", proj.line)

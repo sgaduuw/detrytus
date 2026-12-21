@@ -754,13 +754,13 @@ impl Lower<'_> {
             ExprKind::Loop { body } => self.loop_body(Head::Loop, body)?,
             ExprKind::For { mode, var_id, iter, body, .. } => {
                 let var = self.t.program.bindings[var_id];
-                let borrow = self.for_borrow(*mode, var, iter, e.line)?;
+                let borrows = self.for_borrow(*mode, var, iter, e.line)?;
                 self.loop_body(Head::For(var, e.line), body)?;
-                // The borrow ends when the loop does, as a call's
-                // argument's ends at the call: it is live in every round,
-                // whether or not the round uses the variable.
-                if let Some(q) = borrow {
-                    self.emit(Event::Call { borrows: vec![q], line: e.line });
+                // The borrows end when the loop does, as a call's
+                // arguments' end at the call: they are live in every
+                // round, whether or not the round uses the variable.
+                if !borrows.is_empty() {
+                    self.emit(Event::Call { borrows, line: e.line });
                 }
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, site)?,
@@ -794,20 +794,22 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// What a `for` runs over, worked out once before the loop. A slice
-    /// is borrowed by the loop's variable, `inout` by `for inout`, and
-    /// each element is reached through it (section 25); anything else is
-    /// a value the loop takes.
-    fn for_borrow(
-        &mut self,
-        mode: Mode,
-        var: LocalId,
-        iter: &Expr,
-        line: usize,
-    ) -> R<Option<usize>> {
+    /// What a `for` runs over, worked out once before the loop, and the
+    /// borrows the loop holds until it ends. A slice is borrowed by the
+    /// loop's variable, `inout` by `for inout`, and each element is
+    /// reached through it (section 25). An iterator is a value the loop
+    /// takes; one that holds borrows (section 26) keeps them for the
+    /// loop, since every round runs it.
+    fn for_borrow(&mut self, mode: Mode, var: LocalId, iter: &Expr, line: usize) -> R<Vec<usize>> {
         if !matches!(self.t.types.get(&iter.id), Some(Ty::Slice(_))) {
             self.value(iter, Site::Temp)?;
-            return Ok(None);
+            if !self.holds(iter) {
+                return Ok(Vec::new());
+            }
+            self.temp_outlived(iter)?;
+            // A view of a temporary lasts the statement, which the loop is.
+            let srcs = self.sources(iter).unwrap_or_default();
+            return Ok(self.loop_holds(srcs, line));
         }
         let root = if is_place(self.t, iter) {
             self.root(iter)?
@@ -815,11 +817,28 @@ impl Lower<'_> {
             self.value(iter, Site::Temp)?;
             self.view_of(iter)
         };
-        let Root::Local(place) = root else { return Ok(None) };
+        let Root::Local(place) = root else { return Ok(Vec::new()) };
         let kind = if mode == Mode::Inout { ProjKind::Exclusive } else { ProjKind::Shared };
         let q = self.project(place, kind, Some(var), true, line);
         self.projs[q].looped = true;
-        Ok(Some(q))
+        Ok(vec![q])
+    }
+
+    /// The borrows an iterator holds, each made the loop's: held by no
+    /// local, as a call's argument's are. One a parameter holds is the
+    /// caller's, and nothing here can reach it (as in `hold`).
+    fn loop_holds(&mut self, srcs: Vec<Held>, line: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (place, kind) in srcs {
+            let root = &self.t.locals[place.root.0 as usize];
+            if matches!(root.kind, LocalKind::Param(_)) && self.holder(&root.ty) {
+                continue;
+            }
+            let q = self.project(place, kind, None, true, line);
+            self.projs[q].looped = true;
+            out.push(q);
+        }
+        out
     }
 
     /// `x?`: takes `x`'s value. A `None` or an `Err` returns from the
