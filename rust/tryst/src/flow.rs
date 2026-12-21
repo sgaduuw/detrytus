@@ -157,6 +157,10 @@ pub struct Proj {
     /// name an or-pattern binds in several parts gets their common part.
     /// A place reached through it is then taken to be all of that part.
     pub cut: bool,
+    /// One of the borrows a borrow-holding value keeps (section 26): its
+    /// local holds the place borrowed while it is used, but a place
+    /// reached through that local is the local's own.
+    pub held: bool,
     pub line: usize,
 }
 

@@ -304,8 +304,9 @@ fn slices_appear_in_three_places() {
     );
     assert_eq!(t.types[&let_init(&t, "main", 1).id], Ty::Slice(Box::new(Ty::Word)));
     assert_eq!(t.types[&let_init(&t, "main", 2).id], Ty::Slice(Box::new(Ty::Tryte)));
-    refused("struct S { v: [Word] }", "a slice cannot be a field");
-    refused("enum E { A([Word]) }", "a slice cannot be a field");
+    // A field may hold one, which makes its type borrow-holding (section
+    // 26, tests/borrow_holding.rs).
+    checked("struct S { v: [Word] }\nenum E { A([Word]) }");
     refused("fn f(v: [Word]) -> [Word] { v }", "cannot return a slice");
     refused("fn f(sink v: [Word]) {}", "`sink` parameter");
     refused("static S: [Word] = \"\";", "a slice cannot be a static");

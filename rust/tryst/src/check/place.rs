@@ -128,6 +128,16 @@ impl Checker<'_> {
                     ),
                 ),
             },
+            // A slice held in a value is a shared view, whatever holds it
+            // (section 26): nothing writes through it.
+            ExprKind::Field { .. } | ExprKind::TupleField { .. }
+                if matches!(self.types[&e.id], Ty::Slice(_)) =>
+            {
+                self.err(
+                    e.line,
+                    format!("a slice held in a field is read-only, so it cannot be {what}"),
+                )
+            }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
                 self.mutable_place(expr, what)
             }
@@ -173,6 +183,12 @@ impl Checker<'_> {
                 Def::Static(_) => Hold::Shared,
                 _ => Hold::Owned,
             },
+            // A slice held in a value is a shared view (section 26).
+            ExprKind::Field { .. } | ExprKind::TupleField { .. }
+                if matches!(self.types.get(&e.id), Some(Ty::Slice(_))) =>
+            {
+                Hold::Shared
+            }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.hold(expr),
             // Nothing moves out of an element (R33), so an element of an
             // owned array is held shared: Copy parts copy, the rest are

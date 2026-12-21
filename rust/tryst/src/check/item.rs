@@ -53,6 +53,9 @@ impl Checker<'_> {
         for (ty, file, line) in std::mem::take(&mut self.to_size) {
             self.fits_memory(&ty, &file, line)?;
         }
+        for (el, file, line) in std::mem::take(&mut self.to_collect) {
+            self.collects_no_borrow(&el, &file, line)?;
+        }
         for (i, (_, item)) in items.iter().enumerate() {
             if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
                 continue;
@@ -232,10 +235,10 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A field may hold a slice, which makes its type borrow-holding
+    /// (section 26): where that type may go is the move check's.
     fn field_ty(&mut self, t: &TypeExpr) -> R<Ty> {
-        let ty = self.ty(t)?;
-        self.no_slice(&ty, "a field", t.line)?;
-        Ok(ty)
+        self.ty(t)
     }
 
     /// A struct or enum that holds itself, not through a pointer, has no
@@ -377,9 +380,11 @@ impl Checker<'_> {
 
     /// `sig` with the parameter its result views, `from` (section 19):
     /// `self` or a `let` or `inout` parameter, and a result that is a
-    /// slice. Only such a function returns a slice.
+    /// slice or holds a borrow (section 26). Only such a function returns
+    /// a slice; what a borrow-holding result may hold is the move check's.
     fn returns_from(&self, mut sig: Sig, from: Option<&str>, line: usize) -> R<Sig> {
         let slice = matches!(sig.ret, Ty::Slice(_));
+        let holds = slice || self.holds(&sig.ret);
         let Some(name) = from else {
             if !slice {
                 return Ok(sig);
@@ -392,11 +397,11 @@ impl Checker<'_> {
                 "a function cannot return a slice unless it returns a view of a parameter: write `-> [T] from p` (section 19)",
             );
         };
-        if !slice {
+        if !holds {
             return self.err(
                 line,
                 format!(
-                    "`from` names what a returned slice views, and `{}` is not a slice",
+                    "`from` names what a returned slice or borrow-holding value views, and `{}` is not a slice and holds no borrow",
                     self.show(&sig.ret)
                 ),
             );
@@ -505,6 +510,13 @@ impl Checker<'_> {
         let ty = self.in_item(id, |c| {
             let ty = c.ty(&s.ty)?;
             c.no_slice(&ty, "a static", s.line)?;
+            // A static outlives every block (section 26).
+            if c.holds(&ty) {
+                return c.err(
+                    s.line,
+                    format!("a borrow cannot be a static: `{}` holds one", c.show(&ty)),
+                );
+            }
             Ok(ty)
         })?;
         self.statics.insert(id, ty.clone());

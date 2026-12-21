@@ -185,6 +185,57 @@ pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
         }
 }
 
+/// Whether a value of `ty` holds a borrow (docs/tryst.md section 26), and
+/// so stays in a local to the end of its block: a slice, or a struct,
+/// enum, tuple or array with a part that holds one, a type argument
+/// included. Inferred, never written, as `Sync` is. A raw pointer is not a
+/// borrow, which also ends the search through a type that holds itself
+/// behind one; a type parameter is its instances' to answer for, so a
+/// generic body treats it as holding none.
+pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
+    match ty {
+        Ty::Slice(_) => true,
+        Ty::Array(t, _) => holds_borrow(t, adts, norm),
+        Ty::Tuple(ts) => ts.iter().any(|t| holds_borrow(t, adts, norm)),
+        Ty::Adt(id, args) => {
+            let variants = match adts.structs.get(id) {
+                Some(fields) => std::slice::from_ref(fields),
+                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+            };
+            args.iter().any(|a| holds_borrow(a, adts, norm))
+                || variants
+                    .iter()
+                    .flatten()
+                    .any(|f| holds_borrow(&norm(&subst(&f.ty, args)), adts, norm))
+        }
+        _ => false,
+    }
+}
+
+/// The element of an array within `ty` (through its elements, fields and
+/// type arguments) that holds a borrow: a collection never holds one
+/// (section 26). `None` when there is none.
+pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
+    match ty {
+        Ty::Array(t, _) if holds_borrow(t, adts, norm) => Some((**t).clone()),
+        Ty::Array(t, _) => collected_borrow(t, adts, norm),
+        Ty::Tuple(ts) => ts.iter().find_map(|t| collected_borrow(t, adts, norm)),
+        Ty::Adt(id, args) => {
+            let variants = match adts.structs.get(id) {
+                Some(fields) => std::slice::from_ref(fields),
+                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+            };
+            args.iter().find_map(|a| collected_borrow(a, adts, norm)).or_else(|| {
+                variants
+                    .iter()
+                    .flatten()
+                    .find_map(|f| collected_borrow(&norm(&subst(&f.ty, args)), adts, norm))
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Whether `ty` is generic: it holds a type parameter or a projection, so
 /// its layout is known only once instantiated.
 pub fn is_generic(ty: &Ty) -> bool {

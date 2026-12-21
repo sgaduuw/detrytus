@@ -18,7 +18,7 @@ use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
     Adts, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty, WORD_TRITS,
-    is_generic, name, subst,
+    holds_borrow, is_generic, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -245,6 +245,19 @@ impl Typed {
         crate::types::is_copy(ty, &self.derives, &bounded)
     }
 
+    /// Whether a value of `ty` holds a borrow (section 26).
+    pub fn holds_borrow(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        holds_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// The element of an array in `ty` that holds a borrow, which no
+    /// collection may (section 26).
+    pub(crate) fn collected_borrow(&self, ty: &Ty) -> Option<Ty> {
+        let i = self.impls();
+        crate::types::collected_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
     /// Whether `e` calls a function that returns a view of an argument
     /// (`Sig::lends`).
     pub fn lends(&self, e: &Expr) -> Option<(usize, Mode)> {
@@ -329,9 +342,11 @@ struct Checker<'p> {
     /// plain `=` may assign (section 5; Task 7 checks it is once).
     deferred: HashSet<LocalId>,
     /// Set once every struct and enum has its fields, so sizes can be
-    /// computed; types made before then wait in `to_size`.
+    /// computed and borrows found; types made before then wait in
+    /// `to_size`, and arrays' elements in `to_collect`.
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
+    to_collect: Vec<(Ty, String, usize)>,
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
@@ -366,6 +381,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         deferred: HashSet::new(),
         adts_ready: false,
         to_size: Vec::new(),
+        to_collect: Vec::new(),
         calls: HashMap::new(),
         derives: HashMap::new(),
         known: HashMap::new(),
@@ -493,6 +509,7 @@ impl Checker<'_> {
             TypeKind::Array(elem, len) => {
                 let el = self.ty(elem)?;
                 self.no_slice(&el, "an array's element", t.line)?;
+                self.no_collected_borrow(&el, t.line)?;
                 let ty = Ty::Array(Box::new(el), self.length(len)?);
                 self.sized(&ty, t.line)?;
                 ty
@@ -616,6 +633,35 @@ impl Checker<'_> {
             self.to_size.push((ty.clone(), self.body.file.clone(), line));
             Ok(())
         }
+    }
+
+    /// Whether a value of `ty` holds a borrow (section 26), its
+    /// projections made the types their `impl`s give.
+    fn holds(&self, ty: &Ty) -> bool {
+        holds_borrow(ty, &self.adts, &|x| self.normalize(x))
+    }
+
+    /// Refuses an array type written with an element that holds a borrow:
+    /// a collection never holds one (section 26). A value's own array is
+    /// refused by the move check, which names the borrow.
+    fn no_collected_borrow(&mut self, el: &Ty, line: usize) -> R<()> {
+        if !self.adts_ready {
+            self.to_collect.push((el.clone(), self.body.file.clone(), line));
+            return Ok(());
+        }
+        let file = self.body.file.clone();
+        self.collects_no_borrow(el, &file, line)
+    }
+
+    fn collects_no_borrow(&self, el: &Ty, file: &str, line: usize) -> R<()> {
+        if self.holds(el) {
+            return Err(Error::new(
+                file,
+                line,
+                format!("`{}` holds a borrow, so it cannot go into a collection", self.show(el)),
+            ));
+        }
+        Ok(())
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
