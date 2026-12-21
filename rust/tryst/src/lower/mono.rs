@@ -1,0 +1,688 @@
+//! Monomorphisation (docs/tryst.md section 13): the instances lowering
+//! makes of the program's functions, found from the ones that are not
+//! generic along their calls; each instance's types, signature and
+//! symbol; and the instances refused: a chain too deep, a loop of calls
+//! that would never end, and a value larger than memory.
+//!
+//! A generic body is checked once, in its own parameters (crate::check).
+//! An instance is that body at one set of type arguments: every type in it
+//! is the checked type with the arguments put in and projections made the
+//! types their `impl`s give, so lowering only ever meets known types. A
+//! trait method called on a known type is the `impl`'s method, or the
+//! trait's default body at that type when the `impl` leaves it out.
+
+use std::collections::HashMap;
+
+use crate::Error;
+use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
+use crate::emit;
+use crate::resolve::{Def, ItemId, LocalId};
+use crate::syntax::*;
+use crate::types::{self, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
+use crate::walk::{walk_body, walk_with_lets};
+
+/// How deep a chain of instances may go, each made by a call in the one
+/// before it: a limit of this compiler (section 13).
+pub(crate) const DEPTH: usize = 64;
+
+/// A function, method or trait default body at one set of type
+/// arguments and `Order`s: what lowering makes one function of, and the
+/// key that makes two uses share it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Instance {
+    pub def: Def,
+    /// One type for each type parameter of the item that declares `def`
+    /// (in a trait, `Self` last). A parameter of another method of the
+    /// item is `()`, so it never tells two instances apart.
+    pub types: Vec<Ty>,
+    /// The value of each of its `Order` parameters (ruling E), an index
+    /// into `check::atomic::ORDERS`, in the order `order_params` gives.
+    pub orders: Vec<usize>,
+}
+
+impl Instance {
+    /// `def` at `types`, the parameters out of its scope made `()`.
+    pub fn new(t: &Typed, def: Def, mut types: Vec<Ty>) -> Instance {
+        for (i, ty) in types.iter_mut().enumerate() {
+            if !in_scope(t, def, i) {
+                *ty = Ty::Unit;
+            }
+        }
+        Instance { def, types, orders: Vec::new() }
+    }
+
+    /// `def` where it is not generic.
+    pub fn plain(def: Def) -> Instance {
+        Instance { def, types: Vec::new(), orders: Vec::new() }
+    }
+}
+
+/// The locals of `def`'s parameters of type `Order`, in order: each a
+/// constant at an instance (ruling E). None for an `extern fn`, which is
+/// called with the value.
+pub(crate) fn order_params(t: &Typed, def: Def) -> Vec<LocalId> {
+    let (Some(order), Some(b)) = (t.order, body(t, def)) else { return Vec::new() };
+    let ty = Ty::Adt(order, Vec::new());
+    let sig = &t.sigs[&def];
+    b.params
+        .iter()
+        .zip(&sig.params)
+        // An impl may write it as an associated type set to `Order`.
+        .filter(|(_, p)| t.impls().normalize(&p.ty) == ty)
+        .map(|(p, _)| t.program.bindings[&p.id])
+        .collect()
+}
+
+/// The value of the constant `Order` `a` in the body of `inst`, an index
+/// into `ORDERS`. The checker lets through no program without one, so a
+/// missing value is the compiler's own error, reported rather than a
+/// panic.
+pub(crate) fn order_value(t: &Typed, inst: &Instance, a: OrderArg) -> Result<usize, Error> {
+    let v = match a {
+        OrderArg::Variant(v) => Some(v),
+        OrderArg::Param(l) => {
+            let k = order_params(t, inst.def).iter().position(|&p| p == l);
+            k.and_then(|k| inst.orders.get(k).copied())
+        }
+    };
+    v.filter(|&v| v < atomic::ORDERS.len()).ok_or_else(|| no_order(t, inst))
+}
+
+/// The value of `e`, a constant `Order` the checker accepted, in the body
+/// of `inst`.
+pub(crate) fn order_of(t: &Typed, inst: &Instance, e: &Expr) -> Result<usize, Error> {
+    let a = t
+        .order
+        .and_then(|order| order_arg(&t.program.uses, |l| t.locals.get(l.0 as usize), order, e));
+    order_value(t, inst, a.ok_or_else(|| no_order(t, inst))?)
+}
+
+/// The error for an `Order` with no constant in `inst`.
+fn no_order(t: &Typed, inst: &Instance) -> Error {
+    let file = &t.program.meta[item_of(inst.def).0].file;
+    let line = body(t, inst.def).map_or(0, |b| b.line);
+    let message = format!(
+        "internal error: {} was made with no value for an `Order` parameter",
+        name(t, inst.def)
+    );
+    Error::new(file, line, message)
+}
+
+/// Why `inst` cannot be made, if a load or store in its body takes, from
+/// one of its `Order` parameters, an ordering it refuses (the checker
+/// refuses a variant written there).
+fn refused_order(t: &Typed, inst: &Instance) -> Result<Option<String>, Error> {
+    if inst.orders.is_empty() {
+        return Ok(None);
+    }
+    let Some(b) = body(t, inst.def) else { return Ok(None) };
+    let mut found = Ok(None);
+    let _ = walk_body(b.block, &mut |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some(Def::Builtin(name)) = t.program.uses.get(&callee.id)
+            && let Some(o) = args.last()
+            && matches!(*name, "load" | "store")
+        {
+            found = order_of(t, inst, &o.expr).map(|v| atomic::refused_order(name, v));
+            if !matches!(found, Ok(None)) {
+                return Err(());
+            }
+        }
+        Ok(())
+    });
+    found
+}
+
+/// The item that declares a function, method or trait method.
+pub(crate) fn item_of(def: Def) -> ItemId {
+    match def {
+        Def::Fn(id) | Def::Method(id, _) | Def::TraitMethod(id, _) => id,
+        other => unreachable!("only functions have instances, not {other:?}"),
+    }
+}
+
+/// Whether type parameter `i` of `def`'s item is one `def` may use: the
+/// item's own, or `def`'s as a method; in a trait, `Self` too.
+fn in_scope(t: &Typed, def: Def, i: usize) -> bool {
+    let method = match def {
+        Def::Method(_, k) => Some(k),
+        Def::TraitMethod(_, j) => Some(j as usize),
+        _ => None,
+    };
+    match t.program.type_params.get(&item_of(def)).and_then(|ps| ps.get(i)) {
+        Some(p) => p.method.is_none() || p.method == method,
+        // Past the item's own parameters: a trait's `Self`.
+        None => true,
+    }
+}
+
+/// `ty`, written in the parameters of `inst`'s item, at `inst`'s types,
+/// with each projection made the type its `impl` gives.
+pub(crate) fn concrete(t: &Typed, inst: &Instance, ty: &Ty) -> Ty {
+    let item = item_of(inst.def);
+    let ty = map_params(ty, &|it, i| {
+        if it == item { inst.types.get(i as usize).cloned() } else { None }
+    });
+    t.impls().normalize(&ty)
+}
+
+/// The instance a call recorded as `callee` makes, in the body of
+/// `caller`; `None` for an `extern fn`, which has no body. Its `Order`s
+/// are the call's, read in `caller` (ruling E); a trait method's are its
+/// impl's, in order, since ruling AJ has the trait write each as `Order`.
+pub(crate) fn resolve(
+    t: &Typed,
+    caller: &Instance,
+    callee: &Callee,
+) -> Result<Option<Instance>, Error> {
+    let found = try_resolve(t, caller, callee)
+        .unwrap_or_else(|_| unreachable!("the checker finds each impl"));
+    let Some(mut inst) = found else { return Ok(None) };
+    inst.orders =
+        callee.orders.iter().map(|&a| order_value(t, caller, a)).collect::<Result<_, _>>()?;
+    if inst.orders.len() != order_params(t, inst.def).len() {
+        return Err(no_order(t, &inst));
+    }
+    Ok(Some(inst))
+}
+
+/// `resolve`, at types that may hold holes (`endless`): `Err` with the
+/// `Self` of a trait method no `impl` is known for until more of a hole
+/// is known.
+fn try_resolve(t: &Typed, caller: &Instance, callee: &Callee) -> Result<Option<Instance>, Ty> {
+    let args: Vec<Ty> = callee.type_args.iter().map(|a| concrete(t, caller, a)).collect();
+    Ok(Some(match callee.item {
+        Def::Fn(id) if matches!(t.program.items[id.0].1, Item::Extern(_)) => return Ok(None),
+        Def::Fn(_) | Def::Method(..) => Instance::new(t, callee.item, args),
+        Def::TraitMethod(tr, j) => trait_method(t, tr, j, args)?,
+        other => unreachable!("the checker records calls of functions, not {other:?}"),
+    }))
+}
+
+/// Trait `tr`'s method `j` at `args` (its own parameters, then `Self`):
+/// the method of the `impl` for `Self`, or the default body there; `Err`
+/// with `Self` when no `impl` is known for it.
+fn trait_method(t: &Typed, tr: ItemId, j: u32, args: Vec<Ty>) -> Result<Instance, Ty> {
+    let me = args.last().expect("a trait's Self");
+    let Some((imp, mut types)) = t.impls().impl_for(tr, me) else { return Err(me.clone()) };
+    let name = &trait_fn(t, tr, j).name;
+    let Item::Impl(i) = &t.program.items[imp.0].1 else { unreachable!("an impl") };
+    let Some(k) = i.methods.iter().position(|m| m.name == *name) else {
+        return Ok(Instance::new(t, Def::TraitMethod(tr, j), args));
+    };
+    // The trait method's own parameters are the impl method's, in order.
+    for (a, b) in own_params(t, tr, j as usize).into_iter().zip(own_params(t, imp, k)) {
+        types[b] = args[a].clone();
+    }
+    Ok(Instance::new(t, Def::Method(imp, k), types))
+}
+
+fn trait_fn(t: &Typed, tr: ItemId, j: u32) -> &TraitFn {
+    let Item::Trait(d) = &t.program.items[tr.0].1 else { unreachable!("a trait") };
+    let TraitItem::Fn(f) = &d.items[j as usize] else { unreachable!("a trait method") };
+    f
+}
+
+/// What lowering needs of a function's text.
+pub(crate) struct Body<'a> {
+    pub receiver: Option<&'a Receiver>,
+    pub params: &'a [Param],
+    pub block: &'a Block,
+    pub line: usize,
+}
+
+/// The text of `def`; `None` for an `extern fn`.
+pub(crate) fn body(t: &Typed, def: Def) -> Option<Body<'_>> {
+    let item = &t.program.items[item_of(def).0].1;
+    Some(match (def, item) {
+        (Def::Fn(_), Item::Fn(f)) => {
+            Body { receiver: f.receiver.as_ref(), params: &f.params, block: &f.body, line: f.line }
+        }
+        (Def::Fn(_), Item::Extern(_)) => return None,
+        (Def::Method(_, k), Item::Impl(i)) => {
+            let f = &i.methods[k];
+            Body { receiver: f.receiver.as_ref(), params: &f.params, block: &f.body, line: f.line }
+        }
+        (Def::TraitMethod(tr, j), _) => {
+            let f = trait_fn(t, tr, j);
+            let block = f.body.as_ref().expect("a default body is the only trait method lowered");
+            Body { receiver: f.receiver.as_ref(), params: &f.params, block, line: f.line }
+        }
+        (other, _) => unreachable!("only functions have bodies, not {other:?}"),
+    })
+}
+
+/// `inst`'s signature, at its types.
+pub(crate) fn sig(t: &Typed, inst: &Instance) -> Sig {
+    let mut sig = t.sigs[&inst.def].clone();
+    for p in &mut sig.params {
+        p.ty = concrete(t, inst, &p.ty);
+    }
+    sig.ret = concrete(t, inst, &sig.ret);
+    sig
+}
+
+/// The type of `inst`'s `self`, if it is a method.
+pub(crate) fn receiver(t: &Typed, inst: &Instance) -> Option<Ty> {
+    t.sigs[&inst.def].receiver?;
+    Some(match inst.def {
+        Def::Method(imp, _) => concrete(t, inst, &t.impl_self[&imp]),
+        Def::TraitMethod(..) => inst.types.last().expect("a trait's Self").clone(),
+        other => unreachable!("a method, not {other:?}"),
+    })
+}
+
+/// The trait an `impl`'s methods give, if it is a trait `impl`.
+fn impl_trait(t: &Typed, imp: ItemId) -> Option<ItemId> {
+    t.program.impls.iter().find(|i| i.item == imp)?.trait_
+}
+
+/// The assembly symbol of `inst` (ruling F): the function's own (section
+/// 6), then `$` and each type argument it is instantiated at, then `$`
+/// and the variant of each `Order` it is made at. A trait
+/// method, an impl's or the default body, is named under the trait and
+/// `Self`, since one `impl` gives a trait to a type: `Shape.area$Sq`.
+pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
+    let p = &t.program;
+    let in_trait = |tr: ItemId, name: &str, me: &Ty| {
+        let mut s = format!("{}.{name}$", p.items[tr.0].0.join("."));
+        spell(t, me, &mut s);
+        s
+    };
+    let trait_impl = match inst.def {
+        Def::Method(imp, k) => impl_trait(t, imp).map(|tr| (tr, imp, k)),
+        _ => None,
+    };
+    // `Self` and an impl's parameters are in the type already.
+    let (mut s, own) = match (inst.def, trait_impl) {
+        (_, Some((tr, imp, k))) => {
+            let Item::Impl(i) = &p.items[imp.0].1 else { unreachable!("an impl") };
+            let me = concrete(t, inst, &t.impl_self[&imp]);
+            (in_trait(tr, &i.methods[k].name, &me), own_params(t, imp, k))
+        }
+        (Def::TraitMethod(tr, j), _) => {
+            let me = inst.types.last().expect("a trait's Self");
+            (in_trait(tr, &trait_fn(t, tr, j).name, me), own_params(t, tr, j as usize))
+        }
+        (def, _) => {
+            let own = (0..inst.types.len()).filter(|&i| in_scope(t, def, i)).collect();
+            (emit::symbol(t, def), own)
+        }
+    };
+    for i in own {
+        s.push('$');
+        spell(t, &inst.types[i], &mut s);
+    }
+    for &v in &inst.orders {
+        s.push('$');
+        s.push_str(atomic::ORDERS[v]);
+    }
+    s
+}
+
+/// The type parameters method `m` of `item` declares itself.
+fn own_params(t: &Typed, item: ItemId, m: usize) -> Vec<usize> {
+    let ps = t.program.type_params.get(&item).into_iter().flatten();
+    ps.enumerate().filter(|(_, p)| p.method == Some(m)).map(|(i, _)| i).collect()
+}
+
+/// A type as `types::name` writes it, with a struct's or enum's whole
+/// path joined by `.`, no spaces, and each other character an assembly
+/// symbol cannot hold made `$` and a digit: `(` 0, `)` 1, `[` 2, `]` 3,
+/// `;` 4, `,` 5, `*` 6, `!` 7. A spelling never begins with a digit, so a
+/// `$` and a digit is one of these and any other `$` starts the next
+/// argument: two instances never share a symbol.
+fn spell(t: &Typed, ty: &Ty, s: &mut String) {
+    let list = |tys: &[Ty], s: &mut String| {
+        for (i, x) in tys.iter().enumerate() {
+            if i > 0 {
+                s.push_str("$5");
+            }
+            spell(t, x, s);
+        }
+    };
+    match ty {
+        Ty::Bool => s.push_str("bool"),
+        Ty::Trit => s.push_str("Trit"),
+        Ty::Tryte => s.push_str("Tryte"),
+        Ty::Word => s.push_str("Word"),
+        Ty::DWord => s.push_str("DWord"),
+        Ty::Float => s.push_str("Float"),
+        Ty::Unit => s.push_str("$0$1"),
+        Ty::Never => s.push_str("$7"),
+        Ty::Array(e, n) => {
+            s.push_str("$2");
+            spell(t, e, s);
+            s.push_str(&format!("$4{n}$3"));
+        }
+        Ty::Slice(e) => {
+            s.push_str("$2");
+            spell(t, e, s);
+            s.push_str("$3");
+        }
+        Ty::Ptr(mutable, e) => {
+            s.push_str(if *mutable { "$6mut" } else { "$6const" });
+            spell(t, e, s);
+        }
+        Ty::Adt(id, args) => {
+            s.push_str(&t.program.items[id.0].0.join("."));
+            if !args.is_empty() {
+                s.push_str("$2");
+                list(args, s);
+                s.push_str("$3");
+            }
+        }
+        Ty::Tuple(ts) => {
+            s.push_str("$0");
+            list(ts, s);
+            s.push_str("$1");
+        }
+        Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
+            unreachable!("an instance's types are known")
+        }
+    }
+}
+
+/// The name of `def` as its text gives it, for messages.
+fn name(t: &Typed, def: Def) -> String {
+    match def {
+        Def::Fn(id) => t.program.items[id.0].0.last().expect("a named function").clone(),
+        Def::Method(imp, k) => {
+            let Item::Impl(i) = &t.program.items[imp.0].1 else { unreachable!("an impl") };
+            i.methods[k].name.clone()
+        }
+        Def::TraitMethod(tr, j) => trait_fn(t, tr, j).name.clone(),
+        other => unreachable!("a function, not {other:?}"),
+    }
+}
+
+/// One instance to lower, and the instances its body calls.
+pub(crate) struct Node<'t> {
+    pub inst: Instance,
+    /// Indices into the list `instances` gives.
+    pub calls: Vec<usize>,
+    /// How many instances lead to it from one that is not generic.
+    depth: usize,
+    /// The instance whose call first made it, and that call.
+    parent: Option<(usize, &'t Callee)>,
+}
+
+/// At most this many parts (each type a type is made of, itself
+/// included) in an instance's types. A loop of calls whose types grow
+/// that `endless` cannot tell grows (it gives up rather than guess)
+/// reaches it long before `DEPTH` when they grow fast, as `(T, T)` does:
+/// a backstop, so that no program makes the compiler build types past
+/// its memory.
+pub(crate) const PARTS: usize = 1 << 16;
+
+/// Every instance the program needs: `roots`, the functions that are not
+/// generic, then what their calls make, breadth first, so each instance's
+/// depth is its shortest chain. A chain deeper than `DEPTH`, one that
+/// would grow without end, one whose types pass `PARTS`, and an instance
+/// with a value larger than memory are refused at the call that makes it.
+pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<Node<'t>>, Error> {
+    let mut nodes: Vec<Node> = roots
+        .into_iter()
+        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None })
+        .collect();
+    for n in &nodes {
+        // The checker sizes what is not generic, but not a type with a
+        // projection it laid out before the `impl`s were known.
+        if let Some((ty, line)) = too_large(t, &n.inst) {
+            let file = &t.program.meta[item_of(n.inst.def).0].file;
+            return Err(Error::new(file, line, larger_than_memory(t, &ty)));
+        }
+    }
+    let mut index: HashMap<Instance, usize> =
+        nodes.iter().enumerate().map(|(i, n)| (n.inst.clone(), i)).collect();
+    let mut next = 0;
+    while next < nodes.len() {
+        let here = next;
+        next += 1;
+        let Some(b) = body(t, nodes[here].inst.def) else { continue };
+        let mut calls = Vec::new();
+        for (callee, line) in calls_in(t, b.block) {
+            let Some(inst) = resolve(t, &nodes[here].inst, callee)? else { continue };
+            if let Some(&k) = index.get(&inst) {
+                calls.push(k);
+                continue;
+            }
+            let depth = nodes[here].depth + 1;
+            let name = name(t, inst.def);
+            let refused = if endless(t, &nodes, here, callee, &inst) {
+                Some(format!(
+                    "instantiating {name} never ends: its type arguments grow each time round"
+                ))
+            } else if depth > DEPTH {
+                Some(format!("instantiating {name} goes deeper than {DEPTH} levels"))
+            } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
+                Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
+            } else if let Some((ty, _)) = too_large(t, &inst) {
+                Some(larger_than_memory(t, &ty))
+            } else {
+                refused_order(t, &inst)?
+            };
+            if let Some(message) = refused {
+                let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
+                return Err(Error::new(file, line, message));
+            }
+            index.insert(inst.clone(), nodes.len());
+            calls.push(nodes.len());
+            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, callee)) });
+        }
+        nodes[here].calls = calls;
+    }
+    Ok(nodes)
+}
+
+/// The calls of functions in `block`, in source order, with their lines.
+fn calls_in<'t>(t: &'t Typed, block: &Block) -> Vec<(&'t Callee, usize)> {
+    let mut out = Vec::new();
+    let _ = walk_body(block, &mut |e: &Expr| -> Result<(), ()> {
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            && let Some(c) = t.calls.get(&e.id)
+        {
+            out.push((c, e.line));
+        }
+        Ok(())
+    });
+    out
+}
+
+/// How many types `ty` is made of, itself included.
+fn parts(ty: &Ty) -> usize {
+    1 + match ty {
+        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().map(parts).sum(),
+        _ => 0,
+    }
+}
+
+/// The holes in `ty`, each once, in order.
+fn holes(ty: &Ty, out: &mut Vec<u32>) {
+    match ty {
+        Ty::Param(HOLE, i) if !out.contains(i) => out.push(*i),
+        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => holes(e, out),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().for_each(|x| holes(x, out)),
+        _ => {}
+    }
+}
+
+/// A type in `inst`, at its types, larger than memory, and the line of
+/// the code that has it: a parameter, the result, a local or the value
+/// of an expression.
+fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
+    let b = body(t, inst.def)?;
+    let big = |ty: &Ty| {
+        let ty = concrete(t, inst, ty);
+        (t.try_layout(&ty) == Err(NoLayout::LargerThanMemory)).then_some(ty)
+    };
+    let sig = &t.sigs[&inst.def];
+    let at_sig = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
+    if let Some(ty) = at_sig.into_iter().find_map(big) {
+        return Some((ty, b.line));
+    }
+    let mut lets = Vec::new();
+    let mut found = None;
+    let _ = walk_with_lets(
+        b.block,
+        &mut |e: &Expr| match t.types.get(&e.id).and_then(big) {
+            Some(ty) => {
+                found = Some((ty, e.line));
+                Err(())
+            }
+            None => Ok(()),
+        },
+        &mut lets,
+    );
+    found.or_else(|| {
+        lets.iter().find_map(|id| {
+            let l = t.program.bindings[id];
+            big(&t.locals[l.0 as usize].ty).map(|ty| (ty, t.program.locals[l.0 as usize].line))
+        })
+    })
+}
+
+/// The checker's message for a type larger than memory.
+fn larger_than_memory(t: &Typed, ty: &Ty) -> String {
+    format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", types::name(ty, &t.program))
+}
+
+/// The item the holes of `endless` are parameters of: none of the
+/// program's.
+const HOLE: ItemId = ItemId(usize::MAX);
+
+fn hole(i: usize) -> Ty {
+    Ty::Param(HOLE, i as u32)
+}
+
+/// Whether `new`, which the call `last` in `nodes[here]` makes, is one
+/// more round of a loop of calls that would make instances for ever,
+/// their type arguments growing each time round: `f[T]` calling
+/// `f[(T, T)]`, directly or through other functions and trait `impl`s.
+/// Refused at once, rather than after the types have grown past memory.
+///
+/// For each instance `A` of `new`'s function on the chain that leads to
+/// `new`, the chain's calls are made again from `A` at types that are
+/// holes: each of `A`'s types a hole, filled in only as far as choosing
+/// an `impl` needs. If that makes `new` at `A`'s types with something put
+/// in each hole, every round makes the same calls at the same `impl`s
+/// (an `impl` chosen with a hole open is the one for every type there,
+/// as impls do not overlap), and the holes are given what they were given
+/// before; when one grows (the expanding cycle of ECMA-335 II.9.2), no
+/// two rounds make the same instance, and the loop never ends.
+fn endless(t: &Typed, nodes: &[Node], here: usize, last: &Callee, new: &Instance) -> bool {
+    // The calls from `nodes[k]` to `new`, last first.
+    let mut hops = vec![(last, new.def)];
+    let mut k = here;
+    loop {
+        if nodes[k].inst.def == new.def {
+            let path: Vec<_> = hops.iter().rev().copied().collect();
+            if repeats(t, &nodes[k].inst, &path) {
+                return true;
+            }
+        }
+        let Some((parent, via)) = nodes[k].parent else { return false };
+        hops.push((via, nodes[k].inst.def));
+        k = parent;
+    }
+}
+
+/// How many holes `repeats` may make before it gives up: a bound on its
+/// work, which the depth limit and `PARTS` back.
+const HOLES: usize = 1 << 10;
+
+/// Whether the calls `path` (each with the function it reached) from
+/// `from` make `from`'s function again at types that put something in
+/// each of `from`'s and grow (see `endless`).
+fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
+    // Each hole's type in `from`, and `from`'s types as holes.
+    let mut known: Vec<Ty> = from.types.clone();
+    let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
+    'again: loop {
+        // `Order`s never grow, so the holes are in the types alone.
+        let mut at = Instance { def: from.def, types: shape.clone(), orders: Vec::new() };
+        for &(callee, def) in path {
+            let open = match try_resolve(t, &at, callee) {
+                Ok(Some(next)) if next.def == def => {
+                    at = next;
+                    // A projection of a hole is known once the hole is.
+                    let assoc = |x: &Ty| matches!(x, Ty::Assoc(..)) && any_part(x, &is_hole);
+                    match at.types.iter().find(|ty| any_part(ty, &assoc)) {
+                        Some(ty) => ty.clone(),
+                        None => continue,
+                    }
+                }
+                Err(me) => me,
+                // Another function than the chain's: not this loop.
+                Ok(_) => return false,
+            };
+            // Fill in each hole in `open` one level, and start again.
+            let mut fill = Vec::new();
+            holes(&open, &mut fill);
+            if fill.is_empty() || known.len() > HOLES {
+                return false;
+            }
+            let mut filled = HashMap::new();
+            for i in fill {
+                let ty = known[i as usize].clone();
+                filled.insert(i, one_level(&ty, &mut known));
+            }
+            let put = |it: ItemId, i: u32| if it == HOLE { filled.get(&i).cloned() } else { None };
+            shape = shape.iter().map(|ty| map_params(ty, &put)).collect();
+            continue 'again;
+        }
+        // `at` is `new` in the holes: is it `from` with each filled in?
+        let mut given = vec![None; known.len()];
+        let fits =
+            shape.iter().zip(&at.types).all(|(s, ty)| traits::shape(s, ty, HOLE, &mut given));
+        return fits && grows(&given);
+    }
+}
+
+fn is_hole(ty: &Ty) -> bool {
+    matches!(ty, Ty::Param(HOLE, _))
+}
+
+/// `ty` with its parts made new holes, which `known` records: one level
+/// of a hole filled in.
+fn one_level(ty: &Ty, known: &mut Vec<Ty>) -> Ty {
+    let mut part = |x: &Ty| {
+        known.push(x.clone());
+        Box::new(hole(known.len() - 1))
+    };
+    match ty {
+        Ty::Array(e, n) => Ty::Array(part(e), *n),
+        Ty::Slice(e) => Ty::Slice(part(e)),
+        Ty::Ptr(m, e) => Ty::Ptr(*m, part(e)),
+        Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| *part(a)).collect()),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|a| *part(a)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Whether what a round gives the holes, `given` (in terms of the holes
+/// the round before), makes one grow for ever: a hole put inside a larger
+/// type, on a loop that leads back to that hole.
+fn grows(given: &[Option<Ty>]) -> bool {
+    // Hole `j` flows into hole `i`: as itself, or inside a larger type.
+    let flows =
+        |j: usize, i: usize| given[i].as_ref().is_some_and(|g| any_part(g, &|x| *x == hole(j)));
+    let reaches = |from: usize, to: usize| {
+        let mut seen = vec![from];
+        let mut work = vec![from];
+        while let Some(j) = work.pop() {
+            for i in 0..given.len() {
+                if flows(j, i) && !seen.contains(&i) {
+                    seen.push(i);
+                    work.push(i);
+                }
+            }
+        }
+        seen.contains(&to)
+    };
+    let n = given.len();
+    (0..n).any(|i| {
+        (0..n).any(|j| flows(j, i) && given[i].as_ref() != Some(&hole(j)) && reaches(i, j))
+    })
+}

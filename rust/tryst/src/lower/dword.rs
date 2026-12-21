@@ -58,17 +58,74 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// `a + b` on two `DWord`s. The low words' sum wraps by at most one
-    /// 3^27; that carry is `tcons(sign(al), cmp(bl, lo))`: with `al`
-    /// positive the sum fell below `bl` exactly when it wrapped down, and
-    /// the other way with `al` negative.
+    /// `a + b` on two `DWord`s: the low words' carry goes into the high
+    /// words' sum.
     pub(super) fn dword_add(&mut self, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
-        let lo = self.op3("add", a[0], b[0]);
-        let sign = self.op3("cmp", a[0], "zero");
-        let fell = self.op3("cmp", b[0], lo);
-        let carry = self.op3("tcons", sign, fell);
+        let (lo, carry) = self.add_carry(a[0], b[0]);
         let hi = self.op3("add", a[1], b[1]);
         vec![lo, self.op3("add", hi, carry)]
+    }
+
+    /// `a op b` for `+ - *` on two `DWord`s, wrapped as `dword_arith`
+    /// gives it, and a register that is non-zero exactly when the exact
+    /// result is out of range.
+    ///
+    /// A sum is out of range where its high word is: `ah + bh` carries
+    /// `c1` and adding the low words' carry carries `c2`, and the exact
+    /// high word is the wrapped one plus `(c1 + c2) × 3^27`. A product
+    /// that wrapped differs from the exact one by a multiple of 3^54, which
+    /// is more than twice any divisor, so dividing it by `b` cannot give
+    /// `a` back: it fits exactly when `b` is 0 or the quotient is `a`.
+    pub(super) fn dword_overflowing(&mut self, op: BinOp, a: &[Reg], b: &[Reg]) -> (Vec<Reg>, Reg) {
+        match op {
+            BinOp::Add | BinOp::Sub => {
+                let b = if op == BinOp::Sub { self.negate(&Ty::DWord, b) } else { b.to_vec() };
+                let (lo, carry) = self.add_carry(a[0], b[0]);
+                let (s, c1) = self.add_carry(a[1], b[1]);
+                let (hi, c2) = self.add_carry(s, carry);
+                (vec![lo, hi], self.op3("add", c1, c2))
+            }
+            BinOp::Mul => {
+                let p = self.dword_arith(BinOp::Mul, a, b);
+                let over = self.int(0);
+                let (divide, done) = (self.new_label(), self.new_label());
+                self.emit(format!("bnez  {}, {divide}", b[0]));
+                self.emit(format!("beqz  {}, {done}", b[1]));
+                self.label(&divide);
+                self.m.helpers.insert(DIV);
+                let q = self.emit_call(DIV, &[p.clone(), b.to_vec()], 2);
+                let differs = self.dword_sign(&q, a);
+                self.emit(format!("mv    {over}, {differs}"));
+                self.label(&done);
+                (p, over)
+            }
+            _ => unreachable!("+ - * overflow"),
+        }
+    }
+
+    /// `|a|` of a `DWord`.
+    pub(super) fn dword_abs(&mut self, a: &[Reg]) -> Vec<Reg> {
+        let s = self.dword_signum(a);
+        self.signed(s, a)
+    }
+
+    /// The sign of a `DWord`, a `Trit`.
+    pub(super) fn dword_signum(&mut self, a: &[Reg]) -> Reg {
+        let s = self.dword_sign(a, &["zero", "zero"]);
+        self.op3("cmp", s, "zero")
+    }
+
+    /// The lesser of two `DWord`s (`max` false) or the greater.
+    pub(super) fn dword_pick(&mut self, max: bool, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
+        let out = [self.vreg(), self.vreg()];
+        self.set(&out, a);
+        let s = self.dword_sign(a, b);
+        let keep = self.new_label();
+        let when = if max { "bgez" } else { "blez" };
+        self.emit(format!("{when:<5} {s}, {keep}"));
+        self.set(&out, b);
+        self.label(&keep);
+        out.to_vec()
     }
 
     /// A register whose sign is that of `a - b`, for two `DWord`s:
@@ -262,6 +319,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<Str
     let mut l = Lower {
         t,
         m,
+        inst: None,
         file: file.to_string(),
         sym: sym.to_string(),
         body: Vec::new(),
@@ -273,7 +331,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<Str
         ret: Ty::DWord,
         unit_main: false,
         ret_slot: None,
-        oob: None,
+        panics: Vec::new(),
     };
     l.dword_divide(sym == REM);
     let body = std::mem::take(&mut l.body);

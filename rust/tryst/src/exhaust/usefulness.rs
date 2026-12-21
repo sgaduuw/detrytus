@@ -1,8 +1,11 @@
 //! The usefulness algorithm of Maranget, "Warnings for pattern matching"
 //! (2007), over constructors: `bool` has 2, `Trit` 3, an enum its
-//! variants, a struct one. Integers are ranges, split at the ends of the
-//! ranges the patterns name, so a set of ranges that covers the type is
-//! exhaustive and no value is ever listed.
+//! variants, a struct and a tuple one. A generic enum's or struct's fields
+//! are taken at the type arguments of the type matched, and a type
+//! parameter has no constructors: only `_` or a binding covers it.
+//! Integers are ranges, split at the ends of the ranges the patterns name,
+//! so a set of ranges that covers the type is exhaustive and no value is
+//! ever listed.
 //!
 //! A row, a pattern vector and a witness are stacks: the first column is
 //! the last element, so taking it and putting a constructor's fields in
@@ -13,7 +16,7 @@ use std::collections::BTreeSet;
 
 use crate::check::Typed;
 use crate::consts::pow3;
-use crate::types::Ty;
+use crate::types::{Ty, subst};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ctor {
@@ -49,8 +52,8 @@ impl Space<'_> {
         match ty {
             Ty::Bool => Some(2),
             Ty::Trit => Some(3),
-            Ty::Enum(id) => Some(self.t.adts.enums[id].len()),
-            Ty::Struct(_) => Some(1),
+            Ty::Adt(id, _) => Some(self.t.adts.enums.get(id).map_or(1, Vec::len)),
+            Ty::Tuple(_) => Some(1),
             _ => None,
         }
     }
@@ -58,12 +61,13 @@ impl Space<'_> {
     /// The types of a constructor's fields.
     pub fn fields(&self, ty: &Ty, c: Ctor) -> Vec<Ty> {
         match (ty, c) {
-            (Ty::Enum(id), Ctor::Variant(i)) => {
-                self.t.adts.enums[id][i].iter().map(|f| f.ty.clone()).collect()
+            (Ty::Adt(id, args), Ctor::Variant(i)) if self.t.adts.enums.contains_key(id) => {
+                self.t.adts.enums[id][i].iter().map(|f| subst(&f.ty, args)).collect()
             }
-            (Ty::Struct(id), Ctor::Variant(_)) => {
-                self.t.adts.structs[id].iter().map(|f| f.ty.clone()).collect()
+            (Ty::Adt(id, args), Ctor::Variant(_)) => {
+                self.t.adts.structs[id].iter().map(|f| subst(&f.ty, args)).collect()
             }
+            (Ty::Tuple(elems), Ctor::Variant(_)) => elems.clone(),
             _ => Vec::new(),
         }
     }

@@ -243,7 +243,8 @@ fn methods_resolve() {
          fn main() { let p = P { x: 0 }; p.origin(); }",
         "call it as `P::origin(..)`",
     );
-    refused("fn main() { let w = 3; w.abs(); }", "methods on primitives are not supported yet");
+    // Stage 2 has methods on primitives (tests/traits.rs); not this one.
+    refused("fn main() { let w = 3; w.magnitude(); }", "`Word` has no method `magnitude`");
 }
 
 #[test]
@@ -484,7 +485,7 @@ fn operators_take_their_types() {
     refused("fn f(a: Word, n: Tryte) -> Word { a << n }", "a shift count is a `Word`");
     refused("fn f(t: Trit) -> Trit { t + t }", "`+` does not take `Trit`");
     refused("fn f(b: bool) -> bool { -b }", "`-` takes a number or a Trit");
-    refused("struct S {}\nfn f(a: S, b: S) -> bool { a == b }", "compared by `match`");
+    refused("struct S {}\nfn f(a: S, b: S) -> bool { a == b }", "compare it by `match`");
     refused("fn f(a: bool, b: bool) -> bool { a < b }", "`<` does not take `bool`");
     checked("fn f(p: *const Word, q: *const Word) -> bool { p == q }");
     checked("fn f(a: [Word; 2]) -> Word { a[0] & a[1] | -a[0] }");
@@ -550,7 +551,7 @@ fn statics_are_built_from_constants() {
          static mut COUNT: Word = 0;",
     );
     let ps = item(&t, "PS");
-    assert_eq!(t.statics[&ps], Ty::Array(Box::new(Ty::Struct(item(&t, "P"))), 2));
+    assert_eq!(t.statics[&ps], Ty::Array(Box::new(Ty::Adt(item(&t, "P"), vec![])), 2));
     refused("static A: Word = 1;\nstatic B: Word = A;", "`A` is not a constant");
     refused("fn f() -> Word { 1 }\nstatic B: Word = f();", "not a constant expression");
     refused("static B: Word = 1 / 0;", "division by zero");
@@ -755,4 +756,145 @@ fn break_in_a_while_condition_is_refused() {
     refused("fn main() { while (break) {} }", msg);
     checked("fn main() { while { loop { break; } true } { break; } }");
     checked("fn main() { loop { while true { break; } break; } }");
+}
+
+// --- `Sync`, `addr` and `const fn` (sections 22 and 23) -----------------------
+
+const SYNC: &str = "a static shared between threads must be Sync";
+
+#[test]
+fn a_static_cell_is_not_sync() {
+    refused("static C: UnsafeCell[Word] = UnsafeCell::new(0);", SYNC);
+    refused(
+        "static C: UnsafeCell[Word] = UnsafeCell::new(0);",
+        "`C` is `UnsafeCell[Word]`, which is not",
+    );
+    // A `static mut` is the program's to answer for (section 9).
+    checked("static mut C: UnsafeCell[Word] = UnsafeCell::new(0);");
+}
+
+#[test]
+fn a_raw_pointer_in_a_static_needs_the_marker() {
+    let shared = "struct Shared { p: *mut Word }\n";
+    let s = "static S: Shared = Shared { p: 0 as *mut Word };";
+    refused(&format!("{shared}{s}"), "`S` is `Shared`, which holds `*mut Word`");
+    checked(&format!("{shared}unsafe impl Sync for Shared {{}}\n{s}"));
+    refused("static P: *const Word = 0 as *const Word;", SYNC);
+}
+
+#[test]
+fn sync_is_looked_for_through_fields_and_type_arguments() {
+    // Through an enum's variant, an array, a generic struct's argument
+    // and a nested struct.
+    refused("enum E { A(*const Word), B }\nstatic X: E = E::B;", "which holds `*const Word`");
+    refused(
+        "static X: [UnsafeCell[Word]; 2] = [UnsafeCell::new(1), UnsafeCell::new(2)];",
+        "which holds `UnsafeCell[Word]`",
+    );
+    refused("static X: Option[*mut Word] = None;", "which holds `*mut Word`");
+    refused(
+        "struct In { c: UnsafeCell[Word] }\nstruct Out { i: In }\nstatic X: Out = Out { i: In { c: UnsafeCell::new(0) } };",
+        "`X` is `Out`, which holds `UnsafeCell[Word]`",
+    );
+    // A type argument the fields do not use still counts.
+    refused(
+        "struct Tag[T] { n: Word }\nstatic X: Tag[*mut Word] = Tag { n: 0 };",
+        "which holds `*mut Word`",
+    );
+}
+
+#[test]
+fn the_search_stops_at_a_marked_type() {
+    // Ruling I: `AtomicWord` is marked, so a struct holding one is Sync.
+    checked("static A: AtomicWord = AtomicWord::new(0);");
+    checked(
+        "struct Counter { hits: AtomicWord }\nstatic H: Counter = Counter { hits: AtomicWord::new(0) };",
+    );
+    checked(
+        "struct Slot { cell: UnsafeCell[Word] }\nunsafe impl Sync for Slot {}\nstruct Wrap { s: Slot }\nstatic W: Wrap = Wrap { s: Slot { cell: UnsafeCell::new(0) } };",
+    );
+    checked(
+        "struct Shared[T] { p: *mut T }\nunsafe impl[T] Sync for Shared[T] {}\nstatic S: Shared[Word] = Shared { p: 0 as *mut Word };",
+    );
+}
+
+#[test]
+fn the_address_of_a_place_needs_unsafe_and_a_place() {
+    refused("fn f() { let x = 1; let p = builtin::addr(x); }", "`builtin::addr` needs `unsafe`");
+    refused(
+        "fn f() { let mut x = 1; let p = builtin::addr_mut(x); }",
+        "`builtin::addr_mut` needs `unsafe`",
+    );
+    refused(
+        "fn f() { let x = 1; let p = unsafe { builtin::addr_mut(x) }; }",
+        "`x` is not mutable, so it cannot be given to `builtin::addr_mut`: declare it `let mut x`",
+    );
+    refused(
+        "static K: Word = 1;\nfn f() { let p = unsafe { builtin::addr_mut(K) }; }",
+        "`K` is an immutable static, so it cannot be given to `builtin::addr_mut`",
+    );
+    refused(
+        "fn f(a: [Word; 2]) { let p = unsafe { builtin::addr_mut(a[0]) }; }",
+        "`a` is not mutable",
+    );
+    refused("fn f() { let p = unsafe { builtin::addr(1 + 2) }; }", "`builtin::addr` takes a place");
+    refused(
+        "fn f(s: [Word]) { let p = unsafe { builtin::addr(s) }; }",
+        "`builtin::addr` cannot take a slice",
+    );
+    refused("fn f() { let x = 1; let p = unsafe { builtin::addr(x, x) }; }", "takes 1 argument");
+}
+
+#[test]
+fn the_address_has_the_place_s_type() {
+    let t = checked(
+        "struct P { a: Tryte }
+fn f() -> Tryte { let mut p = P { a: 1 }; unsafe { let q: *mut Tryte = builtin::addr_mut(p.a); let r: *const P = builtin::addr(p); *q } }",
+    );
+    let _ = t;
+    refused(
+        "fn f() { let x = 1; let q: *mut Word = unsafe { builtin::addr(x) }; }",
+        "expected `*mut Word`, found `*const Word`",
+    );
+}
+
+#[test]
+fn a_const_fn_body_is_one_literal() {
+    let p = "struct P { a: Word, b: Word }\n";
+    checked(&format!("{p}const fn mk(a: Word) -> P {{ P {{ a: a, b: 3 }} }}"));
+    refused("const fn one() -> Word { 1 }", "a `const fn`'s body is one struct or enum literal");
+    refused(
+        &format!("{p}const fn mk(a: Word) -> P {{ let b = a; P {{ a: b, b: 3 }} }}"),
+        "a `const fn`'s body is one struct or enum literal",
+    );
+    refused(
+        &format!("{p}const fn mk(a: Word) -> P {{ P {{ a: a + 1, b: 3 }} }}"),
+        "a field of a `const fn`'s literal is a constant, a parameter or a call of a `const fn`",
+    );
+    refused(
+        &format!(
+            "{p}fn two() -> Word {{ 2 }}\nconst fn mk(a: Word) -> P {{ P {{ a: a, b: two() }} }}"
+        ),
+        "a field of a `const fn`'s literal is a constant, a parameter or a call of a `const fn`",
+    );
+    // An enum's variant, with values or none.
+    checked(
+        "enum E { A(Word), B }\nconst fn a(w: Word) -> E { E::A(w) }\nconst fn b() -> E { E::B }",
+    );
+}
+
+#[test]
+fn a_static_calls_only_const_fns_with_constants() {
+    let p = "struct P { a: Word }\n";
+    checked(&format!("{p}const fn mk(a: Word) -> P {{ P {{ a: a }} }}\nstatic S: P = mk(1 + 2);"));
+    refused(
+        &format!("{p}fn mk(a: Word) -> P {{ P {{ a: a }} }}\nstatic S: P = mk(1);"),
+        "this is not a constant expression",
+    );
+    refused(
+        &format!(
+            "{p}const fn mk(a: Word) -> P {{ P {{ a: a }} }}\nstatic K: Word = 1;\nstatic S: P = mk(K);"
+        ),
+        "`K` is not a constant",
+    );
 }

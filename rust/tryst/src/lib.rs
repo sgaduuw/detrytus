@@ -59,13 +59,11 @@ impl From<Error> for Failure {
     }
 }
 
-/// The stack `compile` runs on. Every pass recurses on expression depth,
-/// which the parser caps at 1,000 (R30), and in a debug build that is
-/// more than the main thread's 8 MB holds (detrytus #164): a sum of
-/// 1,000 terms overflows 8 MB and passes in 16 MB. This is sixteen times
-/// that, address space reserved rather than memory committed, which the
-/// thread touches only as deep as it goes.
-const STACK: usize = 256 << 20;
+/// The stack `compile` runs on: the main thread's 8 MB (detrytus #164),
+/// which a debug build's passes fit an expression in as deep as the
+/// parser allows, 1,000 levels (R30), because the functions they recurse
+/// through keep their frames small (tests/deep.rs). Public for that test.
+pub const STACK: usize = 8 << 20;
 
 /// Compiles the program whose root module is the file at `path`, for
 /// the bare machine: load, check, exhaustiveness, moves, exclusivity,
@@ -97,8 +95,8 @@ fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
     let typed = check::check(load(path)?)?;
     let warnings = exhaust::check_matches(&typed)?;
     let rest = || {
-        // Stage 1 has no drops, so lowering needs nothing from the move
-        // check but its verdict.
+        // Stages 1 and 2 have no drops, so lowering needs nothing from the
+        // move check but its verdict.
         moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
         emit::module(&typed, tests)

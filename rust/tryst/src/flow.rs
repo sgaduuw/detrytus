@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 
 use crate::Error;
 use crate::check::Typed;
-use crate::resolve::LocalId;
-use crate::syntax::Item;
+use crate::resolve::{Def, ItemId, LocalId};
+use crate::syntax::{Item, TraitItem};
 
 /// One step from a value into a part of it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -192,6 +192,8 @@ pub struct Node {
 /// One function body's graph. Node 0 is the entry.
 #[derive(Debug, Clone)]
 pub struct Cfg {
+    /// The function or method whose body it is.
+    pub def: Def,
     pub file: String,
     pub nodes: Vec<Node>,
     pub projs: Vec<Proj>,
@@ -218,17 +220,33 @@ impl Cfg {
     }
 }
 
-/// The graph of every function and method body in the program, in load
-/// order.
+/// The graph of every function, method and trait default body in the
+/// program, in load order.
 pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
     let mut out = Vec::new();
     for (idx, (_, item)) in t.program.items.iter().enumerate() {
         let file = &t.program.meta[idx].file;
+        let id = ItemId(idx);
         match item {
-            Item::Fn(f) => out.push(lower::lower(t, file, f)?),
+            Item::Fn(f) => {
+                let def = Def::Fn(id);
+                out.push(lower::lower(t, def, file, f.receiver.as_ref(), &f.params, &f.body)?);
+            }
             Item::Impl(imp) => {
-                for m in &imp.methods {
-                    out.push(lower::lower(t, file, m)?);
+                for (k, m) in imp.methods.iter().enumerate() {
+                    let def = Def::Method(id, k);
+                    out.push(lower::lower(t, def, file, m.receiver.as_ref(), &m.params, &m.body)?);
+                }
+            }
+            // A trait's default bodies, in its `Self` (section 14).
+            Item::Trait(tr) => {
+                for (j, it) in tr.items.iter().enumerate() {
+                    if let TraitItem::Fn(m) = it
+                        && let Some(body) = &m.body
+                    {
+                        let def = Def::TraitMethod(id, j as u32);
+                        out.push(lower::lower(t, def, file, m.receiver.as_ref(), &m.params, body)?);
+                    }
                 }
             }
             _ => {}

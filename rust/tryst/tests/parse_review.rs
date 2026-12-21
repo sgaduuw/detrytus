@@ -51,12 +51,12 @@ fn test_attribute_on_extern_fn_is_refused() {
     assert!(r.is_err(), "accepted and dropped #[test]: {:?}", r.unwrap().items);
 }
 
-/// Global constraint: an unsupported construct is refused naming it and
-/// its stage. `impl<T>` is generics.
+/// Generics take square brackets (docs/tryst.md 12.1); `<` and `>` are
+/// only comparisons, so the angle spelling says so rather than parsing.
 #[test]
-fn impl_generic_params_name_the_stage() {
+fn impl_generic_params_are_in_square_brackets() {
     let e = parsed("impl<T> S<T> {}").unwrap_err();
-    assert!(e.message.contains("stage 2"), "{e}");
+    assert!(e.message.contains("square brackets"), "{e}");
 }
 
 /// `return { x }` is a return with a block value (blocks are expressions,

@@ -137,6 +137,16 @@ fn clobbered() -> Vec<&'static str> {
     ARGS.iter().chain(TEMPS.iter()).copied().collect()
 }
 
+/// The atomics (isa.md 7.9), whose mnemonics carry an ordering suffix.
+const ATOMICS: [&str; 8] = ["lr", "sc", "amoswap", "amoadd", "amomin", "amomax", "amotlut", "cas"];
+
+/// The atomic `op` is, its ordering suffix (`.aq`, `.rl`, `.aqrl`) aside.
+fn atomic(op: &str) -> Option<&'static str> {
+    let (base, suffix) = op.split_once('.').unwrap_or((op, ""));
+    let ordered = ["", "aq", "rl", "aqrl"].contains(&suffix);
+    ATOMICS.iter().copied().find(|a| *a == base && ordered)
+}
+
 fn effects(line: &Line) -> Effects<'_> {
     let mut e = Effects { falls: true, ..Default::default() };
     match line {
@@ -192,6 +202,19 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
                 e.keep = true;
+            } else if let Some(atomic) = atomic(op) {
+                // `lr rd, (rs1)`, `cas rd, rs2, (rs1)`, the rest `rd, rs2,
+                // (rs1)` (amotlut with its table after): each writes rd
+                // and reaches memory; `cas` reads its expected value
+                // from rd (isa.md 7.9).
+                e.defs.extend(reg(arg(0)));
+                if atomic == "cas" {
+                    e.uses.extend(reg(arg(0)));
+                }
+                for a in &args[1..] {
+                    e.uses.extend(base_of(a).map_or(reg(a), reg));
+                }
+                e.keep = true;
             } else if op == "sw" || op == "st" || op == "bst" {
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(base_of(arg(1)).and_then(reg));
@@ -227,8 +250,10 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.uses.extend(reg(arg(1)));
                 e.keep = true;
             } else if op == "wfi" || op == "fence" {
-                // A bare fence (an acquire-side atomic fence, docs/rust.md,
-                // Atomics) touches no register, but must stay where it is.
+                // A fence, bare (an acquire-side atomic fence, docs/rust.md,
+                // Atomics) or with its sets (`fence r, rw`, Tryst's ordered
+                // loads and stores), touches no register, but must stay
+                // where it is.
                 e.keep = true;
             } else if op == "hload" || op == "hstore" || op == "hcall" {
                 // `hload SYM` / `hstore SYM`: a call to a small helper
@@ -691,6 +716,13 @@ fn reuse(lines: &mut [Line]) {
         }
         for d in &e.defs {
             held.forget(d);
+        }
+        // An atomic writes memory, or orders the loads after it, as a
+        // fence does: a load before one is not a load after it.
+        if let Line::Op { op, .. } = &line
+            && (atomic(op).is_some() || op == "fence")
+        {
+            held.forget_loads();
         }
         if let Line::Op { op, args } = &line
             && ["sw", "st", "bst", "tmove", "tfill"].contains(&op.as_str())
@@ -1441,6 +1473,32 @@ fn tidy(lines: &mut Vec<Line>) {
     }
 }
 
+/// Trytes in a page (platform.md, Memory map): a stack probe's stride.
+const PAGE: i128 = 19683;
+
+/// The stores that probe a frame of `frame` trytes before sp moves to
+/// make it: the word just below sp, then a page lower at a time, top
+/// down, then the frame's bottom. The caller's lowest store may be most
+/// of a page above sp (a frame under a page whose locals are not written
+/// yet has stored only its top words), so the first probe is within a
+/// word of sp, and no two stores are more than a page apart. Then no
+/// page is skipped: a stack run out stores into the page below its last
+/// (the boot page, for Tryst's bare machine, docs/tryst.md section 9)
+/// and faults there, where a frame of a page or more could otherwise
+/// step over it. Memory below sp is free (abi.md 2.4), so the stores
+/// change nothing. A smaller frame needs none: its first save (`ra`, or
+/// in a leaf its first saved register) is within a word of the caller's
+/// sp. (A frame with no frame pointer holds only `ra` and the saved
+/// registers, never a page.)
+fn probes(frame: i128) -> Vec<String> {
+    if frame < PAGE {
+        return Vec::new();
+    }
+    let mut at: Vec<i128> = (0..).map(|k| 3 + k * PAGE).take_while(|&d| d < frame).collect();
+    at.push(frame);
+    at.into_iter().map(|d| format!("sw    zero, {}(sp)", -d)).collect()
+}
+
 /// Allocate registers for a function and build its frame: the lines
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
@@ -1543,6 +1601,9 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         // locals and spills below, then the saved registers.
         let save_at = |k: usize| -3 * (2 + memory + k as i128 + 1);
         let frame = 3 * (2 + memory + saved.len() as i128);
+        for p in probes(frame) {
+            emit(&mut out, p);
+        }
         emit(&mut out, format!("addi  sp, sp, {}", -frame));
         emit(&mut out, format!("sw    ra, {}(sp)", frame - 3));
         emit(&mut out, format!("sw    s0, {}(sp)", frame - 6));
@@ -1692,7 +1753,18 @@ pub fn inline(
             }
         }
 
+        // The copy's labels are its own: those under the callee's name
+        // (its return label among them, defined after the copy) and every
+        // other label the body defines, such as those of copies the
+        // callee holds of its own callees, which a caller's own copies
+        // could otherwise repeat.
         let prefix = format!("{name}$");
+        let defined: BTreeSet<&str> = callee
+            .body
+            .iter()
+            .filter(|l| !l.starts_with(' '))
+            .filter_map(|l| l.strip_suffix(':'))
+            .collect();
         let mut regs: BTreeMap<String, &'static str> = BTreeMap::new();
         let mut params = true;
         for l in &callee.body {
@@ -1707,7 +1779,7 @@ pub fn inline(
             out.push(retoken(l, &mut |w| {
                 if w.starts_with('%') {
                     Some(regs.entry(w.to_string()).or_insert_with(&mut *fresh).to_string())
-                } else if w.starts_with(&prefix) {
+                } else if w.starts_with(&prefix) || defined.contains(w) {
                     Some(format!("{w}_{k}"))
                 } else if params {
                     args.get(w).map(|v| v.to_string())
@@ -1751,6 +1823,65 @@ mod tests {
         assert_eq!(labels, ["num.abs$1_1:", "num.abs$ret_1:", "num.abs$1_2:", "num.abs$ret_2:"]);
         assert!(out.iter().any(|l| l.ends_with("num.abs$1_2")), "{out:#?}");
         assert!(!out.iter().any(|l| l.contains("call")), "{out:#?}");
+    }
+
+    /// A callee that holds a copy of another function brings that copy's
+    /// labels (`mx$1_1`, `mx$ret_1`) with it. The callee's own code may
+    /// stay in the program beside the copy (Tryst keeps every function;
+    /// Trice keeps one something else names), and it defines those
+    /// labels too, so every label the copied body defines is renamed,
+    /// not only those under the callee's own name.
+    #[test]
+    fn inlining_renames_the_labels_of_copies_inside_a_copy() {
+        // `big` as it stands once its own call of `mx` was copied in, as
+        // the first copy the program made.
+        let big = Inline {
+            body: vec![
+                format!("        mv    {}, a0", vreg(1)),
+                format!("        bgez  {}, mx$1_1", vreg(1)),
+                format!("        neg   {}, {}", vreg(1), vreg(1)),
+                "mx$1_1:".to_string(),
+                "mx$ret_1:".to_string(),
+                format!("        beqz  {}, big$1", vreg(1)),
+                "        j     mx$ret_1".to_string(),
+                "big$1:".to_string(),
+                format!("        mv    a0, {}", vreg(1)),
+            ],
+        };
+        let own: Vec<String> = big
+            .body
+            .iter()
+            .filter_map(|l| l.strip_suffix(':'))
+            .filter(|l| !l.starts_with(' '))
+            .map(str::to_string)
+            .collect();
+        let callees = BTreeMap::from([("big".to_string(), big)]);
+        let body = vec!["        call  big, 1".to_string()];
+        // The program's count of copies goes on from `big`'s own.
+        let (mut count, mut n) = (1, 100);
+        let out = inline(body, &callees, &mut count, &mut || {
+            n += 1;
+            vreg(n)
+        });
+        let labels: Vec<&str> = out
+            .iter()
+            .filter_map(|l| l.strip_suffix(':'))
+            .filter(|l| !l.starts_with(' '))
+            .collect();
+        let mut unique = labels.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), labels.len(), "a label defined twice: {labels:?}");
+        // None is one `big`'s own code defines.
+        for l in &own {
+            assert!(!labels.contains(&l.as_str()), "{l} is big's own: {labels:?}");
+        }
+        // Each branch in the copy of `big` reaches a label of that copy.
+        assert!(labels.contains(&"big$ret_2"), "{labels:?}");
+        for target in ["mx$1_1_2", "mx$ret_1_2", "big$1_2"] {
+            assert!(labels.contains(&target), "{target} not defined: {labels:?}");
+            assert!(out.iter().any(|l| l.ends_with(&format!(" {target}"))), "{out:#?}");
+        }
     }
 
     /// core's `fmt_inner` for u128 as `detrytus ll` lowered it inside one
@@ -1827,6 +1958,72 @@ mod tests {
         let in_loop = &out[start..end];
         assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
+    }
+
+    /// The prologue of a function whose frame is `slots` words of locals
+    /// and calls a function, up to its first save.
+    fn prologue(slots: i128) -> Vec<String> {
+        let body = ["call  g, 0", "li    a0, 1"].map(|l| format!("        {l}")).to_vec();
+        let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body }).unwrap();
+        let first_save = out.iter().position(|l| l.contains("sw    ra")).unwrap();
+        out[..first_save].iter().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// A frame of a page or more is probed before sp moves: a store just
+    /// below sp, then a page lower at a time, top down, then at its
+    /// bottom, so a stack run out meets the page below it (the boot page,
+    /// for Tryst, docs/tryst.md section 9) and cannot step over it. A
+    /// smaller frame's first save is within a word of its top already,
+    /// and its prologue is as it was.
+    #[test]
+    fn a_frame_of_a_page_or_more_is_probed_top_down() {
+        // Two words for ra and s0 above the locals: 2.6 pages in all.
+        let frame = 3 * (2 + 16_777);
+        assert_eq!(
+            prologue(16_777),
+            [
+                "sw    zero, -3(sp)".to_string(),
+                "sw    zero, -19686(sp)".to_string(),
+                "sw    zero, -39369(sp)".to_string(),
+                format!("sw    zero, {}(sp)", -frame),
+                format!("addi  sp, sp, {}", -frame),
+            ]
+        );
+        // A frame of exactly two pages.
+        assert_eq!(
+            prologue(2 * 6561 - 2),
+            [
+                "sw    zero, -3(sp)",
+                "sw    zero, -19686(sp)",
+                "sw    zero, -39366(sp)",
+                "addi  sp, sp, -39366"
+            ]
+        );
+        // Under a page, no probe.
+        assert_eq!(prologue(6561 - 3), ["addi  sp, sp, -19680"]);
+    }
+
+    /// What makes the probes a guard: the caller's lowest store may be up
+    /// to a page above sp (a frame under a page whose locals are not
+    /// written yet stores only its top words), so the first probe is
+    /// within a word of sp, each next one at most a page lower, and the
+    /// last at the frame's bottom. A page's gap between two word stores
+    /// leaves fewer than a page of trytes between them, so no page is
+    /// skipped.
+    #[test]
+    fn the_first_probe_is_within_a_word_of_sp_and_none_is_a_page_past_the_last() {
+        for frame in (PAGE..5 * PAGE).step_by(3 * 997).chain([PAGE, 2 * PAGE, 2 * PAGE + 3]) {
+            let at: Vec<i128> = probes(frame)
+                .iter()
+                .map(|p| {
+                    let off = p.strip_prefix("sw    zero, ").unwrap().strip_suffix("(sp)").unwrap();
+                    -off.parse::<i128>().unwrap()
+                })
+                .collect();
+            assert_eq!(at[0], 3, "{frame}: {at:?}");
+            assert_eq!(*at.last().unwrap(), frame, "{frame}: {at:?}");
+            assert!(at.windows(2).all(|w| w[0] < w[1] && w[1] - w[0] <= PAGE), "{frame}: {at:?}");
+        }
     }
 
     /// A block operation (isa.md 7.14) moves its address registers on and
@@ -1974,5 +2171,69 @@ mod tests {
             assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
         }
         assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
+    }
+
+    /// The atomics (isa.md 7.9) write `rd` and read their operands and
+    /// their bare address `(rs1)`, whatever ordering suffix they carry;
+    /// `cas` reads its expected value from `rd` as well. Each stays even
+    /// when nothing reads its result, as a store does.
+    #[test]
+    fn atomics_record_their_registers() {
+        let regs = |line: &str| {
+            with_effects(line, |e| {
+                let mut uses: Vec<String> = e.uses.iter().map(|u| u.to_string()).collect();
+                uses.sort();
+                let defs: Vec<String> = e.defs.iter().map(|d| d.to_string()).collect();
+                (defs, uses, e.keep)
+            })
+        };
+        let own = |defs: &[&str], uses: &[&str]| {
+            let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            (v(defs), v(uses), true)
+        };
+        for sfx in ["", ".aq", ".rl", ".aqrl"] {
+            assert_eq!(regs(&format!("lr{sfx} %1, (%2)")), own(&["%1"], &["%2"]), "lr{sfx}");
+            for op in ["sc", "amoswap", "amoadd", "amomin", "amomax"] {
+                let line = format!("{op}{sfx} %1, %2, (%3)");
+                assert_eq!(regs(&line), own(&["%1"], &["%2", "%3"]), "{line}");
+            }
+            let line = format!("amotlut{sfx} %1, %2, (%3), 3280");
+            assert_eq!(regs(&line), own(&["%1"], &["%2", "%3"]), "{line}");
+            let line = format!("cas{sfx} %1, %2, (%3)");
+            assert_eq!(regs(&line), own(&["%1"], &["%1", "%2", "%3"]), "{line}");
+        }
+        for fence in ["fence", "fence rw, rw", "fence r, rw", "fence rw, w"] {
+            assert_eq!(regs(fence), own(&[], &[]), "{fence}");
+        }
+    }
+
+    /// An atomic changes memory (and one with `aq` orders the loads after
+    /// it), and a fence orders loads: a global loaded before one is
+    /// loaded again after it, never taken from the register it was
+    /// loaded into.
+    #[test]
+    fn no_load_is_reused_across_an_atomic_or_a_fence() {
+        let third = |between: &str| {
+            let body = ["lw %5, G", between, "lw %6, G"].map(|l| format!("        {l}")).to_vec();
+            let mut lines = parse(body);
+            reuse(&mut lines);
+            render(&lines[2]).trim().to_string()
+        };
+        // The precondition: with nothing between, the second load is reused.
+        assert_eq!(third("li %7, 1"), "mv    %6, %5");
+        for between in [
+            "lr.aq %7, (%9)",
+            "sc.rl %7, %8, (%9)",
+            "amoswap %7, %8, (%9)",
+            "amoadd %7, %8, (%9)",
+            "amomin.aqrl %7, %8, (%9)",
+            "amomax %7, %8, (%9)",
+            "amotlut %7, %8, (%9), 3280",
+            "cas %7, %8, (%9)",
+            "fence",
+            "fence r, rw",
+        ] {
+            assert_eq!(third(between), "lw    %6, G", "{between}");
+        }
     }
 }

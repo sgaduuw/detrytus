@@ -1,0 +1,584 @@
+//! Traits in the checker (docs/tryst.md sections 13 and 14): the bounds a
+//! body may use and a use must meet, which `impl` gives a type a trait and
+//! its associated types, and the impls' coherence and signatures.
+
+use std::collections::{HashMap, HashSet};
+
+use super::infer::Inst;
+use super::*;
+use crate::syntax::TraitItem;
+use crate::types::{Derived, missing};
+
+/// How deep a bound may lead through impls' own bounds before it is taken
+/// as not holding: `impl[T: A] B for T` and `impl[T: B] A for T` would
+/// otherwise ask each other for ever.
+const BOUND_DEPTH: usize = 64;
+
+/// Whether `ty`, a type parameter or a projection, has the compiler-known
+/// trait `d` by `bounds`. An `Ord` bound implies `Eq` (section 15), and a
+/// `Copy` bound `Clone` (ruling R).
+pub(crate) fn bounded(
+    bounds: &[(Ty, ItemId)],
+    known: &HashMap<ItemId, Derived>,
+    ty: &Ty,
+    d: Derived,
+) -> bool {
+    bounds.iter().any(|(t, tr)| {
+        t == ty
+            && match known.get(tr) {
+                Some(&k) => implies(k, d),
+                None => false,
+            }
+    })
+}
+
+/// Whether a bound or a derive of `k` gives `d` too.
+pub(crate) fn implies(k: Derived, d: Derived) -> bool {
+    k == d || matches!((k, d), (Derived::Ord, Derived::Eq) | (Derived::Copy, Derived::Clone))
+}
+
+impl Checker<'_> {
+    /// The innermost part of `ty` that lacks `d`, with the bounds in scope.
+    pub(super) fn lacks_known(&self, ty: &Ty, d: Derived) -> Option<Ty> {
+        let bounded = |t: &Ty, d| bounded(&self.body.bounds, &self.known, t, d);
+        missing(ty, d, &self.derives, &bounded)
+    }
+
+    // --- bounds ----------------------------------------------------------------
+
+    /// The bounds the body of `item` (as `method`) may use: its type
+    /// parameters', its `where` clauses', and in a trait `Self: Trait`.
+    pub(super) fn scope_bounds(&self, item: ItemId, method: Option<usize>) -> Vec<(Ty, ItemId)> {
+        let mut out = Vec::new();
+        for (i, info) in self.p.type_params.get(&item).into_iter().flatten().enumerate() {
+            if info.method.is_none() || info.method == method {
+                out.extend(info.bounds.iter().map(|&tr| (Ty::Param(item, i as u32), tr)));
+            }
+        }
+        for wb in &self.p.where_bounds {
+            if wb.owner == item && (wb.method.is_none() || wb.method == method) {
+                let ty = self.types[&wb.ty].clone();
+                out.extend(wb.bounds.iter().map(|&tr| (ty.clone(), tr)));
+            }
+        }
+        if matches!(self.p.items[item.0].1, Item::Trait(_)) {
+            out.push((self.trait_self(item), item));
+        }
+        out
+    }
+
+    /// The part of `ty` that does not have trait `tr`, and the trait it
+    /// lacks, with the bounds in scope: `None` when `ty` has it.
+    pub(super) fn lacking(&self, ty: &Ty, tr: ItemId) -> Option<(Ty, ItemId)> {
+        self.lacking_at(ty, tr, 0)
+    }
+
+    fn lacking_at(&self, ty: &Ty, tr: ItemId, depth: usize) -> Option<(Ty, ItemId)> {
+        if let Some(&d) = self.known.get(&tr) {
+            return self.lacks_known(ty, d).map(|part| (part, self.known_trait(d)));
+        }
+        match ty {
+            Ty::Never => None,
+            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
+                (!self.body.bounds.contains(&(ty.clone(), tr))).then(|| (ty.clone(), tr))
+            }
+            _ if depth > BOUND_DEPTH => Some((ty.clone(), tr)),
+            _ => match self.impl_for(tr, ty) {
+                None => Some((ty.clone(), tr)),
+                Some((imp, args)) => self.impl_lacking(imp, &args, depth + 1),
+            },
+        }
+    }
+
+    /// What an `impl`'s own bounds lack at arguments `args` (section 14:
+    /// a bound on the impl applies when it is used).
+    fn impl_lacking(&self, imp: ItemId, args: &[Ty], depth: usize) -> Option<(Ty, ItemId)> {
+        for (i, info) in self.p.type_params.get(&imp).into_iter().flatten().enumerate() {
+            if info.method.is_some() {
+                continue;
+            }
+            for &tr in &info.bounds {
+                if let Some(l) = self.lacking_at(&args[i], tr, depth) {
+                    return Some(l);
+                }
+            }
+        }
+        for wb in self.p.where_bounds.iter().filter(|w| w.owner == imp && w.method.is_none()) {
+            let lhs = self.normalize(&subst(&self.types[&wb.ty], args));
+            for &tr in &wb.bounds {
+                if let Some(l) = self.lacking_at(&lhs, tr, depth) {
+                    return Some(l);
+                }
+            }
+        }
+        None
+    }
+
+    /// Refuses a use of a generic item unless the bounds of the parameters
+    /// it gives hold of their arguments, with the bounds in scope.
+    pub(super) fn check_bounds(&self, inst: &Inst, args: &[Ty], line: usize) -> R<()> {
+        let params = self.p.type_params.get(&inst.item).map_or(&[][..], Vec::as_slice);
+        let mut need = Vec::new();
+        for &i in &inst.open {
+            match params.get(i as usize) {
+                Some(info) => {
+                    need.extend(info.bounds.iter().map(|&tr| (args[i as usize].clone(), tr)))
+                }
+                // A trait's `Self` has the trait.
+                None => need.push((args[i as usize].clone(), inst.item)),
+            }
+        }
+        for wb in &self.p.where_bounds {
+            if wb.owner == inst.item && (wb.method.is_none() || wb.method == inst.method) {
+                let lhs = self.normalize(&subst(&self.types[&wb.ty], args));
+                need.extend(wb.bounds.iter().map(|&tr| (lhs.clone(), tr)));
+            }
+        }
+        for (ty, tr) in need {
+            if let Some((part, lacks)) = self.lacking(&ty, tr) {
+                let tail = if part == ty && lacks == tr {
+                    "and it is not".to_string()
+                } else {
+                    format!("and `{}` is not `{}`", self.show(&part), self.trait_name(lacks))
+                };
+                return self.err(
+                    line,
+                    format!(
+                        "`{}` needs `{}` to be `{}`, {tail}{}",
+                        inst.shown,
+                        self.show(&ty),
+                        self.trait_name(tr),
+                        self.bound_hint(&part, lacks)
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// How to give a type parameter or projection a trait it lacks.
+    pub(super) fn bound_hint(&self, part: &Ty, tr: ItemId) -> String {
+        if matches!(part, Ty::Param(..) | Ty::Assoc(..)) {
+            format!(": bound it `{}: {}`", self.show(part), self.trait_name(tr))
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) fn trait_name(&self, tr: ItemId) -> String {
+        self.p.items[tr.0].0.last().expect("a named trait").clone()
+    }
+
+    /// Refuses a bound that names `Sync`, which stage 3 brings (tryst.md
+    /// section 12); one in a `where` clause on a projection is reported
+    /// at `line`.
+    pub(super) fn no_sync_bound(&self, item: ItemId, line: usize) -> R<()> {
+        let Some(sync) = self.sync else { return Ok(()) };
+        let params = self.p.type_params.get(&item).into_iter().flatten();
+        let at = params.filter(|p| p.bounds.contains(&sync)).map(|p| p.line).min().or_else(|| {
+            let mut w = self.p.where_bounds.iter();
+            w.any(|w| w.owner == item && w.bounds.contains(&sync)).then_some(line)
+        });
+        match at {
+            Some(line) => {
+                self.err(line, crate::error::not_yet("a `Sync` bound", crate::error::STAGE_3))
+            }
+            None => Ok(()),
+        }
+    }
+
+    // --- Sync ------------------------------------------------------------------
+
+    /// The part of `ty` that keeps it from being `Sync` (section 23): an
+    /// `UnsafeCell` or a raw pointer it holds, directly, through fields or
+    /// through type arguments. The search stops at a type marked `unsafe
+    /// impl Sync` (ruling I). `None` when `ty` is `Sync`.
+    pub(super) fn unsync_part(&self, ty: &Ty) -> Option<Ty> {
+        let sync = self.sync?;
+        match ty {
+            Ty::Ptr(..) => Some(ty.clone()),
+            Ty::Array(t, _) | Ty::Slice(t) => self.unsync_part(t),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.unsync_part(t)),
+            Ty::Adt(id, args) => {
+                if self.impl_for(sync, ty).is_some() {
+                    return None;
+                }
+                if Some(*id) == self.unsafe_cell {
+                    return Some(ty.clone());
+                }
+                let variants = match self.adts.structs.get(id) {
+                    Some(fields) => std::slice::from_ref(fields),
+                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+                };
+                let mut parts: Vec<Ty> = variants
+                    .iter()
+                    .flatten()
+                    .map(|f| self.normalize(&subst(&f.ty, args)))
+                    .collect();
+                parts.extend(args.iter().cloned());
+                parts.iter().find_map(|t| self.unsync_part(t))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` is or holds an `UnsafeCell`, in place: in a field, an
+    /// element or a variant, not behind a pointer. Such a type is never
+    /// `Clone`, since a copy of a cell is a second cell.
+    pub(super) fn holds_cell(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(t, _) | Ty::Slice(t) => self.holds_cell(t),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.holds_cell(t)),
+            Ty::Adt(id, args) => {
+                if Some(*id) == self.unsafe_cell {
+                    return true;
+                }
+                let variants = match self.adts.structs.get(id) {
+                    Some(fields) => std::slice::from_ref(fields),
+                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+                };
+                variants
+                    .iter()
+                    .flatten()
+                    .any(|f| self.holds_cell(&self.normalize(&subst(&f.ty, args))))
+            }
+            _ => false,
+        }
+    }
+
+    // --- impls -----------------------------------------------------------------
+
+    /// The impls as lowering sees them too (`Impls`).
+    pub(super) fn impls(&self) -> Impls<'_> {
+        Impls { p: self.p, impl_self: &self.impl_self, impl_assoc: &self.impl_assoc }
+    }
+
+    pub(super) fn impl_for(&self, tr: ItemId, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
+        self.impls().impl_for(tr, ty)
+    }
+
+    pub(super) fn match_impl(&self, imp: ItemId, ty: &Ty) -> Option<Vec<Ty>> {
+        self.impls().match_impl(imp, ty)
+    }
+
+    pub(super) fn normalize(&self, ty: &Ty) -> Ty {
+        self.impls().normalize(ty)
+    }
+
+    /// Each `impl`'s type, in its own parameters, then each trait impl's
+    /// associated types.
+    pub(super) fn impl_types(&mut self) -> R<()> {
+        for (i, (_, item)) in self.p.items.iter().enumerate() {
+            if let Item::Impl(imp) = item {
+                let ty = self.in_item(ItemId(i), |c| c.ty(&imp.self_ty))?;
+                self.impl_self.insert(ItemId(i), ty);
+            }
+        }
+        for (i, (_, item)) in self.p.items.iter().enumerate() {
+            let Item::Impl(imp) = item else { continue };
+            let id = ItemId(i);
+            let mut given = Vec::new();
+            for a in &imp.assoc_types {
+                let ty = self.in_item(id, |c| {
+                    let ty = c.ty(&a.ty)?;
+                    c.no_borrow(&ty, "an associated type", a.line)?;
+                    Ok(ty)
+                })?;
+                given.push((a.name.clone(), ty));
+            }
+            self.impl_assoc.insert(id, given);
+        }
+        Ok(())
+    }
+
+    /// A second `impl` of one trait for one type is refused, naming both
+    /// (section 14); two generic impls overlap when some type is both's.
+    pub(super) fn coherent(&mut self) -> R<()> {
+        let impls: Vec<(ItemId, ItemId)> =
+            self.p.impls.iter().filter_map(|i| Some((i.item, i.trait_?))).collect();
+        for (k, &(b, tr)) in impls.iter().enumerate() {
+            for &(a, _) in impls[..k].iter().filter(|(_, t)| *t == tr) {
+                let mark = self.vars.len();
+                let (x, y) = (self.fresh_impl(a), self.fresh_impl(b));
+                let overlap = self.unify(&x, &y);
+                self.vars.truncate(mark);
+                if overlap {
+                    let line = |id: ItemId| match &self.p.items[id.0].1 {
+                        Item::Impl(i) => i.line,
+                        _ => unreachable!("an impl"),
+                    };
+                    let first = if self.p.meta[a.0].file == self.p.meta[b.0].file {
+                        format!("line {}", line(a))
+                    } else {
+                        format!("{}:{}", self.p.meta[a.0].file, line(a))
+                    };
+                    let (tname, ty) = (self.trait_name(tr), self.show(&self.impl_self[&b]));
+                    return self.in_item(b, |c| {
+                        c.err(
+                            line(b),
+                            format!(
+                                "a second impl of `{tname}` for `{ty}`: the first is on {first}"
+                            ),
+                        )
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An impl's type with a variable for each of its own parameters.
+    fn fresh_impl(&mut self, imp: ItemId) -> Ty {
+        let inst = self.begin("", imp, None, false);
+        subst(&self.impl_self[&imp], &inst.args)
+    }
+
+    /// Each method of a trait `impl` against the trait's, after `Self` and
+    /// the impl's associated types are put in it (section 14, ruling K).
+    pub(super) fn impl_signatures(&mut self) -> R<()> {
+        for info in self.p.impls.clone() {
+            let Some(tr) = info.trait_ else { continue };
+            let Item::Impl(imp) = &self.p.items[info.item.0].1 else { unreachable!("an impl") };
+            let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
+            for (k, m) in imp.methods.iter().enumerate() {
+                let j = t
+                    .items
+                    .iter()
+                    .position(|it| matches!(it, TraitItem::Fn(f) if f.name == m.name))
+                    .expect("resolution checks the impl gives only the trait's methods");
+                self.in_item(info.item, |c| c.same_signature(info.item, k, tr, j as u32, m.line))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn same_signature(&self, imp: ItemId, k: usize, tr: ItemId, j: u32, line: usize) -> R<()> {
+        let mine = &self.sigs[&Def::Method(imp, k)];
+        let theirs = &self.sigs[&Def::TraitMethod(tr, j)];
+        let fail = |why: String| {
+            self.err(
+                line,
+                format!(
+                    "the impl of `{}` for `{}` changes the signature of `{}`: {why}",
+                    self.trait_name(tr),
+                    self.show(&self.impl_self[&imp]),
+                    mine.name
+                ),
+            )
+        };
+        let own = |item: ItemId, m: usize| -> Vec<usize> {
+            let ps = self.p.type_params.get(&item).into_iter().flatten();
+            ps.enumerate().filter(|(_, p)| p.method == Some(m)).map(|(i, _)| i).collect()
+        };
+        let (my_params, their_params) = (own(imp, k), own(tr, j as usize));
+        if my_params.len() != their_params.len() {
+            return fail(format!(
+                "it takes {}, and the trait's {}",
+                plural(my_params.len(), "type parameter"),
+                their_params.len()
+            ));
+        }
+        // The trait's signature in the impl's terms: its method's
+        // parameters the impl method's, `Self` the impl's type.
+        let n = self.p.type_params.get(&tr).map_or(0, Vec::len);
+        let mut args: Vec<Ty> = (0..n as u32).map(|i| Ty::Param(tr, i)).collect();
+        for (&a, &b) in their_params.iter().zip(&my_params) {
+            args[a] = Ty::Param(imp, b as u32);
+        }
+        args.push(self.impl_self[&imp].clone());
+        let theirs_ty = |t: &Ty| self.normalize(&subst(t, &args));
+        for (&a, &b) in their_params.iter().zip(&my_params) {
+            let set = |item: ItemId, i: usize| -> HashSet<ItemId> {
+                self.p.type_params[&item][i].bounds.iter().copied().collect()
+            };
+            if set(tr, a) != set(imp, b) {
+                return fail(format!(
+                    "`{}` is bounded otherwise than the trait's `{}`",
+                    self.param_name(imp, b as u32),
+                    self.param_name(tr, a as u32)
+                ));
+            }
+        }
+        let recv = |r: Option<(Mode, bool)>| match r {
+            Some((m, _)) => format!("takes `{}self`", mode_word(m)),
+            None => "has no `self`".to_string(),
+        };
+        if mine.receiver.map(|r| r.0) != theirs.receiver.map(|r| r.0) {
+            return fail(format!(
+                "it {}, and the trait's {}",
+                recv(mine.receiver),
+                recv(theirs.receiver)
+            ));
+        }
+        if mine.params.len() != theirs.params.len() {
+            return fail(format!(
+                "it takes {}, and the trait's {}",
+                plural(mine.params.len(), "parameter"),
+                theirs.params.len()
+            ));
+        }
+        for (p, q) in mine.params.iter().zip(&theirs.params) {
+            if p.mode != q.mode {
+                return fail(format!(
+                    "it takes `{}` as `{}{}`, and the trait's `{}` as `{}{}`",
+                    p.name,
+                    mode_word(p.mode),
+                    p.name,
+                    q.name,
+                    mode_word(q.mode),
+                    q.name
+                ));
+            }
+            let qt = theirs_ty(&q.ty);
+            // Ruling AJ: a call takes its `Order` arguments as constants
+            // only where the signature it sees, the trait's, says `Order`
+            // (ruling E), so the trait must write it so.
+            let order = self.order.map(|o| Ty::Adt(o, Vec::new()));
+            if order.as_ref() == Some(&self.normalize(&p.ty)) && order.as_ref() != Some(&q.ty) {
+                return fail(format!(
+                    "`{}` is a constant `Order` parameter (section 22), and the trait writes its `{}` as `{}`: write `Order` there",
+                    p.name,
+                    q.name,
+                    self.show(&q.ty)
+                ));
+            }
+            if p.ty != qt {
+                return fail(format!(
+                    "`{}` is a `{}`, and the trait's `{}` a `{}`",
+                    p.name,
+                    self.show(&p.ty),
+                    q.name,
+                    self.show(&qt)
+                ));
+            }
+        }
+        let ret = theirs_ty(&theirs.ret);
+        if mine.ret != ret {
+            return fail(format!(
+                "it gives `{}`, and the trait's `{}`",
+                self.show(&mine.ret),
+                self.show(&ret)
+            ));
+        }
+        if mine.from != theirs.from {
+            let from = |s: &Sig| match s.from {
+                Some(FromParam::Receiver) => "`self`".to_string(),
+                Some(FromParam::Param(n)) => format!("`{}`", s.params[n].name),
+                None => "nothing".to_string(),
+            };
+            return fail(format!(
+                "its result views {}, and the trait's {}",
+                from(mine),
+                from(theirs)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Which `impl` gives a type a trait, and what a projection of a known
+/// type is (section 14): what the checker asks while it checks, and
+/// lowering asks of each instance's types.
+pub(crate) struct Impls<'a> {
+    pub p: &'a Program,
+    /// Each `impl`'s type, in its own parameters.
+    pub impl_self: &'a HashMap<ItemId, Ty>,
+    /// Each trait impl's associated types, by name.
+    pub impl_assoc: &'a HashMap<ItemId, Vec<(String, Ty)>>,
+}
+
+impl Impls<'_> {
+    /// The `impl` of `tr` whose type `ty` is, and the impl's arguments
+    /// there; its own bounds are not checked (`lacking` does that).
+    pub(crate) fn impl_for(&self, tr: ItemId, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
+        self.p
+            .impls
+            .iter()
+            .filter(|i| i.trait_ == Some(tr))
+            .find_map(|i| Some((i.item, self.match_impl(i.item, ty)?)))
+    }
+
+    /// The arguments of `imp`'s own parameters at which its type is `ty`.
+    pub(crate) fn match_impl(&self, imp: ItemId, ty: &Ty) -> Option<Vec<Ty>> {
+        let pattern = self.impl_self.get(&imp)?;
+        let n = self.p.type_params.get(&imp).map_or(0, Vec::len);
+        let mut args = vec![None; n];
+        if !shape(pattern, ty, imp, &mut args) {
+            return None;
+        }
+        Some(
+            args.into_iter()
+                .enumerate()
+                .map(|(i, a)| a.unwrap_or(Ty::Param(imp, i as u32)))
+                .collect(),
+        )
+    }
+
+    /// `ty` with each projection of a known type made the type its `impl`
+    /// gives (`MemStore::Key` is `Word`); one of a parameter stays.
+    pub(crate) fn normalize(&self, ty: &Ty) -> Ty {
+        let n = |t: &Ty| Box::new(self.normalize(t));
+        match ty {
+            Ty::Assoc(base, tr, i) => {
+                let base = self.normalize(base);
+                if !matches!(base, Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_))
+                    && let Some((imp, args)) = self.impl_for(*tr, &base)
+                    && let Some((_, given)) = self
+                        .impl_assoc
+                        .get(&imp)
+                        .and_then(|v| v.iter().find(|(n, _)| *n == self.assoc_name(*tr, *i)))
+                {
+                    return self.normalize(&subst(given, &args));
+                }
+                Ty::Assoc(Box::new(base), *tr, *i)
+            }
+            Ty::Array(t, len) => Ty::Array(n(t), *len),
+            Ty::Slice(t) => Ty::Slice(n(t)),
+            Ty::Ptr(m, t) => Ty::Ptr(*m, n(t)),
+            Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
+            _ => ty.clone(),
+        }
+    }
+
+    fn assoc_name(&self, tr: ItemId, i: u32) -> &str {
+        let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
+        match &t.items[i as usize] {
+            TraitItem::Type { name, .. } => name,
+            TraitItem::Fn(f) => &f.name,
+        }
+    }
+}
+
+/// Whether `ty` has the shape of `pattern`, an impl's type in its own
+/// parameters, binding each of them in `args` the one way it can.
+pub(crate) fn shape(pattern: &Ty, ty: &Ty, imp: ItemId, args: &mut [Option<Ty>]) -> bool {
+    match (pattern, ty) {
+        (Ty::Param(item, i), _) if *item == imp => match &args[*i as usize] {
+            Some(bound) => bound == ty,
+            None => {
+                args[*i as usize] = Some(ty.clone());
+                true
+            }
+        },
+        (Ty::Array(p, n), Ty::Array(t, m)) => n == m && shape(p, t, imp, args),
+        (Ty::Slice(p), Ty::Slice(t)) => shape(p, t, imp, args),
+        (Ty::Ptr(a, p), Ty::Ptr(b, t)) => a == b && shape(p, t, imp, args),
+        (Ty::Adt(i, ps), Ty::Adt(j, ts)) => {
+            i == j && ps.len() == ts.len() && ps.iter().zip(ts).all(|(p, t)| shape(p, t, imp, args))
+        }
+        (Ty::Tuple(ps), Ty::Tuple(ts)) => {
+            ps.len() == ts.len() && ps.iter().zip(ts).all(|(p, t)| shape(p, t, imp, args))
+        }
+        _ => pattern == ty,
+    }
+}
+
+/// A parameter mode as written before a name: nothing for `let`.
+fn mode_word(m: Mode) -> &'static str {
+    match m {
+        Mode::Let => "",
+        Mode::Inout => "inout ",
+        Mode::Sink => "sink ",
+    }
+}

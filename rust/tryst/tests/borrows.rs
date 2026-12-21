@@ -565,3 +565,414 @@ fn a_borrow_assigned_within_its_block() {
         "`inner` is a borrow, so it cannot be moved",
     );
 }
+
+#[test]
+fn a_generic_body_is_checked_and_its_drop_flags_left_to_its_instances() {
+    // Moving a `T` twice is refused in the body as written.
+    refused(
+        "fn f[T](sink x: T) {\n let a = x;\n let b = x;\n}",
+        3,
+        "`x` is used after it was moved",
+    );
+    // Moved on one path: a flag for the non-generic body, none for the
+    // generic one, whose instance at a Copy type needs none.
+    let src = "struct S { a: Word }\nfn eat(sink s: S) {}\nfn take[T](sink t: T) {}\n";
+    let moved = ok(&format!("{src}fn f(c: bool, sink s: S) {{ if c {{ eat(s); }} }}"));
+    assert!(moved.contains("s"), "{moved:?}");
+    let moved = ok(&format!("{src}fn g[T](c: bool, sink t: T) {{ if c {{ take(t); }} }}"));
+    assert!(moved.is_empty(), "{moved:?}");
+}
+
+// --- stage 2: projections, tuples, generics, `?`, `if let`, `while let` --------
+
+/// Ten lines: a type with views of itself (section 19), a function that
+/// views its slice parameter, and helpers.
+const K: &str = "struct K { data: [Word; 4], len: Word }\n\
+                 impl K {\n\
+                 \x20fn words(self) -> [Word] from self { self.data[0..self.len] }\n\
+                 \x20fn words_mut(inout self) -> [Word] from self { self.data[0..self.len] }\n\
+                 \x20fn grow(inout self) { self.len += 1; }\n\
+                 }\n\
+                 fn total(s: [Word]) -> Word { s[0] }\n\
+                 fn make_k() -> K { K { data: [0; 4], len: 1 } }\n\
+                 fn head(s: [Word]) -> [Word] from s { s[0..1] }\n\
+                 fn eat_k(sink k: K) {}\n";
+
+fn with_k(body: &str) -> String {
+    format!("{K}{body}")
+}
+
+/// The program compiled as the command does: its error as printed.
+fn compile_error(src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-borrows-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.tst"), src).unwrap();
+    let got = detrytus_tryst::compile(&dir.join("main.tst"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    got.expect_err("accepted").to_string()
+}
+
+#[test]
+fn a_projection_borrows_its_parameter_for_its_block() {
+    refused(
+        &with_k("fn f(inout k: K) -> Word {\n let w = k.words();\n k.grow();\n w[0]\n}"),
+        13,
+        "cannot pass `k` `inout`: `w` (line 12) borrows `k` and is used later",
+    );
+    // Once `w` is last used, `k` is free again.
+    ok(&with_k("fn f(inout k: K) -> Word { let w = k.words(); let x = w[0]; k.grow(); x }"));
+    // Passed straight to a call, it is borrowed for that call.
+    ok(&with_k("fn f(inout k: K) -> Word { k.grow(); total(k.words()) }"));
+    refused(
+        &with_k("fn g(inout k: K, s: [Word]) {}\nfn f(inout k: K) {\n g(inout k, k.words());\n}"),
+        13,
+        "`k` is already passed `inout` to this call",
+    );
+    // The view stays borrowed until the call, past its own call's end.
+    refused(
+        &with_k("fn g(s: [Word], inout k: K) {}\nfn f(inout k: K) {\n g(k.words(), inout k);\n}"),
+        13,
+        "cannot pass `k` `inout`: `k` is borrowed by this call",
+    );
+    // A view from `inout self` is exclusive, and writes through.
+    ok(&with_k("fn f(inout k: K) -> Word { let w = k.words_mut(); w[0] = 1; k.len }"));
+    refused(
+        &with_k("fn f(inout k: K) {\n let w = k.words_mut();\n let n = k.len;\n w[0] = n;\n}"),
+        13,
+        "cannot read `k.len`: `w` (line 12) borrows `k` and is used later",
+    );
+    // A view of a view holds the first one's place.
+    refused(
+        &with_k(
+            "fn f(inout k: K) -> Word {\n let w = k.words();\n let h = head(w);\n k.grow();\n h[0]\n}",
+        ),
+        14,
+        "`h` (line 13) borrows `w` and is used later",
+    );
+    // What is viewed cannot move.
+    refused(
+        &with_k("fn f(sink k: K) -> Word {\n let w = k.words();\n eat_k(k);\n w[0]\n}"),
+        13,
+        "cannot move `k`: `w` (line 12) borrows `k`",
+    );
+    // A pattern on an element of an exclusive view binds exclusively.
+    let h = "struct In { v: Word }\nstruct H { a: [In; 2] }\n\
+             impl H { fn all(inout self) -> [In] from self { self.a[..] } fn ro(self) -> [In] from self { self.a[..] } }\n";
+    ok(&format!("{h}fn f(inout h: H) {{ let w = h.all(); match w[0] {{ In {{ v }} => v = 1 }} }}"));
+    refused(
+        &format!("{h}fn f(h: H) {{\n let w = h.ro();\n match w[0] {{ In {{ v }} => v = 1 }}\n}}"),
+        6,
+        "a pattern binds it from a place that is not `inout`",
+    );
+    // A view of a temporary would outlive it.
+    refused(&with_k("fn f() -> Word {\n let w = make_k().words();\n w[0]\n}"), 12, "a temporary");
+}
+
+#[test]
+fn from_names_a_let_or_inout_parameter_and_gives_a_slice() {
+    let k = "struct K { d: [Word; 2] }\n";
+    refused(
+        &format!("{k}fn f(sink k: K) -> [Word] from k {{ k.d[..] }}"),
+        2,
+        "`from` names `k`, a `sink` parameter",
+    );
+    refused(
+        &format!("{k}impl K {{\n fn w(sink self) -> [Word] from self {{ self.d[..] }}\n}}"),
+        3,
+        "`from` names `self`, a `sink` parameter",
+    );
+    refused(&format!("{k}fn f(k: K) -> Word from k {{ 1 }}"), 2, "is not a slice");
+    refused("fn f(v: [Word]) -> [Word] { v }", 1, "`-> [T] from p`");
+    // An impl's method has the trait's `from`.
+    refused(
+        &format!(
+            "{k}trait V {{ fn w(self, o: [Word]) -> [Word] from o; }}\nimpl V for K {{\n fn w(self, o: [Word]) -> [Word] from self {{ self.d[..] }}\n}}"
+        ),
+        4,
+        "changes the signature of `w`",
+    );
+    // A trait's view, through a bound.
+    ok(
+        "trait V { fn w(self) -> [Word] from self; }\nfn f[T: V](inout t: T) -> Word { let v = t.w(); v[0] }",
+    );
+}
+
+#[test]
+fn a_projection_returns_a_slice_of_its_parameter() {
+    ok("fn f(a: [Word], b: [Word]) -> [Word] from a { if b.len() > 0 { a[0..1] } else { a } }");
+    ok(&with_k("fn f(k: K) -> [Word] from k { let v = k.data[0..2]; v[1..2] }"));
+    ok(&with_k("fn f(k: K) -> [Word] from k { head(k.words()) }"));
+    refused("fn f(a: [Word], b: [Word]) -> [Word] from a {\n b\n}", 2, "a slice of `a`");
+    // A `let` copies a Copy field, and so does a pattern: neither is `k`.
+    refused(
+        &with_k("fn f(k: K) -> [Word] from k {\n let d = k.data;\n d[0..1]\n}"),
+        13,
+        "a slice of `k`",
+    );
+    refused(
+        &with_k("fn f(k: K) -> [Word] from k {\n match k { K { data, .. } => data[0..1] }\n}"),
+        12,
+        "a slice of `k`",
+    );
+    refused(
+        &with_k("fn f(k: K) -> [Word] from k {\n return make_k().words();\n}"),
+        12,
+        "a slice of `k`",
+    );
+    refused("fn f(a: [Word]) -> [Tryte] from a {\n \"abc\"\n}", 2, "a slice of `a`");
+}
+
+/// Review Focus: a borrow smuggled into a value is refused as stored.
+#[test]
+fn a_borrow_is_never_stored() {
+    refused(
+        "fn f(a: [Word; 4]) {\n let t = (a[0..2], 1);\n}",
+        2,
+        "a borrow cannot be a tuple element",
+    );
+    refused(
+        &with_k("fn f(k: K) {\n let t = (k.words(), 1);\n}"),
+        12,
+        "a borrow cannot be a tuple element",
+    );
+    refused(
+        &with_k("fn f(k: K) {\n let o = Some(k.words());\n}"),
+        12,
+        "a borrow cannot be a type argument",
+    );
+    refused(
+        "fn id[T](sink x: T) -> T { x }\nfn f(a: [Word; 4]) {\n let v = id(a[0..2]);\n}",
+        3,
+        "a borrow cannot be a type argument",
+    );
+    refused(
+        &with_k("fn look[T](x: T) {}\nfn f(k: K) {\n look(k.words());\n}"),
+        13,
+        "a borrow cannot be a type argument",
+    );
+    refused(
+        &with_k("fn f(k: K) {\n let a = [k.words(), k.words()];\n}"),
+        12,
+        "a slice cannot be an array's element",
+    );
+}
+
+#[test]
+fn a_tuple_element_moves_on_its_own() {
+    ok(&with_s("fn f() { let t = (make(), make()); eat(t.0); read(t.1); }"));
+    refused(
+        &with_s("fn f() {\n let t = (make(), make());\n eat(t.0);\n read(t.0);\n}"),
+        10,
+        "`t.0` is used after it was moved on line 9",
+    );
+    refused(
+        &with_s("fn f() {\n let t = (make(), make());\n eat(t.0);\n let u = t;\n}"),
+        10,
+        "`t` is used after `t.0` was moved on line 9",
+    );
+    ok(&with_s("fn f() { let mut t = (make(), make()); eat(t.0); t.0 = make(); let u = t; }"));
+    // A tuple pattern moves the parts it binds.
+    refused(
+        &with_s("fn f() {\n let t = (make(), 1);\n let (s, n) = t;\n eat(s);\n read(t.0);\n}"),
+        11,
+        "`t.0` is used after it was moved on line 9",
+    );
+    ok(&with_s("fn f(sink t: (S, S)) { match t { (a, _) => eat(a) } read(t.1); }"));
+    // A tuple literal moves its elements.
+    refused(
+        &with_s("fn f() {\n let s = make();\n let t = (s, 1);\n read(s);\n}"),
+        10,
+        "moved on line 9",
+    );
+    // A pattern on a borrowed tuple binds projections, which do not move.
+    refused(
+        &with_s("fn f(t: (S, Word)) {\n let (s, n) = t;\n eat(s);\n}"),
+        9,
+        "`s` is a borrow, so it cannot be moved",
+    );
+}
+
+#[test]
+fn a_type_parameter_moves_unless_it_is_copy() {
+    refused(
+        "fn f[T](sink x: T) -> (T, T) {\n (x, x)\n}",
+        2,
+        "`x` is used after it was moved on line 2",
+    );
+    ok("fn f[T: Copy](x: T) -> (T, T) { (x, x) }");
+    ok("fn f[T: Copy](sink x: T) { let a = x; let b = x; }");
+    refused("fn f[T](x: T) -> T {\n x\n}", 2, "`x` is borrowed, so it cannot be moved");
+    ok("fn f[T: Copy](x: T) -> T { x }");
+    refused(
+        "struct B[T] { v: T }\nimpl[T] B[T] {\n fn two(sink self) -> (T, T) {\n (self.v, self.v)\n }\n}",
+        4,
+        "`self.v` is used after it was moved",
+    );
+}
+
+#[test]
+fn a_generic_program_gets_its_move_and_borrow_errors_before_lowering() {
+    let e = compile_error("fn dup[T](sink x: T) -> (T, T) {\n (x, x)\n}\nfn main() -> Word { 0 }");
+    assert!(e.contains("main.tst:2: `x` is used after it was moved"), "{e}");
+    let e = compile_error(
+        "fn sw[T](inout a: T, inout b: T) {}\nfn f[T](inout x: T) {\n sw(inout x, inout x);\n}\nfn main() -> Word { 0 }",
+    );
+    assert!(e.contains("main.tst:3: cannot pass `x` `inout`"), "{e}");
+    // A generic program with neither compiles, and its unused generic
+    // emits nothing.
+    let dir = std::env::temp_dir().join(format!(
+        "detrytus-tryst-borrows-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.tst"), "fn id[T](sink x: T) -> T { x }\nfn main() -> Word { 0 }")
+        .unwrap();
+    let got = detrytus_tryst::compile(&dir.join("main.tst"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let asm = got.expect("compiles").assembly;
+    assert!(!asm.contains("id$"), "{asm}");
+}
+
+#[test]
+fn try_moves_its_operand() {
+    refused(
+        &with_s(
+            "fn f(sink r: Option[S]) -> Option[Word] {\n let s = r?;\n eat(s);\n let t = r?;\n Some(1)\n}",
+        ),
+        10,
+        "`r` is used after it was moved on line 8",
+    );
+    ok(&with_s("fn f(o: Option[Word], sink s: S) -> Option[Word] { let x = o?; eat(s); Some(x) }"));
+    // A `None` leaves at the `?`, where `s` may be moved: a drop flag;
+    // past it `s` is given again and surely moved, which needs none.
+    let moved = ok(&with_s(
+        "fn f(c: bool, o: Option[Word], sink mut s: S) -> Option[Word] { if c { eat(s); } let x = o?; s = make(); eat(s); Some(x) }",
+    ));
+    assert!(moved.contains("s"), "{moved:?}");
+    refused(
+        &with_s("fn f(r: Option[S]) -> Option[Word] {\n let s = r?;\n Some(1)\n}"),
+        8,
+        "`r` is borrowed, so it cannot be moved",
+    );
+}
+
+#[test]
+fn if_let_branches_and_while_let_loops() {
+    refused(
+        &with_s(
+            "fn f(o: Option[Word], sink s: S) {\n if let Some(x) = o { eat(s); }\n read(s);\n}",
+        ),
+        9,
+        "`s` is used after it was moved on line 8",
+    );
+    let moved = ok(&with_s("fn f(o: Option[Word], sink s: S) { if let Some(x) = o { eat(s); } }"));
+    assert!(moved.contains("s"), "{moved:?}");
+    let moved = ok(&with_s(
+        "fn f(o: Option[Word], sink s: S) { if let Some(x) = o { eat(s); } else { eat(s); } }",
+    ));
+    assert!(moved.is_empty(), "{moved:?}");
+    // The binding moves the part it names out of an owned scrutinee.
+    refused(
+        &with_s("fn f(sink o: Option[S]) {\n if let Some(x) = o { eat(x); }\n let p = o;\n}"),
+        9,
+        "`o` is used after it was moved on line 8",
+    );
+    // From an `inout` place the binding is exclusive.
+    refused(
+        &with_s(
+            "fn peek(o: Option[S]) {}\nfn f(inout o: Option[S]) {\n if let Some(x) = o {\n peek(o);\n x.x = 1;\n }\n}",
+        ),
+        10,
+        "cannot read `o`: `x` (line 9) borrows `o`",
+    );
+    // `while let` runs its block again: a move in it meets the last round's.
+    let next =
+        "fn next(inout n: Word) -> Option[Word] { n -= 1; if n > 0 { Some(n) } else { None } }\n";
+    refused(
+        &with_s(&format!(
+            "{next}fn f(sink s: S) {{\n let mut n = 3;\n while let Some(i) = next(inout n) {{\n eat(s);\n }}\n}}"
+        )),
+        11,
+        "`s` is used after it was moved on line 11",
+    );
+    let moved = ok(&with_s(&format!(
+        "{next}fn f(sink s: S) {{ let mut n = 3; while let Some(i) = next(inout n) {{ eat(s); break; }} }}"
+    )));
+    assert!(moved.contains("s"), "{moved:?}");
+    refused(
+        &with_s("fn f(sink o: Option[S]) {\n while let Some(x) = o {\n eat(x);\n }\n}"),
+        8,
+        "`o` is used after it was moved on line 8",
+    );
+}
+
+#[test]
+fn trait_default_bodies_are_checked() {
+    refused(
+        "trait Tr {\n fn twice(sink self) {\n let a = self;\n let b = self;\n }\n}",
+        4,
+        "`self` is used after it was moved on line 3",
+    );
+    refused(
+        "fn sw[T](inout a: T, inout b: T) {}\ntrait Tr {\n fn g(inout self) {\n sw(inout self, inout self);\n }\n}",
+        4,
+        "cannot pass `self` `inout`",
+    );
+    // Generic, so its drop flags are its instances'.
+    let moved = ok("trait Tr {\n fn g(sink self, c: bool) { if c { let a = self; } }\n}");
+    assert!(moved.is_empty(), "{moved:?}");
+}
+
+#[test]
+fn a_trait_method_called_by_path_takes_its_receivers_mode() {
+    let tr = "trait Tr { fn gone(sink self); fn poke(inout self, w: Word); }\n\
+              impl Tr for S { fn gone(sink self) {} fn poke(inout self, w: Word) {} }\n";
+    refused(
+        &with_s(&format!("{tr}fn f(sink s: S) {{\n Tr::gone(s);\n read(s);\n}}")),
+        11,
+        "`s` is used after it was moved on line 10",
+    );
+    refused(
+        &with_s(&format!("{tr}fn f(inout s: S) {{\n Tr::poke(inout s, s.x);\n}}")),
+        10,
+        "`s` is already passed `inout` to this call",
+    );
+}
+
+#[test]
+fn a_method_on_a_primitive_reads_its_arguments() {
+    refused(
+        "fn f() -> Word {\n let y: Word;\n let w = 3;\n w.max(y)\n}",
+        4,
+        "`y` is read before it is assigned",
+    );
+}
+
+/// A comparison reads its operands (sections 8 and 15): it is none of
+/// the moves section 8 lists, so a non-`Copy` `Eq` or `Ord` value, or a
+/// `T: Eq` or `T: Ord`, is still usable after it, borrowed or owned.
+#[test]
+fn a_comparison_reads_its_operands() {
+    let p = "#[derive(Eq, Ord)]\nstruct P { a: Word }\n";
+    ok(&format!("{p}fn f(p: P, q: P) -> bool {{ p == q }}"));
+    ok(&format!("{p}fn f(p: P, q: P) -> Trit {{ p <=> q }}"));
+    ok(&format!("{p}fn f(sink p: P, sink q: P) -> bool {{ let b = p == q; p < q }}"));
+    ok("fn f[T: Eq](a: T, b: T) -> bool { a == b }");
+    ok("fn f[T: Ord](sink a: T, sink b: T) -> bool { let x = a < b; a >= b }");
+}
+
+/// A comparison's read still meets an `inout` borrow of the same place.
+#[test]
+fn a_comparison_reads_under_an_inout_borrow() {
+    let p = "#[derive(Eq)]\nstruct P { a: Word }\nfn g(inout p: P, b: bool) {}\n";
+    refused(
+        &format!("{p}fn f(inout p: P, q: P) {{\n g(inout p, p == q);\n}}"),
+        5,
+        "cannot read `p`: `p` is already passed `inout` to this call",
+    );
+}

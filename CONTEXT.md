@@ -9906,3 +9906,529 @@ every dispatch (#278's stopgap).
   48.39 to 48.83 G against 48.62 to 48.80 G. Within noise.
 - Coruscant (x86-64 Linux) at 5b3bc69: the workspace's tests and the
   release parallel `--lib` tests (guest litmus, 26 passed), both exit 0.
+
+### 2026-12-20 · Tryst stage 2: names for generics, traits and the prelude (Task 3)
+
+Name resolution (`rust/tryst/src/resolve.rs`) learns stage 2's items and
+paths; the checker does not yet. The decisions that were not obvious:
+
+1. **The prelude is a module, loaded last.** `rust/tryst/src/prelude.tst`
+   is read by the loader after the program's own files, as the module
+   `prelude`, and every module reads it below its own names, its imports
+   and the built-in primitives. What the prelude `use`s (the variants of
+   `Option` and `Result`) is in scope too, so the file says what is
+   unqualified. A program may not name a module `prelude`. A program's own
+   item of the same name hides the prelude's.
+2. **The refusal moved from `resolve` to `check`.** The parser still
+   notes the first stage 2 construct (`Module::unsupported`); resolution
+   now accepts all of it and hands the note on in `Program::unsupported`.
+   A name that does not resolve is the resolver's error, as in stage 1.
+3. **The compiler-known traits are empty traits in the prelude** (`Copy`,
+   `Clone`, `Eq`, `Ord`, `Sync`), so a bound can name them as a
+   `Def::Trait`. Resolution refuses `impl Eq for T` and the others by
+   pointing at `#[derive]`, and refuses `Sync` unless it is `unsafe impl`
+   in the type's own module. A user trait of the same name hides them,
+   like any prelude item.
+4. **Type parameters are numbered per item.** `Def::TypeParam(item, n)`:
+   an `impl` or trait's own parameters first, then each method's in order,
+   so `n` is unique in the item. `Program::type_params` has each one's
+   name, bounds and method. A `where` bound on a parameter of its own
+   generics is that parameter's bound; any other (`S::Key: Eq`, a
+   method's word about its `impl`'s `T`) is in `Program::where_bounds`.
+5. **Projections** (`S::Key`, `Self::Key`, `T::zero`) resolve to the
+   trait's item (`Def::AssocType`, `Def::TraitMethod`, by index among the
+   trait's items) and `Program::assoc_of` names the parameter or `Self`
+   they project from. A trait impl's methods are not in the type's own
+   function table: `Type::m` does not name them, `Trait::m(x)` does.
+6. **Coherence** is checked on names: a trait `impl` stands in the
+   module of the trait or of the type (a primitive, a tuple and a blanket
+   `impl[T] Trait for T` have no module, so only the trait's), and an
+   inherent `impl` on a prelude type stands in the prelude. That an
+   `impl` gives each method and associated type its trait names, and no
+   other, is checked here too; signatures, the second `impl` of one trait
+   for one type, and the arity of type arguments are the checker's.
+7. **`Self::f`** in an `impl` of a trait names the
+   trait's function when the trait has one, as `T::f` does, and else the
+   type's own function or variant. A `where` clause is read in two passes,
+   bounds on its own parameters first, so its order does not matter.
+
+### 2026-12-20 · Tryst stage 2: generic code, traits and derive in the checker (Task 4)
+
+The checker (`rust/tryst/src/check/`) takes generics, traits, derive,
+tuples, `Self` as a type and the methods on primitives; the passes after
+it do not yet. The decisions that were not obvious:
+
+1. **A generic body is checked once, against its bounds.** A type
+   parameter is `Ty::Param(item, n)` and has what the bounds in scope give
+   it and nothing else ("`T` has no `+`"). No body is instantiated in the
+   checker; `Typed::calls` records each call's type arguments for
+   lowering, in the numbering of `Def::TypeParam` with a trait's `Self`
+   last.
+2. **Type arguments are inferred per use** (`check/infer.rs`): a
+   variable for each parameter the use leaves open, bound by the expected
+   result first (as a hint, undone if it does not fit) and then by the
+   whole call (ruling Q): the arguments whose type is their own first,
+   then each integer literal and variant of a generic enum (`None`,
+   `Ok(x)`) against what its parameter has become. So `max(1, x)` with
+   `x: Tryte` is `max[Tryte]` and `or(None, x)` types the `None`; a
+   literal defaults to `Word` only when nothing in the call gives its
+   type. A variable never outlives its use: one still open at the end is
+   an error naming the parameter, so no recorded type holds one.
+3. **Bounds are checked at the use**, with the caller's own bounds in
+   scope, and a bound that fails inside a type names the part that lacks
+   it (`Option[Pair[S, Word]]` names `S`). An `impl`'s own bounds apply
+   when it is used. A method's `where` on its `impl`'s parameter holds in
+   that method only (`WhereBound::method`). A bound on a type with no
+   parameter in it is checked where it is written, once every item's
+   `where` types are known. A `T: Ord` bound gives `Eq` and a `T: Copy`
+   bound gives `Clone` (ruling R), and `#[derive(Copy)]` needs `Clone`
+   derived too, as `Ord` needs `Eq`.
+4. **The prelude is always in the program.** Task 3's drop of its items
+   is gone, and so is the refusal of `Self` as a type. Checked stage 2
+   code the later passes cannot take is noted in `Typed::not_lowered` (the
+   first by position in the program's own code, never the prelude's), and
+   `compile` refuses it after checking, by name ("generics are not
+   lowered yet"), before exhaustiveness, the flow checks or lowering see
+   it. `?`, `if let`, `while let`, `from`, `unsafe impl` and `const fn`
+   are still the parser's refusals, and `builtin::addr`, `addr_mut` and
+   the atomic builtins the resolver's, each by name with "(stage 2)".
+   `UnsafeCell` and `AtomicWord` stay unknown names until Task 11
+   (ruling S).
+5. **A type that holds itself through a generic one has no size**
+   (`struct L { next: Option[L] }`): the walk follows fields at their
+   arguments, and a type met again inside itself at arguments that hold
+   its earlier ones (which a type that grows as it nests is) is refused,
+   so the walk ends.
+6. **Coherence between impls is checked by unification**: two impls of
+   one trait overlap when some type is both's, and the second is refused
+   naming the first. An impl's methods are compared with the trait's
+   after `Self` and the associated types are put in (ruling K).
+
+### 2026-12-20 · Tryst stage 2: `Option`, `Result`, `?`, `if let` and `while let` (Task 5)
+
+The prelude gives `Option` and `Result` their methods, and the checker
+takes `?`, `if let` and `while let`; running them waits for
+monomorphisation (Task 7). The decisions that were not obvious:
+
+1. **`?` asks the prelude's `Option` or `Result`** of its operand and of
+   the function's result, and nothing else: a program's own `Option` is
+   not the prelude's. An `Option` needs a function that returns an
+   `Option`; a `Result` one that returns a `Result` of the same error
+   type, compared exactly, as there is no conversion. Each refusal names
+   both types; in a test, which has no result, it says so. The type
+   expected of `x?` is passed to `x` as a hint (`Option[want]`, or
+   `Result[want, E]` with the function's `E`). `?` takes its operand's
+   value, so `a[i]?` on a non-`Copy` element is refused as a move out of
+   an element (R33).
+2. **`if let` is a `match` with one pattern and a wildcard**, checked as
+   one: the pattern's hold comes from the scrutinee, and without an `else`
+   the block gives `()`. `while let`'s scrutinee is a `while` condition,
+   so a `break` in it with no loop of its own is refused.
+3. **The prelude's methods take a default or an error as `sink`**
+   (`unwrap_or(sink self, sink default: T)`, `ok_or[E](sink self, sink
+   err: E)`): a `let` parameter is borrowed, and the value moves into the
+   result. tryst.md 17 had them as `let`; it now says `sink`.
+4. **A generic body emits no code until it is instantiated**
+   (`Typed::generic_body`: type parameters of its own or of its `impl`):
+   `emit` skips it, and only the prelude's reach emit before Task 7 (the
+   checker's `not_lowered` gate stops a program's own). Exhaustiveness,
+   the flow graph, moves and exclusivity check generic bodies as written,
+   so a stage 1 program goes through every pass with the whole prelude in
+   it. The move check leaves a generic body's drop flags
+   (`MoveInfo::maybe_moved`) to its instances: one whose argument is
+   `Copy` needs none.
+5. **Exhaustiveness takes a generic type's fields at its type
+   arguments**, so `Option[Trit]` needs its three `Some`s; a type
+   parameter has no constructors, so only `_` or a binding covers it. A
+   tuple is one constructor of its elements. A `let` pattern must match
+   every value (`let (a, true) = t;` is refused naming `(_, false)`), and
+   an `if let` or `while let` pattern that always matches is a warning.
+   The prelude's `Option` and `Result` variants are named bare in a
+   witness (`Some(Trit::Zero)`), as a program writes them.
+6. **`?`, `if let` and `while let` in a program's own code are noted
+   not lowered** (`Typed::not_lowered`), as the other checked stage 2
+   constructs are, until Task 7 lowers them; the flow graph does not take
+   them yet either.
+7. **Ruling Q, the rest**: an argument takes its type from the call when
+   it is a literal or arithmetic on literals (check.rs `flexible`, which
+   counts characters), or a variant of a generic enum whose values do not
+   fix every type argument: `None`, `Some(1)` and `Ok(x)` do, `Some(x)`
+   does not, and is typed first with the arguments whose type is their
+   own. So `max(1 + 1, x)`, `max('a', x)`, `pick(None, Some(x))` and
+   `two(1, Some(x))` with `x: Tryte` all check.
+
+### 2026-12-20 · Tryst stage 2: projections and generics in the move and exclusivity checks (Task 6)
+
+The flow graph takes everything the checker does: tuples, `?`, `if let`,
+`while let`, `let` patterns, trait default bodies and functions that
+return a projection (`from`, section 19), and `compile` runs the move and
+exclusivity checks before the not-lowered gate. The decisions that were
+not obvious:
+
+1. **A call that returns a view is a borrow of its `from` argument's
+   place**, as `a[i..j]` is of `a`'s: bound by `let` it is a projection
+   held in the local, shared or exclusive as the `from` parameter is, for
+   as long as the local lives; passed straight to a call it is borrowed
+   until that call. The place is the argument's as written (`k`, not
+   `k[..]`), marked as standing for a part it does not name (the
+   or-pattern `cut`), so whatever is reached through the view is taken to
+   be all of `k`. A view of a view holds the first one's place.
+2. **A view of a temporary is refused** where it is bound (`let w =
+   make().words();`): the temporary ends with its statement, and the
+   view would outlive it. Passed straight to a call
+   (`total(make().words())`) it stands (ruling V): a temporary lives
+   until its statement's outermost call returns, which lowering keeps
+   (Task 7), and tryst.md 7's "until the call returns" is reworded to
+   say so (Task 12).
+3. **What a `from` function returns is checked in the flow graph**, where
+   places are followed: each slice that reaches the return, through
+   blocks, `if`, `if let` and `match`, must be reached from the `from`
+   parameter through places, views held in locals, and calls that return
+   views of it. A field copied out first (`let d = k.data;`, or a pattern
+   binding a Copy part) is a local of its own, so `d[0..1]` is refused; a
+   string literal is too.
+4. **`from` lives in the signature** (`Sig::from`) and is checked there:
+   the result must be a slice, and the parameter `self` or a `let` or
+   `inout` one; without `from` no function returns a slice, and an
+   `extern fn` never does. An impl's method must have its trait's `from`.
+   A view bound by `let` from an `inout` parameter writes through without
+   `mut` (its local is a mutable place, and `let mut` on it is refused);
+   one from a `let` parameter is read-only, as `a[i..j]` is.
+5. **The smuggled borrows stay the checker's**: a slice as a tuple
+   element, a type argument (`Some(k.words())`, `id(a[0..2])`), an array
+   element or a field is refused where the type is made, before the flow
+   graph sees it, so no borrow is ever a value.
+6. **`?` forks**: one branch ends every scope and leaves the function, as
+   a `return` does; its operand is moved. `if let` is a `match` with a
+   wildcard, and `while let` a loop whose head reads the scrutinee and
+   binds the pattern for the round.
+7. **A trait method called by path takes its receiver first**
+   (`Tr::poke(inout s, 1)`), with the receiver's mode; the methods with no
+   signature (`len`, `clone`, the methods on primitives) read their
+   receiver and their arguments. A comparison (`==` to `<=>`) reads its
+   operands where they are: it is none of section 8's moves, so a
+   non-`Copy` `Eq` or `Ord` value, or a bounded `T`, is usable after it.
+8. **Generic bodies and trait default bodies are checked as written**: a
+   `T` without `Copy` moves on use, one bounded `Copy` is copied. A
+   trait's default body is generic (`Typed::generic_body`), so its drop
+   flags are its instances'. `compile` runs exhaustiveness, moves and
+   exclusivity, then the gate, so a generic program gets its move and
+   borrow errors (with the warnings) before "generics are not lowered
+   yet". `from` itself needs no gate: lowering already gives a slice
+   result as two words (abi.md), and a run test holds it.
+
+### 2026-12-20 · Tryst stage 2: methods on primitives, overflow in test builds, and deep expressions (Task 8, #164)
+
+Lowering takes the methods on `Tryte`, `Word` and `DWord` (section 20),
+and a test build traps `+ - *` that leave their range (section 21). The
+decisions that were not obvious:
+
+1. **How an overflow is seen.** A word sum's is its carry, the
+   `tcons(sign(a), cmp(b, sum))` that `DWord` addition already used for
+   its low words; a difference is a sum with the negated operand, which
+   is exact in a balanced range; a word product's is its `mulh`, non-zero
+   exactly when the product leaves a word. A `Tryte` operation is exact
+   in a word and overflowed where cutting it to nine trits changes it. A
+   `DWord` sum overflowed where its high words' two carries (theirs, and
+   adding the low words' carry) do not cancel. A `DWord` product fits
+   exactly when the divisor is 0 or dividing the wrapped product by it
+   gives the multiplicand back: a product that wrapped is off by a
+   multiple of 3^54, more than twice any divisor. That costs a call of
+   the division helper per `DWord` product in a test build, which is
+   where the check lives; the plain build is unchanged.
+2. **One list of panics per function**, label and message, made on first
+   use: the bounds check's and the overflow's share it.
+3. **trynum's model says where it wraps**, with `wrapping_*`: its
+   generator and the operators it compares with the trit model. Its tests
+   run as a test build, so they now trap where they relied on wrapping.
+4. **The not-lowered gate is gone**: methods on primitives were its last
+   user.
+5. **#164: the compiler runs on the main thread's 8 MB** (ruling B), not
+   256 MB. A debug build's frame holds every match arm's locals at once,
+   so the functions each pass recurses through on an expression were 8
+   to 16 KB a level. Only chains (operators, `as`, calls, methods,
+   fields, indices, `?`) reach the parser's 1,000 levels; everything else
+   nests through its 128-level limit. So in resolution, checking, the
+   flow graph and lowering, the chain kinds stay in the recursive
+   function and the rest move to one `#[inline(never)]` function beside
+   it, which leaves 1 to 7 KB a level. Most 1,000-level chains take at
+   most about 5 MB in any pass, and the worst mixes of 128 nested blocks,
+   arrays or arguments with chains between them about 4.5 MB. The
+   costliest found is a chain of user methods returning a struct
+   (`s.f().f()...`, a call and an aggregate result a level): 998 levels
+   overflow 6 MB and pass in 7 MB, so 8 MB leaves 1 to 2 MB of margin
+   (tests/deep.rs holds it, plain and through a generic impl). The 1,000
+   cap and its message stay; the explicit stacks the issue also lists
+   were not needed.
+6. **An array literal was checked twice a level.** With no expected type
+   its first element gave the element type and was then checked again,
+   which doubled the work at each level of nested arrays (`[[1][0]][0]`):
+   30 levels did not finish. It is checked once now. Found while probing
+   #164's mixed shapes.
+
+### 2026-12-20 · Tryst stage 2: the bare machine's memory map (Task 9)
+
+A Tryst program on the bare machine had its code from page 2 and its
+stack below page 4, with a reserve that made a program too big for the
+gap fail to assemble. Too small for tryfs's in-memory disk (243 blocks,
+1,594,323 words), and the reserve guarded only the build: at run time a
+deep frame went on down into the code (an illegal instruction at
+pc 66843). The decisions (tryst.md section 9):
+
+1. **The stack sits low and the boot page guards it** (ruling AA).
+   Pages 1 to 243 hold the stack, from the top of page 243 down; the
+   statics of zeros come next, then the code and the other data. A
+   program runs in ring +1, never translated (isa.md 9.5), so a guard
+   page beneath a stack at the top of RAM would need paging and ring 0
+   in the start code, or a check in every prologue. The boot page
+   refuses stores already, so an overflow stops with cause +3, with no
+   check in a frame under a page. 243 pages (3⁵) is room for a deep
+   chain of aggregate temporaries, and pages cost host memory only once
+   written.
+4. **A frame of a page or more is probed** (ruling AD, review round 1).
+   Such a frame let `sp` step from page 1 over the boot page, and its
+   stores then reached the console, power and hart controller pages: a
+   run ended with a clean exit, its status the power-off register's.
+   tryfs's block is a page, so that is the port's normal shape. The back
+   end's prologue (detrytus-tc `alloc`) stores, before `sp` moves, to the
+   word just below it, then a page lower at a time, top down, then at
+   the frame's bottom. The guarantee rests on the first probe being
+   within a word of `sp`, on every frame's saves sitting within a word
+   of its caller's `sp` (a frame under a page stores its first save,
+   `ra` or in a leaf its first saved register, at its top), and on a
+   call's stack arguments being stored top down (review round 3: stored
+   bottom up, 16,400 of them stepped over the boot page and the run
+   ended in a clean exit through the power-off register): then every
+   `sp` the stack reaches has a store within a word of it, no two
+   stores are more than a page apart, and the first store
+   below page 1 lands in the boot page. A first probe a whole page below
+   `sp`, as in round 1, stepped over the boot page under a caller whose
+   locals were written only after its call, leaving its lowest store
+   most of a page above `sp` (review round 2: a fault at page -5 after
+   zeros were stored into pages -1 to -4). One store per page of a large
+   frame, and one more; smaller frames are as they were, Trice's and
+   Rust's included, so no golden changed.
+5. **The reset code checks the RAM** (ruling AE). It runs on the boot
+   page, which every machine has, and compares the RAM size register
+   with the page of the program's last tryte (`tryst$end`, a label: the
+   program's size is known only once it is assembled, so the map cannot
+   give it as a constant). Too few pages, and it prints how many the
+   program needs and stops with status 1, rather than run a program part
+   of which was never loaded.
+2. **A static of zeros is reserved, not stored** (ruling AB). The
+   compiler decides from the initialiser (a repeat by its element, so a
+   large array costs no more than one) and gives the symbol an address
+   with `.equ`, counting up from page 244; the program section starts
+   after the last. The assembler has no unstored space after a label, as
+   labels are not constants while it lays a program out, so the compiler
+   places these statics, not the assembler. Only what is certainly zero
+   counts: `false` is −1, and a call of a `const fn` is stored.
+3. **The map is the compiler's**, `emit/map.rs`: it writes the stack's
+   pages and the program's address as `tryst$` constants before the start
+   code, which reads them. A Tryst name cannot hold `$`, so nothing
+   clashes.
+
+### 2026-12-21 · Tryst stage 2, built
+
+Stage 2 of Tryst (`docs/tryst.md` sections 13 to 23) is built:
+generics, traits and derive, tuples, the prelude's `Option`, `Result`
+and `?`, functions that return a projection, methods on primitives,
+overflow traps in test builds, the memory map, atomics and the `Sync`
+rule. The entries for Tasks 3 to 9 above hold their own decisions; this
+one holds those of monomorphisation, the atomics and the cells, which
+have no entry of their own, and the calls that cross tasks.
+
+1. **tryst.md goes to 0.4.** Task 1 wrote 0.3 before anything was
+   built, and the language's meaning has moved since: `amotlut` takes
+   the word it combines, `amotlut(p, w, table, o)`, as isa.md 7.9's
+   two-input form needs; `load` and `store` are builtins; an `Order`
+   parameter is never `inout` or `sink mut`, never a receiver, and is
+   written `Order` in a trait; `compare_exchange` returns a `Result`; a
+   temporary lives until its statement's outermost call returns; a
+   literal argument takes its type from the whole call; `Copy` needs
+   `Clone`; and the bare machine's memory map is new. The docs pass also
+   found section 6 saying a `const` may call a `const fn`, which none
+   can (a `const fn` gives a struct or enum, a `const` is a scalar), and
+   that several missing features were refused without naming them
+   (item 11).
+2. **One instance per set of type arguments and `Order` values**
+   (`lower/mono.rs`). The worklist starts from the program's own
+   functions that are neither generic nor take an `Order` (the
+   prelude's are code only where called) and follows calls breadth
+   first, so an instance's depth is its shortest chain. A symbol is the
+   compiler's spelling, a legal assembly label (ruling F): `max$Word`,
+   `bump$Acquire`, a trait
+   method under its trait (`Shape.area$Sq`, so an inherent `Sq.area`
+   cannot clash), with the characters a label cannot hold escaped so
+   the spelling is one to one. A loop whose type arguments grow is
+   found as it closes (an expanding-cycle test, as ECMA-335 II.9.2
+   describes) and has its own message (ruling W): at depth 2, "deeper
+   than 64 levels" misled. A cap of 65,536 parts per instance's types
+   backs the test where it gives up, so no program makes the compiler
+   build types past its memory; an instance larger than memory is
+   refused at the call that makes it.
+3. **Frame slots are never reused** (ruling V), so a temporary passed
+   to a call lives until its statement's outermost call returns:
+   `two(mk(1).words(), mk(50).words())` reads both views. Rust behaves
+   so, and the port passes views straight to calls. Reusing slots later
+   has to keep that span.
+4. **Derived `Clone` is a copy of the value's trytes.** Stage 2 has no
+   heap and no `Drop`, so field by field and tryte by tryte are the
+   same. It is revisited when either arrives.
+5. **An `Order` parameter is a compile-time parameter** (ruling E). The
+   ordering is bits of the instruction (`.aq`, `.rl`, `.aqrl`) and the
+   ordered load and store are different fences, so an `Order` known
+   only at run time would cost a branch per atomic. Each call passes a
+   constant, a variant or the caller's own `Order` parameter, and the
+   function is instanced per value, as a generic is per type. What
+   follows from it:
+   - A call sees a trait method's signature as the trait writes it, so
+     an `impl` parameter that becomes `Order` through an associated
+     type is refused at the `impl` (ruling AJ): a caller through a
+     generic would not know to pass a constant.
+   - An `inout` or `sink mut` `Order` parameter is refused where it is
+     declared (ruling AK), as each instance is made at one value.
+   - A receiver of type `Order` is an ordinary value and cannot feed a
+     builtin (ruling AL): instances key their other parameters, and an
+     `AtomicWord`'s receiver is the cell, not the ordering.
+   - An `extern fn` taking an `Order` has no body to instance, so it
+     receives the value at run time, as any enum argument: the address
+     of a copy of its tag, 0 for `Relaxed` to 4 for `SeqCst`. Its calls
+     still pass constants.
+   - An ordering `load` or `store` cannot take, reached through a
+     parameter, is refused at the call that makes the instance, the
+     user's call for `AtomicWord::load(Order::Release)`.
+   - The constant is still passed as an argument, so an instance stays
+     an ordinary function under abi.md; one that only hands it to
+     builtins, as `AtomicWord`'s methods do, never reads it (deferred,
+     below).
+6. **The atomics map as detrytus#116's recon** (rulings AH, AI): the
+   suffixes above, `load` and `store` with fences (Acquire `lw; fence
+   r, rw`, Release `fence rw, w; sw`, SeqCst a fence more on each), all
+   in `lower/atomic.rs` so `AtomicWord` only wraps them. The back end
+   (`detrytus-tc` `alloc`) now records what each atomic reads and
+   writes, and forgets the global loads it would reuse after any atomic
+   or `fence`: before, a load after a fence could reuse one from before
+   it, a latent fault for `detrytus ll`'s acquire fences too.
+7. **`fetch_add` wraps in every build**, as the machine's `amoadd`
+   does, where `+` on a `Word` traps in a test build (section 21). An
+   atomic counter is modular, and trapping would need a `cas` loop in
+   test builds, so the instruction under test would not be the one that
+   ships.
+8. **`UnsafeCell` and `AtomicWord`** (Task 11, ruling AM).
+   `UnsafeCell::get` is safe to call and its pointer needs `unsafe` to
+   use: Tryst has no `unsafe fn`, and a raw pointer does nothing
+   without `unsafe`. `get` gives the address of the cell itself, never
+   of a copy, because a `let` borrow of an aggregate is passed by
+   address and a cell is neither `Copy` nor `Clone`. `compare_exchange`
+   returns `Result[Word, Word]`, as Rust's does and as the port reads,
+   where 0.3 had the old word. `UnsafeCell::new` and `AtomicWord::new`
+   are `const fn`s (rulings C, H, L): a body of one literal, expanded
+   into a `static`'s data at compile time, so a static can hold an
+   `AtomicWord` though its field is private. A raw pointer cast from a
+   constant is a constant, so a static can hold one. The prelude's
+   functions are code only where a program calls them, else every
+   program carried `AtomicWord::new`.
+9. **The `Sync` rule in its concrete form.** A type is `Sync` unless it
+   holds an `UnsafeCell` or a raw pointer, directly, through fields or
+   through type arguments, and has no `unsafe impl Sync`; the search
+   stops at a field whose type has one (ruling I), so a struct holding
+   an `AtomicWord` is `Sync`. Only a non-`mut` static is checked, since
+   statics are the only data threads share in stage 2; `static mut` is
+   `unsafe` already. A bound cannot name `Sync` yet.
+10. **A word futex, recorded for trylobite.** Stage 2 has no lock type.
+    A lock a Tryst server builds on an `AtomicWord` spins on
+    `compare_exchange`; to sleep while held it needs a futex keyed by
+    that word, and whether trylobite's `sys_futex`, which trystd's locks
+    use today, takes one is for trylobite's port to settle (#116 left
+    it open). Not built, as the design said: stage 2's proof needs no
+    lock. Tryst has no `wrs` builtin either.
+
+11. **What stage 2 lacks is refused by name, in one form** (ruling AN):
+    `WHAT is not supported yet (WHEN)`, from `error::not_yet`, where
+    `WHEN` is the stage or, where the design names none, what it waits
+    on. The docs pass found `Drop`, `Send`, `Vec`, `Box`, `String` and
+    the operator traits refused as unknown names, a match guard and a
+    macro call as syntax errors, `use std::..` as a missing module and
+    `&x` with no pointer to `builtin::addr`, against the plan's rule
+    that each be refused naming it and its stage. Now:
+    - stage 3: a closure, a match guard, `Drop`, `Send`, a `Sync`
+      bound, `Vec`, `Box` and `String` (as needing the heap), and the
+      operator traits (`Add` to `IndexMut` and the `Assign` forms);
+    - "whether macros come at all is a later decision": a call `m!(..)`
+      or `macro_rules!`, as the stage 2 design says of macros;
+    - "until a second crate moves": a `use` whose first name the root
+      module does not have (the message keeps saying so, as a `use`
+      path starts at the root), a path from `std`, `core` or
+      `alloc`, and `extern crate foo;`, as the design says of crate
+      imports;
+    - `dyn`, `async` and `await` keep "not planned for Tryst", as the
+      design has them; `&x` and `&mut x` point to `inout x`,
+      `builtin::addr` and `addr_mut`, since they are not later features.
+    A name is refused only when the program leaves it unknown (the
+    resolver asks after the program's own names), so a program's own
+    `Vec` or module `std` works. Match guards and operator traits had
+    no stage in the design; ruling AN gives them stage 3. A function
+    pointer type, `fn(Word) -> Word`, takes the form with "no stage
+    planned", as tryst.md 12 has function pointers, and so does a type
+    alias, `type X = Y;`, which no design names. tryfs has three
+    (`Error`, `Result[T]`, `Slot`); the port writes the types out until
+    the owner gives aliases a stage. A path from `prelude` is refused
+    as the prelude's names need none, and a program's own `Order` or
+    `Sync` is told from the prelude's in the message.
+12. **A tuple has two or more elements** (ruling D). `(a,)` is refused
+    and `(a)` is `a` in parentheses. A one-element tuple buys nothing
+    the port needs, and a struct of one field says the same more
+    plainly; it is easy to add later, where taking it away would not
+    be.
+13. **Nested copies keep their labels apart** (ruling AP). The back
+    end (`detrytus-tc` `alloc::inline`) renamed only the labels under a
+    callee's own name when it copied the callee into a caller, so the
+    labels of copies the callee held of its own callees (`mx$1_1`) came
+    along unchanged. Tryst keeps every function's own code, so `big`'s
+    code and its copy in `main` both defined `mx$1_1`, and the program
+    failed to assemble: section 13's own example did, and review found
+    the fault on main at c88dd64 too. Trice drops a function that is
+    copied wherever it is called, which hid the fault there; one that
+    something else names (an `asm` block) stays, and met it too. Every
+    label the copied body defines is renamed now. No golden moved.
+
+**Deferred, still**
+
+- A bound naming `Sync` (`T: Sync`) is refused (stage 3).
+- A call of an `Order`-instanced function stores the constant `Order`
+  argument, which the instance does not read: a dead store per call.
+- A tuple literal is not a constant, so a `static` cannot hold one.
+- `.checked_add(1).unwrap()` chains compile in roughly quadratic time:
+  499 links take about 10 s in a debug build.
+- Compile time is roughly cubic in the depth of an instance chain,
+  which the 64-level limit bounds.
+- Exhaustiveness (`exhaust.rs`, `usefulness.rs`) substitutes a generic
+  type's fields without normalising projections in them, so a match
+  that covers every variant of a field typed `T::K` is falsely refused
+  as not covering `W { .. }`. `exhaust.rs` holds the case, ignored
+  until it is fixed.
+- Trice's `long_call` and `detrytus ll`'s lowering store a call's stack
+  arguments bottom up, so the boot page's guard against a stack
+  overflow (Task 9) holds for Tryst only.
+- A reserved static of zeros has no label, so the debugger's `where`
+  shows its addresses unnamed.
+- `t.01` is read as `t.1`.
+- `impl Tr for [Word] {}` is accepted, though a slice cannot be a
+  receiver anyone calls it on.
+- Two blanket impls that need each other give no cycle message.
+- A view of a `static mut` is not tracked by the exclusivity check: it
+  is reached only in `unsafe`, the program's to answer for.
+- A call's bound errors are reported after its argument errors, so an
+  argument error can hide the bound that caused it.
+- A generic struct literal as an argument is not typed from the rest of
+  the call, as a literal or a variant is (ruling Q).
+
+**Still refused without the form**
+
+- A tuple literal in a static's initialiser says "this is not a
+  constant expression"; calling a value that is not a function says
+  function pointers are not supported yet, and a pointer to a slice is
+  named, both with no stage; `for` over anything but a range says
+  iterators come with stage 3; `Iterator` and the other traits of
+  stage 3's library are unknown names.

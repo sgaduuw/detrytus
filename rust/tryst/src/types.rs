@@ -1,4 +1,5 @@
-//! Tryst's types (docs/tryst.md section 3) and their layout in memory
+//! Tryst's types (docs/tryst.md sections 3, 13 and 16), what the
+//! compiler-known traits hold of (section 15), and their layout in memory
 //! (abi.md section 1).
 //!
 //! Public only for the crate's integration tests (tests/), which test it
@@ -6,7 +7,8 @@
 
 use std::collections::HashMap;
 
-use crate::resolve::{ItemId, Prim, Program};
+use crate::resolve::{ItemId, PRELUDE, Prim, Program};
+use crate::syntax::{Item, TraitItem};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -23,8 +25,22 @@ pub enum Ty {
     Slice(Box<Ty>),
     /// `*mut T` when true, `*const T` when false.
     Ptr(bool, Box<Ty>),
-    Struct(ItemId),
-    Enum(ItemId),
+    /// A struct or an enum, with its type arguments: none for one that is
+    /// not generic.
+    Adt(ItemId, Vec<Ty>),
+    /// `(A, B)`: two or more elements (section 16).
+    Tuple(Vec<Ty>),
+    /// A type parameter: the item that declares it and its index there
+    /// (`Def::TypeParam`). In a trait, the index after its methods'
+    /// parameters is `Self`, the type the trait is for.
+    Param(ItemId, u32),
+    /// An associated type of a type that is not known here (`S::Key`): the
+    /// type, the trait and the associated type's index among the trait's
+    /// items. One of a known type is the type its `impl` gives.
+    Assoc(Box<Ty>, ItemId, u32),
+    /// A type argument the checker is inferring at one call. Never in a
+    /// checked program.
+    Var(u32),
     /// What `return`, `break`, `continue` and `panic` give: no value,
     /// so it fits where any type is expected.
     Never,
@@ -69,22 +85,110 @@ impl Ty {
     }
 }
 
-/// Copied when used rather than moved (section 8): the primitives, `()`,
-/// raw pointers, and arrays of these. Stage 1 has no user `Copy` types.
-pub fn is_copy(ty: &Ty) -> bool {
-    match ty {
-        Ty::Bool
-        | Ty::Trit
-        | Ty::Tryte
-        | Ty::Word
-        | Ty::DWord
-        | Ty::Float
-        | Ty::Unit
-        | Ty::Ptr(..)
-        | Ty::Never => true,
-        Ty::Array(t, _) => is_copy(t),
-        Ty::Slice(_) | Ty::Struct(_) | Ty::Enum(_) => false,
+/// The compiler-known traits a struct or an enum derives (section 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Derived {
+    Copy,
+    Clone,
+    Eq,
+    Ord,
+}
+
+impl Derived {
+    pub const ALL: [Derived; 4] = [Derived::Copy, Derived::Clone, Derived::Eq, Derived::Ord];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Derived::Copy => "Copy",
+            Derived::Clone => "Clone",
+            Derived::Eq => "Eq",
+            Derived::Ord => "Ord",
+        }
     }
+
+    pub fn from_name(name: &str) -> Option<Derived> {
+        Derived::ALL.into_iter().find(|d| d.name() == name)
+    }
+}
+
+/// What a type parameter or a projection has of the compiler-known traits:
+/// what the bounds in scope give it.
+pub type Bounded<'a> = &'a dyn Fn(&Ty, Derived) -> bool;
+
+/// The innermost part of `ty` that lacks the compiler-known trait `d`
+/// (section 15), or `None` when `ty` has it: a struct or enum has what it
+/// derives when its type arguments have it too, an array or a tuple what
+/// its elements have, a slice nothing. `Copy` types are `Clone`.
+pub fn missing(
+    ty: &Ty,
+    d: Derived,
+    derives: &HashMap<ItemId, Vec<Derived>>,
+    bounded: Bounded,
+) -> Option<Ty> {
+    let has = match ty {
+        Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord | Ty::Never => true,
+        Ty::Bool | Ty::Unit | Ty::Ptr(..) => d != Derived::Ord,
+        // Its `==` has a NaN (section 4).
+        Ty::Float => matches!(d, Derived::Copy | Derived::Clone),
+        Ty::Slice(_) | Ty::Var(_) => false,
+        Ty::Array(t, _) => return missing(t, d, derives, bounded),
+        Ty::Tuple(ts) => return ts.iter().find_map(|t| missing(t, d, derives, bounded)),
+        Ty::Adt(id, args) => {
+            if !derives.get(id).is_some_and(|ds| ds.contains(&d)) {
+                return Some(ty.clone());
+            }
+            return args.iter().find_map(|a| missing(a, d, derives, bounded));
+        }
+        Ty::Param(..) | Ty::Assoc(..) => bounded(ty, d),
+    };
+    (!has).then(|| ty.clone())
+}
+
+/// Copied when used rather than moved (section 8): the primitives, `()`,
+/// raw pointers, a type that derives `Copy`, a parameter bounded by it,
+/// and arrays and tuples of these.
+pub fn is_copy(ty: &Ty, derives: &HashMap<ItemId, Vec<Derived>>, bounded: Bounded) -> bool {
+    missing(ty, Derived::Copy, derives, bounded).is_none()
+}
+
+/// `ty` with each type parameter `Param(_, i)` made `args[i]`: `ty` is
+/// written in one item's parameters (a callee's signature, a generic
+/// type's fields) and `args` are that item's arguments. A parameter past
+/// the end of `args` stays. A projection of an argument stays a
+/// projection: the checker gives it the type its `impl` names.
+pub fn subst(ty: &Ty, args: &[Ty]) -> Ty {
+    map_params(ty, &|_, i| args.get(i as usize).cloned())
+}
+
+/// `ty` with each type parameter that `f` gives a type for replaced.
+pub(crate) fn map_params(ty: &Ty, f: &dyn Fn(ItemId, u32) -> Option<Ty>) -> Ty {
+    let m = |t: &Ty| Box::new(map_params(t, f));
+    match ty {
+        Ty::Param(item, i) => f(*item, *i).unwrap_or_else(|| ty.clone()),
+        Ty::Array(t, n) => Ty::Array(m(t), *n),
+        Ty::Slice(t) => Ty::Slice(m(t)),
+        Ty::Ptr(mutable, t) => Ty::Ptr(*mutable, m(t)),
+        Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| map_params(a, f)).collect()),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| map_params(t, f)).collect()),
+        Ty::Assoc(base, tr, i) => Ty::Assoc(m(base), *tr, *i),
+        _ => ty.clone(),
+    }
+}
+
+/// Whether `ty` holds anything `f` says yes to, itself included.
+pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
+    f(ty)
+        || match ty {
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => any_part(t, f),
+            Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().any(|t| any_part(t, f)),
+            _ => false,
+        }
+}
+
+/// Whether `ty` is generic: it holds a type parameter or a projection, so
+/// its layout is known only once instantiated.
+pub fn is_generic(ty: &Ty) -> bool {
+    any_part(ty, &|t| matches!(t, Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_)))
 }
 
 /// A type as the programmer writes it, for messages.
@@ -101,9 +205,35 @@ pub fn name(ty: &Ty, p: &Program) -> String {
         Ty::Slice(t) => format!("[{}]", name(t, p)),
         Ty::Ptr(true, t) => format!("*mut {}", name(t, p)),
         Ty::Ptr(false, t) => format!("*const {}", name(t, p)),
-        Ty::Struct(id) | Ty::Enum(id) => p.items[id.0].0.join("::"),
+        Ty::Adt(id, args) => {
+            // The prelude's types are named as a program names them.
+            let path = &p.items[id.0].0;
+            let path = if path[0] == PRELUDE { &path[1..] } else { &path[..] };
+            if args.is_empty() {
+                path.join("::")
+            } else {
+                format!("{}[{}]", path.join("::"), list(args, p))
+            }
+        }
+        Ty::Tuple(ts) => format!("({})", list(ts, p)),
+        Ty::Param(item, i) => match p.type_params.get(item).and_then(|ps| ps.get(*i as usize)) {
+            Some(info) => info.name.clone(),
+            None => "Self".into(),
+        },
+        Ty::Assoc(base, tr, i) => {
+            let Item::Trait(t) = &p.items[tr.0].1 else { unreachable!("a trait") };
+            let TraitItem::Type { name: n, .. } = &t.items[*i as usize] else {
+                unreachable!("an associated type")
+            };
+            format!("{}::{n}", name(base, p))
+        }
+        Ty::Var(_) => "_".into(),
         Ty::Never => "!".into(),
     }
+}
+
+fn list(tys: &[Ty], p: &Program) -> String {
+    tys.iter().map(|t| name(t, p)).collect::<Vec<_>>().join(", ")
 }
 
 /// A field of a struct or of an enum variant. A tuple variant's fields
@@ -139,54 +269,107 @@ const TWO_WORDS: Layout = Layout { size: 6, word_aligned: true };
 /// larger.
 pub const MEMORY_TRYTES: i64 = 7_625_597_484_987;
 
+/// How a field's type, written in its struct's or enum's parameters, is
+/// made the type it is at the arguments put in: each projection the type
+/// its `impl` gives (`Impls::normalize`). Layouts take it so a field of
+/// an associated type is laid out as the field is read.
+pub type Norm<'a> = &'a dyn Fn(&Ty) -> Ty;
+
+/// The `Norm` of a program without associated types: a type as written.
+pub fn as_written(ty: &Ty) -> Ty {
+    ty.clone()
+}
+
+/// Why a type has no layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLayout {
+    /// It is larger than memory, `MEMORY_TRYTES`.
+    LargerThanMemory,
+    /// It is generic, or holds a projection not yet known: its instances
+    /// have layouts.
+    Generic,
+}
+
 impl Adts {
     /// A type's size and alignment (abi.md 1). The checker refuses a type
-    /// that contains itself or is larger than memory, so for a checked
-    /// program this always ends and never overflows.
-    pub fn layout(&self, ty: &Ty) -> Layout {
-        self.try_layout(ty).expect("the checker refuses a type larger than memory")
+    /// that contains itself, and it and monomorphisation one larger than
+    /// memory, so for a lowered program this always ends and never
+    /// overflows.
+    pub fn layout(&self, ty: &Ty, norm: Norm) -> Layout {
+        self.try_layout(ty, norm).expect("a lowered type fits memory")
     }
 
-    /// A type's layout, or `None` when it is larger than memory.
-    pub fn try_layout(&self, ty: &Ty) -> Option<Layout> {
+    /// A type's layout, or why it has none.
+    pub fn try_layout(&self, ty: &Ty, norm: Norm) -> Result<Layout, NoLayout> {
         let l = match ty {
             Ty::Bool | Ty::Trit | Ty::Tryte => TRYTE,
             Ty::Word | Ty::Float | Ty::Ptr(..) => WORD,
             Ty::DWord | Ty::Slice(_) => TWO_WORDS,
             Ty::Unit | Ty::Never => Layout { size: 0, word_aligned: false },
             Ty::Array(t, n) => {
-                let e = self.try_layout(t)?;
-                Layout { size: e.size.checked_mul(*n)?, word_aligned: e.word_aligned }
+                let e = self.try_layout(t, norm)?;
+                let size = e.size.checked_mul(*n).ok_or(NoLayout::LargerThanMemory)?;
+                Layout { size, word_aligned: e.word_aligned }
             }
-            Ty::Struct(s) => self.try_struct_layout(*s)?.1,
-            Ty::Enum(e) => self.try_enum_layout(*e)?.layout,
+            Ty::Adt(id, args) if self.enums.contains_key(id) => {
+                self.try_enum_layout(*id, args, norm)?.layout
+            }
+            Ty::Adt(id, args) => self.try_struct_layout(*id, args, norm)?.1,
+            // Laid out as a struct of the same fields (section 16).
+            Ty::Tuple(ts) => place(&self.try_layouts(ts.iter(), norm)?).1,
+            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => return Err(NoLayout::Generic),
         };
-        (l.size <= MEMORY_TRYTES).then_some(l)
+        if l.size <= MEMORY_TRYTES { Ok(l) } else { Err(NoLayout::LargerThanMemory) }
     }
 
-    /// A struct's field offsets from its address, and its layout.
-    pub fn struct_layout(&self, s: ItemId) -> (Vec<i64>, Layout) {
-        self.try_struct_layout(s).expect("the checker refuses a type larger than memory")
+    fn try_layouts<'t>(
+        &self,
+        tys: impl Iterator<Item = &'t Ty>,
+        norm: Norm,
+    ) -> Result<Vec<Layout>, NoLayout> {
+        tys.map(|t| self.try_layout(t, norm)).collect()
     }
 
-    fn try_struct_layout(&self, s: ItemId) -> Option<(Vec<i64>, Layout)> {
-        let fields =
-            self.structs[&s].iter().map(|f| self.try_layout(&f.ty)).collect::<Option<Vec<_>>>()?;
-        Some(place(&fields))
+    /// A struct's field offsets from its address, and its layout, at
+    /// type arguments `args` (none for a struct that is not generic).
+    pub fn struct_layout(&self, s: ItemId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        self.try_struct_layout(s, args, norm).expect("a lowered type fits memory")
     }
 
-    /// An enum's tag and each variant's payload offsets (abi.md 1.3):
-    /// the one place the enum layout is decided (R41), so a change to
-    /// abi.md's rule changes only this.
-    pub fn enum_layout(&self, e: ItemId) -> EnumLayout {
-        self.try_enum_layout(e).expect("the checker refuses a type larger than memory")
+    /// A tuple's element offsets from its address, and its layout: a
+    /// struct's of the same fields (section 16).
+    pub fn tuple_layout(&self, elems: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        place(&self.try_layouts(elems.iter(), norm).expect("a lowered type fits memory"))
     }
 
-    fn try_enum_layout(&self, e: ItemId) -> Option<EnumLayout> {
+    /// The types of `fields` at `args`, as `norm` makes them: the types
+    /// lowering reads the fields at, and lays them out at.
+    pub fn field_types(fields: &[Field], args: &[Ty], norm: Norm) -> Vec<Ty> {
+        fields.iter().map(|f| norm(&subst(&f.ty, args))).collect()
+    }
+
+    fn try_struct_layout(
+        &self,
+        s: ItemId,
+        args: &[Ty],
+        norm: Norm,
+    ) -> Result<(Vec<i64>, Layout), NoLayout> {
+        let tys = Adts::field_types(&self.structs[&s], args, norm);
+        Ok(place(&self.try_layouts(tys.iter(), norm)?))
+    }
+
+    /// An enum's tag and each variant's payload offsets (abi.md 1.3) at
+    /// type arguments `args`: the one place the enum layout is decided
+    /// (R41), so a change to abi.md's rule changes only this.
+    pub fn enum_layout(&self, e: ItemId, args: &[Ty], norm: Norm) -> EnumLayout {
+        self.try_enum_layout(e, args, norm).expect("a lowered type fits memory")
+    }
+
+    fn try_enum_layout(&self, e: ItemId, args: &[Ty], norm: Norm) -> Result<EnumLayout, NoLayout> {
         let variants = self.enums[&e]
             .iter()
-            .map(|v| v.iter().map(|f| self.try_layout(&f.ty)).collect::<Option<Vec<_>>>())
-            .collect::<Option<Vec<_>>>()?;
+            .map(|v| self.try_layouts(Adts::field_types(v, args, norm).iter(), norm))
+            .collect::<Result<Vec<_>, _>>()?;
         let tag = if variants.iter().flatten().any(|l| l.word_aligned) { WORD } else { TRYTE };
         let mut payloads = Vec::new();
         let mut size = tag.size;
@@ -200,7 +383,7 @@ impl Adts {
             size = size.max(l.size);
         }
         let layout = Layout { size: round(size, tag.word_aligned), word_aligned: tag.word_aligned };
-        Some(EnumLayout { tag, tag_offset, payloads, layout })
+        Ok(EnumLayout { tag, tag_offset, payloads, layout })
     }
 }
 
@@ -264,10 +447,10 @@ mod tests {
         let mut adts = Adts::default();
         let s = ItemId(0);
         adts.structs.insert(s, [Ty::Word, Ty::Tryte, Ty::Tryte, Ty::Word].map(field).to_vec());
-        let (offsets, l) = adts.struct_layout(s);
+        let (offsets, l) = adts.struct_layout(s, &[], &as_written);
         assert_eq!(offsets, vec![0, 2, 3, 6]);
         assert_eq!(l, Layout { size: 9, word_aligned: true });
-        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Struct(s)), 2)).size, 18);
+        assert_eq!(adts.layout(&Ty::Array(Box::new(Ty::Adt(s, vec![])), 2), &as_written).size, 18);
     }
 
     #[test]
@@ -279,7 +462,7 @@ mod tests {
             shape,
             vec![vec![], vec![field(Ty::Word)], vec![field(Ty::Word), field(Ty::Tryte)]],
         );
-        let shape = adts.enum_layout(shape);
+        let shape = adts.enum_layout(shape, &[], &as_written);
         assert_eq!((shape.tag, shape.tag_offset), (WORD, 0));
         assert_eq!(shape.payloads, vec![vec![], vec![3], vec![3, 5]]);
         assert_eq!(shape.layout, Layout { size: 9, word_aligned: true });
@@ -289,31 +472,70 @@ mod tests {
             key,
             vec![vec![], vec![field(Ty::Tryte)], vec![field(Ty::Trit), field(Ty::Tryte)]],
         );
-        let key = adts.enum_layout(key);
+        let key = adts.enum_layout(key, &[], &as_written);
         assert_eq!((key.tag, key.tag_offset), (TRYTE, 0));
         assert_eq!(key.payloads, vec![vec![], vec![1], vec![1, 2]]);
         assert_eq!(key.layout, Layout { size: 3, word_aligned: false });
         // A fieldless enum is its tag alone.
         let unit = ItemId(2);
         adts.enums.insert(unit, vec![vec![], vec![]]);
-        assert_eq!(adts.layout(&Ty::Enum(unit)), TRYTE);
+        assert_eq!(adts.layout(&Ty::Adt(unit, vec![]), &as_written), TRYTE);
     }
 
     #[test]
     fn copy_types() {
-        assert!(is_copy(&Ty::Array(Box::new(Ty::Ptr(false, Box::new(Ty::Word))), 3)));
-        assert!(!is_copy(&Ty::Array(Box::new(Ty::Struct(ItemId(0))), 3)));
-        assert!(!is_copy(&Ty::Slice(Box::new(Ty::Word))));
-        assert!(!is_copy(&Ty::Enum(ItemId(0))));
+        let none = HashMap::new();
+        let unbounded = |_: &Ty, _| false;
+        let copy = |t: &Ty| is_copy(t, &none, &unbounded);
+        assert!(copy(&Ty::Array(Box::new(Ty::Ptr(false, Box::new(Ty::Word))), 3)));
+        assert!(!copy(&Ty::Array(Box::new(Ty::Adt(ItemId(0), vec![])), 3)));
+        assert!(!copy(&Ty::Slice(Box::new(Ty::Word))));
+        assert!(!copy(&Ty::Adt(ItemId(0), vec![])));
+        assert!(!copy(&Ty::Param(ItemId(0), 0)));
+        assert!(copy(&Ty::Tuple(vec![Ty::Word, Ty::Bool])));
+        // A derived Copy holds when the type arguments are Copy.
+        let derives = HashMap::from([(ItemId(0), vec![Derived::Copy])]);
+        let pair = |t: Ty| Ty::Adt(ItemId(0), vec![t]);
+        assert!(is_copy(&pair(Ty::Word), &derives, &unbounded));
+        let slice = Ty::Slice(Box::new(Ty::Word));
+        assert_eq!(missing(&pair(slice.clone()), Derived::Copy, &derives, &unbounded), Some(slice));
+        let bounded = |t: &Ty, d| *t == Ty::Param(ItemId(1), 0) && d == Derived::Copy;
+        assert!(is_copy(&pair(Ty::Param(ItemId(1), 0)), &derives, &bounded));
+    }
+
+    #[test]
+    fn subst_replaces_the_items_parameters() {
+        let t = Ty::Tuple(vec![Ty::Param(ItemId(0), 1), Ty::Param(ItemId(0), 0)]);
+        assert_eq!(subst(&t, &[Ty::Word, Ty::Bool]), Ty::Tuple(vec![Ty::Bool, Ty::Word]));
+        assert_eq!(subst(&t, &[Ty::Word]), Ty::Tuple(vec![Ty::Param(ItemId(0), 1), Ty::Word]));
+    }
+
+    #[test]
+    fn a_generic_types_layout_is_its_instances() {
+        // Option[T] { None, Some(T) } at Tryte and at Word.
+        let mut adts = Adts::default();
+        let opt = ItemId(0);
+        adts.enums.insert(opt, vec![vec![], vec![field(Ty::Param(opt, 0))]]);
+        let at = |t| adts.layout(&Ty::Adt(opt, vec![t]), &as_written);
+        assert_eq!(at(Ty::Tryte), Layout { size: 2, word_aligned: false });
+        assert_eq!(at(Ty::Word), Layout { size: 6, word_aligned: true });
+        let pair = Ty::Tuple(vec![Ty::Word, Ty::Tryte]);
+        assert_eq!(adts.layout(&pair, &as_written), Layout { size: 6, word_aligned: true });
     }
 
     #[test]
     fn a_type_larger_than_memory_has_no_layout() {
         let adts = Adts::default();
         let words = |n| Ty::Array(Box::new(Ty::Word), n);
-        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3)).map(|l| l.size), Some(MEMORY_TRYTES));
-        assert_eq!(adts.try_layout(&words(MEMORY_TRYTES / 3 + 1)), None);
+        assert_eq!(
+            adts.try_layout(&words(MEMORY_TRYTES / 3), &as_written).map(|l| l.size),
+            Ok(MEMORY_TRYTES)
+        );
+        assert_eq!(
+            adts.try_layout(&words(MEMORY_TRYTES / 3 + 1), &as_written),
+            Err(NoLayout::LargerThanMemory)
+        );
         let huge = Ty::Array(Box::new(words(i64::MAX / 2)), i64::MAX / 2);
-        assert_eq!(adts.try_layout(&huge), None);
+        assert_eq!(adts.try_layout(&huge, &as_written), Err(NoLayout::LargerThanMemory));
     }
 }
