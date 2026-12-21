@@ -607,3 +607,89 @@ fn a_program_without_atomics_has_none_of_their_code() {
     assert!(!asm.contains("AtomicWord"), "{asm}");
     assert!(!asm.contains("UnsafeCell"), "{asm}");
 }
+
+// --- review round 1 -----------------------------------------------------------
+
+/// A word bound by a plain pattern straight from a scalar scrutinee
+/// (`match w { v => .. }`, `if let v = w`) has a home in memory when its
+/// address is taken, as a binding inside `Some(v)` has (section 22).
+#[test]
+fn the_address_of_a_binding_of_a_whole_scalar() {
+    let src = "fn f(w: Word) -> Word { match w { 1 => 0, v => unsafe { *builtin::addr(v) } } }
+fn main() -> Word {
+    let w = 2;
+    let x = if let v = w { unsafe { *builtin::addr(v) } } else { 0 };
+    f(3) * 10 + x
+}";
+    assert_eq!(run(src).0, 32);
+}
+
+/// An or-pattern's alternatives share one binding, so an addressed one
+/// gets one home, whichever alternative matched; and the other scalar
+/// scrutinees the review found: a call's result and a field.
+#[test]
+fn the_address_of_a_binding_in_an_or_pattern_and_of_other_scrutinees() {
+    let src = "struct P { a: Word }
+fn g() -> Word { 4 }
+fn f(w: Word) -> Word { match w { v | v => unsafe { *builtin::addr(v) } } }
+fn main() -> Word {
+    let p = P { a: 5 };
+    let x = match g() { v => unsafe { *builtin::addr(v) } };
+    let y = match p.a { v => unsafe { *builtin::addr(v) } };
+    f(3) * 100 + x * 10 + y
+}";
+    assert_eq!(run(src).0, 345);
+}
+
+/// A pattern binding of a static's `AtomicWord`, by `match` and `if
+/// let`, through a struct and an enum, reaches the static's own word.
+#[test]
+fn a_pattern_binding_of_a_static_atomic_is_the_static() {
+    let src = "struct Counter { hits: AtomicWord }
+static C: Counter = Counter { hits: AtomicWord::new(0) };
+static S: Option[AtomicWord] = Some(AtomicWord::new(10));
+fn main() -> Word {
+    match C { Counter { hits } => hits.fetch_add(1, Order::Relaxed) };
+    if let Counter { hits } = C { hits.fetch_add(1, Order::Relaxed); }
+    match S { Some(a) => a.fetch_add(1, Order::Relaxed), None => 0 };
+    if let Some(a) = S { a.fetch_add(1, Order::Relaxed); }
+    let s = match S { Some(a) => a.load(Order::Relaxed), None => -1 };
+    C.hits.load(Order::Relaxed) * 100 + s
+}";
+    assert_eq!(run(src).0, 2 * 100 + 12);
+}
+
+/// A static array of `AtomicWord`s indexed at run time, and passed as an
+/// array and as a slice `let` parameter: every update lands in the static.
+/// (`[AtomicWord::new(0); 3]` is refused: a repeat copies, and an
+/// `AtomicWord` is not `Copy`.)
+#[test]
+fn a_static_array_of_atomics_is_never_copied() {
+    let src =
+        "static A: [AtomicWord; 3] = [AtomicWord::new(0), AtomicWord::new(0), AtomicWord::new(0)];
+fn bump_all(a: [AtomicWord; 3]) { for i in 0..3 { a[i].fetch_add(1, Order::Relaxed); } }
+fn bump_view(s: [AtomicWord]) { for i in 0..s.len() { s[i].fetch_add(10, Order::Relaxed); } }
+fn main() -> Word {
+    for i in 0..3 { A[i].fetch_add(i * 100, Order::Relaxed); }
+    bump_all(A);
+    bump_view(A[1..3]);
+    A[0].load(Order::Relaxed) + A[1].load(Order::Relaxed) * 1000
+        + A[2].load(Order::Relaxed) * 1000000
+}";
+    assert_eq!(run(src).0, 1 + 111 * 1000 + 211 * 1000000);
+}
+
+/// The reviewer's g3: a static read, bumped by a call that is never
+/// copied into its caller (it recurses), and read again.
+#[test]
+fn a_static_read_around_a_recursive_call() {
+    let src = "static C: AtomicWord = AtomicWord::new(3);
+fn bump(n: Word) -> Word { if n > 0 { bump(n - 1) } else { C.fetch_add(1, Order::Relaxed) } }
+fn main() -> Word {
+    let a = C.load(Order::Relaxed);
+    bump(2);
+    let b = C.load(Order::Relaxed);
+    a * 10 + b
+}";
+    assert_eq!(run(src).0, 34);
+}

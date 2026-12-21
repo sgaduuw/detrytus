@@ -8,7 +8,7 @@
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::{Hold, LocalKind};
 use crate::consts::{FALSE, TRUE};
-use crate::resolve::Def;
+use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Field, Ty};
 
@@ -179,13 +179,33 @@ impl Lower<'_, '_> {
     fn bind(&mut self, p: &Pattern, bound: &Loc) {
         match &p.kind {
             PatKind::Bind(_) => {
-                if let Some(l) = self.t.program.bindings.get(&p.id) {
-                    self.locals.insert(*l, bound.clone());
+                if let Some(&l) = self.t.program.bindings.get(&p.id) {
+                    let home = self.bound_home(l, bound);
+                    self.locals.insert(l, home);
                 }
             }
             PatKind::Or(alts) => alts.iter().for_each(|a| self.bind(a, bound)),
             _ => {}
         }
+    }
+
+    /// Where binding `l` of the value in `bound` lives: there, unless the
+    /// value is in registers and the binding's address is taken (section
+    /// 22). Then it is copied home to memory, as `bind_at` does. The
+    /// alternatives of an or-pattern share one binding, so it has one
+    /// home, made by the first and written by each.
+    fn bound_home(&mut self, l: LocalId, bound: &Loc) -> Loc {
+        let Loc::Regs(v) = bound else { return bound.clone() };
+        if !self.addressed.contains(&l) {
+            return bound.clone();
+        }
+        let ty = self.local_ty(l);
+        let home = match self.locals.get(&l) {
+            Some(home @ Loc::Mem(..)) => home.clone(),
+            _ => self.allocate(&ty),
+        };
+        self.write(&home, &ty, v);
+        home
     }
 
     fn binds_exclusive(&self, p: &Pattern) -> bool {
