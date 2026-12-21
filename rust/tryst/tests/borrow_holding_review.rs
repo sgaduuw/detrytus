@@ -219,3 +219,21 @@ fn a_slice_of_static_data_or_of_a_view_is_not_a_temporary() {
         3
     );
 }
+
+#[test]
+fn a_slice_of_either_view_keeps_both_borrowed() {
+    // The view may be of `a` or of `b`, so a write to either is refused
+    // while it is used.
+    refused_saying(
+        "fn main() -> Word {
+    let mut a = [1, 2, 3];
+    let mut b = [4, 5, 6];
+    let c = a[0] > 5;
+    let s = (if c { a[..] } else { b[..] })[1..];
+    b[1] = 9;
+    s[0]
+}
+",
+        &["cannot assign to `b[1]`"],
+    );
+}

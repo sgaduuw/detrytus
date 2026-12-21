@@ -266,10 +266,11 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// A call's argument, or receiver, that is not a place: a block's
-    /// value is used by the call after the block ends, so it cannot view
-    /// the block's own bindings. A view of a temporary lasts the call.
-    fn arg_outlived(&self, e: &Expr) -> R<()> {
+    /// A value that is not a place, used where it is made: a call's
+    /// argument or receiver, or the base a part is read off. A block's
+    /// value is used after the block ends, so it cannot view the block's
+    /// own bindings. A view of a temporary lasts its statement.
+    fn temp_outlived(&self, e: &Expr) -> R<()> {
         let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
         if is_place(self.t, e) || !holds {
             return Ok(());
@@ -505,12 +506,16 @@ impl Lower<'_> {
             },
             // `make()[..]` would outlive the value it views; `"abc"[1..]`
             // views static data, and `mid(a[..])[1..]` what `mid` views.
+            // A view of either branch of an `if` has two sources: the
+            // first is the one reached through it, and the rest are held
+            // as a borrow-holding value's are, borrowed while it is used.
             Some(e) if slice && is_range_index(e) => {
                 self.value(e, Site::Let)?;
                 let n = self.t.program.locals[local.0 as usize].name.clone();
-                let srcs = self.sources_for(e, &n)?;
-                self.outlived(&n, &srcs, line)?;
-                srcs.into_iter().next().map(|(p, kind)| (p, kind, true))
+                let mut srcs = self.sources_for(e, &n)?.into_iter();
+                let first = srcs.next();
+                self.hold(local, srcs.collect(), line)?;
+                first.map(|(p, kind)| (p, kind, true))
             }
             // `let w = k.words();` views the call's argument (section 19),
             // some part of it the place does not name.
@@ -749,7 +754,11 @@ impl Lower<'_> {
             self.view_of(e)
         };
         let from = self.from.expect("the checker lets only a function with `from` return a slice");
-        if matches!(&root, Root::Local(p) if self.origin(p.root) == from) {
+        let of_from = |l: LocalId| {
+            self.origin(l) == from
+                && self.held.get(&l).into_iter().flatten().all(|(p, _)| self.origin(p.root) == from)
+        };
+        if matches!(&root, Root::Local(p) if of_from(p.root)) {
             return Ok(());
         }
         let n = &self.t.program.locals[from.0 as usize].name;
@@ -897,8 +906,13 @@ impl Lower<'_> {
     }
 
     /// The base of a field or element, a place or a temporary, lowered.
+    /// A part read off a block's value is read after the block ends.
     fn base(&mut self, e: &Expr) -> R<()> {
-        if is_place(self.t, e) { self.inside(e) } else { self.value(e, Site::Temp) }
+        if is_place(self.t, e) {
+            return self.inside(e);
+        }
+        self.value(e, Site::Temp)?;
+        self.temp_outlived(e)
     }
 
     /// Where place expression `e` leads, lowering nothing.
@@ -1036,7 +1050,7 @@ impl Lower<'_> {
                     Mode::Inout => self.operand(recv, Usage::Exclusive(ProjKind::Reserved))?,
                     Mode::Sink => self.operand(recv, Usage::Value(Site::Sink))?,
                 }
-                self.arg_outlived(recv)?;
+                self.temp_outlived(recv)?;
                 sig.params.iter().map(|p| p.mode).collect()
             }
             // `len` on an array or slice, `clone`, and the methods on
@@ -1059,7 +1073,7 @@ impl Lower<'_> {
             Mode::Inout => self.operand(e, Usage::Exclusive(ProjKind::Exclusive))?,
             Mode::Sink => self.value(e, site)?,
         }
-        self.arg_outlived(e)
+        self.temp_outlived(e)
     }
 
     fn finish_call(&mut self, e: &Expr) -> R<()> {

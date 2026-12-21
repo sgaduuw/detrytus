@@ -492,3 +492,35 @@ fn a_block_does_not_hand_a_call_a_view_of_its_own_binding() {
     );
     assert_eq!(exit(&ok), 2);
 }
+
+#[test]
+fn a_part_read_off_a_block_does_not_view_its_own_binding() {
+    refused_at(
+        &with_window(
+            "fn main() -> Word {\n    let x = ({ let a = [1, 2]; Window { rows: a[..], at: 1 } }).rows[1];\n    x\n}\n",
+        ),
+        6,
+        "holds a borrow of `a`, which cannot outlive its block",
+    );
+    refused_at(
+        "fn main() -> Word {\n    ({ let a = [1, 2]; a[..] })[1]\n}\n",
+        2,
+        "holds a borrow of `a`, which cannot outlive its block",
+    );
+    // Read off a block that views an outer binding, it is fine.
+    let ok = with_window(
+        "fn main() -> Word {\n    let a = [1, 2];\n    let x = ({ let i = 1; Window { rows: a[..], at: i } }).rows[1];\n    x + ({ let j = 0; a[..] })[j_or(0)]\n}\nfn j_or(n: Word) -> Word { n }\n",
+    );
+    assert_eq!(exit(&ok), 3);
+}
+
+#[test]
+fn a_returned_slice_of_either_view_views_only_its_from() {
+    refused_at(
+        "fn pick(v: [Word], c: bool) -> [Word] from v {\n    let a = [1, 2, 3];\n    let s = (if c { v[..] } else { a[..] })[1..];\n    s\n}\n",
+        4,
+        "what it returns must be a slice of `v`",
+    );
+    let ok = "fn pick(v: [Word], c: bool) -> [Word] from v {\n    let s = (if c { v[..] } else { v[1..] })[1..];\n    s\n}\nfn main() -> Word {\n    let a = [1, 2, 3, 4];\n    pick(a[..], false)[0]\n}\n";
+    assert_eq!(exit(ok), 3);
+}
