@@ -229,7 +229,17 @@ impl Lower<'_> {
     /// Gives borrow-holding local `l` the borrows `srcs`: each is kept
     /// while `l` is used. One a parameter holds is the caller's, and
     /// nothing here can reach it.
-    fn hold(&mut self, l: LocalId, srcs: Vec<Held>, line: usize) {
+    fn hold(&mut self, l: LocalId, srcs: Vec<Held>, line: usize) -> R<()> {
+        // A value given out by a block that views the block's own binding
+        // would outlive what it views.
+        if let Some((p, _)) = srcs.iter().find(|(p, _)| !self.in_scope(self.origin(p.root))) {
+            let x = &self.t.program.locals[l.0 as usize].name;
+            let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
+            return self.err(
+                line,
+                format!("`{x}` holds a borrow of `{y}`, which cannot outlive its block"),
+            );
+        }
         for (place, kind) in srcs {
             let root = &self.t.locals[place.root.0 as usize];
             let callers = matches!(root.kind, LocalKind::Param(_)) && self.holder(&root.ty);
@@ -248,6 +258,12 @@ impl Lower<'_> {
             }
             self.held.entry(l).or_default().push((place, kind));
         }
+        Ok(())
+    }
+
+    /// Whether `l` is declared in a scope still open.
+    fn in_scope(&self, l: LocalId) -> bool {
+        self.scopes.iter().any(|s| s.contains(&l))
     }
 
     /// A type whose values hold a borrow, other than a slice, which is a
@@ -346,6 +362,11 @@ impl Lower<'_> {
                     self.sources_into(&a.body, out)?;
                 }
             }
+            // A slice of a value that is not a place views a temporary,
+            // which ends with its statement (section 7).
+            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => {
+                return Err(e.line);
+            }
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
             | ExprKind::TupleField { expr: x, .. }
@@ -398,7 +419,7 @@ impl Lower<'_> {
         let of = match srcs.first() {
             Some((p, _)) => {
                 let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
-                format!(" of `{y}`")
+                if y == x { " its caller gave it".to_string() } else { format!(" of `{y}`") }
             }
             None => String::new(),
         };
@@ -411,7 +432,7 @@ impl Lower<'_> {
             self.err(
                 line,
                 format!(
-                    "`{x}` would view a temporary, which ends with the call: bind the value to a local first"
+                    "`{x}` would view a temporary, which ends with its statement: bind the value to a local first"
                 ),
             )
         })
@@ -436,7 +457,7 @@ impl Lower<'_> {
                 Stmt::Expr { expr, .. } => self.value(expr, Site::Temp)?,
                 Stmt::LetPat { pat, init, .. } => {
                     let m = self.matched(init)?;
-                    self.bind_pattern(&m, pat);
+                    self.bind_pattern(&m, pat)?;
                 }
             }
         }
@@ -457,6 +478,16 @@ impl Lower<'_> {
                 Root::Local(p) => Some((p, ProjKind::Shared, false)),
                 _ => None,
             },
+            // `make()[..]`: the view would outlive the value it views.
+            Some(e) if slice && is_range_index(e) => {
+                let n = &self.t.program.locals[local.0 as usize].name;
+                return self.err(
+                    line,
+                    format!(
+                        "`{n}` would view a temporary, which ends with its statement: bind the value to a local first"
+                    ),
+                );
+            }
             // `let w = k.words();` views the call's argument (section 19),
             // some part of it the place does not name.
             Some(e) if slice && self.t.lends(e).is_some() => {
@@ -480,7 +511,7 @@ impl Lower<'_> {
                 self.value(e, Site::Let)?;
                 let n = self.t.program.locals[local.0 as usize].name.clone();
                 let srcs = self.sources_for(e, &n)?;
-                self.hold(local, srcs, line);
+                self.hold(local, srcs, line)?;
                 None
             }
             Some(e) => {
@@ -667,9 +698,13 @@ impl Lower<'_> {
         self.value(e, Site::Literal)?;
         let x = self.who(e);
         let srcs = self.sources_for(e, &x)?;
+        // A `sink` parameter's own storage is the callee's (section 7):
+        // only the borrows it holds pass through, the parameter whole or a
+        // field of it, never a slice of what it owns.
         let kept = |(p, _): &&Held| {
-            let o = self.origin(p.root);
-            Some(o) == self.from || self.t.locals[o.0 as usize].kind == LocalKind::Param(Mode::Sink)
+            let passed = self.t.locals[p.root.0 as usize].kind == LocalKind::Param(Mode::Sink)
+                && p.steps.iter().all(|s| matches!(s, Step::Field(_) | Step::Variant(..)));
+            Some(self.origin(p.root)) == self.from || passed
         };
         let out: Vec<Held> = srcs.iter().filter(|s| !kept(s)).cloned().collect();
         if out.is_empty() { Ok(()) } else { self.escapes(e.line, &x, &out, "be returned") }
@@ -904,6 +939,13 @@ impl Lower<'_> {
             Root::Local(p) if is_place(self.t, value) => self.depth_of(p.root),
             _ => self.scopes.len() - 1,
         };
+        // A parameter outlives the call, and its caller cannot see what
+        // is put in it.
+        let into_param = matches!(root, Root::Local(p)
+            if matches!(self.t.locals[p.root.0 as usize].kind, LocalKind::Param(_)));
+        if !srcs.is_empty() && into_param {
+            return self.escapes(value.line, &x, &srcs, "be assigned to a parameter");
+        }
         if !srcs.is_empty() && made_in > self.target_depth(target) {
             return self.escapes(
                 value.line,
@@ -913,7 +955,7 @@ impl Lower<'_> {
             );
         }
         if let Root::Local(p) = root {
-            self.hold(p.root, srcs, line);
+            self.hold(p.root, srcs, line)?;
         }
         Ok(())
     }
@@ -1043,7 +1085,7 @@ impl Lower<'_> {
         let from = self.cur;
         self.cur = self.fork(from);
         self.scopes.push(Vec::new());
-        self.bind_pattern(&m, pat);
+        self.bind_pattern(&m, pat)?;
         self.block(then, site)?;
         self.close_scope();
         let matched = self.cur;
@@ -1084,7 +1126,7 @@ impl Lower<'_> {
             self.bind(v, line);
         }
         if let Some((pat, m)) = matched {
-            self.bind_pattern(&m, pat);
+            self.bind_pattern(&m, pat)?;
         }
         self.block(body, Site::Temp)?;
         self.close_scope();
@@ -1101,7 +1143,7 @@ impl Lower<'_> {
         for arm in arms {
             self.cur = self.fork(from);
             self.scopes.push(Vec::new());
-            self.bind_pattern(&m, &arm.pat);
+            self.bind_pattern(&m, &arm.pat)?;
             self.value(&arm.body, site)?;
             self.close_scope();
             ends.push(self.cur);
@@ -1137,21 +1179,22 @@ impl Lower<'_> {
 
     /// Declares the names `pat` binds in the open scope, each given its
     /// part of what is matched.
-    fn bind_pattern(&mut self, m: &Matched, pat: &Pattern) {
+    fn bind_pattern(&mut self, m: &Matched, pat: &Pattern) -> R<()> {
         let mut found = Vec::new();
         bindings(self.t, pat, Vec::new(), &mut found);
         for b in &found {
-            self.take_part(m, b);
+            self.take_part(m, b)?;
         }
         for b in found {
             self.declare(b.local);
             self.bind(b.local, b.line);
         }
+        Ok(())
     }
 
     /// What binding `l` gets of the matched place (section 5): an owned
     /// part moves or copies into it; a borrowed one is projected.
-    fn take_part(&mut self, m: &Matched, b: &Bound) {
+    fn take_part(&mut self, m: &Matched, b: &Bound) -> R<()> {
         let (l, line) = (b.local, b.line);
         // An owned part that holds a borrow holds what the whole held.
         let owned = self.t.locals[l.0 as usize].kind == LocalKind::Pattern(Hold::Owned);
@@ -1160,9 +1203,9 @@ impl Lower<'_> {
                 Root::Local(p) => self.held_by(p.root),
                 _ => m.held.clone(),
             };
-            self.hold(l, srcs, line);
+            self.hold(l, srcs, line)?;
         }
-        let Root::Local(p) = &m.root else { return };
+        let Root::Local(p) = &m.root else { return Ok(()) };
         let mut place = p.clone();
         place.steps.extend(b.steps.iter().cloned());
         let local = &self.t.locals[l.0 as usize];
@@ -1184,6 +1227,7 @@ impl Lower<'_> {
                 self.project(place, ProjKind::Shared, Some(l), b.cut, line);
             }
         }
+        Ok(())
     }
 }
 
@@ -1273,6 +1317,11 @@ fn view_kind(mode: Mode) -> ProjKind {
         Mode::Inout => ProjKind::Exclusive,
         Mode::Let | Mode::Sink => ProjKind::Shared,
     }
+}
+
+/// Whether `e` is a slice expression `x[i..j]`.
+fn is_range_index(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }))
 }
 
 /// A block's last expression, which gives its value.

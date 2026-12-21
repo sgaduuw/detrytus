@@ -349,11 +349,12 @@ fn an_iterator_over_a_local_does_not_escape() {
         17,
         "`Iter` holds a borrow of `b`, so it cannot be assigned to a binding declared outside its block",
     );
-    // An `inout` parameter outlives its function's blocks.
+    // A parameter outlives the call, and its caller cannot see what is
+    // put in it.
     refused_at(
         &with_iter("fn swap_in(inout h: Holder, v: [Word]) {\n    h.it = iter(v);\n}\n"),
         13,
-        "`Iter` holds a borrow of `v`, so it cannot be assigned to a binding declared outside its block",
+        "`Iter` holds a borrow of `v`, so it cannot be assigned to a parameter",
     );
     // Put in a collection.
     refused_at(
@@ -438,5 +439,26 @@ fn passed_to_a_call_it_keeps_its_borrows_to_the_call() {
         ),
         9,
         "cannot pass `a` `inout`: `w` (line 8) borrows `a[..]` and is used later",
+    );
+}
+
+#[test]
+fn a_slice_bound_by_let_does_not_view_a_temporary() {
+    refused_at(
+        "fn make() -> [Word; 3] { [1, 2, 3] }\nfn main() -> Word {\n    let s = make()[..];\n    s[1]\n}\n",
+        3,
+        "`s` would view a temporary, which ends with its statement",
+    );
+    refused_at(
+        "fn main() -> Word {\n    let t = [4, 5, 6][1..];\n    t[0]\n}\n",
+        2,
+        "`t` would view a temporary",
+    );
+    // A string literal is static data, and a slice of a local is fine.
+    assert_eq!(
+        exit(
+            "fn main() -> Word {\n    let s = \"ab\";\n    let a = [4, 5];\n    let v = a[1..];\n    s.len() + v[0]\n}\n"
+        ),
+        7
     );
 }
