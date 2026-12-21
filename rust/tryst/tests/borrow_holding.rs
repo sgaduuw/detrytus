@@ -524,3 +524,65 @@ fn a_returned_slice_of_either_view_views_only_its_from() {
     let ok = "fn pick(v: [Word], c: bool) -> [Word] from v {\n    let s = (if c { v[..] } else { v[1..] })[1..];\n    s\n}\nfn main() -> Word {\n    let a = [1, 2, 3, 4];\n    pick(a[..], false)[0]\n}\n";
     assert_eq!(exit(ok), 3);
 }
+
+#[test]
+fn a_from_return_follows_every_hop() {
+    // A view of a view of a view, each local only as good as the one it
+    // was made from: `s` may view `u`, so `t` and `w` may too.
+    refused_at(
+        "fn pick(v: [Word], u: [Word], c: bool) -> [Word] from v {\n    let s = (if c { v[..] } else { u[..] })[1..];\n    let t = s[1..];\n    let w = t[..];\n    w\n}\n",
+        5,
+        "what it returns must be a slice of `v`",
+    );
+    // A call that returns a view of what it is given views `t`, so `u`.
+    refused_at(
+        "fn mid(v: [Word]) -> [Word] from v { v[..] }\nfn pick(v: [Word], u: [Word], c: bool) -> [Word] from v {\n    let s = (if c { v[..] } else { u[..] })[1..];\n    let t = s[1..];\n    mid(t)\n}\n",
+        5,
+        "what it returns must be a slice of `v`",
+    );
+    // A holder holding a holder holding `s`.
+    refused_at(
+        &with_window(
+            "struct Outer { w: Window }\nfn pick(v: [Word], u: [Word], c: bool) -> Outer from v {\n    let s = (if c { v[..] } else { u[..] })[1..];\n    let w = Window { rows: s[1..], at: 0 };\n    Outer { w: w }\n}\n",
+        ),
+        9,
+        "`Outer` holds a borrow of `u`, so it cannot be returned",
+    );
+    // A holder is no view: its own storage dies with it, whatever it holds.
+    refused_at(
+        "struct Pair { rows: [Word], own: [Word; 2] }\nfn pick(v: [Word]) -> [Word] from v {\n    let p = Pair { rows: v, own: [7, 8] };\n    p.own[..]\n}\n",
+        4,
+        "what it returns must be a slice of `v`",
+    );
+    // Every hop a view of `v`.
+    let ok = "fn pick(v: [Word], c: bool) -> [Word] from v {\n    let s = (if c { v[..] } else { v[1..] })[1..];\n    let t = s[1..];\n    let w = t[..];\n    w\n}\nfn main() -> Word {\n    let a = [1, 2, 3, 4, 5];\n    pick(a[..], false)[0]\n}\n";
+    assert_eq!(exit(ok), 4);
+    let ok = with_window(
+        "struct Outer { w: Window }\nfn pick(v: [Word], c: bool) -> Outer from v {\n    let s = (if c { v[..] } else { v[1..] })[1..];\n    let w = Window { rows: s[1..], at: 0 };\n    Outer { w: w }\n}\nfn main() -> Word {\n    let a = [1, 2, 3, 4, 5];\n    let o = pick(a[..], false);\n    o.w.get()\n}\n",
+    );
+    assert_eq!(exit(&ok), 4);
+}
+
+#[test]
+fn a_block_does_not_give_out_its_own_binding_through_a_view_of_either() {
+    // `s` views `a` or `b`, and `b` ends with the block.
+    refused_at(
+        &with_window(
+            "fn main() -> Word {\n    let a = [1, 2, 3, 4];\n    let c = a[0] > 5;\n    let w = {\n        let b = [5, 6, 7, 8];\n        let s = (if c { a[..] } else { b[..] })[1..];\n        Window { rows: s, at: 0 }\n    };\n    w.get()\n}\n",
+        ),
+        8,
+        "`w` holds a borrow of `b`, which cannot outlive its block",
+    );
+    refused_at(
+        &with_window(
+            "fn g(w: Window) -> Word { w.get() }\nfn main() -> Word {\n    let a = [1, 2, 3, 4];\n    let c = a[0] > 5;\n    g({\n        let b = [5, 6, 7, 8];\n        let s = (if c { a[..] } else { b[..] })[1..];\n        Window { rows: s, at: 0 }\n    })\n}\n",
+        ),
+        9,
+        "`Window` holds a borrow of `b`, which cannot outlive its block",
+    );
+    // `b` outside the block.
+    let ok = with_window(
+        "fn main() -> Word {\n    let a = [1, 2, 3, 4];\n    let c = a[0] > 5;\n    let b = [5, 6, 7, 8];\n    let w = {\n        let s = (if c { a[..] } else { b[..] })[1..];\n        Window { rows: s, at: 0 }\n    };\n    w.get()\n}\n",
+    );
+    assert_eq!(exit(&ok), 6);
+}

@@ -237,3 +237,40 @@ fn a_slice_of_either_view_keeps_both_borrowed() {
         &["cannot assign to `b[1]`"],
     );
 }
+
+const CALLER: &str = "fn main() -> Word {
+    let a = [1, 2, 3, 4];
+    let mut b = [5, 6, 7, 8];
+    let r = pick(a[..], b[..], false);
+    b[2] = 99;
+    0
+}
+";
+
+#[test]
+fn a_view_returned_from_one_parameter_does_not_view_another_through_locals() {
+    // `s` may view `u`, and so may `t`, a view of `s`: neither is a view
+    // of `v` alone, which is all the caller keeps borrowed.
+    refused_saying(
+        &format!(
+            "fn pick(v: [Word], u: [Word], c: bool) -> [Word] from v {{
+    let s = (if c {{ v[..] }} else {{ u[..] }})[1..];
+    let t = s[1..];
+    t
+}}
+{CALLER}"
+        ),
+        &["must be a slice of `v`"],
+    );
+    refused_saying(
+        &format!(
+            "struct Window {{ rows: [Word], at: Word }}
+fn pick(v: [Word], u: [Word], c: bool) -> Window from v {{
+    let s = (if c {{ v[..] }} else {{ u[..] }})[1..];
+    Window {{ rows: s, at: 0 }}
+}}
+{CALLER}"
+        ),
+        &["cannot be returned"],
+    );
+}

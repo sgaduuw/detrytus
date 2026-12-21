@@ -9,7 +9,7 @@
 //! Statements, `if` links and arms are iterated; only expression depth
 //! recurses, and it is capped (R30, detrytus #164).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::{Cfg, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
 use crate::Error;
@@ -254,10 +254,12 @@ impl Lower<'_> {
     }
 
     /// Refuses `x`, which holds `srcs`, when one of them views a binding
-    /// of a block that has ended: a block gave out a view of its own.
+    /// of a block that has ended, at any hop: a block gave out a view of
+    /// its own.
     fn outlived(&self, x: &str, srcs: &[Held], line: usize) -> R<()> {
-        if let Some((p, _)) = srcs.iter().find(|(p, _)| !self.in_scope(self.origin(p.root))) {
-            let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
+        let mut roots = srcs.iter().flat_map(|(p, _)| self.roots(p.root));
+        if let Some(r) = roots.find(|&r| !self.in_scope(r)) {
+            let y = &self.t.program.locals[r.0 as usize].name;
             return self.err(
                 line,
                 format!("`{x}` holds a borrow of `{y}`, which cannot outlive its block"),
@@ -730,12 +732,16 @@ impl Lower<'_> {
         // A `sink` parameter's own storage is the callee's (section 7):
         // only the borrows it holds pass through, the parameter whole or a
         // field of it, never a slice of what it owns.
-        let kept = |(p, _): &&Held| {
-            let passed = self.t.locals[p.root.0 as usize].kind == LocalKind::Param(Mode::Sink)
-                && p.steps.iter().all(|s| matches!(s, Step::Field(_) | Step::Variant(..)));
-            Some(self.origin(p.root)) == self.from || passed
+        let passed = |p: &Place| {
+            self.t.locals[p.root.0 as usize].kind == LocalKind::Param(Mode::Sink)
+                && p.steps.iter().all(|s| matches!(s, Step::Field(_) | Step::Variant(..)))
         };
-        let out: Vec<Held> = srcs.iter().filter(|s| !kept(s)).cloned().collect();
+        let out: Vec<Held> = srcs
+            .iter()
+            .filter(|(p, _)| !passed(p))
+            .flat_map(|(p, kind)| self.roots(p.root).into_iter().map(|r| (Place::local(r), *kind)))
+            .filter(|(p, _)| Some(p.root) != self.from)
+            .collect();
         if out.is_empty() { Ok(()) } else { self.escapes(e.line, &x, &out, "be returned") }
     }
 
@@ -754,11 +760,7 @@ impl Lower<'_> {
             self.view_of(e)
         };
         let from = self.from.expect("the checker lets only a function with `from` return a slice");
-        let of_from = |l: LocalId| {
-            self.origin(l) == from
-                && self.held.get(&l).into_iter().flatten().all(|(p, _)| self.origin(p.root) == from)
-        };
-        if matches!(&root, Root::Local(p) if of_from(p.root)) {
+        if matches!(&root, Root::Local(p) if self.roots(p.root).iter().all(|&r| r == from)) {
             return Ok(());
         }
         let n = &self.t.program.locals[from.0 as usize].name;
@@ -778,6 +780,31 @@ impl Lower<'_> {
             l = p.place.root;
         }
         l
+    }
+
+    /// Every local whose own storage a borrow rooted at `l` may reach:
+    /// followed back through the projection each local is a view by and,
+    /// at every hop, the borrows it holds (section 26), as the exclusivity
+    /// check keeps them live. A local that is no view is one of them, its
+    /// own storage, whatever it also holds.
+    fn roots(&self, l: LocalId) -> BTreeSet<LocalId> {
+        let mut out = BTreeSet::new();
+        let mut seen = BTreeSet::from([l]);
+        let mut work = vec![l];
+        while let Some(at) = work.pop() {
+            let viewed: Vec<LocalId> = self
+                .projs
+                .iter()
+                .filter(|p| p.local == Some(at) && !p.held)
+                .map(|p| p.place.root)
+                .collect();
+            if viewed.is_empty() {
+                out.insert(at);
+            }
+            let held = self.held.get(&at).into_iter().flatten().map(|(p, _)| p.root);
+            work.extend(viewed.into_iter().chain(held).filter(|r| seen.insert(*r)));
+        }
+        out
     }
 
     /// What call `e`, which returns a view (section 19), views: the place
