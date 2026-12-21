@@ -142,14 +142,15 @@ trystd and programs alone (fsd would wait). See Approaches.
   detrytus tests `Drop`, `Vec` and `format` without trylobite. The
   print forms write to a writer the target supplies (trystd's console
   in the guest, the console device on the bare machine).
-- **`Box`, `Vec`, `String`:** built on the allocator and `Drop`, with projections for element access (`v[i]`,
-  `v[a..b]`, `s.as_str()`), never a stored reference. `String` uses the
-  variable-tryte encoding settled in stage 1 (a code point in one tryte,
-  0 to 9,841, or two). How indexing and slicing work on `Vec` and
-  `String` (operator syntax on a library type, or methods) is the
-  builder's, decided against stage 2's "no operator traits" rule: a
-  narrow, compiler-known `Index` for projections is acceptable if the
-  builder judges it the smaller change, and is recorded as a decision.
+- **`Box`, `Vec`, `String`:** built on the allocator and `Drop`, with
+  projections for element access (`v[i]`, `v[a..b]`, `s.as_str()`),
+  never a stored reference. `String` uses the variable-tryte encoding
+  settled in stage 1 (a code point in one tryte, 0 to 9,841, or two).
+  How indexing and slicing work on `Vec` and `String` (operator syntax
+  on a library type, or methods) is the builder's, decided against stage
+  2's "no operator traits" rule: a narrow, compiler-known `Index` for
+  projections is acceptable if the builder judges it the smaller change,
+  and is recorded as a decision.
 - **Formatting** (owner's decision, the long-lived option): a `Show`
   trait (`fn show(self, inout w: W)` for a writer `W`) and a writer
   trait underneath, implemented for the primitives, strings and the
