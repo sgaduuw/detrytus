@@ -796,7 +796,9 @@ impl<'a> Parser<'a> {
             (None, first)
         };
         let generics = Generics::new(params, self.where_clause()?);
-        if trait_.is_none() && !matches!(self_ty.kind, TypeKind::Path(_) | TypeKind::Generic(..)) {
+        // A slice's methods are the prelude's, which the resolver says.
+        let named = matches!(self_ty.kind, TypeKind::Path(_) | TypeKind::Generic(..));
+        if trait_.is_none() && !named && !matches!(self_ty.kind, TypeKind::Slice(_)) {
             return Err(Error::new(self.file, line, "an `impl` is for a struct or an enum".into()));
         }
         self.expect_punct("{")?;

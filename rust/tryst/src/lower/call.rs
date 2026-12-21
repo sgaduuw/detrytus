@@ -47,7 +47,7 @@ impl Lower<'_, '_> {
 
     /// The symbol and signature of what the call `e` calls, at the
     /// instance its type arguments make here.
-    fn callee(&self, e: &Expr) -> R<(String, Sig)> {
+    pub(super) fn callee(&self, e: &Expr) -> R<(String, Sig)> {
         let c = &self.t.calls[&e.id];
         let here = self.inst.as_ref().expect("only the program's functions make calls");
         Ok(match mono::resolve(self.t, here, c)? {

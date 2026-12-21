@@ -10607,3 +10607,40 @@ called. Nothing it said before changes; the section is new.
    value, so an `Order` parameter used as a constant inside a closure,
    and a function with an `Order` parameter passed as a closure, are
    refused, naming what to write instead.
+
+### 2026-12-21 · Tryst stage 3, part 1: iteration as built
+
+How section 25 of docs/tryst.md is built, where the section leaves it
+to the builder.
+
+1. **A `for` over a slice holds its borrow until the loop ends.** The
+   loop's variable is a projection of the slice, as a `let` view is,
+   but a projection is live only to its holder's last use, and the
+   section says the borrow is the whole loop's: `for inout d in v {
+   v.len(); }` uses no `d` and must still be refused. So the borrow is
+   ended where the loop ends, as a call's argument's borrow is at the
+   call, and a use of the slice anywhere in the loop meets it.
+2. **A slice's methods are inherent impls on `[T]`, in the prelude
+   only.** The section shows `impl[T: Copy] [T] { fn copied .. }` as
+   the prelude's, so the prelude may write one, and a program may not:
+   an impl belongs with its type, and `[T]` is the language's. A trait
+   implemented for `[T]` would have done the same with less in the
+   resolver, but would put a trait's name in programs' errors and let
+   `Trait::position(v, f)` be written.
+3. **A method's name may be a register's.** Section 2 bars register
+   names so that no symbol is a register; a method's symbol is under
+   its type's, so the bar does not need to reach it, and `Sum`'s
+   method is named `zero`, as the section has it.
+4. **`Map` carries its closure's result as a type parameter.** An
+   impl's parameters are bound by matching its type, and `B` in `F:
+   FnMut(I::Item) -> B` would otherwise be bound by nothing. Inferring
+   it from the closure's signature when the impl is matched was the
+   other way; the parameter costs nothing, since the type is never
+   written by a program.
+5. **`a..b` is the prelude's `Range` only as a method's receiver.** A
+   `for` over `a..b` still counts a `Word` with no iterator made, and a
+   range stays out of other places (section 4).
+6. **A `for` over an iterator records its `next` as the loop's call.**
+   The checker types the call under the loop's own id, as a method
+   call's is, so instancing and lowering find it as any call; each
+   round moves `Some`'s payload into the variable.

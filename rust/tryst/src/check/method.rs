@@ -29,6 +29,12 @@ impl Checker<'_> {
         {
             return Ok(Found::Inherent(imp, idx));
         }
+        // A slice's methods are the prelude's own impls (section 25).
+        if let Ty::Slice(_) = rt
+            && let Some(Def::Method(imp, idx)) = self.p.slice_method(name)
+        {
+            return Ok(Found::Inherent(imp, idx));
+        }
         let traits = self.traits_with(rt, name);
         match traits[..] {
             [(tr, j)] => return Ok(Found::Trait(tr, j)),
@@ -49,8 +55,14 @@ impl Checker<'_> {
         }
         match rt {
             Ty::Array(..) | Ty::Slice(_) if name == "len" => return Ok(Found::Len),
-            Ty::Array(..) | Ty::Slice(_) => {
-                return self.err(line, format!("`{}` has one method, `len`", self.show(rt)));
+            Ty::Array(..) => {
+                return self.err(
+                    line,
+                    format!(
+                        "`{}` has one method, `len`: a slice of it, `a[..]`, has more",
+                        self.show(rt)
+                    ),
+                );
             }
             _ => {}
         }

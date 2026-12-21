@@ -552,3 +552,53 @@ fn an_unwritten_type_behind_a_trait_bound_is_named() {
         "the closure's parameter `j` has no type written, and a bound behind a trait gives it none: write it, as `j: T`",
     );
 }
+
+/// The hint to write a closure's parameter types goes only with a trait
+/// bound an `Fn` bound behind it could have met: a type that lacks the
+/// trait for another reason is not helped by writing them.
+#[test]
+fn an_unrelated_trait_bound_does_not_ask_for_parameter_types() {
+    let src = "struct H[F] { f: F }\nfn cp[R: Copy](r: R) {}\nfn main() {\n    cp(H { f: fn(j) j + 1 });\n}\n";
+    match run(src) {
+        Ok(_) => panic!("accepted, but `H[closure]` is not `Copy`:\n{src}"),
+        Err(e) => {
+            assert!(e.contains("`cp` needs `H[closure]` to be `Copy`"), "{e}");
+            assert!(!e.contains("has no type written"), "a hint that cannot help: {e}");
+        }
+    }
+}
+
+/// A closure whose parameters' types are written is checked when a trait
+/// bound needs it, its modes `let`; when an impl's `Fn` bound then
+/// refuses it, the error says why, and for a mode, what to write.
+#[test]
+fn a_written_closure_refused_by_an_impl_bound_says_why() {
+    let head = "trait Run { fn run(inout self); }\nstruct H[F] { f: F }\nimpl[F: FnMut(inout Word)] Run for H[F] {\n    fn run(inout self) { let mut w = 0; (self.f)(inout w); }\n}\nfn go[R: Run](r: R) {}\n";
+    for (body, why) in [
+        ("go(H { f: fn(x: Word) {} });", "write `inout`"),
+        ("go(H { f: fn(x: Word, y: Word) {} });", "the closure is `Fn(Word, Word)`"),
+        ("go(H { f: fn(x: bool) {} });", "the closure is `Fn(bool)`"),
+    ] {
+        let src = format!("{head}fn main() {{\n    {body}\n}}\n");
+        match run(&src) {
+            Ok(_) => panic!("accepted:\n{src}"),
+            Err(e) => {
+                assert!(e.contains("`go` needs `H[closure]` to be `Run`"), "{e}");
+                assert!(e.contains(why), "{e} does not say {why:?}");
+            }
+        }
+    }
+}
+
+/// Nor does an impl whose bound on the closure is not an `Fn` bound.
+#[test]
+fn an_impl_bound_that_is_not_fn_gives_no_closure_hint() {
+    let src = "trait Tr {}\nstruct H[F] { f: F }\nimpl[F: Ord] Tr for H[F] {}\nfn go[R: Tr](r: R) {}\nfn main() {\n    go(H { f: fn(j) j + 1 });\n}\n";
+    match run(src) {
+        Ok(_) => panic!("accepted, but a closure is not `Ord`:\n{src}"),
+        Err(e) => {
+            assert!(e.contains("`go` needs `H[closure]` to be `Tr`"), "{e}");
+            assert!(!e.contains("has no type written"), "a hint that cannot help: {e}");
+        }
+    }
+}

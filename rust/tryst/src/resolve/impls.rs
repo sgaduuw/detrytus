@@ -26,10 +26,16 @@ impl Resolver {
                 None => None,
             };
             self.check_impl(imp, trait_, adt)?;
-            if trait_.is_none() {
+            if trait_.is_none() && adt.is_none() {
+                for (idx, m) in imp.methods.iter().enumerate() {
+                    let def = Def::Method(id, idx);
+                    if self.slice_methods.insert(m.name.clone(), def).is_some() {
+                        return self.err(m.line, format!("a slice already has `{}`", m.name));
+                    }
+                }
+            } else if trait_.is_none() {
                 let target = adt.expect("an inherent impl is for a struct or an enum");
                 for (idx, m) in imp.methods.iter().enumerate() {
-                    self.check_ident(&m.name, m.line)?;
                     self.add_method(target, &m.name, idx, id, m.public, m.line)?;
                 }
             }
@@ -83,6 +89,10 @@ impl Resolver {
         let Some(tr) = trait_ else {
             if imp.unsafe_ {
                 return self.err(line, ONLY_SYNC);
+            }
+            let slice = matches!(imp.self_ty.kind, TypeKind::Slice(_));
+            if adt.is_none() && slice && in_prelude(self.cur_mod) {
+                return Ok(());
             }
             let Some(t) = adt else {
                 return self.err(

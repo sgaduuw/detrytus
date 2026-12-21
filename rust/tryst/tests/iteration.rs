@@ -196,3 +196,227 @@ fn a_closure_runs_a_for_inout_over_what_it_captures() {
         }";
     assert_eq!(exit(src), 12);
 }
+
+#[test]
+fn option_helpers() {
+    let src = "
+        fn half(sink x: Word) -> Option[Word] { if x % 2 == 0 { Some(x / 2) } else { None } }
+        fn main() -> Word {
+            let a = Some(4).map(fn(x) x + 1).unwrap_or(0);              // 5
+            let b = Some(8).and_then(half).and_then(half).unwrap_or(0);  // 2
+            let c = Some(3).and_then(half).unwrap_or(-1);                // -1
+            let n: Option[Word] = None;
+            let d = if n.is_none_or(fn(x) x > 100) { 10 } else { 0 };    // 10
+            let e = if Some(7).is_none_or(fn(x) x > 100) { 1 } else { 20 }; // 20
+            let f = n.unwrap_or_else(fn() 300);                          // 300
+            let g = if Some(5).is_some_and(fn(x) x == 5) { 4000 } else { 0 };
+            let h = Some(6).filter(fn(x) x > 10).unwrap_or(50000);
+            let i = n.ok_or_else(fn() 2).unwrap_or(0);
+            a + b + c + d + e + f + g + h + i
+        }";
+    assert_eq!(exit(src), 5 + 2 - 1 + 10 + 20 + 300 + 4000 + 50000);
+}
+
+#[test]
+fn option_helpers_borrow_a_struct_payload() {
+    let src = &with_dev(
+        "fn main() -> Word {
+            let d = Some(Dev { id: 7, free: true });
+            let a = if d.is_some_and(fn(x) x.free) { 1 } else { 0 };
+            let b = if d.is_none_or(fn(x) x.id == 7) { 10 } else { 0 };
+            let c = d.filter(fn(x) x.id > 3).map(fn(x) x.id).unwrap_or(0);
+            a + b + 100 * c
+        }",
+    );
+    assert_eq!(exit(src), 711);
+}
+
+#[test]
+fn result_map_err() {
+    let src = "
+        fn check(x: Word) -> Result[Word, Word] { if x > 0 { Ok(x) } else { Err(x) } }
+        fn main() -> Word {
+            let a = check(-3).map_err(fn(e) e * 2).unwrap_or_else(fn(e) e);    // -6
+            let b = check(4).map(fn(x) x * 10).unwrap_or(0);                  // 40
+            let c = check(5).and_then(fn(x) check(x - 9)).map_err(fn(e) e - 1)
+                .unwrap_or_else(fn(e) e * 100);                               // -500
+            a + b + c
+        }";
+    assert_eq!(exit(src), -6 + 40 - 500);
+}
+
+#[test]
+fn position_finds_a_struct_by_field() {
+    let src = &with_dev(
+        "fn main() -> Word {
+            let devs = [Dev { id: 4, free: false }, Dev { id: 5, free: false }, Dev { id: 6, free: true }];
+            let first = devs[..].position(fn(d) d.free).unwrap_or(-1);
+            let last = devs[..].rposition(fn(d) !d.free).unwrap_or(-1);
+            let none = devs[..].position(fn(d) d.id > 10).unwrap_or(-1);
+            first * 100 + last * 10 + none
+        }",
+    );
+    assert_eq!(exit(src), 2 * 100 + 10 - 1);
+}
+
+#[test]
+fn any_and_all_over_structs() {
+    let src = &with_dev(
+        "fn main() -> Word {
+            let devs = [Dev { id: 1, free: true }, Dev { id: 2, free: false }];
+            let mut r = 0;
+            if devs[..].any(fn(d) d.free) { r += 1; }
+            if devs[..].all(fn(d) d.free) { r += 10; }
+            if devs[..].all(fn(d) d.id > 0) { r += 100; }
+            if devs[..0].any(fn(d) d.free) { r += 1000; }
+            if devs[..0].all(fn(d) d.free) { r += 10000; }
+            r + 100000 * devs[..].count(fn(d) d.id < 5)
+        }",
+    );
+    assert_eq!(exit(src), 1 + 100 + 10000 + 200000);
+}
+
+#[test]
+fn for_each_and_for_each_mut() {
+    let src = &with_dev(
+        "fn main() -> Word {
+            let mut devs = [Dev { id: 1, free: false }, Dev { id: 2, free: true }];
+            devs[..].for_each_mut(fn(d) d.free = !d.free);
+            let mut t = 0;
+            devs[..].for_each(fn(d) if d.free { t += d.id; });
+            t
+        }",
+    );
+    assert_eq!(exit(src), 1);
+}
+
+#[test]
+fn for_over_a_range_and_over_copied_and_indices_agree() {
+    let src = "
+        fn main() -> Word {
+            let v = [0, 1, 2, 3, 4];
+            let mut a = 0;
+            let mut b = 0;
+            let mut c = 0;
+            for i in 0..5 { a += i * i; }
+            for x in v[..].copied() { b += x * x; }
+            for i in v[..].indices() { c += v[i] * i; }
+            let d = (0..5).map(fn(i) i * i).sum();
+            if a == b && b == c && c == d { a } else { -1 }
+        }";
+    assert_eq!(exit(src), 30);
+}
+
+#[test]
+fn map_filter_sum_over_copied() {
+    let src = "
+        fn main() -> Word {
+            let v = [1, 2, 3, 4, 5, 6];
+            v[..].copied().filter(fn(x) x % 2 == 0).map(fn(x) x * 5 / 2).sum()
+        }";
+    assert_eq!(exit(src), 30);
+}
+
+#[test]
+fn enumerate_and_take() {
+    let src = "
+        fn main() -> Word {
+            let v = [7, 8, 9, 10];
+            let mut t = 0;
+            for p in v[..].copied().enumerate().take(3) { t += p.0 * p.1; }
+            t + 1000 * v[..].copied().take(2).count()
+        }";
+    assert_eq!(exit(src), 8 + 18 + 2000);
+}
+
+#[test]
+fn the_iterator_adapters_that_stop_early() {
+    let src = "
+        fn main() -> Word {
+            let v = [3, 150, 9, 200];
+            let mut it = v[..].copied();
+            let big = it.find(fn(x) x > 100).unwrap_or(0);      // 150, leaves 9, 200
+            let rest = it.count();                              // 2
+            // These take the iterator `inout`, so it is a place.
+            let mut squares = (0..10).map(fn(i) i * i);
+            let p = squares.position(fn(s) s > 20).unwrap_or(-1);     // 5
+            let after = squares.next().unwrap_or(0);                  // 36
+            let mut r = 0;
+            let mut small = (0..4).take(9);
+            if small.all(fn(i) i < 4) { r += 1; }
+            if small.any(fn(i) i == 9) { r += 10; }
+            big + 1000 * rest + 10000 * p + 100000 * r + 1000000 * after
+        }";
+    assert_eq!(exit(src), 150 + 2000 + 50000 + 100000 + 36000000);
+}
+
+#[test]
+fn max_and_min() {
+    let src = "
+        fn main() -> Word {
+            let v = [4, -2, 9, 1];
+            v[..].copied().max().unwrap_or(0) * 10 + v[..].copied().min().unwrap_or(0)
+                + v[..0].copied().max().unwrap_or(500)
+        }";
+    assert_eq!(exit(src), 90 - 2 + 500);
+}
+
+#[test]
+fn a_program_iterator_in_a_for() {
+    let src = "
+        struct Countdown { n: Word }
+        impl Iterator for Countdown {
+            type Item = Word;
+            fn next(inout self) -> Option[Word] {
+                if self.n == 0 { return None; }
+                self.n -= 1;
+                Some(self.n)
+            }
+        }
+        fn main() -> Word {
+            let c = Countdown { n: 4 };
+            let mut t = 0;
+            for x in c { t += x; }
+            t + 10 * Countdown { n: 3 }.map(fn(x) x + 1).sum()
+        }";
+    assert_eq!(exit(src), 6 + 60);
+}
+
+#[test]
+fn a_program_sum() {
+    let src = "
+        #[derive(Copy, Clone)]
+        struct P { x: Word, y: Word }
+        impl Sum for P {
+            fn zero() -> P { P { x: 0, y: 0 } }
+            fn add(self, other: P) -> P { P { x: self.x + other.x, y: self.y + other.y } }
+        }
+        fn main() -> Word {
+            let ps = [P { x: 1, y: 2 }, P { x: 3, y: 4 }];
+            let s = ps[..].copied().sum();
+            s.x * 10 + s.y
+        }";
+    assert_eq!(exit(src), 46);
+}
+
+#[test]
+fn a_closure_given_to_an_adapter_may_look_at_a_borrowed_slice() {
+    let src = "
+        fn above(v: [Word], w: [Word]) -> Word {
+            v.copied().filter(fn(x) x > w[0]).count()
+        }
+        fn main() -> Word {
+            let v = [3, 150, 9];
+            above(v[..], v[..1])
+        }";
+    assert_eq!(exit(src), 2);
+}
+
+#[test]
+fn a_copied_iterator_cannot_be_returned() {
+    let msg = refused(
+        "fn leak(v: [Word]) -> Copied[Word] { v.copied() }
+        fn main() {}",
+    );
+    assert!(msg.contains("holds a borrow"), "{msg}");
+}

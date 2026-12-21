@@ -8,7 +8,8 @@ sections 24 to 28 are the first part of stage 3: closures and the `Fn`
 traits, iteration, borrow-holding types, crates and the server
 section. 0.5 changes 0.4 where it must: `for` takes slices and
 iterators, a struct may hold a slice (section 26), `use` reaches
-named crates (section 27), and `extern static` is new (section 28).
+named crates (section 27), `extern static` is new (section 28), and a
+method may have a register's name (section 2).
 The compiler builds and checks all of them. Section 12 says what is
 still missing. Later stages add to the language and may change it as
 the compiler meets real programs.
@@ -74,6 +75,8 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   `_`; not a keyword, and not `_` alone, which is the wildcard pattern.
   As in Trice, an identifier may not be a register name (`a0`, `sp`,
   `zero`), since a root item's name is its assembly symbol (section 6).
+  A method's name may be one, as its symbol is under its type's
+  (`Sum`'s `zero`, section 25).
   `Self` names the type an `impl` or a trait is for (sections 13 and
   14).
   `builtin` names the builtins (section 9) and may not name an item or
@@ -1119,7 +1122,8 @@ What it holds:
   A default or an error moves into the result, so it is `sink`, as the
   receiver is (section 7).
 - **`Iterator`**, and the iterators `Range`, `Copied[T]` and
-  `Indices`, with the adapters on `Iterator` (section 25); `Sum`,
+  `Indices`, with the adapters on `Iterator` (section 25), whose
+  iterators are `Map`, `Filter`, `Enumerate` and `Take`; `Sum`,
   which `sum` needs, implemented for `Word`; and the methods of `[T]`
   that take closures.
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the

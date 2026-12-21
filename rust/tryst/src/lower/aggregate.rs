@@ -151,6 +151,13 @@ impl Lower<'_, '_> {
                 }
                 _ => unreachable!("a call of a function, which `init_at` takes"),
             },
+            // `(a..b).m()`: the prelude's `Range`, its fields in order.
+            (ExprKind::Range { lo: Some(lo), hi: Some(hi) }, _) => {
+                let offsets = self.struct_fields(ty).1;
+                for (x, at) in [lo, hi].into_iter().zip(offsets) {
+                    self.init_at(&Loc::Mem(base, off + i128::from(at)), &Ty::Word, x)?;
+                }
+            }
             (ExprKind::Closure { .. }, Ty::Closure(c, args)) => {
                 self.closure_at(base, off, *c, args)
             }

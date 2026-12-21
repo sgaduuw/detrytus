@@ -124,6 +124,8 @@ pub struct Program {
     /// Methods and associated functions by type and name. A trait
     /// `impl`'s are not here: they are found by type and trait (`impls`).
     pub(crate) methods: HashMap<(ItemId, String), Def>,
+    /// The methods of a slice, by name: the prelude's (section 25).
+    pub(crate) slice_methods: HashMap<String, Def>,
     /// Every `impl`, in item order.
     pub impls: Vec<ImplInfo>,
     /// The type parameters each item declares, in the order of the index
@@ -205,6 +207,10 @@ impl Program {
     /// The method or associated function `name` of a struct or enum.
     pub fn method(&self, ty: ItemId, name: &str) -> Option<Def> {
         self.methods.get(&(ty, name.to_string())).copied()
+    }
+
+    pub fn slice_method(&self, name: &str) -> Option<Def> {
+        self.slice_methods.get(name).copied()
     }
 
     /// Whether item `id` is a crate's, not the program's or the prelude's.
@@ -365,6 +371,7 @@ struct Resolver {
     /// Set while an array length is walked: no local may be read.
     const_ctx: bool,
     methods: HashMap<(ItemId, String), MethodDecl>,
+    slice_methods: HashMap<String, Def>,
     uses: HashMap<ExprId, Def>,
     bindings: HashMap<ExprId, LocalId>,
     locals: Vec<LocalInfo>,
@@ -430,6 +437,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         impl_type: HashMap::new(),
         const_ctx: false,
         methods: HashMap::new(),
+        slice_methods: HashMap::new(),
         uses: HashMap::new(),
         bindings: HashMap::new(),
         locals: Vec::new(),
@@ -483,6 +491,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         locals: r.locals,
         impl_type: r.impl_type,
         methods,
+        slice_methods: r.slice_methods,
         impls: r.impls,
         type_params: r.type_params,
         where_bounds: r.where_bounds,
@@ -527,7 +536,10 @@ impl Resolver {
     fn check_unique<'a>(&self, what: &str, names: impl Iterator<Item = (&'a str, usize)>) -> R<()> {
         let mut seen: Vec<&str> = Vec::new();
         for (name, line) in names {
-            self.check_ident(name, line)?;
+            // A method may have a register's name (see `check_trait_items`).
+            if what != "method" {
+                self.check_ident(name, line)?;
+            }
             if seen.contains(&name) {
                 return self.err(line, format!("{what} `{name}` is declared twice"));
             }
@@ -629,7 +641,11 @@ impl Resolver {
                 TraitItem::Fn(f) => ("method", f.name.as_str(), f.line),
                 TraitItem::Type { name, line } => ("associated type", name.as_str(), *line),
             };
-            self.check_ident(name, line)?;
+            // A method's symbol is under its type's (section 6), never its
+            // name alone, so it may be a register's name, as `Sum::zero` is.
+            if matches!(item, TraitItem::Type { .. }) {
+                self.check_ident(name, line)?;
+            }
             if seen.contains(&name) {
                 return self.err(line, format!("{what} `{name}` is declared twice"));
             }

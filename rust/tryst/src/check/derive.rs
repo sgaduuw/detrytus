@@ -15,6 +15,8 @@ impl Checker<'_> {
             }
             match item {
                 Item::Trait(_) if path[1] == "Sync" => self.sync = Some(ItemId(i)),
+                Item::Trait(_) if path[1] == "Iterator" => self.iterator = Some(ItemId(i)),
+                Item::Struct(_) if path[1] == "Range" => self.range = Some(ItemId(i)),
                 Item::Trait(_) => {
                     if let Some(d) = Derived::from_name(&path[1]) {
                         self.known.insert(ItemId(i), d);

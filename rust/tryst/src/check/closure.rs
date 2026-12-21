@@ -553,9 +553,15 @@ impl<'p> Checker<'p> {
     }
 
     /// A trait bound refused (`e`) for a use whose type arguments hold a
-    /// waiting closure with a parameter's type unwritten: the bound behind
-    /// a trait cannot give it, so the error says to write it.
-    pub(super) fn name_unwritten(&self, mut e: Error, tys: &[Ty]) -> Error {
+    /// closure. When the type lacking the trait has an impl of it, what
+    /// failed is that impl's `Fn` bounds (`lacking` goes on into its other
+    /// bounds): a waiting closure with a parameter's type unwritten
+    /// cannot be given it by a bound behind a trait, so the error says to
+    /// write it; a checked one says why it falls short. A type that lacks
+    /// the trait for another reason gets neither.
+    pub(super) fn name_unwritten(&self, mut e: Error, inst: &Inst, tys: &[Ty]) -> Error {
+        let Some((_, _, part, lacks)) = self.first_lack(inst, tys) else { return e };
+        let Some((imp, args)) = self.impl_for(lacks, &part) else { return e };
         let unwritten =
             self.waiting_in(tys).into_iter().flat_map(|(_, ps)| ps).find(|q| q.ty.is_none());
         if let Some(q) = unwritten {
@@ -563,8 +569,31 @@ impl<'p> Checker<'p> {
                 ": the closure's parameter `{n}` has no type written, and a bound behind a trait gives it none: write it, as `{n}: T`",
                 n = q.name
             ));
+        } else if let Some(why) = self.impl_fn_reason(imp, &args) {
+            e.message.push_str(&format!(": {why}"));
         }
         e
+    }
+
+    /// Why one of `imp`'s `Fn` bounds does not hold at `args`, as `meets`
+    /// says; a closure that took a `let` mode where the bound has `inout`
+    /// is told to write it.
+    fn impl_fn_reason(&self, imp: ItemId, args: &[Ty]) -> Option<String> {
+        let mut bounds = self.fn_bounds.iter().filter(|b| b.owner == imp && b.method.is_none());
+        bounds.find_map(|b| {
+            let Ty::Param(_, i) = b.param else { unreachable!("a type parameter") };
+            let want = self.norm_fn(&b.sig.subst(args));
+            let have = &args[i as usize];
+            let why = self.meets(have, &want).err()?;
+            let Ty::Closure(c, cargs) = have else { return Some(why) };
+            let got = self.closure_fn(*c).subst(cargs);
+            let inout =
+                got.params.len() == want.params.len()
+                    && got.params.iter().zip(&want.params).any(|(g, w)| {
+                        g.0 != w.0 && w.0 == Mode::Inout && self.normalize(&g.1) == w.1
+                    });
+            Some(if inout { format!("{why}: write `inout` before its parameter") } else { why })
+        })
     }
 
     /// The waiting closures in `tys`, at any depth, with their parameters.

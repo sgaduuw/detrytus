@@ -126,7 +126,7 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::For { var_id, iter, body, .. } => {
-                self.for_loop(*var_id, iter, body)?;
+                self.for_loop(e, *var_id, iter, body)?;
                 Vec::new()
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms)?,

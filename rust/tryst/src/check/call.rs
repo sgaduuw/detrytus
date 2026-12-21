@@ -394,6 +394,38 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A method's receiver's type. `a..b` there is the prelude's `Range`
+    /// (section 25); a range stays out of other places.
+    fn receiver_ty(&mut self, recv: &Expr) -> R<Ty> {
+        let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &recv.kind else {
+            return self.expr(recv, None);
+        };
+        self.expect(lo, &Ty::Word)?;
+        self.expect(hi, &Ty::Word)?;
+        let ty = Ty::Adt(self.range.expect("the prelude declares `Range`"), Vec::new());
+        self.types.insert(recv.id, ty.clone());
+        Ok(ty)
+    }
+
+    /// The `next` a `for` over iterator `ty` calls each round, recorded
+    /// under the loop's id as a method call's is; gives the item.
+    pub(super) fn for_next(&mut self, id: ExprId, ty: &Ty, line: usize) -> R<Ty> {
+        let tr = self.iterator.expect("the prelude declares `Iterator`");
+        let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
+        let next = t.items.iter().position(|it| matches!(it, TraitItem::Fn(f) if f.name == "next"));
+        let j = next.expect("`Iterator` has `next`") as u32;
+        let def = Def::TraitMethod(tr, j);
+        let sig = self.sigs[&def].clone();
+        let inst = self.begin("Iterator::next", tr, Some(j as usize), true);
+        let me = inst.args.last().expect("a trait's Self").clone();
+        self.unify(&me, ty);
+        let call = Call { record: Some((id, def)), params: &sig.params, ret: &sig.ret };
+        match self.call_with(call, inst, &[], None, line)? {
+            Ty::Adt(_, args) => Ok(args[0].clone()),
+            other => unreachable!("`next` gives an `Option`, not {other:?}"),
+        }
+    }
+
     pub(super) fn method_call(
         &mut self,
         id: ExprId,
@@ -403,7 +435,7 @@ impl Checker<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> R<Ty> {
-        let rt = self.expr(recv, None)?;
+        let rt = self.receiver_ty(recv)?;
         let ty_name = self.show(&rt);
         let shown = format!("{ty_name}::{name}");
         match self.find_method(&rt, name, line)? {

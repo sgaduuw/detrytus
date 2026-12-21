@@ -121,6 +121,27 @@ impl Checker<'_> {
     /// Refuses a use of a generic item unless the bounds of the parameters
     /// it gives hold of their arguments, with the bounds in scope.
     pub(super) fn check_bounds(&self, inst: &Inst, args: &[Ty], line: usize) -> R<()> {
+        let Some((ty, tr, part, lacks)) = self.first_lack(inst, args) else { return Ok(()) };
+        let tail = if part == ty && lacks == tr {
+            "and it is not".to_string()
+        } else {
+            format!("and `{}` is not `{}`", self.show(&part), self.trait_name(lacks))
+        };
+        self.err(
+            line,
+            format!(
+                "`{}` needs `{}` to be `{}`, {tail}{}",
+                inst.shown,
+                self.show(&ty),
+                self.trait_name(tr),
+                self.bound_hint(&part, lacks)
+            ),
+        )
+    }
+
+    /// The first trait bound of a use that does not hold at `args`: the
+    /// type and trait bound, and the part and trait it lacks.
+    pub(super) fn first_lack(&self, inst: &Inst, args: &[Ty]) -> Option<(Ty, ItemId, Ty, ItemId)> {
         let params = self.p.type_params.get(&inst.item).map_or(&[][..], Vec::as_slice);
         let mut need = Vec::new();
         for &i in &inst.open {
@@ -138,26 +159,10 @@ impl Checker<'_> {
                 need.extend(wb.bounds.iter().map(|&tr| (lhs.clone(), tr)));
             }
         }
-        for (ty, tr) in need {
-            if let Some((part, lacks)) = self.lacking(&ty, tr) {
-                let tail = if part == ty && lacks == tr {
-                    "and it is not".to_string()
-                } else {
-                    format!("and `{}` is not `{}`", self.show(&part), self.trait_name(lacks))
-                };
-                return self.err(
-                    line,
-                    format!(
-                        "`{}` needs `{}` to be `{}`, {tail}{}",
-                        inst.shown,
-                        self.show(&ty),
-                        self.trait_name(tr),
-                        self.bound_hint(&part, lacks)
-                    ),
-                );
-            }
-        }
-        Ok(())
+        need.into_iter().find_map(|(ty, tr)| {
+            let (part, lacks) = self.lacking(&ty, tr)?;
+            Some((ty, tr, part, lacks))
+        })
     }
 
     /// How to give a type parameter or projection a trait it lacks.

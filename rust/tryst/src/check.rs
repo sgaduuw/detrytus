@@ -389,6 +389,10 @@ struct Checker<'p> {
     option: Option<ItemId>,
     result: Option<ItemId>,
     order: Option<ItemId>,
+    /// The prelude's `Iterator`, which a `for` runs over, and `Range`,
+    /// which `a..b` is as a method's receiver (section 25).
+    iterator: Option<ItemId>,
+    range: Option<ItemId>,
     bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
     impl_self: HashMap<ItemId, Ty>,
     /// Each trait `impl`'s associated types, by name.
@@ -434,6 +438,8 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option: None,
         result: None,
         order: None,
+        iterator: None,
+        range: None,
         bounds: HashMap::new(),
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
@@ -839,7 +845,10 @@ impl Checker<'_> {
             }
             ExprKind::Closure { .. } => self.closure(e)?,
             ExprKind::Range { .. } => {
-                return self.err(line, "a range is written only as a slice index or in a `for`");
+                return self.err(
+                    line,
+                    "a range is written only as a slice index, in a `for`, or before a method: `(a..b).sum()`",
+                );
             }
             ExprKind::StructLit { path, fields } => self.struct_lit(e, path, fields, want)?,
             ExprKind::Array(elems) => self.array(elems, want, line)?,
@@ -883,7 +892,7 @@ impl Checker<'_> {
                 }
             }
             ExprKind::For { mode, var_id, iter, body, .. } => {
-                let local = self.for_subject(*mode, iter)?;
+                let local = self.for_subject(e.id, *mode, iter)?;
                 self.set_local(self.p.bindings[var_id], local);
                 self.loop_body(body)?;
                 Ty::Unit
@@ -1462,9 +1471,10 @@ impl Checker<'_> {
 
     /// A loop's body, which gives `()`; whether a `break` leaves the loop.
     /// What a `for` binds, from what it runs over (section 25): a range's
-    /// `Word`, or a borrow of each element of a slice, shared or, for `for
-    /// inout`, exclusive, which needs a mutable slice.
-    fn for_subject(&mut self, mode: Mode, iter: &Expr) -> R<LocalTy> {
+    /// `Word`, a borrow of each element of a slice, shared or, for `for
+    /// inout`, exclusive, which needs a mutable slice, or an iterator's
+    /// item, whose `next` is recorded as the loop's call.
+    fn for_subject(&mut self, id: ExprId, mode: Mode, iter: &Expr) -> R<LocalTy> {
         let owned = |ty| LocalTy { ty, kind: LocalKind::For(Hold::Owned), mutable: false };
         if let (Mode::Let, ExprKind::Range { lo: Some(lo), hi: Some(hi) }) = (mode, &iter.kind) {
             self.expect(lo, &Ty::Word)?;
@@ -1479,6 +1489,8 @@ impl Checker<'_> {
             return self.err(iter.line, what);
         }
         let ty = self.expr(iter, None)?;
+        let ty = self.resolved(&ty);
+        let iterator = self.iterator.expect("the prelude declares `Iterator`");
         match (mode, ty) {
             (Mode::Inout, Ty::Slice(el)) => {
                 self.mutable_place(iter, "run over by `for inout`")?;
@@ -1493,6 +1505,10 @@ impl Checker<'_> {
             ),
             (_, Ty::Array(..)) => {
                 self.err(iter.line, "a `for` runs over a slice, not an array: write `a[..]`")
+            }
+            (_, ty) if self.lacking(&ty, iterator).is_none() => {
+                let item = self.for_next(id, &ty, iter.line)?;
+                Ok(owned(item))
             }
             (_, ty) => self.err(
                 iter.line,

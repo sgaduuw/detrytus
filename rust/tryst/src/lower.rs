@@ -677,7 +677,10 @@ impl<'a> Lower<'a, '_> {
 
     /// `for var in lo..hi`: `hi` is evaluated once, before the first
     /// round, and the variable counts up to `hi - 1`.
-    fn for_loop(&mut self, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+    fn for_loop(&mut self, e: &Expr, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+        if self.t.calls.contains_key(&e.id) {
+            return self.for_iterator(e, var, iter, body);
+        }
         // A range `a..b` has no type of its own: only its ends do.
         if self.t.types.contains_key(&iter.id)
             && let Ty::Slice(elem) = self.ty(iter)
@@ -751,6 +754,51 @@ impl<'a> Lower<'a, '_> {
         self.label(&step);
         self.emit(format!("addi  {i}, {i}, 1"));
         self.emit(format!("addi  {at}, {at}, {size}"));
+        self.emit(format!("j     {head}"));
+        self.label(&exit);
+        Ok(())
+    }
+
+    /// `for x in it` over an iterator (section 25): the iterator is moved
+    /// into a temporary, and each round calls its `next`, the call the
+    /// checker recorded under the loop, into a slot of its own; `Some`'s
+    /// payload moves into the variable.
+    fn for_iterator(&mut self, e: &Expr, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+        let ty = self.ty(iter);
+        let it = self.allocate(&ty);
+        self.init_at(&it, &ty, iter)?;
+        let (sym, sig) = self.callee(e)?;
+        let opt = sig.ret;
+        let Ty::Adt(_, args) = &opt else { unreachable!("`next` gives an `Option`") };
+        let item = args[0].clone();
+        let slot = self.allocate(&opt);
+        let some = self.variant_index(&opt, "Some");
+        let at = i128::from(self.variant_fields(&opt, some).1[0]);
+        let local = self.t.program.bindings[&var];
+        let home = match width(&item) {
+            Some(n) if !self.addressed.contains(&local) => Loc::Regs(self.vregs(n)),
+            _ => self.allocate(&item),
+        };
+        self.locals.insert(local, home.clone());
+        let (head, exit) = (self.new_label(), self.new_label());
+        self.label(&head);
+        let (dest, recv) = (self.address_of(&slot), self.address_of(&it));
+        self.finish_call(&sym, &opt, &[vec![dest], vec![recv]], Some(dest));
+        let Loc::Mem(b, o) = slot else { unreachable!("an `Option` lives in memory") };
+        let tag = self.tag(b, o, &opt);
+        let k = self.int(some as i128);
+        self.emit(format!("bne   {tag}, {k}, {exit}"));
+        let payload = Loc::Mem(b, o + at);
+        match &home {
+            Loc::Regs(_) => {
+                let v = self.read(&payload, &item);
+                self.write(&home, &item, &v);
+            }
+            Loc::Mem(..) => self.copy(&home, &payload, &item),
+        }
+        self.loops.push((head.clone(), exit.clone()));
+        self.block(body)?;
+        self.loops.pop();
         self.emit(format!("j     {head}"));
         self.label(&exit);
         Ok(())

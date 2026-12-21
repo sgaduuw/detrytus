@@ -261,10 +261,10 @@ impl Checker<'_> {
         // written, with `let` modes; then the bounds are tried again.
         if let Err(e) = self.check_bounds(&inst, &args, line) {
             if !self.force_written(&args)? {
-                return Err(self.name_unwritten(e, &args));
+                return Err(self.name_unwritten(e, &inst, &args));
             }
             let again = self.check_bounds(&inst, &args, line);
-            again.map_err(|e| self.name_unwritten(e, &args))?;
+            again.map_err(|e| self.name_unwritten(e, &inst, &args))?;
         }
         Ok(args)
     }
