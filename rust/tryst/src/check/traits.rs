@@ -184,6 +184,41 @@ impl Checker<'_> {
         }
     }
 
+    // --- Sync ------------------------------------------------------------------
+
+    /// The part of `ty` that keeps it from being `Sync` (section 23): an
+    /// `UnsafeCell` or a raw pointer it holds, directly, through fields or
+    /// through type arguments. The search stops at a type marked `unsafe
+    /// impl Sync` (ruling I). `None` when `ty` is `Sync`.
+    pub(super) fn unsync_part(&self, ty: &Ty) -> Option<Ty> {
+        let sync = self.sync?;
+        match ty {
+            Ty::Ptr(..) => Some(ty.clone()),
+            Ty::Array(t, _) | Ty::Slice(t) => self.unsync_part(t),
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.unsync_part(t)),
+            Ty::Adt(id, args) => {
+                if self.impl_for(sync, ty).is_some() {
+                    return None;
+                }
+                if Some(*id) == self.unsafe_cell {
+                    return Some(ty.clone());
+                }
+                let variants = match self.adts.structs.get(id) {
+                    Some(fields) => std::slice::from_ref(fields),
+                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+                };
+                let mut parts: Vec<Ty> = variants
+                    .iter()
+                    .flatten()
+                    .map(|f| self.normalize(&subst(&f.ty, args)))
+                    .collect();
+                parts.extend(args.iter().cloned());
+                parts.iter().find_map(|t| self.unsync_part(t))
+            }
+            _ => None,
+        }
+    }
+
     // --- impls -----------------------------------------------------------------
 
     /// The impls as lowering sees them too (`Impls`).

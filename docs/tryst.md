@@ -1028,7 +1028,12 @@ What it holds:
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
   memory ordering of an atomic operation (section 22); it derives
   `Copy`, `Clone` and `Eq`.
-- **`UnsafeCell[T]`** and **`AtomicWord`** (section 22).
+- **`UnsafeCell[T]`** and **`AtomicWord`** (section 22). Their `new`s
+  are `const fn`s, so a `static` can be made with them.
+
+A program's functions are code whether it calls them or not; the
+prelude's are code only where the program calls them, so a program pays
+for none it does not use.
 
 `unwrap` on a `None` panics with `unwrap on None`, and on an `Err` with
 `unwrap on Err`; `expect` panics with the message it is given. There is
@@ -1220,7 +1225,7 @@ fn next() -> Word {
 }
 
 fn claim(flag: AtomicWord) -> bool {
-    flag.compare_exchange(0, 1, Order::Acquire) == 0
+    flag.compare_exchange(0, 1, Order::Acquire).is_ok()
 }
 ```
 
@@ -1281,9 +1286,13 @@ page address faults, as isa.md 7.9 says.
 
 **`UnsafeCell[T]`.** The cell whose contents may change under a shared
 borrow, so the compiler never assumes a `let` borrow of one stays fixed.
-`UnsafeCell::new(v)` makes one and `get(self) -> *mut T` gives the
-address of its contents; using that pointer needs `unsafe`. It is the
-only way for a value to change through a shared borrow.
+`UnsafeCell::new(sink v: T)`, a `const fn`, makes one and `get(self) ->
+*mut T` gives the address of its contents; using that pointer needs
+`unsafe`. It is the only way for a value to change through a shared
+borrow. A `let` borrow of a struct is its place (section 7), so `get`
+on a borrowed cell, or on a cell inside a borrowed struct, gives the
+address of the cell itself, never of a copy; and a cell is not `Copy`
+or `Clone`, so neither is a type that holds one.
 
 **`AtomicWord`** wraps an `UnsafeCell[Word]` and is lock free for every
 operation and ordering. Its methods take `self` shared, since the cell
@@ -1291,12 +1300,12 @@ does the changing, and need no `unsafe`:
 
 | Method | Does |
 |--------|------|
-| `AtomicWord::new(v: Word)` | makes one; a `const fn` |
-| `load(self, o: Order) -> Word`, `store(self, v: Word, o: Order)` | an ordered read and write |
-| `swap(self, v: Word, o: Order) -> Word` | `amoswap` |
-| `fetch_add(self, v: Word, o: Order) -> Word` | `amoadd`, wrapping in every build (section 21) |
-| `fetch_min(self, v: Word, o: Order) -> Word`, `fetch_max` | `amomin`, `amomax` |
-| `compare_exchange(self, expect: Word, new: Word, o: Order) -> Word` | `cas`: the old word, equal to `expect` when it stored |
+| `AtomicWord::new(w: Word)` | makes one; a `const fn` |
+| `load(self, o: Order) -> Word`, `store(self, w: Word, o: Order)` | an ordered read and write |
+| `swap(self, w: Word, o: Order) -> Word` | `amoswap` |
+| `fetch_add(self, w: Word, o: Order) -> Word` | `amoadd`, wrapping in every build (section 21) |
+| `fetch_min(self, w: Word, o: Order) -> Word`, `fetch_max` | `amomin`, `amomax` |
+| `compare_exchange(self, current: Word, new: Word, o: Order) -> Result[Word, Word]` | `cas`: `Ok` with the old word when it was `current` and `new` is stored, `Err` with the word found otherwise |
 
 **`const fn`.** `const fn name(params) -> T { .. }` is a function whose
 body is one struct or enum literal whose fields are constants,
@@ -1305,8 +1314,9 @@ constant is wanted, it is evaluated at compile time; that is what lets
 `AtomicWord::new(0)` initialise a `static`, where a call of a `const fn`
 with constant arguments is a constant expression (section 6). It may
 also be called at run time with any arguments, as an ordinary function.
-A body with anything else in it, or a call in a `static` initialiser or
-a `const` with an argument that is not constant, is an error.
+It takes no `self`. A body with anything else in it, or a call in a
+`static` initialiser or a `const` with an argument that is not
+constant, is an error.
 
 ## 23. Thread safety
 

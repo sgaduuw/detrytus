@@ -314,6 +314,8 @@ impl Lower<'_, '_> {
             None => {
                 let home = match (hold, width(ty)) {
                     (Hold::Exclusive, _) | (Hold::Shared, None) => Loc::Mem(self.vreg(), 0),
+                    // A copy whose address is taken lives in memory.
+                    (_, Some(_)) if self.addressed.contains(&l) => self.allocate(ty),
                     (_, Some(n)) => Loc::Regs(self.vregs(n)),
                     (Hold::Owned, None) => self.allocate(ty),
                 };

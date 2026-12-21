@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::resolve::{Def, ItemId};
-use crate::syntax::{BinOp, Expr, ExprId, ExprKind, UnOp};
-use crate::types::Ty;
+use crate::resolve::{Def, ItemId, Program};
+use crate::syntax::{BinOp, Expr, ExprId, ExprKind, FnDef, Item, UnOp};
+use crate::types::{Ty, WORD_TRITS};
 
 /// A `Float` constant is a literal in stage 1 (R32); anything computed
 /// from floats at compile time is refused with this.
@@ -48,6 +48,23 @@ pub struct ConstEnv<'a> {
     pub file: &'a str,
 }
 
+/// The `const fn` (section 22) that `def` names, if it names one.
+pub fn const_fn(p: &Program, def: Def) -> Option<&FnDef> {
+    let f = match (def, &p.items.get(item_of(def)?.0)?.1) {
+        (Def::Fn(_), Item::Fn(f)) => f,
+        (Def::Method(_, k), Item::Impl(i)) => i.methods.get(k)?,
+        _ => return None,
+    };
+    f.const_.then_some(f)
+}
+
+fn item_of(def: Def) -> Option<ItemId> {
+    match def {
+        Def::Fn(id) | Def::Method(id, _) => Some(id),
+        _ => None,
+    }
+}
+
 /// The value of a type-checked constant expression: literals, constants,
 /// `Trit` values, and operators and `as` on them. Every constant it names
 /// must already be in `env.consts`.
@@ -55,7 +72,8 @@ pub fn eval_const(e: &Expr, env: &ConstEnv) -> Result<i128, Error> {
     let err = |msg: String| Err(Error::new(env.file, e.line, msg));
     let ty = &env.types[&e.id];
     match ty {
-        Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord => {}
+        // A raw pointer is its address, a word: `0 as *mut Word`.
+        Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord | Ty::Ptr(..) => {}
         Ty::Float => return err(FLOAT_COMPUTED.into()),
         _ => return err("this is not a constant expression".into()),
     }
@@ -90,9 +108,14 @@ pub fn eval_const(e: &Expr, env: &ConstEnv) -> Result<i128, Error> {
     }
 }
 
-/// `v` wrapped into an integer type or `Trit`; a `bool` keeps its value.
+/// `v` wrapped into an integer type, `Trit` or a pointer, a word; a
+/// `bool` keeps its value.
 fn wrap_as(v: i128, ty: &Ty) -> i128 {
-    ty.trits().map_or(v, |t| wrap(v, t))
+    let trits = match ty {
+        Ty::Ptr(..) => Some(WORD_TRITS),
+        _ => ty.trits(),
+    };
+    trits.map_or(v, |t| wrap(v, t))
 }
 
 fn bool_of(b: bool) -> i128 {

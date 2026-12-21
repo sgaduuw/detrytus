@@ -12,7 +12,7 @@ use crate::Error;
 use crate::check::Typed;
 use crate::lower::mono::{self, Instance};
 use crate::lower::{self, Module};
-use crate::resolve::{Def, ItemId};
+use crate::resolve::{Def, ItemId, PRELUDE};
 use crate::syntax::*;
 
 /// The bare-machine start code (R5): `_start`, which calls `main` and
@@ -110,18 +110,20 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
     ];
-    // The functions that are not generic, which are code as they stand,
-    // and the statics.
+    // The program's functions that are not generic, which are code as
+    // they stand, and the statics. The prelude's are code only where the
+    // program calls them, so a program pays for none it does not use.
     let mut roots = Vec::new();
     let mut statics = Vec::new();
     for (i, (_, item)) in t.program.items.iter().enumerate() {
         let id = ItemId(i);
+        let own = t.program.meta[i].module != [PRELUDE];
         match item {
             // A normal build checks tests and leaves them out (section 11).
-            Item::Fn(f) if as_written(t, Def::Fn(id)) && (tests || !f.test) => {
+            Item::Fn(f) if own && as_written(t, Def::Fn(id)) && (tests || !f.test) => {
                 roots.push(Instance::plain(Def::Fn(id)));
             }
-            Item::Impl(imp) => {
+            Item::Impl(imp) if own => {
                 let defs = (0..imp.methods.len()).map(|k| Def::Method(id, k));
                 roots.extend(defs.filter(|&d| as_written(t, d)).map(Instance::plain));
             }

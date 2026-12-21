@@ -516,15 +516,11 @@ fn a_checked_generic_program_compiles_not_panicked_on() {
 }
 
 #[test]
-fn what_later_tasks_own_is_still_refused_by_name() {
-    // `?` is checked now (Task 5), and projections (Task 6); `unsafe impl`
-    // waits.
+fn what_later_tasks_owned_is_checked() {
+    // `?` (Task 5), projections (Task 6) and `unsafe impl` (Task 11).
     checked("fn f(o: Option[Word]) -> Option[Word] { let v = o?; Some(v) }");
     checked("struct R { d: [Word; 2] }\nimpl R { fn w(self) -> [Word] from self { self.d[..] } }");
-    refused(
-        "struct S {}\nunsafe impl Sync for S {}",
-        "`unsafe impl` is not supported yet (stage 2)",
-    );
+    checked("struct S {}\nunsafe impl Sync for S {}");
 }
 
 // --- review round 1 (rulings Q and R; carried from the review probes) -------------
@@ -563,36 +559,6 @@ fn a_copy_bound_gives_clone() {
 fn derive_copy_needs_clone() {
     // Ruling R: `derive(Copy)` requires `Clone` too.
     refused("#[derive(Copy)]\nstruct P { a: Word }", "Clone");
-}
-
-// --- what later tasks own: refused by name and stage, never a panic -------------
-
-fn compile_message(src: &str) -> String {
-    let root = project(src);
-    let got = std::panic::catch_unwind(|| compile(&root));
-    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
-    match got {
-        Err(_) => panic!("{src:?}: the compiler panicked"),
-        Ok(Ok(_)) => panic!("{src:?}: accepted"),
-        Ok(Err(e)) => e.error.message.clone(),
-    }
-}
-
-#[test]
-fn later_features_are_refused_by_name() {
-    let cases = [
-        ("fn main() -> Word { let x = 1; let p = unsafe { builtin::addr(x) }; 0 }", "addr"),
-        ("fn main() -> Word { let x = 1; let p = unsafe { builtin::addr_mut(x) }; 0 }", "addr_mut"),
-        ("const fn one() -> Word { 1 }\nfn main() -> Word { 0 }", "const fn"),
-    ];
-    let mut bad = Vec::new();
-    for (src, what) in cases {
-        let m = compile_message(src);
-        if !(m.contains(what) && m.contains("stage 2")) {
-            bad.push(format!("{src:?}\n    => {m}"));
-        }
-    }
-    assert!(bad.is_empty(), "not refused naming the feature and stage 2:\n{}", bad.join("\n"));
 }
 
 // --- a concrete where bound on an impl declared later ---------------------------

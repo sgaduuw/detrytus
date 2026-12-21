@@ -3,12 +3,14 @@
 //! says, unless it is all zeros, which the memory map reserves instead
 //! (section 9).
 
+use std::collections::HashMap;
+
 use super::{Data, symbol};
 use crate::Error;
 use crate::check::Typed;
-use crate::consts::{ConstEnv, eval_const, pow3, wrap};
+use crate::consts::{ConstEnv, const_fn, eval_const, pow3, wrap};
 use crate::lower;
-use crate::resolve::{Def, ItemId};
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{TRYTE_TRITS, Ty};
 
@@ -127,7 +129,12 @@ fn zero(t: &Typed, env: &ConstEnv, e: &Expr, ty: &Ty) -> bool {
 /// A static that holds structs or enums: its trytes, worked out here, as
 /// words when it is word-aligned (its label then names the centre of its
 /// first word, its address) and as trytes otherwise.
-fn aggregate_data(t: &Typed, id: ItemId, s: &StaticDef, data: &mut Data) -> Result<(), Error> {
+fn aggregate_data<'a>(
+    t: &'a Typed,
+    id: ItemId,
+    s: &'a StaticDef,
+    data: &mut Data,
+) -> Result<(), Error> {
     let file = &t.program.meta[id.0].file;
     let ty = &t.statics[&id];
     let layout = t.layout(ty);
@@ -135,6 +142,8 @@ fn aggregate_data(t: &Typed, id: ItemId, s: &StaticDef, data: &mut Data) -> Resu
         t,
         env: ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file },
         trytes: vec![0; layout.size as usize],
+        calls: vec![HashMap::new()],
+        call: 0,
     };
     // A word-aligned value begins a tryte below its address (abi.md 1.2).
     let address = usize::from(layout.word_aligned);
@@ -155,12 +164,40 @@ struct Image<'a> {
     t: &'a Typed,
     env: ConstEnv<'a>,
     trytes: Vec<i128>,
+    /// The `const fn` calls being put in (section 22), the initialiser
+    /// itself first: each parameter's argument, and the call whose
+    /// expression it is.
+    calls: Vec<HashMap<LocalId, (&'a Expr, usize)>>,
+    /// The call the expression being put in belongs to.
+    call: usize,
 }
 
-impl Image<'_> {
+impl<'a> Image<'a> {
     /// Puts `e`, a constant of `ty`, at the tryte index `at`, which is
     /// its address: the centre of its first word when it is word-aligned.
-    fn put(&mut self, e: &Expr, ty: &Ty, at: usize) -> Result<(), Error> {
+    fn put(&mut self, e: &'a Expr, ty: &Ty, at: usize) -> Result<(), Error> {
+        let uses = &self.t.program.uses;
+        // A `const fn`'s parameter is its argument, put in where the call
+        // was written.
+        if let Some(Def::Local(l)) = uses.get(&e.id) {
+            let (arg, caller) = self.calls[self.call][l];
+            let callee = std::mem::replace(&mut self.call, caller);
+            let r = self.put(arg, ty, at);
+            self.call = callee;
+            return r;
+        }
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some(f) = const_fn(&self.t.program, uses[&callee.id])
+        {
+            let params = f.params.iter().map(|p| self.t.program.bindings[&p.id]);
+            let bound = params.zip(args.iter().map(|a| (&a.expr, self.call))).collect();
+            self.calls.push(bound);
+            let caller = std::mem::replace(&mut self.call, self.calls.len() - 1);
+            let body = f.body.tail.as_deref().expect("the checker's `const fn` body");
+            let r = self.put(body, ty, at);
+            self.call = caller;
+            return r;
+        }
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
                 let size = self.t.layout(et).size as usize;

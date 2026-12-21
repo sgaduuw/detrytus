@@ -1,6 +1,8 @@
 //! Places (docs/tryst.md sections 5 and 7): which expressions are
 //! mutable places, and how a place a `match` takes apart is held.
 
+use std::collections::HashMap;
+
 use super::{Checker, Hold, LocalKind, R, Typed};
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -11,13 +13,17 @@ use crate::types::Ty;
 /// checks (crate::flow) and lowering share, so they agree on what has an
 /// address.
 pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
+    is_place_in(&t.program.uses, e)
+}
+
+/// `is_place`, by what each name stands for: the checker's view, before
+/// there is a `Typed`.
+fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Path(_) => {
-            matches!(t.program.uses.get(&e.id), Some(Def::Local(_) | Def::Static(_)))
-        }
+        ExprKind::Path(_) => matches!(uses.get(&e.id), Some(Def::Local(_) | Def::Static(_))),
         ExprKind::Field { expr, .. }
         | ExprKind::TupleField { expr, .. }
-        | ExprKind::Index { expr, .. } => is_place(t, expr),
+        | ExprKind::Index { expr, .. } => is_place_in(uses, expr),
         ExprKind::Unary { op: UnOp::Deref, .. } => true,
         _ => false,
     }
@@ -40,6 +46,43 @@ pub(crate) fn constant_index(t: &Typed, e: &Expr) -> Option<i128> {
 }
 
 impl Checker<'_> {
+    /// `builtin::addr(place)`, or `addr_mut` (`mutable`): a raw pointer to
+    /// the place, in `unsafe`, and for `addr_mut` a mutable place (section
+    /// 22). A slice is a view of many places, so it has no one address.
+    pub(super) fn address_of(
+        &mut self,
+        shown: &str,
+        mutable: bool,
+        args: &[Arg],
+        line: usize,
+    ) -> R<Ty> {
+        self.need_unsafe(line, format!("`{shown}`"))?;
+        if args.len() != 1 {
+            return self
+                .err(line, format!("`{shown}` takes 1 argument, but {} are given", args.len()));
+        }
+        let e = &args[0].expr;
+        let ty = self.expr(e, None)?;
+        if !is_place_in(&self.p.uses, e) {
+            return self.err(
+                e.line,
+                format!("`{shown}` takes a place: a local, a static, a field, an element or `*p`"),
+            );
+        }
+        if let Ty::Slice(_) = ty {
+            return self.err(
+                e.line,
+                format!(
+                    "`{shown}` cannot take a slice, a view of many places: take an element's, `{shown}(s[0])`"
+                ),
+            );
+        }
+        if mutable {
+            self.mutable_place(e, &format!("given to `{shown}`"))?;
+        }
+        Ok(Ty::Ptr(mutable, Box::new(ty)))
+    }
+
     /// Refuses `e` unless it is a mutable place (section 5).
     pub(super) fn mutable_place(&self, e: &Expr, what: &str) -> R<()> {
         match &e.kind {

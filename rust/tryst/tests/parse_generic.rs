@@ -1,8 +1,7 @@
 //! Stage 2 syntax (docs/tryst.md sections 13 to 23): what the parser
 //! makes of generics, traits, `impl`s, `#[derive]`, tuples, `?`,
-//! `if let` and `while let`, `from` and `unsafe impl`, and that a program
-//! using any of it is refused by name while the later passes do not
-//! know it yet.
+//! `if let` and `while let`, `from`, `unsafe impl` and `const fn`, and
+//! that a program using it compiles.
 
 mod common;
 
@@ -666,34 +665,7 @@ fn deep_nesting_cases() {
     parsed(&format!("fn f() {{ a{} }}", "?".repeat(200)));
 }
 
-// --- refusal by name until the later passes learn the syntax ---------------
-
-/// Compiles `src` as a program and returns the error it is refused with.
-fn compile_error(src: &str) -> String {
-    with_file(src, |p| compile(p)).expect_err("accepted").to_string()
-}
-
-#[test]
-fn a_program_with_stage_2_syntax_is_refused_naming_it_and_the_stage() {
-    // Each program is otherwise valid, names resolved included. The first
-    // construct, by position, names the refusal, and the line is the
-    // construct's.
-    let cases: &[(&[&str], &str, usize)] = &[
-        (
-            &["unsafe impl Sync for S {}", "struct S { a: Word }", "fn main() -> Word { 0 }"],
-            "`unsafe impl`",
-            1,
-        ),
-        (&["const fn f() -> Word { 0 }", "fn main() -> Word { 0 }"], "`const fn`", 1),
-    ];
-    for (lines, what, line) in cases {
-        let src = lines.join("\n");
-        let e = compile_error(&src);
-        assert!(e.contains("stage 2") && e.contains(what), "{src:?}: {e}");
-        assert!(e.contains("not supported yet"), "{src:?}: {e}");
-        assert!(e.contains(&format!("main.tst:{line}:")), "{src:?}: wanted line {line}: {e}");
-    }
-}
+// --- stage 2 code compiles -------------------------------------------------
 
 #[test]
 fn checked_stage_2_code_compiles() {
@@ -765,6 +737,21 @@ fn checked_stage_2_code_compiles() {
             "generics",
             1,
         ),
+        // `unsafe impl` and `const fn` are checked and lowered (Task 11).
+        (
+            &["unsafe impl Sync for S {}", "struct S { a: Word }", "fn main() -> Word { 0 }"],
+            "`unsafe impl`",
+            1,
+        ),
+        (
+            &[
+                "struct S { a: Word }",
+                "const fn f() -> S { S { a: 1 } }",
+                "fn main() -> Word { f().a }",
+            ],
+            "`const fn`",
+            2,
+        ),
     ];
     for (lines, what, line) in cases {
         let src = lines.join("\n");
@@ -773,28 +760,14 @@ fn checked_stage_2_code_compiles() {
     }
 }
 
+/// `const fn` marks the function it comes before, in a module or an
+/// `impl`; a plain `fn` is not one (section 22).
 #[test]
-fn a_stage_1_program_records_nothing() {
-    let m = parsed(
-        "struct S { a: Word }
-         impl S { fn get(self) -> Word { self.a } }
-         fn main() -> Word { let a = [1, 2]; a[1] + if a[0] < 2 { 1 } else { 0 } }",
-    );
-    assert_eq!(m.unsupported, None);
-    let m = parsed("fn main() -> Word { 0 } unsafe impl Sync for S {}");
-    let u = m.unsupported.expect("recorded");
-    assert!(u.message.contains("stage 2"), "{u:?}");
-    assert_eq!(u.line, 1);
-}
-
-/// The first construct is kept: the one an author reads first.
-#[test]
-fn the_first_construct_is_the_one_named() {
-    let m = parsed(
-        "fn main() -> Word { 0 }
-unsafe impl Sync for S {} const fn f() {}",
-    );
-    let u = m.unsupported.unwrap();
-    assert!(u.message.contains("`unsafe impl`"), "{u:?}");
-    assert_eq!(u.line, 2);
+fn const_fn_is_recorded() {
+    assert!(first_fn("const fn f() -> P { P {} }").const_);
+    assert!(first_fn("pub const fn f() -> P { P {} }").const_);
+    assert!(!first_fn("fn f() {}").const_);
+    let m = parsed("impl P { const fn new() -> P { P {} } fn get(self) {} }");
+    let Item::Impl(i) = &m.items[0] else { panic!("an impl") };
+    assert!(i.methods[0].const_ && !i.methods[1].const_);
 }

@@ -137,11 +137,6 @@ pub struct Program {
     /// names it: `S::Key` is `Def::AssocType` in `uses` and the parameter
     /// `S` (or `Self`) here; `T::zero` is `Def::TraitMethod` and `T`.
     pub assoc_of: HashMap<ExprId, Def>,
-    /// The first construct a later pass cannot handle yet, which `check`
-    /// refuses at once: stage 2 syntax the parser noted
-    /// (`Module::unsupported`). Each pass that learns a construct stops
-    /// noting it.
-    pub unsupported: Option<Error>,
 }
 
 /// An `impl` block.
@@ -194,12 +189,8 @@ const BUILTINS: &[&str] = &[
     "abs", "min", "max", "divr", "remr", "tmul", "tsum", "tcons", "tany", "tabs", "tlut", "tex",
     "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
     "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
-    "amomax", "amotlut", "load", "store",
+    "amomax", "amotlut", "load", "store", "addr", "addr_mut",
 ];
-
-/// The builtins a later task of stage 2 brings (section 22): the address
-/// of a place.
-const LATER_BUILTINS: &[&str] = &["addr", "addr_mut"];
 
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9). The library written in Tryst
@@ -394,15 +385,6 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         assoc_of: HashMap::new(),
     };
     r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
-    // Stage 2 syntax the checker cannot handle yet is noted here, in the
-    // program's own files, and refused there by name (the prelude's own
-    // generics are not the program's).
-    let unsupported = modules
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| Some(*i) != r.prelude)
-        .find_map(|(_, m)| m.ast.unsupported.as_ref().map(|u| (m, u)))
-        .map(|(m, u)| Error::new(&m.file, u.line, u.message.into()));
     let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
@@ -434,7 +416,6 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         type_params: r.type_params,
         where_bounds: r.where_bounds,
         assoc_of: r.assoc_of,
-        unsupported,
     })
 }
 
@@ -930,9 +911,6 @@ impl Resolver {
         }
         match BUILTINS.iter().find(|b| **b == path[1]) {
             Some(b) => Ok(Def::Builtin(b)),
-            None if LATER_BUILTINS.contains(&path[1].as_str()) => {
-                self.err(line, format!("`{shown}` is not supported yet (stage 2)"))
-            }
             None => self.err(line, format!("unknown builtin `{shown}`")),
         }
     }

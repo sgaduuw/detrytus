@@ -248,6 +248,9 @@ impl Lower<'_, '_> {
                 return Ok(Vec::new());
             }
             _ if signature(b).is_some() => return self.atomic(b, args),
+            // The checker has made sure it is a place; `addressed` gave a
+            // local at its root a home in memory.
+            "addr" | "addr_mut" => return Ok(vec![self.address(&args[0].expr)?]),
             _ => {}
         }
         // The positions that must be constants; the checker has held them

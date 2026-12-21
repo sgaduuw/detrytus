@@ -11,23 +11,9 @@
 #[derive(Debug, Clone, PartialEq)]
 pub struct Module {
     pub items: Vec<Item>,
-    /// The first construct of stage 2 (docs/tryst.md sections 13 to 23)
-    /// the file uses and the later passes cannot yet handle, if any. The
-    /// loader refuses a program that has one, naming it; each pass that
-    /// learns a construct stops recording it, and the field goes when the
-    /// last one does.
-    pub unsupported: Option<Unsupported>,
     /// The first expression id this file did not use, so the loader can
     /// number the next file from it and every id in a program is unique.
     pub next_expr_id: u32,
-}
-
-/// A stage 2 construct the later passes do not handle yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unsupported {
-    /// The refusal, ending in `(stage 2)`.
-    pub message: &'static str,
-    pub line: usize,
 }
 
 /// A path as written: `Ord`, `num::Big`, `S::Key`.
@@ -113,6 +99,9 @@ pub struct FnDef {
     pub public: bool,
     /// Marked `#[test]` (section 11).
     pub test: bool,
+    /// `const fn` (section 22): its body is one literal, evaluated at
+    /// compile time where a constant is wanted.
+    pub const_: bool,
     pub generics: Generics,
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,

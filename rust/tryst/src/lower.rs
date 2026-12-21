@@ -296,18 +296,32 @@ fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
     out
 }
 
-/// The locals of `body` passed `inout` by name, which need an address.
+/// The locals of `body` that need an address: those passed `inout` by
+/// name, and those a place given to `builtin::addr` or `addr_mut` starts
+/// from (section 22).
 fn addressed(t: &Typed, body: &Block) -> HashSet<LocalId> {
     let mut out = HashSet::new();
     let _ = walk_body(body, &mut |e: &Expr| -> Result<(), ()> {
-        let args = match &e.kind {
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args,
+        let (args, taken) = match &e.kind {
+            ExprKind::Call { callee, args } => {
+                let b = t.program.uses.get(&callee.id);
+                (args, matches!(b, Some(Def::Builtin("addr" | "addr_mut"))))
+            }
+            ExprKind::MethodCall { args, .. } => (args, false),
             _ => return Ok(()),
         };
-        for a in args.iter().filter(|a| a.inout) {
-            if let ExprKind::Path(_) = a.expr.kind
-                && let Some(Def::Local(l)) = t.program.uses.get(&a.expr.id)
-                && !matches!(t.types[&a.expr.id], Ty::Slice(_))
+        for a in args.iter().filter(|a| a.inout || taken) {
+            let mut root = &a.expr;
+            while let ExprKind::Field { expr, .. }
+            | ExprKind::TupleField { expr, .. }
+            | ExprKind::Index { expr, .. } = &root.kind
+            {
+                root = expr;
+            }
+            if let ExprKind::Path(_) = root.kind
+                && let Some(Def::Local(l)) = t.program.uses.get(&root.id)
+                && !matches!(t.types[&root.id], Ty::Slice(_))
+                && (taken || std::ptr::eq(root, &a.expr))
             {
                 out.insert(*l);
             }
@@ -578,8 +592,17 @@ impl<'a> Lower<'a, '_> {
         let (head, step, exit) = (self.new_label(), self.new_label(), self.new_label());
         self.label(&head);
         self.emit(format!("bge   {i}, {hi}, {exit}"));
-        // The variable is immutable, so it can be the counter itself.
-        self.locals.insert(self.t.program.bindings[&var], Loc::Regs(vec![i]));
+        // The variable is immutable, so it can be the counter itself,
+        // unless its address is taken: then each round copies it home.
+        let local = self.t.program.bindings[&var];
+        let home = if self.addressed.contains(&local) {
+            let home = self.allocate(&Ty::Word);
+            self.write(&home, &Ty::Word, &[i]);
+            home
+        } else {
+            Loc::Regs(vec![i])
+        };
+        self.locals.insert(local, home);
         self.loops.push((step.clone(), exit.clone()));
         self.block(body)?;
         self.loops.pop();

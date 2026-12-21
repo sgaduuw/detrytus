@@ -3,7 +3,7 @@
 //! when first asked for.
 
 use super::*;
-use crate::consts::{ConstEnv, FLOAT_COMPUTED, eval_const};
+use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
 use crate::syntax::TraitItem;
 use crate::types::any_part;
 
@@ -85,13 +85,15 @@ impl Checker<'_> {
                 }
                 Item::Static(s) => self.in_item(id, |c| c.static_item(id, s))?,
                 Item::Fn(f) => self.in_scope(id, None, |c| {
-                    c.function(Def::Fn(id), f.receiver.as_ref(), &f.params, &f.body, f.line)
+                    c.function(Def::Fn(id), f.receiver.as_ref(), &f.params, &f.body, f.line)?;
+                    c.const_body(f)
                 })?,
                 Item::Impl(imp) => {
                     for (idx, m) in imp.methods.iter().enumerate() {
                         self.in_scope(id, Some(idx), |c| {
                             let def = Def::Method(id, idx);
-                            c.function(def, m.receiver.as_ref(), &m.params, &m.body, m.line)
+                            c.function(def, m.receiver.as_ref(), &m.params, &m.body, m.line)?;
+                            c.const_body(m)
                         })?;
                     }
                 }
@@ -471,7 +473,28 @@ impl Checker<'_> {
     fn static_item(&mut self, id: ItemId, s: &StaticDef) -> R<()> {
         let ty = self.static_ty(id)?;
         self.expect(&s.init, &ty)?;
-        self.static_init(&s.init)
+        self.static_init(&s.init)?;
+        // Section 23: threads share a static, so its type must be `Sync`;
+        // a `static mut` is reached only in `unsafe`, the program's to
+        // answer for.
+        if !s.mutable
+            && let Some(part) = self.unsync_part(&ty)
+        {
+            let holds = if part == ty {
+                "which is not".to_string()
+            } else {
+                format!("which holds `{}`", self.show(&part))
+            };
+            return self.err(
+                s.line,
+                format!(
+                    "a static shared between threads must be Sync: `{}` is `{}`, {holds} (section 23)",
+                    s.name,
+                    self.show(&ty)
+                ),
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn static_ty(&mut self, id: ItemId) -> R<Ty> {
@@ -497,8 +520,11 @@ impl Checker<'_> {
             ExprKind::StructLit { fields, .. } => {
                 fields.iter().try_for_each(|f| self.static_init(&f.value))
             }
+            // A variant's values, or a `const fn`'s arguments (section 22).
             ExprKind::Call { callee, args }
-                if matches!(self.p.uses.get(&callee.id), Some(Def::Variant(..))) =>
+                if self.p.uses.get(&callee.id).is_some_and(|&d| {
+                    matches!(d, Def::Variant(..)) || const_fn(self.p, d).is_some()
+                }) =>
             {
                 args.iter().try_for_each(|a| self.static_init(&a.expr))
             }
@@ -506,6 +532,60 @@ impl Checker<'_> {
             ExprKind::Unit => Ok(()),
             _ if float_literal(e) => Ok(()),
             _ => self.const_eval(e).map(|_| ()),
+        }
+    }
+
+    /// A `const fn`'s body is one struct or enum literal (section 22,
+    /// rulings C and H), so a static can be built from it at compile time.
+    fn const_body(&mut self, f: &FnDef) -> R<()> {
+        if !f.const_ {
+            return Ok(());
+        }
+        if f.receiver.is_some() {
+            return self.err(
+                f.line,
+                "a `const fn` takes no `self`: it makes a value, `Type::name(..)` (section 22)",
+            );
+        }
+        let parts = match (&f.body.stmts[..], &f.body.tail) {
+            ([], Some(tail)) => literal_parts(self.p, tail),
+            _ => None,
+        };
+        let Some(parts) = parts else {
+            return self.err(
+                f.line,
+                "a `const fn`'s body is one struct or enum literal of constants, parameters and calls of `const fn`s (section 22)",
+            );
+        };
+        parts.into_iter().try_for_each(|e| self.const_part(e))
+    }
+
+    /// A field of a `const fn`'s literal: a parameter, a call of a `const
+    /// fn` on such parts, a literal of them, or a constant.
+    fn const_part(&mut self, e: &Expr) -> R<()> {
+        let uses = |e: &Expr| self.p.uses.get(&e.id).copied();
+        match &e.kind {
+            // A `const fn` has no locals but its parameters.
+            ExprKind::Path(_) if matches!(uses(e), Some(Def::Local(_))) => Ok(()),
+            ExprKind::Call { callee, args }
+                if uses(callee).is_some_and(|d| const_fn(self.p, d).is_some()) =>
+            {
+                args.iter().try_for_each(|a| self.const_part(&a.expr))
+            }
+            ExprKind::Array(elems) => elems.iter().try_for_each(|x| self.const_part(x)),
+            ExprKind::Repeat { elem, .. } => self.const_part(elem),
+            ExprKind::Unit => Ok(()),
+            _ if float_literal(e) => Ok(()),
+            _ => match literal_parts(self.p, e) {
+                Some(parts) => parts.into_iter().try_for_each(|x| self.const_part(x)),
+                None if self.const_shape(e).is_ok() && !names_local(self.p, e) => {
+                    self.const_eval(e).map(|_| ())
+                }
+                None => self.err(
+                    e.line,
+                    "a field of a `const fn`'s literal is a constant, a parameter or a call of a `const fn` (section 22)",
+                ),
+            },
         }
     }
 
@@ -633,6 +713,30 @@ impl Checker<'_> {
                 .err(e.line, format!("an array length cannot be negative, and this is {n}"));
         }
         Ok(n as i64)
+    }
+}
+
+/// The values a struct or enum literal is made of: its fields', or its
+/// variant's; `None` for anything else.
+fn literal_parts<'e>(p: &Program, e: &'e Expr) -> Option<Vec<&'e Expr>> {
+    let def = |e: &Expr| p.uses.get(&e.id).copied();
+    match &e.kind {
+        ExprKind::StructLit { fields, .. } => Some(fields.iter().map(|f| &f.value).collect()),
+        ExprKind::Call { callee, args } if matches!(def(callee), Some(Def::Variant(..))) => {
+            Some(args.iter().map(|a| &a.expr).collect())
+        }
+        ExprKind::Path(_) if matches!(def(e), Some(Def::Variant(..))) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// Whether `e`, an expression of constant shape, names a local.
+fn names_local(p: &Program, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Path(_) => matches!(p.uses.get(&e.id), Some(Def::Local(_))),
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => names_local(p, expr),
+        ExprKind::Binary { lhs, rhs, .. } => names_local(p, lhs) || names_local(p, rhs),
+        _ => false,
     }
 }
 

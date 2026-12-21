@@ -26,13 +26,12 @@ pub fn parse_from(tokens: &[Token], file: &str, first_id: u32) -> Result<Module,
         heights: Vec::new(),
         no_struct: false,
         depth: 0,
-        unsupported: None,
     };
     let mut items = Vec::new();
     while p.peek().is_some() {
         items.push(p.item()?);
     }
-    Ok(Module { items, unsupported: p.unsupported, next_expr_id: p.next_id })
+    Ok(Module { items, next_expr_id: p.next_id })
 }
 
 /// Words the lexer reserves for features Tryst does not plan (section
@@ -44,11 +43,6 @@ fn reserved(word: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-
-// What the parser accepts and the later passes do not handle yet. The
-// loader refuses a file that uses one (`Module::unsupported`).
-const UNSAFE_IMPL: &str = "`unsafe impl` is not supported yet (stage 2)";
-const CONST_FN: &str = "`const fn` is not supported yet (stage 2)";
 
 /// What to say when a `<` stands where type arguments could.
 const ANGLE: &str = "type parameters and arguments are written in square brackets: `fn f[T]`, \
@@ -80,8 +74,6 @@ struct Parser<'a> {
     /// opens the body, not a struct literal, as in Rust.
     no_struct: bool,
     depth: u32,
-    /// The first stage 2 construct made so far (`Module::unsupported`).
-    unsupported: Option<Unsupported>,
 }
 
 type R<T> = Result<T, Error>;
@@ -126,21 +118,13 @@ impl<'a> Parser<'a> {
         self.pos += 1;
     }
 
-    /// Notes a stage 2 construct the later passes cannot handle yet; the
-    /// first one is kept.
-    fn later(&mut self, message: &'static str, line: usize) {
-        if self.unsupported.is_none() {
-            self.unsupported = Some(Unsupported { message, line });
-        }
-    }
-
-    /// `const fn` (section 22) parses as the `fn` it marks, noted for a
-    /// later task.
-    fn const_fn(&mut self) {
-        if self.is_kw("const") && self.is_kw_at(1, "fn") {
-            self.later(CONST_FN, self.line());
+    /// Whether a `fn` is a `const fn` (section 22), its `const` eaten.
+    fn const_fn(&mut self) -> bool {
+        let yes = self.is_kw("const") && self.is_kw_at(1, "fn");
+        if yes {
             self.bump();
         }
+        yes
     }
 
     fn error(&self, msg: impl Into<String>) -> Error {
@@ -351,7 +335,7 @@ impl<'a> Parser<'a> {
         }
         let line = self.line();
         let public = self.eat_kw("pub");
-        self.const_fn();
+        let const_ = self.const_fn();
         if !attrs.is_empty() && !matches!(self.peek(), Some(Tok::Keyword("struct" | "enum"))) {
             return Err(Error::new(
                 self.file,
@@ -360,7 +344,7 @@ impl<'a> Parser<'a> {
             ));
         }
         let item = match self.peek() {
-            Some(Tok::Keyword("fn")) => Item::Fn(self.fn_def(public, test, false)?),
+            Some(Tok::Keyword("fn")) => Item::Fn(self.fn_def(public, test, const_, false)?),
             Some(Tok::Keyword("trait")) if !test => Item::Trait(self.trait_def(public, line)?),
             Some(Tok::Keyword("extern")) => {
                 if test {
@@ -528,11 +512,23 @@ impl<'a> Parser<'a> {
     }
 
     /// `fn name(params) -> T { body }`, at `fn`.
-    fn fn_def(&mut self, public: bool, test: bool, in_impl: bool) -> R<FnDef> {
+    fn fn_def(&mut self, public: bool, test: bool, const_: bool, in_impl: bool) -> R<FnDef> {
         let FnHead { name, generics, receiver, params, ret, returns_from, line } =
             self.fn_head(in_impl)?;
         let body = self.block()?;
-        Ok(FnDef { name, public, test, generics, receiver, params, ret, returns_from, body, line })
+        Ok(FnDef {
+            name,
+            public,
+            test,
+            const_,
+            generics,
+            receiver,
+            params,
+            ret,
+            returns_from,
+            body,
+            line,
+        })
     }
 
     /// An `extern fn` after `extern fn`.
@@ -698,9 +694,6 @@ impl<'a> Parser<'a> {
     /// `impl ..`, at `impl` (after `unsafe` for an `unsafe impl`).
     fn impl_def(&mut self, line: usize, unsafe_: bool) -> R<ImplDef> {
         self.bump();
-        if unsafe_ {
-            self.later(UNSAFE_IMPL, line);
-        }
         let params = self.generic_params()?;
         let first = self.ty(false)?;
         let (trait_, self_ty) = if self.is_kw("for") {
@@ -739,11 +732,11 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let public = self.eat_kw("pub");
-            self.const_fn();
+            let const_ = self.const_fn();
             if !self.is_kw("fn") {
                 return Err(self.unexpected("`fn`"));
             }
-            methods.push(self.fn_def(public, false, true)?);
+            methods.push(self.fn_def(public, false, const_, true)?);
         }
         if unsafe_ && (!methods.is_empty() || !assoc_types.is_empty()) {
             return self.err("an `unsafe impl` has no body: it only says the type is safe");

@@ -335,10 +335,11 @@ struct Checker<'p> {
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
-    /// The prelude's `Sync`, which stage 2 does not check yet, and its
-    /// `Option` and `Result`: the methods on primitives give an `Option`,
-    /// and `?` takes either.
+    /// The prelude's `Sync` and `UnsafeCell`, which a static's type is
+    /// checked for (section 23), and its `Option` and `Result`: the
+    /// methods on primitives give an `Option`, and `?` takes either.
     sync: Option<ItemId>,
+    unsafe_cell: Option<ItemId>,
     option: Option<ItemId>,
     result: Option<ItemId>,
     order: Option<ItemId>,
@@ -351,12 +352,6 @@ struct Checker<'p> {
 }
 
 pub fn check(p: Program) -> Result<Typed, Error> {
-    // Name resolution knows all of stage 2's syntax; this pass not yet,
-    // so a program that uses what it does not know is refused here, by
-    // name, before any type is made of it.
-    if let Some(e) = &p.unsupported {
-        return Err(e.clone());
-    }
     let mut c = Checker {
         p: &p,
         body: Body::default(),
@@ -375,6 +370,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         derives: HashMap::new(),
         known: HashMap::new(),
         sync: None,
+        unsafe_cell: None,
         option: None,
         result: None,
         order: None,
@@ -1152,6 +1148,9 @@ impl Checker<'_> {
                 return self.err(line, format!("`{shown}` is a Trit value, not a function"));
             }
             _ => {}
+        }
+        if let "addr" | "addr_mut" = b {
+            return self.address_of(shown, b == "addr_mut", args, line);
         }
         if let Some((params, ret)) = float_builtin(b) {
             count(self, params.len())?;

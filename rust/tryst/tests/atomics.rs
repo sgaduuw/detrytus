@@ -7,8 +7,9 @@ mod common;
 
 use common::*;
 
-/// `cell()` gives the address of a word of RAM the program may use, and
-/// `cells()` that of a tryte: the address of a place is Task 11's.
+/// `cell()` gives the address of a word of RAM shared by every function,
+/// and `tcell()` that of a tryte. A test inside one function takes a
+/// local's address instead (`builtin::addr_mut`).
 const CELL: &str = "
 cell:   la    a0, the_cell
         ret
@@ -21,24 +22,20 @@ the_cell:
 
 const EXTERN: &str = "extern fn cell() -> *mut Word;\nextern fn tcell() -> *mut Tryte;\n";
 
-fn run_cell(body: &str) -> i64 {
-    run_with(&format!("{EXTERN}{body}"), CELL).0
-}
-
 /// `cas` stores `new` only when the word is `expect`, and gives the old
 /// word either way.
 #[test]
 fn cas_succeeds_and_fails() {
     let src = "fn main() -> Word {
+        let mut w = 5;
         unsafe {
-            let p = cell();
-            *p = 5;
+            let p = builtin::addr_mut(w);
             let a = builtin::cas(p, 5, 9, Order::SeqCst);
             let b = builtin::cas(p, 5, 1, Order::Relaxed);
-            a * 100 + b * 10 + *p
+            a * 100 + b * 10 + w
         }
     }";
-    assert_eq!(run_cell(src), 5 * 100 + 9 * 10 + 9);
+    assert_eq!(run(src).0, 5 * 100 + 9 * 10 + 9);
 }
 
 /// `amoadd` wraps at the edge of a word, in a plain build and in a test
@@ -46,27 +43,23 @@ fn cas_succeeds_and_fails() {
 #[test]
 fn amoadd_wraps_at_the_top_of_a_word() {
     let src = "fn main() -> Word {
+        let mut w = 3812798742493;
         unsafe {
-            let p = cell();
-            *p = 3812798742493;
-            let old = builtin::amoadd(p, 1, Order::AcqRel);
-            if old == 3812798742493 { *p } else { 0 }
+            let old = builtin::amoadd(builtin::addr_mut(w), 1, Order::AcqRel);
+            if old == 3812798742493 { w } else { 0 }
         }
     }";
-    assert_eq!(run_cell(src), -H27);
-    let test = format!(
-        "{EXTERN}fn main() {{}}
+    assert_eq!(run(src).0, -H27);
+    let test = "fn main() {}
         #[test]
-        fn wraps() {{
-            unsafe {{
-                let p = cell();
-                *p = 3812798742493;
-                assert_eq(builtin::amoadd(p, 1, Order::Relaxed), 3812798742493);
-                assert_eq(*p, -3812798742493);
-            }}
-        }}"
-    );
-    let (code, text, _) = run_tests_with(&[("main.tst", &test)], CELL, STEPS);
+        fn wraps() {
+            let mut w = 3812798742493;
+            unsafe {
+                assert_eq(builtin::amoadd(builtin::addr_mut(w), 1, Order::Relaxed), 3812798742493);
+            }
+            assert_eq(w, -3812798742493);
+        }";
+    let (code, text, _) = run_tests_with(&[("main.tst", test)], "", STEPS);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("wraps"), "the test ran: {text}");
 }
@@ -77,14 +70,11 @@ fn amoadd_wraps_at_the_top_of_a_word() {
 fn amotlut_applies_its_table() {
     // 13 is +++ and 8 is +0-: their tritwise min is +0-.
     let src = "fn main() -> Word {
-        unsafe {
-            let p = cell();
-            *p = 13;
-            let old = builtin::amotlut(p, 8, 5792, Order::Release);
-            old * 100 + *p
-        }
+        let mut w = 13;
+        let old = unsafe { builtin::amotlut(builtin::addr_mut(w), 8, 5792, Order::Release) };
+        old * 100 + w
     }";
-    assert_eq!(run_cell(src), 13 * 100 + 8);
+    assert_eq!(run(src).0, 13 * 100 + 8);
 }
 
 /// The other read-modify-writes give the old word and store what their
@@ -92,16 +82,16 @@ fn amotlut_applies_its_table() {
 #[test]
 fn swap_min_and_max() {
     let src = "fn main() -> Word {
+        let mut w = 5;
         unsafe {
-            let p = cell();
-            *p = 5;
+            let p = builtin::addr_mut(w);
             let a = builtin::amoswap(p, 7, Order::Acquire);
             let b = builtin::amomin(p, 3, Order::SeqCst);
             let c = builtin::amomax(p, 10, Order::Relaxed);
-            a * 10000 + b * 1000 + c * 100 + *p
+            a * 10000 + b * 1000 + c * 100 + w
         }
     }";
-    assert_eq!(run_cell(src), 5 * 10000 + 7 * 1000 + 3 * 100 + 10);
+    assert_eq!(run(src).0, 5 * 10000 + 7 * 1000 + 3 * 100 + 10);
 }
 
 /// `lr` then `sc` with nothing between succeeds (`Trit::Zero`) and stores;
@@ -109,32 +99,33 @@ fn swap_min_and_max() {
 #[test]
 fn lr_and_sc_pair() {
     let src = "fn main() -> Word {
+        let mut w = 7;
         unsafe {
-            let p = cell();
-            *p = 7;
+            let p = builtin::addr_mut(w);
             let v = builtin::lr(p, Order::Acquire);
             let ok = builtin::sc(p, v + 1, Order::Release);
             let again = builtin::sc(p, 50, Order::Relaxed);
-            (ok as Word + 1) * 1000 + (again as Word + 1) * 100 + *p
+            (ok as Word + 1) * 1000 + (again as Word + 1) * 100 + w
         }
     }";
-    assert_eq!(run_cell(src), 1000 + 2 * 100 + 8);
+    assert_eq!(run(src).0, 1000 + 2 * 100 + 8);
 }
 
 /// The ordered load and store read and write the word.
 #[test]
 fn load_and_store() {
     let src = "fn main() -> Word {
+        let mut w = 0;
         unsafe {
-            let p = cell();
+            let p = builtin::addr_mut(w);
             builtin::store(p, 42, Order::SeqCst);
             let a = builtin::load(p, Order::Acquire);
             builtin::store(p, a + 1, Order::Release);
             builtin::store(p, builtin::load(p, Order::SeqCst) + 1, Order::Relaxed);
-            builtin::load(p, Order::Relaxed)
+            builtin::load(p, Order::Relaxed) * 100 + w
         }
     }";
-    assert_eq!(run_cell(src), 44);
+    assert_eq!(run(src).0, 44 * 100 + 44);
 }
 
 const ORDERS: [(&str, &str); 5] = [
@@ -431,4 +422,188 @@ fn a_bad_table_is_reported_where_it_is_written() {
     };
     assert!(e.message.contains("nine-trit table"), "{}", e.message);
     assert_eq!(e.line, 6, "{}", e.message);
+}
+
+// --- Task 11: `UnsafeCell`, `addr`, `Sync` and `AtomicWord` --------------------
+
+/// A `static` `AtomicWord` counts across calls, and a `let` parameter
+/// borrows the static itself, never a copy: two `fetch_add`s through one
+/// both land in it (section 7: an aggregate is passed by its place).
+#[test]
+fn a_static_atomic_word_counts_through_a_borrow() {
+    let src = "static COUNT: AtomicWord = AtomicWord::new(0);
+fn next() -> Word { COUNT.fetch_add(1, Order::Relaxed) }
+fn bump(a: AtomicWord) -> Word { a.fetch_add(1, Order::SeqCst) }
+fn main() -> Word {
+    let x = next();
+    let y = next();
+    let z = bump(COUNT);
+    let w = bump(COUNT);
+    x * 1000 + y * 100 + z * 10 + w + COUNT.load(Order::Acquire) * 10000
+}";
+    assert_eq!(run(src).0, 4 * 10000 + 100 + 2 * 10 + 3);
+}
+
+/// A struct holding an `AtomicWord` is `Sync` (ruling I) and its counter
+/// is reached through a borrowed field.
+#[test]
+fn a_struct_of_atomic_words_in_a_static() {
+    let src = "struct Counter { hits: AtomicWord, misses: AtomicWord }
+static C: Counter = Counter { hits: AtomicWord::new(5), misses: AtomicWord::new(-2) };
+fn hit(c: Counter) -> Word { c.hits.fetch_add(1, Order::Relaxed) }
+fn main() -> Word {
+    hit(C);
+    hit(C);
+    C.misses.fetch_add(-1, Order::Relaxed);
+    C.hits.load(Order::Relaxed) * 10 + C.misses.load(Order::SeqCst)
+}";
+    assert_eq!(run(src).0, 7 * 10 - 3);
+}
+
+/// Each of `AtomicWord`'s operations on the machine, on a local made at
+/// run time: `new` is a `const fn` called as any function there.
+#[test]
+fn atomic_word_operations() {
+    let src = "fn main() -> Word {
+    let a = AtomicWord::new(5);
+    let s = a.swap(7, Order::AcqRel);
+    let lo = a.fetch_min(3, Order::Relaxed);
+    let hi = a.fetch_max(10, Order::Release);
+    let ok = match a.compare_exchange(10, 12, Order::SeqCst) { Ok(v) => v, Err(_) => -1 };
+    let bad = match a.compare_exchange(10, 99, Order::Acquire) { Ok(_) => -1, Err(v) => v };
+    a.store(20, Order::Release);
+    s + lo * 100 + hi * 10000 + ok * 1000000 + bad * 100000000 + a.load(Order::SeqCst) * 10000000000
+}";
+    assert_eq!(
+        run(src).0,
+        5 + 7 * 100 + 3 * 10000 + 10 * 1000000 + 12 * 100000000 + 20 * 10000000000
+    );
+}
+
+/// `fetch_add` wraps in a test build too (section 21's exception).
+#[test]
+fn fetch_add_wraps_in_a_test_build() {
+    let test = "fn main() {}
+#[test]
+fn wraps() {
+    let a = AtomicWord::new(3812798742493);
+    assert_eq(a.fetch_add(1, Order::Relaxed), 3812798742493);
+    assert_eq(a.load(Order::Relaxed), -3812798742493);
+}";
+    let (code, text, _) = run_tests_with(&[("main.tst", test)], "", STEPS);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("wraps ... ok"), "the test ran: {text}");
+}
+
+/// A loop that reads `a.load(Relaxed)` around an `inout` call that changes
+/// it sees each new value: nothing read through the cell is kept.
+#[test]
+fn a_load_around_a_call_that_changes_the_cell_sees_the_change() {
+    let src = "fn set(inout a: AtomicWord, w: Word) { a.store(w, Order::Relaxed); }
+fn main() -> Word {
+    let mut a = AtomicWord::new(0);
+    let mut sum = 0;
+    let mut i = 0;
+    while i < 5 {
+        sum = sum + a.load(Order::Relaxed);
+        set(inout a, i + 1);
+        sum = sum + a.load(Order::Relaxed) * 100;
+        i = i + 1;
+    }
+    sum
+}";
+    assert_eq!(run(src).0, 10 + 15 * 100);
+}
+
+/// `UnsafeCell::get` gives the cell's own address, so a write through it
+/// is what the next read of the cell sees, from a borrowed parameter too.
+#[test]
+fn unsafe_cell_get_addresses_the_cell() {
+    let src = "struct Slot { cell: UnsafeCell[Word] }
+fn put(s: Slot, w: Word) { unsafe { *s.cell.get() = w; } }
+fn read(s: Slot) -> Word { unsafe { *s.cell.get() } }
+fn main() -> Word {
+    let s = Slot { cell: UnsafeCell::new(4) };
+    let a = read(s);
+    put(s, 9);
+    a * 10 + read(s)
+}";
+    assert_eq!(run(src).0, 4 * 10 + 9);
+}
+
+/// `addr` and `addr_mut` give the address of a local, a field, an element,
+/// a `static` and a parameter, and the atomics act on it.
+#[test]
+fn the_address_of_a_place() {
+    let src = "struct P { x: Word, y: Word }
+static K: Word = 6;
+static mut G: Word = 1;
+fn of_param(x: Word) -> Word { unsafe { *builtin::addr(x) } }
+fn of_sink(sink mut x: Word) -> Word { unsafe { *builtin::addr_mut(x) = x + 1; } x }
+fn main() -> Word {
+    let mut w = 5;
+    let mut p = P { x: 1, y: 2 };
+    let mut a = [10, 20, 30];
+    let mut sum = 0;
+    for i in 0..3 { sum = sum + unsafe { *builtin::addr(i) }; }
+    unsafe {
+        *builtin::addr_mut(w) = 7;
+        *builtin::addr_mut(p.y) = 9;
+        *builtin::addr_mut(a[2]) = 33;
+        *builtin::addr_mut(G) = 4;
+        builtin::amoadd(builtin::addr_mut(w), 1, Order::Relaxed);
+        w + p.y * 10 + a[2] * 100 + G * 10000 + *builtin::addr(p.x) * 100000
+            + *builtin::addr(K) * 1000000 + of_param(8) * 10000000 + of_sink(2) * 100000000
+            + sum * 1000000000
+    }
+}";
+    let want = 8
+        + 9 * 10
+        + 33 * 100
+        + 4 * 10000
+        + 100000
+        + 6 * 1000000
+        + 8 * 10000000
+        + 3 * 100000000
+        + 3 * 1000000000;
+    assert_eq!(run(src).0, want);
+}
+
+/// A word reached by `addr` in a `match` arm's binding and a mutable
+/// binding: each has a home in memory.
+#[test]
+fn the_address_of_a_pattern_binding() {
+    let src = "fn main() -> Word {
+    let o = Some(7);
+    match o {
+        Some(v) => unsafe { *builtin::addr(v) },
+        None => 0,
+    }
+}";
+    assert_eq!(run(src).0, 7);
+}
+
+/// A `const fn` builds a static at compile time, through another `const
+/// fn` and a generic one, and runs as a function at run time.
+#[test]
+fn const_fns_build_statics_and_run() {
+    let src = "struct P { a: Word, b: Tryte, c: AtomicWord }
+const BASE: Word = 40;
+const fn mk(a: Word, b: Tryte) -> P { P { a: a, b: b, c: AtomicWord::new(BASE + 2) } }
+static S: P = mk(1, -3);
+fn main() -> Word {
+    let r = mk(5, 6);
+    S.a + S.b as Word * 10 + S.c.load(Order::Relaxed) * 100 + r.a * 10000 + r.b as Word * 100000
+        + r.c.load(Order::Relaxed) * 1000000
+}";
+    assert_eq!(run(src).0, 1 - 30 + 42 * 100 + 5 * 10000 + 6 * 100000 + 42 * 1000000);
+}
+
+/// The prelude's functions are code only where a program calls them: a
+/// program that names none of them compiles to none of them.
+#[test]
+fn a_program_without_atomics_has_none_of_their_code() {
+    let asm = compiled("fn main() -> Word { 0 }").assembly;
+    assert!(!asm.contains("AtomicWord"), "{asm}");
+    assert!(!asm.contains("UnsafeCell"), "{asm}");
 }
