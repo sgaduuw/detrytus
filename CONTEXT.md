@@ -10227,3 +10227,148 @@ pc 66843). The decisions (tryst.md section 9):
    pages and the program's address as `tryst$` constants before the start
    code, which reads them. A Tryst name cannot hold `$`, so nothing
    clashes.
+
+### 2026-12-21 · Tryst stage 2, built
+
+Stage 2 of Tryst (`docs/tryst.md` sections 13 to 23) is built:
+generics, traits and derive, tuples, the prelude's `Option`, `Result`
+and `?`, functions that return a projection, methods on primitives,
+overflow traps in test builds, the memory map, atomics and the `Sync`
+rule. The entries for Tasks 3 to 9 above hold their own decisions; this
+one holds those of monomorphisation, the atomics and the cells, which
+have no entry of their own, and the calls that cross tasks.
+
+1. **tryst.md goes to 0.4.** Task 1 wrote 0.3 before anything was
+   built, and the language's meaning has moved since: `amotlut` takes
+   the word it combines, `amotlut(p, w, table, o)`, as isa.md 7.9's
+   two-input form needs; `load` and `store` are builtins; an `Order`
+   parameter is never `inout` or `sink mut`, never a receiver, and is
+   written `Order` in a trait; `compare_exchange` returns a `Result`; a
+   temporary lives until its statement's outermost call returns; a
+   literal argument takes its type from the whole call; `Copy` needs
+   `Clone`; and the bare machine's memory map is new. The docs pass also
+   found section 6 saying a `const` may call a `const fn`, which none
+   can (a `const fn` gives a struct or enum, a `const` is a scalar), and
+   that the refusals of `Drop`, `Send`, the heap's types, macros, match
+   guards and crate imports name no feature (below).
+2. **One instance per set of type arguments and `Order` values**
+   (`lower/mono.rs`). The worklist starts from the program's own
+   functions that are neither generic nor take an `Order` (the
+   prelude's are code only where called) and follows calls breadth
+   first, so an instance's depth is its shortest chain. A symbol is the
+   compiler's spelling, a legal assembly label (ruling F): `max$Word`,
+   `bump$Acquire`, a trait
+   method under its trait (`Shape.area$Sq`, so an inherent `Sq.area`
+   cannot clash), with the characters a label cannot hold escaped so
+   the spelling is one to one. A loop whose type arguments grow is
+   found as it closes (an expanding-cycle test, as ECMA-335 II.9.2
+   describes) and has its own message (ruling W): at depth 2, "deeper
+   than 64 levels" misled. A cap of 65,536 parts per instance's types
+   backs the test where it gives up, so no program makes the compiler
+   build types past its memory; an instance larger than memory is
+   refused at the call that makes it.
+3. **Frame slots are never reused** (ruling V), so a temporary passed
+   to a call lives until its statement's outermost call returns:
+   `two(mk(1).words(), mk(50).words())` reads both views. Rust behaves
+   so, and the port passes views straight to calls. Reusing slots later
+   has to keep that span.
+4. **Derived `Clone` is a copy of the value's trytes.** Stage 2 has no
+   heap and no `Drop`, so field by field and tryte by tryte are the
+   same. It is revisited when either arrives.
+5. **An `Order` parameter is a compile-time parameter** (ruling E). The
+   ordering is bits of the instruction (`.aq`, `.rl`, `.aqrl`) and the
+   ordered load and store are different fences, so an `Order` known
+   only at run time would cost a branch per atomic. Each call passes a
+   constant, a variant or the caller's own `Order` parameter, and the
+   function is instanced per value, as a generic is per type. What
+   follows from it:
+   - A call sees a trait method's signature as the trait writes it, so
+     an `impl` parameter that becomes `Order` through an associated
+     type is refused at the `impl` (ruling AJ): a caller through a
+     generic would not know to pass a constant.
+   - An `inout` or `sink mut` `Order` parameter is refused where it is
+     declared (ruling AK), as each instance is made at one value.
+   - A receiver of type `Order` is an ordinary value and cannot feed a
+     builtin (ruling AL): instances key their other parameters, and an
+     `AtomicWord`'s receiver is the cell, not the ordering.
+   - An `extern fn` taking an `Order` has no body to instance, so it
+     receives the value at run time, as any enum argument: the address
+     of a copy of its tag, 0 for `Relaxed` to 4 for `SeqCst`. Its calls
+     still pass constants.
+   - An ordering `load` or `store` cannot take, reached through a
+     parameter, is refused at the call that makes the instance, the
+     user's call for `AtomicWord::load(Order::Release)`.
+   - The constant is still passed as an argument, so an instance stays
+     an ordinary function under abi.md; one that only hands it to
+     builtins, as `AtomicWord`'s methods do, never reads it (deferred,
+     below).
+6. **The atomics map as detrytus#116's recon** (rulings AH, AI): the
+   suffixes above, `load` and `store` with fences (Acquire `lw; fence
+   r, rw`, Release `fence rw, w; sw`, SeqCst a fence more on each), all
+   in `lower/atomic.rs` so `AtomicWord` only wraps them. The back end
+   (`detrytus-tc` `alloc`) now records what each atomic reads and
+   writes, and forgets the global loads it would reuse after any atomic
+   or `fence`: before, a load after a fence could reuse one from before
+   it, a latent fault for `detrytus ll`'s acquire fences too.
+7. **`fetch_add` wraps in every build**, as the machine's `amoadd`
+   does, where `+` on a `Word` traps in a test build (section 21). An
+   atomic counter is modular, and trapping would need a `cas` loop in
+   test builds, so the instruction under test would not be the one that
+   ships.
+8. **`UnsafeCell` and `AtomicWord`** (Task 11, ruling AM).
+   `UnsafeCell::get` is safe to call and its pointer needs `unsafe` to
+   use: Tryst has no `unsafe fn`, and a raw pointer does nothing
+   without `unsafe`. `get` gives the address of the cell itself, never
+   of a copy, because a `let` borrow of an aggregate is passed by
+   address and a cell is neither `Copy` nor `Clone`. `compare_exchange`
+   returns `Result[Word, Word]`, as Rust's does and as the port reads,
+   where 0.3 had the old word. `UnsafeCell::new` and `AtomicWord::new`
+   are `const fn`s (rulings C, H, L): a body of one literal, expanded
+   into a `static`'s data at compile time, so a static can hold an
+   `AtomicWord` though its field is private. A raw pointer cast from a
+   constant is a constant, so a static can hold one. The prelude's
+   functions are code only where a program calls them, else every
+   program carried `AtomicWord::new`.
+9. **The `Sync` rule in its concrete form.** A type is `Sync` unless it
+   holds an `UnsafeCell` or a raw pointer, directly, through fields or
+   through type arguments, and has no `unsafe impl Sync`; the search
+   stops at a field whose type has one (ruling I), so a struct holding
+   an `AtomicWord` is `Sync`. Only a non-`mut` static is checked, since
+   statics are the only data threads share in stage 2; `static mut` is
+   `unsafe` already. A bound cannot name `Sync` yet.
+10. **A word futex, recorded for trylobite.** Stage 2 has no lock type.
+    A lock a Tryst server builds on an `AtomicWord` spins on
+    `compare_exchange`; to sleep while held it needs a futex keyed by
+    that word, and whether trylobite's `sys_futex`, which trystd's locks
+    use today, takes one is for trylobite's port to settle (#116 left
+    it open). Not built, as the design said: stage 2's proof needs no
+    lock. Tryst has no `wrs` builtin either.
+
+**Deferred, still**
+
+- A bound naming `Sync` (`T: Sync`) is refused, and its message says
+  "(stage 2)", the stage that is now built.
+- A call of an `Order`-instanced function stores the constant `Order`
+  argument, which the instance does not read: a dead store per call.
+- A tuple literal is not a constant, so a `static` cannot hold one.
+- `.checked_add(1).unwrap()` chains compile in roughly quadratic time:
+  499 links take about 10 s in a debug build.
+- Compile time is roughly cubic in the depth of an instance chain,
+  which the 64-level limit bounds.
+- Exhaustiveness (`exhaust.rs`, `usefulness.rs`) substitutes a generic
+  type's fields without normalising projections in them.
+- Trice's `long_call` and `detrytus ll`'s lowering store a call's stack
+  arguments bottom up, so the boot page's guard against a stack
+  overflow (Task 9) holds for Tryst only.
+- A reserved static of zeros has no label, so the debugger's `where`
+  shows its addresses unnamed.
+
+**Open, found in the docs pass**
+
+- The plan asked that what stage 2 lacks be refused with an error
+  naming it and its stage. Closures, `dyn`, `async`, a pointer to a
+  slice and function pointers are; `Drop`, `Send`, `Vec`, `Box` and
+  `String` are unknown names, a match guard and a macro call are syntax
+  errors, `use std::...` finds no `std`, and `&x` says taking an
+  address is not supported without naming `builtin::addr`. tryst.md 12
+  now says so; making them name the feature is the owner's call.

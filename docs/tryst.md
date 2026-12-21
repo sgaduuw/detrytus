@@ -1,10 +1,10 @@
 # Tryst
 
-Version 0.3, **draft**. Sections 1 to 11 are stage 1 of the language,
-which the compiler builds and checks. Sections 13 to 23 are stage 2:
-generics, traits, tuples, `Option`, `Result` and `?`, projections that
-are returned, methods on primitives, overflow traps in test builds,
-atomics and a thread-safety rule. Section 12 says what is still
+Version 0.4, **draft**. Sections 1 to 11 are stage 1 of the language,
+and sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
+`Result` and `?`, projections that are returned, methods on primitives,
+overflow traps in test builds, atomics and a thread-safety rule. The
+compiler builds and checks both. Section 12 says what is still
 missing. Later stages add to the language and may change it as the
 compiler meets real programs.
 
@@ -275,7 +275,7 @@ and `inout y` need `let mut`.
   condition, outside a loop of its own there, is an error, as in Rust:
   which loop it would leave is not plain.
 - `for i in a..b { ... }` counts a `Word` `i` from `a` up to `b - 1`.
-  Only `Word` ranges are iterated in stage 1.
+  Only `Word` ranges are iterated, until iterators come (section 12).
 - `return e;`, or `return;` in a function that gives `()`.
 - An expression followed by `;`.
 
@@ -356,17 +356,19 @@ extern fn putc(c: Word);                // defined in assembly
 
 - `fn name(params) -> T { ... }`; with no `->` it gives `()`. Items may
   be used before they appear.
-- `const NAME: T = e;`: `e` is a constant expression (literals,
-  constants, calls of a `const fn` (section 22) and operators on them),
-  computed at compile time with the same wrapping as at run time. `T` is
-  `bool`, `Trit`, an integer type
-  or `Float`; a `Float` constant is a float literal or its negation,
-  since stage 1 computes no floats at compile time.
+- `const NAME: T = e;`: `e` is a constant expression (literals, other
+  constants, `Trit` values, and operators and `as` on them), computed at
+  compile time with the same wrapping as at run time. `T` is `bool`,
+  `Trit`, an integer type or `Float`; a `Float` constant is a float
+  literal or its negation, since the compiler computes no floats at
+  compile time. A `const` never calls a `const fn` (section 22): one
+  gives a struct or enum, which no `const` holds.
 - `static NAME: T = e;` is data that never changes; `static mut` data
   may, and is read or written only in `unsafe` (section 9). The
-  initialiser is a constant expression or a literal of an array,
-  struct or enum built from constant expressions, a call of a
-  `const fn` with constant arguments included.
+  initialiser is a constant expression, a raw pointer made from one
+  (`0 as *mut Word`), a call of a `const fn` with constant arguments,
+  or a literal of an array, struct or enum built from these. A tuple
+  literal is not one yet (section 12).
 - `struct` and `enum`, as in section 3.
 - `impl Type { fn ... }` gives a struct or enum methods and associated
   functions. A method's first parameter is `self`, `inout self`,
@@ -422,19 +424,25 @@ it is, given its address, and the borrow ends when the call returns.
 is written only as an argument for an `inout` parameter, and the place
 must be a mutable place (section 5). An `inout` slice parameter
 (`inout s: [T]`) lets the callee change the elements it views, not the
-slice itself: `s` cannot be made to view other elements. A `sink` parameter belongs to the
-callee; written `sink mut name: T`, the callee may also change it.
+slice itself: `s` cannot be made to view other elements. A `sink`
+parameter belongs to the callee; written `sink mut name: T`, the callee
+may also change it.
 
 An argument that is not a place, such as `Reading::Value(7)` or the
-result of a call, is put in a temporary that lives until the call
-returns, and a `let` parameter borrows that.
+result of a call, is put in a temporary, and a `let` parameter borrows
+that. The temporary lives until the outermost call of its statement
+returns, so a view of one passed straight to a call lasts as long as
+that call: `two(mk(1).words(), mk(50).words())` reads both (section
+19). Bound by `let`, `let w = mk(1).words();`, the view would outlive
+its temporary, and is an error that asks for the value in a local
+first.
 
 **References cannot be stored.** There are no reference types. A
 borrow exists only as a parameter for the length of a call, or as a
 projection held in a local.
 
-**Projections.** Stage 1 has two kinds of projection, a borrow held
-in a local rather than a parameter:
+**Projections.** A projection is a borrow held in a local rather than
+a parameter. There are three kinds:
 
 - a slice expression bound by `let`: `let v = a[i..j];` (or `a[..]`,
   of an array or of a slice) is a read-only view of those elements,
@@ -503,10 +511,11 @@ the binding and the line of the move, until it is assigned again. The
 compiler tracks each local's state, initialised or moved, along every
 path, so a value moved in one branch of an `if` or one arm of a `match`
 cannot be used after it. A field of an owned local or `sink` parameter
-can be moved out on its own, by `let f = s.field;` or any of the moves above, leaving the
-other fields usable and `s` as a whole unusable until it is assigned
-again. Matching an owned local or `sink` parameter moves the parts its
-bindings name in the same way (section 5).
+can be moved out on its own, by `let f = s.field;` or any of the moves
+above, leaving the other fields usable and `s` as a whole unusable
+until it is assigned again. Matching an owned local or `sink`
+parameter moves the parts its bindings name in the same way (section
+5).
 
 Nothing can be moved out of a borrow: not a `let` or `inout`
 parameter, or a part of one, and not a projection. `let f = p.field;`
@@ -691,9 +700,11 @@ overflow (section 21).
 
 ## 12. What is still missing
 
-A program that uses one of these is refused with an error that names
-it (and the stage that brings it, where one is planned), never
-approximated:
+A program that uses one of these is refused, never approximated. Most
+refusals name the feature, and the stage that brings it where one is
+planned (closures, `dyn`, a pointer to a slice); a name the language
+does not have yet (`Drop`, `Send`, `Vec`) is an unknown name, and a
+match guard or a macro call is a syntax error:
 
 - closures and iterators, so `for` runs only over `Word` ranges
   (stage 3);
@@ -710,6 +721,9 @@ approximated:
   (section 15);
 - `match` guards, function pointers, and a raw pointer to a slice,
   `*const [T]`;
+- a bound that names `Sync`, `T: Sync` (section 23), with no stage
+  planned yet;
+- a tuple literal in a `static`'s initialiser (section 6);
 - one crate using another: `use` reaches the program's own modules and
   the prelude (section 17), and nothing else, until a second crate
   moves;
@@ -729,7 +743,8 @@ and taking the address of a place (section 22).
 
 The compiler refuses an expression nested deeper than 1,000 levels,
 a limit of this compiler and not of the language (detrytus #164). It
-also refuses a chain of generic instantiations deeper than 64 (section
+also refuses a chain of generic instantiations deeper than 64, and an
+instance whose type arguments come to more than 65,536 parts (section
 13).
 
 ### 12.1 Syntax fixed in stage 1, carried out in stage 2
@@ -805,7 +820,8 @@ is no default for a parameter.
 written, against its bounds, not once per instantiation: it may use
 exactly what the bounds give it (`==` and `!=` from `Eq`, the orderings
 and `<=>` from `Ord`, copying from `Copy`, `.clone()` from `Clone`, and
-the methods of the traits it names, section 14). A `T` with no `Copy`
+the methods of the traits it names, section 14). An `Ord` bound gives
+`Eq` too, and a `Copy` bound gives `Clone`. A `T` with no `Copy`
 bound is moved like a struct (section 8), so `max` above names `Copy`:
 returning `b` out of a borrowed parameter needs it. Using more than the
 bounds allow is an error at the use, naming the parameter and the
@@ -826,12 +842,24 @@ one); an instantiated function is an ordinary function under abi.md. Two
 instantiations never share code or a symbol, so `Option[Tryte]`,
 `Option[[Word; 5]]` and `Option[Pair[Word, bool]]` are three layouts
 side by side. A bound that an instantiation fails is reported at the
-call that made it, naming the type and the bound, never later. A chain
-of instantiations deeper than 64 is refused with an error naming the
-function and the depth, which is a limit of this compiler; a loop of
-calls whose type arguments grow each time round (`fn f[T](x: T) { f((x,
-x)); }`) is refused at once, naming the function, since it would never
-end.
+call that made it, naming the type and the bound, never later.
+
+**Limits.** Each of these is reported at the call that makes the
+instance, and each is a limit of this compiler, not of the language:
+
+- a chain of instantiations deeper than 64: `instantiating f goes
+  deeper than 64 levels`;
+- a loop of calls whose type arguments grow each time round, which
+  would never end (`fn f[T](x: T) { f((x, x)); }`), refused as soon as
+  the loop closes: `instantiating f never ends: its type arguments grow
+  each time round`;
+- an instance whose type arguments come to more than 65,536 parts
+  (each type a type is made of, itself included): `instantiating f
+  makes types of more than 65536 parts`. This is the backstop for a
+  growing loop the check above cannot see, so that no program makes the
+  compiler build types past its memory;
+- an instance with a value larger than memory, an error naming the
+  type.
 
 ## 14. Traits
 
@@ -896,12 +924,13 @@ meanings. A second `impl` of one trait for one type is an error naming
 both. A bound on the `impl`, `impl[T: Ord] Trait for Pair[T]`, applies
 when the `impl` is used.
 
-**Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` exist
-without a declaration and may be named in bounds, but are only derived
-(section 15), never written with `impl`: a hand-written one would be an
-operator trait (section 12), which stage 2 does not have, and
-`impl[T: Eq] Eq for Pair[T]` is refused with an error that points to
-`#[derive]`. `Sync` is marked, not implemented (section 23).
+**Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` are empty
+traits in the prelude (section 17), whose meaning is the compiler's.
+They may be named in bounds, but are only derived (section 15), never
+written with `impl`: a hand-written one would be an operator trait
+(section 12), which stage 2 does not have, and `impl[T: Eq] Eq for
+Pair[T]` is refused with an error that points to `#[derive]`. `Sync` is
+marked, not implemented, and a bound may not name it yet (section 23).
 
 ## 15. Derive
 
@@ -929,7 +958,10 @@ fn main() -> Word {
 `#[derive(...)]` goes before a struct or enum, naming any of:
 
 - **`Copy`:** the type is `Copy` (section 8), so using it copies it. It
-  needs every field `Copy`; a field that is not is an error naming it.
+  needs every field `Copy` (a field that is not is an error naming it)
+  and `Clone` derived too, since a copy is also a clone:
+  `#[derive(Copy)]` alone is an error that asks for
+  `#[derive(Copy, Clone)]`.
 - **`Clone`:** `x.clone()` gives a copy that is made field by field, so
   a type with a non-`Copy` field can be cloned too, when that field's
   type is `Clone`.
@@ -938,7 +970,9 @@ fn main() -> Word {
 - **`Ord`:** `<`, `<=`, `>`, `>=` and `<=>` (a `Trit`), comparing fields
   in declaration order, and for an enum the variants in declaration
   order first, then the fields of one variant. `Ord` needs `Eq` derived
-  too, and a bound `T: Ord` implies `T: Eq`.
+  too.
+
+So a bound `T: Ord` implies `T: Eq`, and `T: Copy` implies `T: Clone`.
 
 For a generic type the derive is conditional: `Pair[A, B]` is `Eq` when
 `A` and `B` are, and a bound that asks for `Eq` on a `Pair[S, Word]`
@@ -976,9 +1010,14 @@ read an element, and a tuple pattern takes one apart in `let` and
 `match`, with `..` for the rest of the elements: `(first, ..)`. A tuple
 has two or more elements: `()` is the empty one (section 3), `(a)` is
 `a` in parentheses, and a one-element tuple `(a,)` is refused. It is
-laid out as a struct whose fields are
-the same types in the same order (abi.md 1.2), so it needs no layout of
-its own.
+laid out as a struct whose fields are the same types in the same order
+(abi.md 1.2), so it needs no layout of its own.
+
+`let` takes a name, `_` or a tuple pattern, and the pattern must match
+every value, since a `let` has nowhere else to go: `let (q, true) = t;`
+is an error naming the case it misses (`(_, false) is not covered`).
+A pattern that may fail belongs in a `match` or an `if let` (section
+18).
 
 A tuple is `Copy`, `Clone`, `Eq` and `Ord` when all its elements are,
 comparing element by element, so `(a, b) < (c, d)` works on two tuples
@@ -991,8 +1030,8 @@ cannot be a tuple element.
 
 A library written in Tryst ships with the compiler (`prelude.tst` in
 `rust/tryst/src/`) and is in scope in every module without a `use`. A
-program's own item of the same name hides the prelude's in its module, so
-a stage 1 program that declares its own `Option` goes on working.
+program's own item of the same name hides the prelude's in its module,
+so a stage 1 program that declares its own `Option` goes on working.
 
 ```rust
 fn find(a: [Word], x: Word) -> Option[Word] {
@@ -1010,11 +1049,11 @@ fn main() -> Word {
 
 What it holds:
 
-- **`Option[T]`**, `None` or `Some(T)`, and **`Result[T, E]`**, `Ok(T)` or
-  `Err(E)`. Each derives `Copy`, `Clone`, `Eq` and `Ord` (section 15),
-  holding when every type argument has it. The variants are in scope by
-  their own names, as well as
-  `Option::Some` and the rest.
+- **`Option[T]`**, `None` or `Some(T)`, and **`Result[T, E]`**,
+  `Ok(T)` or `Err(E)`. Each derives `Copy`, `Clone`, `Eq` and `Ord`
+  (section 15), holding when every type argument has it. The variants
+  are in scope by their own names, as well as `Option::Some` and the
+  rest.
 - **Methods on `Option[T]`:** `is_some(self)`, `is_none(self)`,
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T`,
   `unwrap_or(sink self, sink default: T) -> T` and `ok_or[E](sink self,
@@ -1030,6 +1069,9 @@ What it holds:
   `Copy`, `Clone` and `Eq`.
 - **`UnsafeCell[T]`** and **`AtomicWord`** (section 22). Their `new`s
   are `const fn`s, so a `static` can be made with them.
+- **The compiler-known traits** `Copy`, `Clone`, `Eq`, `Ord` and
+  `Sync`, empty, so that a program can name them: the first four in
+  bounds (section 14), `Sync` in its marker (section 23).
 
 A program's functions are code whether it calls them or not; the
 prelude's are code only where the program calls them, so a program pays
@@ -1251,9 +1293,13 @@ the trait writes it, so an `impl` method's parameter that is an `Order`
 must be written `Order` in the trait too: one the trait writes as an
 associated type that the `impl` sets to `Order` (`o: Self::O` with
 `type O = Order`) is an error at the `impl`. The trait writing `Order`
-and the `impl` writing `Self::O` is fine, as section 14 compares the two.
-A receiver is never a constant `Order` parameter: `self` of type `Order`
-is an ordinary value, so it cannot be an atomic's ordering.
+and the `impl` writing `Self::O` is fine, as section 14 compares the
+two. A receiver is never a constant `Order` parameter: `self` of type
+`Order` is an ordinary value, so it cannot be an atomic's ordering. An
+`extern fn` may take an `Order` on the same terms, each call passing a
+constant; having no body to instantiate, it receives the value at run
+time, as any enum argument (section 6): the address of a copy of its
+one-tryte tag, from 0 for `Relaxed` to 4 for `SeqCst` (abi.md 1.3).
 `AtomicWord`'s methods are such functions, passing `o` on to the
 builtins:
 
@@ -1309,14 +1355,15 @@ does the changing, and need no `unsafe`:
 
 **`const fn`.** `const fn name(params) -> T { .. }` is a function whose
 body is one struct or enum literal whose fields are constants,
-parameters or calls of other `const fn`s. Called with constants where a
-constant is wanted, it is evaluated at compile time; that is what lets
-`AtomicWord::new(0)` initialise a `static`, where a call of a `const fn`
-with constant arguments is a constant expression (section 6). It may
-also be called at run time with any arguments, as an ordinary function.
-It takes no `self`. A body with anything else in it, or a call in a
-`static` initialiser or a `const` with an argument that is not
-constant, is an error.
+parameters, calls of other `const fn`s, or arrays and literals of
+these. Called with constants in a `static`'s initialiser (section 6),
+it is evaluated at compile time; that is what lets `AtomicWord::new(0)`
+initialise a `static`. A `const` cannot call one, since a `const fn`
+gives a struct or enum and a `const` holds neither. It may also be
+called at run time with any arguments, as an ordinary function. It
+takes no `self`. A body with anything else in it, or a call in a
+`static` initialiser with an argument that is not constant, is an
+error.
 
 ## 23. Thread safety
 
@@ -1340,7 +1387,8 @@ static HITS: Counter = Counter { hits: AtomicWord::new(0) };   // fine
 ```
 
 A non-`mut` `static` whose type is not `Sync` is refused with `a static
-shared between threads must be Sync`, naming the static and the type.
+shared between threads must be Sync`, naming the static, its type and
+the part that is not `Sync` (`which holds UnsafeCell[Word]`).
 `static mut` is unchanged: it is reached only in `unsafe`, and the
 program answers for it (section 9). `AtomicWord` is marked `Sync` in the
 prelude, so a type built from it is `Sync` too. `unsafe impl Sync for
@@ -1348,5 +1396,7 @@ T {}` is the program saying it has checked, as `// SAFETY:` comments do
 (section 9): it has no body, may be written only in the module that
 declares `T` (section 14), and says nothing else. Since stage 2 has no
 stored references and no closures, statics are the only way threads
-share data, and this rule keeps data races out of safe code. `Send`,
-moving a value into another thread, comes with `spawn` (section 12).
+share data, and this rule keeps data races out of safe code. The rule
+is applied to statics only: a bound cannot name `Sync` yet, and `T:
+Sync` is refused (section 12). `Send`, moving a value into another
+thread, comes with `spawn` (section 12).
