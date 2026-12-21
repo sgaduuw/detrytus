@@ -10692,23 +10692,20 @@ How section 28 of docs/tryst.md is built, where it leaves the way open.
 Part 1 (closures, iteration, borrow-holding types, crates, the server
 section) is in `docs/tryst.md` 0.5 and `docs/abi.md` 0.4, and
 `rust/tryst/tests/doc_examples.rs` compiles and runs every complete
-program of sections 24 to 28 for the value its text works out, so the
+program of sections 24 to 26 for the value its text works out, so the
 document cannot drift from the compiler unseen. What was decided while
 building it, where the design left it open, is below; the entries above
 hold the rest (a closure's layout and calls, abi.md 2.6; the slice
 impls kept to the prelude, and a method named for a register, in the
-iteration entry).
+iteration entry; the copy capture is in the design entry's decision 4,
+and the section's refusals in the section entry).
 
 1. **A slice held in a field is read-only.** A struct field's type is
    `[T]` and does not say whether the view it came from may be written,
    and a `let` parameter's view must not be. So `w.rows[0] = 5` and
    `clear(inout w.rows)` are refused, and the struct's other fields
    change as any field does.
-2. **A closure copies a `Copy` read in when it is made.** Recorded with
-   the design (decision 4); built as `CaptureMode::Copy`, so such a
-   closure holds no borrow, may leave its block, and keeps the old
-   value if the place changes.
-3. **A crate's name must mean one thing.** It begins its symbols and
+2. **A crate's name must mean one thing.** It begins its symbols and
    becomes a path root, so the names that already mean something are
    refused where the name enters, at `--crate`, naming `--crate` as the
    place: `tryst` (begins the compiler's own labels, so a crate's
@@ -10717,7 +10714,7 @@ iteration entry).
    and register names (the rule section 2 gives every name), and
    `Self` (inside an impl it names the type, so `use Self::s` and
    `Self::s()` would reach different things).
-4. **A crate's code is only what is called, and its tests are its own.**
+3. **A crate's code is only what is called, and its tests are its own.**
    As the prelude's functions are code only where called, so are a
    crate's, which keeps a large crate from filling every image that
    uses one function of it. A crate's `#[test]`s run only when it is
@@ -10725,20 +10722,12 @@ iteration entry).
    that program. An `impl` with no trait stands in its type's own crate,
    which is coherence (section 14) with the crate as the unit: a crate
    cannot add methods to another's type.
-5. **A named function whose `let` parameter is `Copy` meets a `sink`
+4. **A named function whose `let` parameter is `Copy` meets a `sink`
    bound.** The bound hands the callee its argument by value, and for a
    `Copy` type a `let` parameter is passed as a copy (section 24), so
    the function does what the bound asks.
-6. **The `inout self` adapters need a named place.** A method that
+5. **The `inout self` adapters need a named place.** A method that
    takes `inout self`, an iterator's `next` for one, changes the value
    it is called on, so a temporary has nowhere to keep the change. The
    call is refused saying to bind the value with `let mut` first,
    instead of changing a copy that is then dropped.
-7. **The section's refusals are errors, not omissions.** A generic root
-   `pub fn` (no symbol to link to), a section with no root `pub fn`
-   (nothing for the host to call), `tryst` as a prefix, `-S` with a
-   `.dti` output, `--section` without `-S` or with `--test`, and an
-   `extern static` of a struct, enum or tuple (the host lays it out).
-   The command has no channel for a warning that a host's build would
-   read, so a section that silently lost an entry would fail at link
-   time with no cause given.

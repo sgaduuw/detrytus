@@ -136,12 +136,12 @@ A slice type `[T]` appears in only five places: as the type of a
 expression, a string literal or a call of a function that returns a
 projection (sections 7 and 19), as the type of a string literal itself
 (section 10), as the result of a function that says which parameter it
-borrows from (`from`, section 19), and as a field of a struct, a
-variant's payload or a tuple element, which makes that type
-borrow-holding and the field read-only (section 26). It is never a type
-argument, any other function's result, a `static`, a `sink` parameter
-or an array's element, and a slice cannot be copied out of the block
-that made it.
+borrows from (`from`, section 19), and as a field of a struct or a
+variant's payload, which makes that type borrow-holding (section 26)
+and the field read-only (see the struct paragraph below). It is never a
+tuple element, a type argument, any other function's result, a
+`static`, a `sink` parameter or an array's element, and a slice cannot
+be copied out of the block that made it.
 
 `bool` has two values and is what `if`, `while`, `&&`, `||` and `!`
 take and comparisons give. `Trit` is three-valued data, not a truth
@@ -1265,8 +1265,9 @@ must return a slice of `p`, `p` itself if `p` is a slice, or one of its
 arrays or slices, or a call of another function that returns a
 projection of `p`.
 
-The result cannot be returned out of a block, put in a struct, enum,
-tuple or array, or used as a type argument, as any projection: `let t =
+The result cannot be returned out of a block, put in a tuple or array,
+or used as a type argument, as any projection (a struct that holds it is
+borrow-holding, section 26): `let t =
 (r.words(), 1);` is an error saying a borrow cannot be a tuple element,
 and `Some(r.words())` one saying it cannot be a type argument. Passing
 it straight to a call is fine, borrowed for the call:
@@ -1544,9 +1545,10 @@ the enclosing function: a read borrows it as `let`, a change borrows it
 `FnOnce` by its body. A read of a `Copy` value copies it instead, when
 the closure is made: the closure holds no borrow of it, and a later
 change of the place is not seen by the closure. A read of a part of a
-value that is not `Copy` still borrows the whole value. The borrows are those of section 7: a captured
-`inout` borrow is exclusive, so the place it covers is out of reach
-until the closure's last use, as for a projection.
+value that is not `Copy` still borrows the whole value. The borrows are
+those of section 7: a captured `inout` borrow is exclusive, so the place
+it covers is out of reach until the closure's last use, as for a
+projection.
 
 ```rust
 fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F) {
