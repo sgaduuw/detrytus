@@ -10446,8 +10446,10 @@ entry records why the language came out as written, so that part 2
    function, and `|` keeps its one meaning, tritwise union
    (tryst.md 12.1: each symbol means one thing). `x => x + 1` was the
    third choice and lost because `=>` ends a match pattern. Parameters
-   take the modes of any function's (`fn(inout a) ..`), with types
-   optional, read from the bound the closure meets.
+   take the modes of any function's (`fn(inout a) ..`), and both the
+   types and the modes are optional, read from the bound the closure
+   meets; a mode that is written is checked against it, so `fn(d)
+   d.free = true` given for `FnMut(inout Dev)` needs no `inout`.
 2. **No reference type, so borrows are passed down and never handed
    back.** The comfortable Rust shape, `v.iter().position(|d| ..)`,
    needs an iterator that yields a reference to one element, which is a
@@ -10477,18 +10479,20 @@ entry records why the language came out as written, so that part 2
    closure literal for an `inout` parameter is written without `inout`
    (decision made in the document: it is a temporary, and the literal
    has no place to mark).
-4. **A closure captures by its use of each name, and one that escapes
-   captures by move only.** A read is a `let` borrow, a change an
-   `inout` one, a move a move, which fixes `Fn`, `FnMut` or `FnOnce`.
-   A closure stored in a field, put in an array, returned or passed to a
-   `sink` parameter outlives its block, so a borrow in it would be the
-   stored reference the language does not have: that is refused, naming
-   the borrow. A `Copy` value that is read is copied into an escaping
-   closure, which is a move of a `Copy` value (decision made in the
-   document, as the alternative refuses `fn(x) x + k` for an integer
-   `k`). Since an adapter keeps its closure, the closure of `map` and
-   `filter` captures by move only; a closure that looks at a borrowed
-   slice goes to a slice method or a `for` loop.
+4. **A closure captures by its use of each name, and a closure that
+   captures a borrow is borrow-holding.** A read is a `let` borrow, a
+   change an `inout` one, a move a move, which fixes `Fn`, `FnMut` or
+   `FnOnce`. A closure holding a borrow follows the one rule of
+   decision 5, as a slice does: it may go to any parameter, `sink`
+   included, and into a field of a borrow-holding type, and is refused
+   when returned (except by `from` or a `sink` pass-through), put in a
+   collection or a field of a type that is not borrow-holding, or kept
+   past its block. Those places are what "escapes" means. The first
+   draft made a closure passed to `sink`, or stored in a field, capture
+   by move only; that would have refused every adapter and
+   `Option::map` over a borrowed slice, and contradicted the design's
+   block-local rule, so the one rule won. Since a read is a borrow even
+   of a `Copy` value, `fn(x) x + k` holds `k`, and is borrow-holding.
 5. **Borrow-holding types are inferred, never written.** A struct, enum,
    tuple or closure that holds a slice, or a value that does, is
    borrow-holding, as `Sync` is inferred (section 23): no new syntax,
@@ -10508,8 +10512,13 @@ entry records why the language came out as written, so that part 2
    `is_some_and`, `is_none_or`, `unwrap_or_else`, `ok_or_else`,
    `map_err` and `filter` on `Option` and `Result`, written in Tryst in
    the prelude with default bodies, not Rust's library; others come as
-   later code needs them. `a..b` is a `Range` where a method is called
-   on it or a `for` takes it, and stays out of other places.
+   later code needs them. `sum` needs no new bound syntax: a prelude
+   trait `Sum` (`zero`, `add`), implemented for `Word`, and `where
+   Self::Item: Sum`; `max` and `min` use `Self::Item: Ord`. On a slice
+   the closure-counting method is `count`, as the design names it, and
+   there is no `find`: with no reference to an element it would equal
+   `position`. `a..b` is a `Range` where a method is called on it or a
+   `for` takes it, and stays out of other places.
 7. **A crate is named to the compiler and used by its name.**
    `--crate NAME=PATH`, repeatable, and `use NAME::module::Item`. Its
    paths start at its own root, as the program's do, and its symbols are
@@ -10519,8 +10528,9 @@ entry records why the language came out as written, so that part 2
    crate needs to know where another lives. Coherence is unchanged: an
    `impl` stands in the module of its trait or type. A root module and a
    crate of one name are an error (decision made in the document). The
-   refusal of another crate stays for `extern crate`, `std`, `core`,
-   `alloc` and a first name that is neither a module nor a named crate.
+   refusal stays for `extern crate`, `std`, `core`, `alloc` and a
+   first name that is neither a module nor a named crate, as a plain
+   error that names `--crate`, with no stage to wait for.
 8. **A server section is assembly that a host includes.** A section
    (`-S` with a prefix) leaves out the start code and the test runner,
    prefixes every symbol the program defines with `PREFIX$`, leaves
@@ -10531,7 +10541,8 @@ entry records why the language came out as written, so that part 2
    static` is new: a section reaches the host's buffers by name, read
    and written only in `unsafe` like a `static mut`. `-S` is the
    assembly output the command gives today without `-o FILE.dti`, made
-   a flag that `--section` can require (decision made in the document).
+   a flag that `--section` can require, and refused with a `.dti`
+   output (decision made in the document).
 9. **fsd's mode bits are arithmetic.** The Tryst fsd reads bit k of a
    mode as `mode / 2^k % 2`, so no binary type comes in. The numbers on
    the disk do not change: the kernel and every program read them.

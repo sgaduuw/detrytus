@@ -717,8 +717,9 @@ error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN` is
 the stage that brings it or, where the design names no stage, what it
 waits on: `Drop is not supported yet (stage 3)`. A match guard, `Drop`,
 `Send`, a `Sync` bound, `Vec`, `Box`, `String`, an operator trait, a
-macro, an unnamed crate, a type alias and a function pointer type are
-refused in that form; the rest, a call of something that is not a
+macro, a type alias and a function pointer type are refused in that
+form; the rest, a `for` over something that is not a range, slice or
+`Iterator`, a crate that is not named, a call of something that is not a
 function, a pointer to a slice and a tuple in a `static`, are refused in
 words of their own, as each item says. A name is refused only when the
 program leaves it unknown: a program's own `Vec` or `Add` is its own, as
@@ -727,7 +728,7 @@ with the prelude's names (section 17).
 - a closure's type, which cannot be written (section 24): a function
   cannot return a closure, and there is no `dyn` or function pointer
   type (below). A `for` over something that is neither a range, a
-  slice nor an `Iterator` (section 25) is refused naming its type;
+  slice nor an `Iterator` (section 25) is a plain error naming its type;
 - destructors, `Drop` (stage 3, with the heap), which will read the
   moved states section 8 tracks;
 - the heap: `Vec`, `String` and `Box` (stage 3), each refused as
@@ -751,10 +752,11 @@ with the prelude's names (section 17).
   modules, the prelude (section 17) and the crates named on the
   command line (section 27), and nothing else. A `use` whose first name
   is neither a module of the root nor a named crate, `use std::mem;`,
-  is refused as perhaps another crate's, and so is a path in code or a
-  type that starts at `std`, `core` or `alloc`, and `extern crate
-  foo;`. A path that starts at `prelude` is refused as well: the
-  prelude's names are in scope without one;
+  is refused with a plain error that says a crate is named with
+  `--crate NAME=PATH`, and so is a path in code or a type that starts
+  at `std`, `core` or `alloc`, and `extern crate foo;`. A path that
+  starts at `prelude` is refused as well: the prelude's names are in
+  scope without one;
 - type aliases, `type Slot = Word;`, with no stage planned, refused in
   the form: write the type itself, or a struct of one field where a
   name of its own matters;
@@ -1481,28 +1483,23 @@ fn main() -> Word {
 
 `|` is not a closure's delimiter: it stays tritwise union
 (section 4), and `fn` is the word that already means a function. A
-parameter takes the modes of section 7 (`fn(inout a) ..`), and its type
-is optional: it is read from the bound the closure meets, here `F:
-Fn(Word) -> Word`. A closure with no parameters is `fn() e`. A closure
-has a type of its own that cannot be written, so it can be bound by
-`let` and passed on, but never named: `fn(Word) -> Word` as a type is
-still a function pointer type, refused as section 12 says.
+parameter's type and its mode are optional and are read from the bound
+the closure meets, here `F: Fn(Word) -> Word`; a mode that is written
+(`fn(inout a) ..`) is checked against the bound. A closure with no
+parameters is `fn() e`. A closure has a type of its own that cannot be
+written, so it can be bound by `let` and passed on, but never named:
+`fn(Word) -> Word` as a type is still a function pointer type, refused
+as section 12 says.
 
 **Taking a closure.** `Fn`, `FnMut` and `FnOnce` are compiler-known
 traits, as `Copy` and `Eq` are (section 14). They are written in a
 bound only, with the arguments in parentheses and the result after
 `->`, and never implemented by hand:
 
-```rust
-fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F) {
-    for inout x in v { f(inout x); }
-}
-
-fn once[F: FnOnce() -> Word](sink f: F) -> Word { f() }
-
-fn wrapped[F](f: F, x: Word) -> Word where F: Fn(Word) -> Word {
-    f(f(x))
-}
+```text
+fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F)
+fn once[F: FnOnce() -> Word](sink f: F) -> Word
+fn wrapped[F](f: F, x: Word) -> Word where F: Fn(Word) -> Word
 ```
 
 A closure that only reads what it captures is `Fn`. One that changes a
@@ -1533,29 +1530,41 @@ the enclosing function: a read borrows it as `let`, a change borrows it
 until the closure's last use, as for a projection.
 
 ```rust
+fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F) {
+    for inout x in v { f(inout x); }
+}
+
+fn once[F: FnOnce() -> Word](sink f: F) -> Word { f() }
+
+fn wrapped[F](f: F, x: Word) -> Word where F: Fn(Word) -> Word {
+    f(f(x))
+}
+
 struct Token { n: Word }
 fn spend(sink t: Token) -> Word { t.n }
 
-fn demo() -> Word {
+fn main() -> Word {
     let mut seen = 0;
     let mut v = [1, 2, 3];
     each_mut(inout v[..], fn(x) { seen += 1; x += seen; });
     let t = Token { n: 7 };
     let n = once(fn() spend(t));         // t moves into the closure
-    seen + v[2] + n
+    seen + v[2] + n + wrapped(fn(x) x + 1, 5)
 }
 ```
 
-**A closure that escapes** is one that is stored in a field, put in an
-array, returned, or passed to a `sink` parameter. It captures by move
-only: a name that is moved goes into the closure, and a `Copy` value
-that is read is copied in (section 8). Capturing a borrow there, a
-slice or a non-`Copy` value that is only read or changed, is refused:
-`a closure that escapes cannot capture `v`, a borrow`. A closure that
-is not stored, one that is passed to a `let` or `inout` parameter or
-bound by `let` and used in its block, may capture borrows, and is then
-borrow-holding (section 26). A function cannot return a closure, since
-its type cannot be written.
+**A closure that captures a borrow is borrow-holding** (section 26),
+like any other value that holds one. It may be passed to any
+parameter, `let`, `inout` or `sink`, and may be stored in a field of a
+type that is itself borrow-holding, which a generic struct holding it
+is. It is refused where section 26 refuses a borrow-holding value: it
+cannot be returned (except by a `from` projection or by passing it
+through a `sink` parameter, as an adapter does), put in a collection or
+a field of a type that is not borrow-holding, or kept past its block.
+Those places are what "escapes" means: `a closure that escapes cannot
+capture `v`, a borrow`. A closure that captures only by move holds no
+borrow and may go anywhere. A function
+cannot return a closure, since its type cannot be written.
 
 ```rust
 struct Holder[F] { f: F }
@@ -1564,15 +1573,27 @@ impl[F: Fn(Word) -> Word] Holder[F] {
     fn call(self, x: Word) -> Word { (self.f)(x) }
 }
 
-fn fine(k: Word) -> Word {
-    let h = Holder { f: fn(x) x + k };   // k is copied in
-    h.call(1)
+fn pick(v: [Word], i: Word) -> Word {
+    let h = Holder { f: fn(j) v[j] };   // holds v, a borrow, in a local
+    h.call(i)
 }
 
-// fn bad(v: [Word]) -> Word {
-//     let h = Holder { f: fn(i) v[i] };    // refused: escapes, and
-//     h.call(0)                            // captures v, a borrow
-// }
+fn main() -> Word {
+    let v = [4, 5, 6];
+    pick(v[..], 1)
+}
+```
+
+```text
+fn main() -> Word {
+    let v = [4, 5, 6];
+    let h;
+    {
+        let w = v[..];
+        h = Holder { f: fn(j) w[j] };   // refused: h holds w, a
+    }                                   // borrow, past its block
+    h.call(0)
+}
 ```
 
 Misuse is refused naming the closure and the trait. A `FnOnce` value
@@ -1581,11 +1602,11 @@ changes a capture is refused where `Fn` is bound; and a closure
 capturing a place `inout` while that place is borrowed elsewhere is an
 exclusivity error (section 7):
 
-```rust
-// fn twice[F: FnOnce() -> Word](sink f: F) -> Word { f() + f() }
-//                                  refused: f is moved by the first call
-// let mut n = 0;
-// apply(fn(x) { n += 1; x }, 1);   // refused: FnMut where Fn is bound
+```text
+fn twice[F: FnOnce() -> Word](sink f: F) -> Word { f() + f() }
+    // refused: f is moved by the first call
+let mut n = 0;
+apply(fn(x) { n += 1; x }, 1);   // refused: FnMut where Fn is bound
 ```
 
 ## 25. Iteration
@@ -1621,12 +1642,24 @@ fn tail_ids(devs: [Dev]) -> Word {
     t
 }
 
-// fn bad(inout devs: [Dev]) {
-//     for inout d in devs { devs.len(); }  // refused: devs is
-// }                                        // borrowed exclusively
-// fn bad2(inout v: [Word]) {
-//     for d in v { v[0] = 1; }             // refused: v is borrowed
-// }
+fn main() -> Word {
+    let mut devs = [
+        Dev { id: 1, free: true },
+        Dev { id: 2, free: true },
+        Dev { id: 3, free: false },
+    ];
+    claim(inout devs[..], 2);
+    count_free(devs[..]) + tail_ids(devs[..])
+}
+```
+
+```text
+fn bad(inout devs: [Dev]) {
+    for inout d in devs { devs.len(); }  // refused: devs is
+}                                        // borrowed exclusively
+fn bad2(inout v: [Word]) {
+    for d in v { v[0] = 1; }             // refused: v is borrowed
+}
 ```
 
 The binding is a borrow like any other (section 7): it cannot be
@@ -1636,17 +1669,24 @@ exclusive or shared for the whole loop, not for one round.
 
 **Slice methods that take a closure** look at each element through a
 `let` borrow, the closure's parameter, so nothing is copied and no
-borrow is handed back. The `_mut` form gives an `inout` borrow.
+borrow is handed back. The `_mut` form gives an `inout` borrow, and the
+closure's mode is read from the bound, so `fn(d) d.free = true` needs
+no `inout` written.
 
 | Method on `[T]` | Gives |
 |-----------------|-------|
 | `any(f)`, `all(f)` | `bool`: whether `f` holds for some, or every, element |
 | `position(f)`, `rposition(f)` | `Option[Word]`: the first, or the last, index where `f` holds |
-| `count_where(f)` | `Word`: how many elements `f` holds for |
+| `count(f)` | `Word`: how many elements `f` holds for |
 | `for_each(f)` | `()`: calls `f` on each element |
 | `for_each_mut(f)` | `()`: calls `f` with each element `inout` |
 
+There is no `find` on a slice: with no reference to one element to
+hand back, it would give what `position` gives.
+
 ```rust
+struct Dev { id: Word, free: bool }
+
 impl Dev {
     fn is_free(self) -> bool { self.free }
 }
@@ -1662,7 +1702,15 @@ fn release_all(inout devs: [Dev]) {
 }
 
 fn busy(devs: [Dev], limit: Word) -> Word {
-    devs.count_where(fn(d) !d.free && d.id < limit)
+    devs.count(fn(d) !d.free && d.id < limit)
+}
+
+fn main() -> Word {
+    let mut devs = [Dev { id: 1, free: false }, Dev { id: 2, free: true }];
+    let a = first_free(devs[..]).unwrap_or(-1);
+    let b = busy(devs[..], 5);
+    release_all(inout devs[..]);
+    if none_free(devs[..]) { 100 } else { a + b }
 }
 ```
 
@@ -1697,12 +1745,19 @@ fn checked(v: [Word], x: Word) -> Result[Word, Word] {
 fn doubled_err(r: Result[Word, Word]) -> Result[Word, Word] {
     r.map_err(fn(e) e * 2)
 }
+
+fn main() -> Word {
+    let v = [5, 6, 7];
+    let a = tripled(v[..], 6).unwrap_or(0);
+    let b = doubled_err(checked(v[..], 9)).unwrap_or(0);
+    a + b
+}
 ```
 
 **`Iterator`** is a trait in the prelude (section 17) with one required
 method, and yields owned values:
 
-```rust
+```text
 trait Iterator {
     type Item;
     fn next(inout self) -> Option[Self::Item];
@@ -1725,7 +1780,7 @@ impl Iterator for Countdown {
     }
 }
 
-fn countdown_sum() -> Word {
+fn main() -> Word {
     let c = Countdown { n: 4 };
     let mut t = 0;
     for x in c { t += x; }                   // 3 + 2 + 1 + 0
@@ -1751,19 +1806,26 @@ not Rust's whole library:
 | `map(f)`, `filter(f)` | an iterator of the closure's values, or of the items it holds for |
 | `enumerate()` | an iterator of `(Word, Item)` pairs |
 | `take(n)` | an iterator of the first `n` items |
-| `sum()`, `max()`, `min()` | on `Word` items: the total, and `Option[Word]` |
+| `sum()` | `Self::Item`, the total, where `Self::Item: Sum` |
+| `max()`, `min()` | `Option[Self::Item]`, where `Self::Item: Ord` |
 | `count()` | `Word`: how many items are left |
 | `all(f)`, `any(f)` | `bool`, stopping at the first item that decides |
 | `position(f)`, `find(f)` | `Option[Word]`, the index, and `Option[Item]` |
+
+`Sum` is a prelude trait, `trait Sum { fn zero() -> Self; fn add(self,
+other: Self) -> Self; }`, implemented for `Word`, so `sum` adds items
+from `zero()`. It is an ordinary trait: a program may implement it for
+its own type. `max` and `min` compare with `Ord`'s comparison
+(section 15).
 
 `map`, `filter`, `enumerate`, `take`, `sum`, `max`, `min` and `count`
 take the iterator by `sink` and use it up. `all`, `any`, `position` and
 `find` take it `inout`, so what they leave unvisited can be read on. The
 closure of `filter` and `find` borrows the item, and the others' take it
 by value. An adapter keeps its closure in the iterator it gives back,
-so that closure is one that escapes (section 24) and captures by move
-only; use a `for` loop or a slice method to look at a borrowed slice
-from inside a closure.
+and that iterator is borrow-holding when the closure captures a borrow
+(section 26), so a closure given to `map` or `filter` may look at a
+borrowed slice, and the result is held in a local.
 
 ```rust
 fn evens(n: Word) -> Word {
@@ -1782,6 +1844,16 @@ fn weighted(v: [Word]) -> Word {
 }
 
 fn largest(v: [Word]) -> Option[Word] { v.copied().max() }
+
+fn above(v: [Word], w: [Word]) -> Word {
+    v.copied().filter(fn(x) x > w[0]).count()   // the closure holds w
+}
+
+fn main() -> Word {
+    let v = [3, 150, 9];
+    evens(10) + first_big(v[..]).unwrap_or(0) + weighted(v[..])
+        + largest(v[..]).unwrap_or(0) + above(v[..], v[..1])
+}
 ```
 
 ## 26. Borrow-holding types
@@ -1800,15 +1872,16 @@ the compiler infers it, as it infers `Sync` (section 23).
   `Option[Copied[Word]]` is.
 
 A borrow-holding value lives in a local until the end of its block,
-as a projection does (section 7). It may be passed to a call as a `let`
-or `inout` argument, and moved into a `sink` parameter. It is never
-put in a field of a type that is not borrow-holding, in a collection,
-in a closure that escapes (section 24), returned, or assigned to a
-binding declared outside its block. Of these, the first three need no
-case of their own: a type with such a field is borrow-holding, and so
-the rule is about where that type may go. Its borrows are live from the
-value's making to its last use, so the places it borrows follow
-section 7's exclusivity, and `inout` ones stay out of reach.
+as a projection does (section 7). It may be passed to a call as a
+`let`, `inout` or `sink` argument, and stored in a field of a type that
+is itself borrow-holding, which makes that value borrow-holding. It is
+never put in a field of a type that is not borrow-holding, in a
+collection, returned (but see below), or assigned to a binding
+declared outside its block. Of these, the first needs no case of its
+own: a type with such a field is borrow-holding, and so the rule is
+about where that type may go. Its borrows are live from the value's
+making to its last use, so the places it borrows follow section 7's
+exclusivity, and `inout` ones stay out of reach.
 
 ```rust
 struct Window { rows: [Word], at: Word }  // holds a slice
@@ -1832,21 +1905,26 @@ fn sum_copied(v: [Word]) -> Word {
 // fn leak(v: [Word]) -> Window {           // refused: Window holds
 //     Window { rows: v, at: 0 }            // v, a borrow, and is not
 // }                                        // returned by a from
+
+fn main() -> Word {
+    let v = [1, 2, 3, 4, 5];
+    read(v[..]) + sum_copied(v[..])
+}
 ```
 
 **Returning one.** A function may return a borrow-holding value in one
 way: it says so with `from`, as section 19 does for a slice, and
 the result is a block-local borrow of that parameter:
 
-```rust
+```text
 fn copied[T: Copy](v: [T]) -> Copied[T] from v   // the prelude's
 ```
 
 A value that arrives through a `sink` parameter and is returned inside a
 new one carries its borrows with it, which is how an adapter returns
 the iterator it was given: `map(sink self, f)` gives a `Map` that holds
-`self`. The caller sees a borrow-holding result, and the same rules
-bind it. The errors name the type and the borrow it holds:
+`self` and `f`. The caller sees a borrow-holding result, and the same
+rules bind it. The errors name the type and the borrow it holds:
 `Window holds a borrow of v, which cannot outlive its block`.
 
 ## 27. Crates
@@ -1855,7 +1933,7 @@ A program is one crate: the file given to the compiler is its root, and
 its `mod`s and `use`s reach the files below it (section 6). It may use
 others, each named on the command line, and each its own root:
 
-```
+```text
 detrytus tryst main.tst --crate tryfs=tryfs/lib.tst \
     --crate fsd=fsd/lib.tst
 ```
@@ -1867,7 +1945,7 @@ crate's root file. The command names every crate once, and a crate
 names the ones it uses with `use`, so `fsd` above may say `use
 tryfs::fs::Fs;` while `main.tst` need not.
 
-```
+```text
 // in main.tst, or in fsd's own files
 use tryfs::fs::Fs;               // a pub item of a crate's module
 
@@ -1897,17 +1975,19 @@ symbol it names whichever crate says it, so two crates declaring one
 
 **What stays refused.** `extern crate foo;`, a path from `std`, `core`
 or `alloc`, and a `use` whose first name is neither a module of the
-root nor a crate named on the command line are refused as before
+root nor a crate named on the command line are refused as before, with
+a plain error that says a crate is named with `--crate NAME=PATH`
 (section 12).
 
 ## 28. A server section
 
-```
+```text
 detrytus tryst fsd/lib.tst --crate tryfs=tryfs/lib.tst \
     --section fs -S -o fsd.s
 ```
 
-`-S` writes assembly, to standard output or to `-o FILE`. With
+`-S` writes assembly, to standard output or to `-o FILE`; with a `.dti`
+output it is refused, since an image needs start code. With
 `--section PREFIX` it writes a **section**: code and data that an
 assembly program includes as a part of itself, not a program of its own.
 `--section` is valid only with `-S`, and not with `--test`. A section
@@ -1930,7 +2010,7 @@ differs from a program's assembly in four ways:
 Statics go in the section's data, as they do in a program. An
 `extern static` is how a section reaches data that the host defines:
 
-```rust
+```text
 extern fn syscall(n: Word, a: Word, b: Word) -> Word;
 extern static BUF: [Word; 243];       // the host's buffer, by its name
 
