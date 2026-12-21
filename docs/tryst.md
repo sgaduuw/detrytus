@@ -709,9 +709,9 @@ operator trait, a macro, another crate, a type alias and a function
 pointer type are refused in that form; the rest, `for` over anything
 but a range, a call of something that is not a function, a pointer to
 a slice and a tuple in a `static`, are refused in words of their own,
-as each item says. A name is refused only when the program leaves it unknown: a
-program's own `Vec` or `Add` is its own, as with the prelude's names
-(section 17).
+as each item says. A name is refused only when the program leaves it
+unknown: a program's own `Vec` or `Add` is its own, as with the
+prelude's names (section 17).
 
 - closures and iterators, so `for` runs only over `Word` ranges
   (stage 3): a closure, `|x| ..`, is refused in that form, and a `for`
