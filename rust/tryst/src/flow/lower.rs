@@ -251,7 +251,8 @@ impl Lower<'_> {
         cut: bool,
         line: usize,
     ) -> usize {
-        self.projs.push(Proj { place: place.clone(), kind, local, cut, held: false, line });
+        let looped = false;
+        self.projs.push(Proj { place: place.clone(), kind, local, cut, held: false, looped, line });
         let n = self.projs.len() - 1;
         self.emit(Event::Use { place, how: Use::Borrow(n), line });
         n
@@ -274,6 +275,7 @@ impl Lower<'_> {
                     local: Some(l),
                     cut: true,
                     held: true,
+                    looped: false,
                     line,
                 };
                 self.projs.push(p);
@@ -750,10 +752,16 @@ impl Lower<'_> {
                 self.loop_body(Head::Let(pat, scrutinee), body)?
             }
             ExprKind::Loop { body } => self.loop_body(Head::Loop, body)?,
-            ExprKind::For { var_id, iter, body, .. } => {
-                self.value(iter, Site::Temp)?;
+            ExprKind::For { mode, var_id, iter, body, .. } => {
                 let var = self.t.program.bindings[var_id];
+                let borrow = self.for_borrow(*mode, var, iter, e.line)?;
                 self.loop_body(Head::For(var, e.line), body)?;
+                // The borrow ends when the loop does, as a call's
+                // argument's ends at the call: it is live in every round,
+                // whether or not the round uses the variable.
+                if let Some(q) = borrow {
+                    self.emit(Event::Call { borrows: vec![q], line: e.line });
+                }
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, site)?,
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b, site)?,
@@ -784,6 +792,34 @@ impl Lower<'_> {
             | ExprKind::Index { .. } => unreachable!("a chain's kind, which `value` takes"),
         }
         Ok(())
+    }
+
+    /// What a `for` runs over, worked out once before the loop. A slice
+    /// is borrowed by the loop's variable, `inout` by `for inout`, and
+    /// each element is reached through it (section 25); anything else is
+    /// a value the loop takes.
+    fn for_borrow(
+        &mut self,
+        mode: Mode,
+        var: LocalId,
+        iter: &Expr,
+        line: usize,
+    ) -> R<Option<usize>> {
+        if !matches!(self.t.types.get(&iter.id), Some(Ty::Slice(_))) {
+            self.value(iter, Site::Temp)?;
+            return Ok(None);
+        }
+        let root = if is_place(self.t, iter) {
+            self.root(iter)?
+        } else {
+            self.value(iter, Site::Temp)?;
+            self.view_of(iter)
+        };
+        let Root::Local(place) = root else { return Ok(None) };
+        let kind = if mode == Mode::Inout { ProjKind::Exclusive } else { ProjKind::Shared };
+        let q = self.project(place, kind, Some(var), true, line);
+        self.projs[q].looped = true;
+        Ok(Some(q))
     }
 
     /// `x?`: takes `x`'s value. A `None` or an `Err` returns from the

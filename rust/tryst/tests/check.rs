@@ -441,7 +441,7 @@ fn branches_and_loops() {
     checked(
         "fn f() -> Word { let mut n = 0; for i in 0..10 { n += i; } while n > 3 { n -= 1; } n }",
     );
-    refused("fn f(a: [Word; 3]) { for x in a {} }", "iterators come with stage 3");
+    refused("fn f(a: [Word; 3]) { for x in a {} }", "a `for` runs over a slice, not an array");
     refused("fn f() { for i in 0.. {} }", "a range `a..b`");
     refused("fn f() { let r = 0..3; }", "a range is written only");
     refused("fn f() -> Word { return; }", "return a value");

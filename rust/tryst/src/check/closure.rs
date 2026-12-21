@@ -907,8 +907,15 @@ impl<'p> Checker<'p> {
                 self.uses(cond, How::Read, caps);
                 self.block_uses(body, How::Move, caps);
             }
-            ExprKind::For { iter, body, .. } => {
-                self.uses(iter, How::Read, caps);
+            // A slice is borrowed for the loop, `inout` by `for inout`; an
+            // iterator is used up.
+            ExprKind::For { mode, iter, body, .. } => {
+                let how = match (mode, self.types.get(&iter.id)) {
+                    (Mode::Inout, _) => How::Change,
+                    (_, Some(Ty::Slice(_)) | None) => How::Read,
+                    _ => How::Move,
+                };
+                self.uses(iter, how, caps);
                 self.block_uses(body, How::Move, caps);
             }
             ExprKind::Loop { body } => self.block_uses(body, How::Move, caps),

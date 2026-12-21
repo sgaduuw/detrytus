@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use detrytus_asm::operands::Operands;
 
 use crate::Error;
-use crate::error::{STAGE_3, not_yet};
 use crate::syntax::*;
 
 /// An item's full path: its module's path, then its name (`["num", "add"]`).
@@ -1400,9 +1399,6 @@ impl Resolver {
             }
             ExprKind::Loop { body } => self.block(body)?,
             ExprKind::Closure { params, body } => self.closure(e.id, params, body)?,
-            ExprKind::For { mode: Mode::Inout, .. } => {
-                return self.err(e.line, not_yet("`for inout`", STAGE_3));
-            }
             ExprKind::For { var, var_id, iter, body, .. } => {
                 self.expr(iter)?;
                 let mark = self.scopes.len();

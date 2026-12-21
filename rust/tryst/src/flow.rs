@@ -166,6 +166,9 @@ pub struct Proj {
     /// local holds the place borrowed while it is used, but a place
     /// reached through that local is the local's own.
     pub held: bool,
+    /// A `for` loop's borrow of the slice it runs over, held by the
+    /// loop's variable and kept for the whole loop (section 25).
+    pub looped: bool,
     pub line: usize,
 }
 

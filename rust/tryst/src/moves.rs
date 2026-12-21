@@ -289,12 +289,13 @@ impl Moves<'_> {
     }
 }
 
-/// A binding that borrows: a slice bound by `let`, or a pattern's binding
-/// from a borrowed place (section 7).
+/// A binding that borrows: a slice bound by `let`, a pattern's binding
+/// from a borrowed place (section 7), or a `for`'s of a slice's element
+/// (section 25).
 fn is_projection(kind: &LocalKind, ty: &Ty) -> bool {
     match kind {
         LocalKind::Let => matches!(ty, Ty::Slice(_)),
-        LocalKind::Pattern(h) => *h != Hold::Owned,
+        LocalKind::Pattern(h) | LocalKind::For(h) => *h != Hold::Owned,
         _ => false,
     }
 }

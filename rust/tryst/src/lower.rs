@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use detrytus_tc::alloc;
 
 use crate::Error;
-use crate::check::{Sig, Typed};
+use crate::check::{Hold, LocalKind, Sig, Typed};
 use crate::emit::Data;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
@@ -678,8 +678,14 @@ impl<'a> Lower<'a, '_> {
     /// `for var in lo..hi`: `hi` is evaluated once, before the first
     /// round, and the variable counts up to `hi - 1`.
     fn for_loop(&mut self, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+        // A range `a..b` has no type of its own: only its ends do.
+        if self.t.types.contains_key(&iter.id)
+            && let Ty::Slice(elem) = self.ty(iter)
+        {
+            return self.for_slice(var, iter, &elem, body);
+        }
         let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &iter.kind else {
-            unreachable!("the checker allows only `a..b` in a `for`")
+            unreachable!("the checker allows only `a..b` and slices in a `for`")
         };
         let lo = self.value_as(lo, &Ty::Word)?[0];
         let hi = self.value_as(hi, &Ty::Word)?[0];
@@ -704,6 +710,47 @@ impl<'a> Lower<'a, '_> {
         self.loops.pop();
         self.label(&step);
         self.emit(format!("addi  {i}, {i}, 1"));
+        self.emit(format!("j     {head}"));
+        self.label(&exit);
+        Ok(())
+    }
+
+    /// `for x in v` over a slice (section 25): no iterator is made; the
+    /// loop counts the elements and keeps a pointer to the one it is at.
+    /// The variable is that element where it lies, except a `Copy`
+    /// scalar seen through a `let` borrow, which is read into registers
+    /// each round: the slice is borrowed for the loop, so nothing changes
+    /// it while the copy is used.
+    fn for_slice(&mut self, var: ExprId, iter: &Expr, elem: &Ty, body: &Block) -> R<()> {
+        let s = self.value(iter)?;
+        let (at, len) = (self.vreg(), s[1]);
+        self.emit(format!("mv    {at}, {}", s[0]));
+        let i = self.int(0);
+        let size = i128::from(self.t.layout(elem).size);
+        let local = self.t.program.bindings[&var];
+        let exclusive = self.t.locals[local.0 as usize].kind == LocalKind::For(Hold::Exclusive);
+        let copied = match width(elem) {
+            Some(n) if !exclusive && !self.addressed.contains(&local) => Some(self.vregs(n)),
+            _ => None,
+        };
+        let home = match &copied {
+            Some(rs) => Loc::Regs(rs.clone()),
+            None => Loc::Mem(at, 0),
+        };
+        self.locals.insert(local, home.clone());
+        let (head, step, exit) = (self.new_label(), self.new_label(), self.new_label());
+        self.label(&head);
+        self.emit(format!("bge   {i}, {len}, {exit}"));
+        if copied.is_some() {
+            let v = self.read(&Loc::Mem(at, 0), elem);
+            self.write(&home, elem, &v);
+        }
+        self.loops.push((step.clone(), exit.clone()));
+        self.block(body)?;
+        self.loops.pop();
+        self.label(&step);
+        self.emit(format!("addi  {i}, {i}, 1"));
+        self.emit(format!("addi  {at}, {at}, {size}"));
         self.emit(format!("j     {head}"));
         self.label(&exit);
         Ok(())

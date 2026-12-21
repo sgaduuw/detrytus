@@ -48,17 +48,14 @@ fn operator_traits() {
 
 #[test]
 fn closures_for_inout_and_match_guards() {
-    // Closures are compiled (section 24).
+    // Closures and `for inout` are compiled (sections 24 and 25).
     compiled("fn main() { let f = fn(x: Word) x; }");
     compiled("fn main() { let f = fn() { 1 }; }");
     // A bound alone asks no code of a closure.
     compiled("fn f[F: Fn(Word) -> bool](g: F) {} fn main() {}");
     compiled("fn f[F](g: F) where F: FnMut(inout Word) {} fn main() {}");
     compiled("struct S { x: Word } impl S { fn m[F: FnOnce()](self, f: F) {} } fn main() {}");
-    says(
-        "fn main() { let mut v = [1, 2]; for inout d in v { d = 0; } }",
-        &format!("`for inout` {STAGE_3}"),
-    );
+    compiled("fn main() { let mut v = [1, 2]; for inout d in v[..] { d = 0; } }");
     says(
         "fn main() -> Word { match 3 { x if x > 1 => 1, _ => 0 } }",
         &format!("a match guard {STAGE_3}"),

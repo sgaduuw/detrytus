@@ -46,8 +46,10 @@ pub enum LocalKind {
     Let,
     /// A parameter, or `self`.
     Param(Mode),
-    /// A `for` loop's variable.
-    For,
+    /// A `for` loop's variable: a `Word` of a range or an iterator's
+    /// item, owned, or a borrow of a slice's element, shared or (`for
+    /// inout`) exclusive (section 25).
+    For(Hold),
     /// A name a pattern binds, with how the matched place is held.
     Pattern(Hold),
 }
@@ -880,16 +882,8 @@ impl Checker<'_> {
                     Ty::Never
                 }
             }
-            ExprKind::For { var_id, iter, body, .. } => {
-                let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &iter.kind else {
-                    return self.err(
-                        iter.line,
-                        "a `for` runs over a range `a..b` of Words (iterators come with stage 3)",
-                    );
-                };
-                self.expect(lo, &Ty::Word)?;
-                self.expect(hi, &Ty::Word)?;
-                let local = LocalTy { ty: Ty::Word, kind: LocalKind::For, mutable: false };
+            ExprKind::For { mode, var_id, iter, body, .. } => {
+                let local = self.for_subject(*mode, iter)?;
                 self.set_local(self.p.bindings[var_id], local);
                 self.loop_body(body)?;
                 Ty::Unit
@@ -1467,6 +1461,49 @@ impl Checker<'_> {
     }
 
     /// A loop's body, which gives `()`; whether a `break` leaves the loop.
+    /// What a `for` binds, from what it runs over (section 25): a range's
+    /// `Word`, or a borrow of each element of a slice, shared or, for `for
+    /// inout`, exclusive, which needs a mutable slice.
+    fn for_subject(&mut self, mode: Mode, iter: &Expr) -> R<LocalTy> {
+        let owned = |ty| LocalTy { ty, kind: LocalKind::For(Hold::Owned), mutable: false };
+        if let (Mode::Let, ExprKind::Range { lo: Some(lo), hi: Some(hi) }) = (mode, &iter.kind) {
+            self.expect(lo, &Ty::Word)?;
+            self.expect(hi, &Ty::Word)?;
+            return Ok(owned(Ty::Word));
+        }
+        if let ExprKind::Range { .. } = iter.kind {
+            let what = match mode {
+                Mode::Inout => "`for inout` runs over a slice, not a range",
+                _ => "a `for` runs over a range `a..b` with both ends",
+            };
+            return self.err(iter.line, what);
+        }
+        let ty = self.expr(iter, None)?;
+        match (mode, ty) {
+            (Mode::Inout, Ty::Slice(el)) => {
+                self.mutable_place(iter, "run over by `for inout`")?;
+                Ok(LocalTy { ty: *el, kind: LocalKind::For(Hold::Exclusive), mutable: true })
+            }
+            (_, Ty::Slice(el)) => {
+                Ok(LocalTy { ty: *el, kind: LocalKind::For(Hold::Shared), mutable: false })
+            }
+            (Mode::Inout, ty) => self.err(
+                iter.line,
+                format!("`for inout` runs over a slice, and this is a `{}`", self.show(&ty)),
+            ),
+            (_, Ty::Array(..)) => {
+                self.err(iter.line, "a `for` runs over a slice, not an array: write `a[..]`")
+            }
+            (_, ty) => self.err(
+                iter.line,
+                format!(
+                    "a `for` runs over a range `a..b`, a slice or an iterator, and this is a `{}`",
+                    self.show(&ty)
+                ),
+            ),
+        }
+    }
+
     fn loop_body(&mut self, b: &Block) -> R<bool> {
         self.body.loops.push(false);
         let r = self.block(b, Some(&Ty::Unit));

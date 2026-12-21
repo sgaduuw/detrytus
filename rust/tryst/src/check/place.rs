@@ -100,7 +100,11 @@ impl Checker<'_> {
                         LocalKind::Let => format!("declare it `let mut {n}`"),
                         LocalKind::Param(Mode::Sink) => format!("declare it `sink mut {n}`"),
                         LocalKind::Param(_) => format!("take it `inout {n}`"),
-                        LocalKind::For => "it is a loop's variable".to_string(),
+                        LocalKind::For(Hold::Owned) => "it is a loop's variable".to_string(),
+                        LocalKind::For(_) => {
+                            "a `for` binds each element as a `let` borrow: write `for inout`"
+                                .to_string()
+                        }
                         LocalKind::Pattern(_) => {
                             "a pattern binds it from a place that is not `inout`".to_string()
                         }
@@ -172,9 +176,8 @@ impl Checker<'_> {
                             Hold::Exclusive
                         }
                         LocalKind::Let if matches!(local.ty, Ty::Slice(_)) => Hold::Shared,
-                        LocalKind::Let | LocalKind::For | LocalKind::Param(Mode::Sink) => {
-                            Hold::Owned
-                        }
+                        LocalKind::Let | LocalKind::Param(Mode::Sink) => Hold::Owned,
+                        LocalKind::For(h) => h,
                         LocalKind::Param(Mode::Let) => Hold::Shared,
                         LocalKind::Param(Mode::Inout) => Hold::Exclusive,
                         LocalKind::Pattern(h) => h,
