@@ -73,7 +73,8 @@ pub struct Options {
     /// function in source order and `main` is not needed.
     pub tests: bool,
     /// `--section PREFIX`: the assembly as a section of a host program
-    /// (section 28). Refused by name until it is built.
+    /// (section 28): no start code, no test runner, every symbol the
+    /// program defines under the prefix and `$`.
     pub section: Option<String>,
 }
 
@@ -96,18 +97,17 @@ pub fn compile_with(
     crates: &[(String, PathBuf)],
     opts: &Options,
 ) -> Result<Output, Failure> {
-    if opts.section.is_some() {
-        let file = path.display().to_string();
-        let refusal = error::not_yet("a server section", error::STAGE_3);
-        return Err(Failure::from(Error::new(&file, 0, refusal)));
-    }
+    let section = match &opts.section {
+        Some(prefix) => Some(section_prefix(path, prefix, opts.tests)?),
+        None => None,
+    };
     let owned = path.to_path_buf();
     let crates = crates.to_vec();
     let tests = opts.tests;
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, &crates, tests))
+        .spawn(move || pipeline(&owned, &crates, tests, section))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))
@@ -115,8 +115,35 @@ pub fn compile_with(
     worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn pipeline(path: &Path, crates: &[(String, PathBuf)], tests: bool) -> Result<Output, Failure> {
-    let typed = check::check(load::load_with(path, crates)?)?;
+/// The prefix of a section (section 28): a name, which a symbol can
+/// begin with, and no test image, which has start code.
+fn section_prefix(path: &Path, prefix: &str, tests: bool) -> Result<String, Failure> {
+    let file = path.display().to_string();
+    let fail = |message: String| Failure::from(Error::new(&file, 0, message));
+    let mut chars = prefix.chars();
+    let name = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !name {
+        return Err(fail(format!(
+            "--section needs a name (letters, digits and `_`, not starting with a digit), not `{prefix}`"
+        )));
+    }
+    if tests {
+        return Err(fail(
+            "--section and --test do not go together: a test image needs start code".into(),
+        ));
+    }
+    Ok(prefix.to_string())
+}
+
+fn pipeline(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    tests: bool,
+    section: Option<String>,
+) -> Result<Output, Failure> {
+    let mut typed = check::check(load::load_with(path, crates)?)?;
+    typed.section = section;
     let warnings = exhaust::check_matches(&typed)?;
     let rest = || {
         // Stages 1 and 2 have no drops, so lowering needs nothing from the

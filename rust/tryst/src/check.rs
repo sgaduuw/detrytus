@@ -227,9 +227,22 @@ pub struct Typed {
     /// parameter with an `Fn` bound), by the call's id: the signature the
     /// call has, and the trait that says how it uses the value.
     pub value_calls: HashMap<ExprId, FnSig>,
+    /// `--section PREFIX` (section 28): the prefix every symbol the
+    /// program defines carries. Set after the checks, by the driver.
+    pub section: Option<String>,
 }
 
 impl Typed {
+    /// A symbol the program defines, as the output spells it: in a
+    /// section, under the prefix and `$`, so that two sections and a host
+    /// never share one (section 28).
+    pub fn own(&self, symbol: &str) -> String {
+        match &self.section {
+            Some(prefix) => format!("{prefix}${symbol}"),
+            None => symbol.to_string(),
+        }
+    }
+
     /// Whether the body of `def`, a function or a method, is generic: it
     /// has type parameters of its own or of its `impl`, so it is code only
     /// at its instances.
@@ -493,6 +506,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         order,
         fn_bounds,
         value_calls,
+        section: None,
     })
 }
 

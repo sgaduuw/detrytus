@@ -310,7 +310,7 @@ pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
     }
     let p = &t.program;
     let in_trait = |tr: ItemId, name: &str, me: &Ty| {
-        let mut s = format!("{}.{name}$", p.spelled(&p.items[tr.0].0, "$"));
+        let mut s = t.own(&format!("{}.{name}$", p.spelled(&p.items[tr.0].0, "$")));
         spell(t, me, &mut s);
         s
     };

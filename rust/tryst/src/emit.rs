@@ -22,6 +22,9 @@ pub const START: &str = include_str!("start.s");
 /// The data a module's code names, as assembly lines.
 #[derive(Default)]
 pub(crate) struct Data {
+    /// What a label of the compiler's own begins with after its `.`:
+    /// a section's prefix and `$`, or nothing (section 28).
+    prefix: String,
     lines: Vec<String>,
     strings: HashMap<Vec<i64>, String>,
     floats: HashMap<String, String>,
@@ -36,7 +39,7 @@ impl Data {
         if let Some(l) = self.strings.get(trytes) {
             return l.clone();
         }
-        let label = format!(".tryst$str${}", self.strings.len() + 1);
+        let label = format!(".{}tryst$str${}", self.prefix, self.strings.len() + 1);
         // An empty string still gets a tryte, so its label names one.
         let values: Vec<String> = if trytes.is_empty() {
             vec!["0".into()]
@@ -53,7 +56,7 @@ impl Data {
         if let Some(l) = self.floats.get(text) {
             return l.clone();
         }
-        let label = format!(".tryst$flt${}", self.floats.len() + 1);
+        let label = format!(".{}tryst$flt${}", self.prefix, self.floats.len() + 1);
         self.data(&label, ".float", &[text.to_string()]);
         self.floats.insert(text.to_string(), label.clone());
         label
@@ -71,17 +74,21 @@ impl Data {
 /// The assembly symbol of a function, method, `extern fn` or static
 /// (section 6): its module path and name joined by `.` (a root item's
 /// name alone), a method under its type's path, an `extern fn` the
-/// symbol it names. A crate's begin with its name and `$` (section 27).
+/// symbol it names. A crate's begin with its name and `$` (section 27);
+/// in a section, every one the program defines begins with the prefix and
+/// `$` (section 28).
 pub(crate) fn symbol(t: &Typed, def: Def) -> String {
     let p = &t.program;
     match def {
         Def::Fn(id) | Def::Static(id) => match &p.items[id.0].1 {
             Item::Extern(f) => f.name.clone(),
-            _ => p.spelled(&p.items[id.0].0, "$"),
+            // The host's data, by its name as written (section 28).
+            Item::Static(s) if s.init.is_none() => s.name.clone(),
+            _ => t.own(&p.spelled(&p.items[id.0].0, "$")),
         },
         Def::Method(imp, idx) => {
             let Item::Impl(i) = &p.items[imp.0].1 else { unreachable!("an impl") };
-            format!("{}.{}", p.spelled(&p.items[imp.0].0, "$"), i.methods[idx].name)
+            t.own(&format!("{}.{}", p.spelled(&p.items[imp.0].0, "$"), i.methods[idx].name))
         }
         other => unreachable!("only functions and statics have symbols, not {other:?}"),
     }
@@ -98,19 +105,25 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     let has_main = t.program.items.iter().zip(&t.program.meta).any(|((_, item), meta)| {
         meta.module.is_empty() && matches!(item, Item::Fn(f) if f.name == "main")
     });
-    if !has_main && !tests {
+    let section = t.section.is_some();
+    if !has_main && !tests && !section {
         return Err(Error::new(root, 0, "a program needs `fn main()` in its root module".into()));
     }
-    let mut data = Data::default();
+    let mut data = Data { prefix: t.own(""), ..Data::default() };
     let mut vregs = 0;
-    let mut code = vec![
-        format!("# Compiled by detrytus tryst from {root}: docs/tryst.md, docs/abi.md."),
-        String::new(),
-        START.trim_end().to_string(),
+    let mut code =
+        vec![format!("# Compiled by detrytus tryst from {root}: docs/tryst.md, docs/abi.md.")];
+    // A section is part of a host program, which has the start code.
+    if let Some(prefix) = &t.section {
+        code.push(format!("# A server section, symbols under `{prefix}$` (section 28)."));
+    } else {
+        code.extend([String::new(), START.trim_end().to_string()]);
+    }
+    code.extend([
         String::new(),
         "# Tryst functions, then their data".to_string(),
         "        .compress".to_string(),
-    ];
+    ]);
     // The program's functions that are not generic, which are code as
     // they stand, and the statics. The prelude's and the crates' are code
     // only where the program calls them, so a program pays for none it
@@ -122,6 +135,15 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         let own = t.program.meta[i].module != [PRELUDE] && !t.program.in_crate(id);
         match item {
             // A normal build checks tests and leaves them out (section 11).
+            // A section's entries are the root's `pub fn`s, and what they
+            // call is code (section 28).
+            Item::Fn(f) if section => {
+                let entry = own && f.public && t.program.meta[i].module.is_empty() && !f.test;
+                if entry && as_written(t, Def::Fn(id)) {
+                    roots.push(Instance::plain(Def::Fn(id)));
+                }
+            }
+            Item::Impl(_) if section => {}
             Item::Fn(f) if own && as_written(t, Def::Fn(id)) && (tests || !f.test) => {
                 roots.push(Instance::plain(Def::Fn(id)));
             }
@@ -129,7 +151,8 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
                 let defs = (0..imp.methods.len()).map(|k| Def::Method(id, k));
                 roots.extend(defs.filter(|&d| as_written(t, d)).map(Instance::plain));
             }
-            Item::Static(s) => statics.push((id, s)),
+            // An `extern static` is the host's: no data here.
+            Item::Static(s) if s.init.is_some() => statics.push((id, s)),
             _ => {}
         }
     }
@@ -171,17 +194,22 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         code.extend(lower::helper(&mut m, root, sym)?);
     }
     code.push(String::new());
+    // A section has no entry of its own: the host calls its `pub fn`s.
     if tests {
         code.push("# The tests, in source order".to_string());
         code.extend(run_tests(t));
-    } else {
+    } else if !section {
         code.push("# The entry".to_string());
         code.push(format!("{ENTRY}: j     main"));
     }
     // A static of zeros is reserved by the memory map, the rest stored.
     let mut reserved = Vec::new();
     for (id, s) in statics {
-        if statics::is_zero(t, id, s) {
+        if statics::is_zero(t, id, s) && section {
+            // The host owns the memory map, so the zeros are the
+            // section's own data.
+            statics::zero_data(t, id, m.data);
+        } else if statics::is_zero(t, id, s) {
             reserved.push((symbol(t, Def::Static(id)), t.layout(&t.statics[&id])));
         } else {
             statics::static_data(t, id, s, m.data)?;
@@ -189,7 +217,9 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     }
     // The map goes before the start code, which places the stack and the
     // program by it.
-    code.splice(1..1, map::lines(&reserved));
+    if !section {
+        code.splice(1..1, map::lines(&reserved));
+    }
     let mut out = code.join("\n");
     out.push('\n');
     for line in &data.lines {
@@ -197,9 +227,11 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         out.push('\n');
     }
     out.push_str("        .nocompress\n");
-    // The first tryte past the program, which the start code measures
-    // the RAM it needs by.
-    out.push_str("tryst$end:\n");
+    if !section {
+        // The first tryte past the program, which the start code measures
+        // the RAM it needs by.
+        out.push_str("tryst$end:\n");
+    }
     Ok(out)
 }
 

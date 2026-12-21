@@ -383,8 +383,12 @@ impl<'a> Parser<'a> {
                         "`extern crate {name}`: {CRATE_NAMED}, not declared in the program"
                     ));
                 }
-                self.expect_kw("fn")?;
-                Item::Extern(self.extern_fn(public, line)?)
+                if matches!(self.peek(), Some(Tok::Keyword("static"))) {
+                    Item::Static(self.extern_static(public, line)?)
+                } else {
+                    self.expect_kw("fn")?;
+                    Item::Extern(self.extern_fn(public, line)?)
+                }
             }
             _ if test => {
                 return Err(Error::new(
@@ -761,9 +765,23 @@ impl<'a> Parser<'a> {
         self.expect_punct(":")?;
         let ty = self.ty(false)?;
         self.expect_punct("=")?;
-        let init = self.expr()?;
+        let init = Some(self.expr()?);
         self.expect_punct(";")?;
         Ok(StaticDef { name, public, mutable, ty, init, line })
+    }
+
+    /// An `extern static` after `extern`: a name and a type, written to
+    /// and read like a `static mut` but defined by the host (section 28).
+    fn extern_static(&mut self, public: bool, line: usize) -> R<StaticDef> {
+        self.bump();
+        let name = self.ident()?;
+        self.expect_punct(":")?;
+        let ty = self.ty(false)?;
+        if self.is_punct("=") {
+            return self.err("an `extern static` has no initialiser: the host defines its data");
+        }
+        self.expect_punct(";")?;
+        Ok(StaticDef { name, public, mutable: true, ty, init: None, line })
     }
 
     fn path(&mut self, what: &str) -> R<Vec<String>> {
@@ -2353,7 +2371,7 @@ mod tests {
         );
         let Item::Static(s) = &m.items[5] else { panic!() };
         assert!(s.public && !s.mutable);
-        assert_eq!(show(&s.init), "[2 3 5 7]");
+        assert_eq!(show(s.init.as_ref().unwrap()), "[2 3 5 7]");
         let Item::Static(s) = &m.items[6] else { panic!() };
         assert!(!s.public && s.mutable);
         let Item::Struct(p) = &m.items[7] else { panic!() };

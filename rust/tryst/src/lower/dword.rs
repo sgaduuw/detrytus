@@ -52,7 +52,8 @@ impl Lower<'_, '_> {
             BinOp::Div | BinOp::Rem => {
                 let helper = if op == BinOp::Div { DIV } else { REM };
                 self.m.helpers.insert(helper);
-                self.emit_call(helper, &[a.to_vec(), b.to_vec()], 2)
+                let sym = self.t.own(helper);
+                self.emit_call(&sym, &[a.to_vec(), b.to_vec()], 2)
             }
             _ => unreachable!("comparisons are handled by binary"),
         }
@@ -93,7 +94,8 @@ impl Lower<'_, '_> {
                 self.emit(format!("beqz  {}, {done}", b[1]));
                 self.label(&divide);
                 self.m.helpers.insert(DIV);
-                let q = self.emit_call(DIV, &[p.clone(), b.to_vec()], 2);
+                let sym = self.t.own(DIV);
+                let q = self.emit_call(&sym, &[p.clone(), b.to_vec()], 2);
                 let differs = self.dword_sign(&q, a);
                 self.emit(format!("mv    {over}, {differs}"));
                 self.label(&done);
@@ -313,15 +315,16 @@ impl Lower<'_, '_> {
     }
 }
 
-/// The helper `sym` (`DIV` or `REM`), with its label.
-pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<String>> {
+/// The helper `base` (`DIV` or `REM`), under its symbol.
+pub(crate) fn helper(m: &mut Module, file: &str, base: &'static str) -> R<Vec<String>> {
     let t = m.t;
+    let sym = t.own(base);
     let mut l = Lower {
         t,
         m,
         inst: None,
         file: file.to_string(),
-        sym: sym.to_string(),
+        sym: sym.clone(),
         body: Vec::new(),
         labels: 0,
         slots: 0,
@@ -333,10 +336,10 @@ pub(crate) fn helper(m: &mut Module, file: &str, sym: &'static str) -> R<Vec<Str
         ret_slot: None,
         panics: Vec::new(),
     };
-    l.dword_divide(sym == REM);
+    l.dword_divide(base == REM);
     let body = std::mem::take(&mut l.body);
     let done =
-        alloc::finish(alloc::Func { name: sym, results: 2, slots: 0, stack_params: false, body })
+        alloc::finish(alloc::Func { name: &sym, results: 2, slots: 0, stack_params: false, body })
             .map_err(|e| Error::new(file, 0, e))?;
     let mut out = vec![format!("{sym}:")];
     out.extend(done);

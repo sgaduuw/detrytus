@@ -40,7 +40,8 @@ impl Checker<'_> {
                 if let Item::Static(st) = &self.p.items[s.0].1
                     && st.mutable
                 {
-                    self.need_unsafe(e.line, format!("reaching the `static mut` `{shown}`"))?;
+                    let kind = if st.init.is_none() { "extern static" } else { "static mut" };
+                    self.need_unsafe(e.line, format!("reaching the `{kind}` `{shown}`"))?;
                 }
                 self.static_ty(s)?
             }

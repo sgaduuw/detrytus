@@ -229,10 +229,12 @@ pub struct ConstDef {
 pub struct StaticDef {
     pub name: String,
     pub public: bool,
-    /// `static mut`.
+    /// `static mut`; an `extern static` is written like one.
     pub mutable: bool,
     pub ty: TypeExpr,
-    pub init: Expr,
+    /// None for an `extern static`, whose data the host defines
+    /// (section 28).
+    pub init: Option<Expr>,
     pub line: usize,
 }
 

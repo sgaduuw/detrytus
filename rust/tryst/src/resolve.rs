@@ -1057,13 +1057,16 @@ impl Resolver {
         for (i, (_, item)) in items.iter().enumerate() {
             let (name, line, is_def) = match item {
                 Item::Fn(f) if item_mod[i] == 0 => (&f.name, f.line, true),
+                // An `extern static` declares data, as an `extern fn` code.
+                Item::Static(st) if st.init.is_none() => (&st.name, st.line, false),
                 Item::Static(st) if item_mod[i] == 0 => (&st.name, st.line, true),
                 Item::Extern(f) => (&f.name, f.line, false),
                 _ => continue,
             };
             self.cur_mod = item_mod[i];
             self.file = self.mods[item_mod[i]].file.clone();
-            if is_def && START_SYMBOLS.contains(&name.as_str()) {
+            let data = matches!(item, Item::Static(_)) && !is_def;
+            if (is_def || data) && START_SYMBOLS.contains(&name.as_str()) {
                 return self.err(
                     line,
                     format!(
@@ -1082,11 +1085,19 @@ impl Resolver {
                     format!("`{name}` is the assembly symbol `{name}`, which the item at {there} has too"),
                 );
             }
-            let (Item::Extern(a), Item::Extern(b)) = (&items[j].1, item) else { unreachable!() };
-            if !self.same_signature(a, b) {
+            let alike = match (&items[j].1, item) {
+                (Item::Extern(a), Item::Extern(b)) => self.same_signature(a, b),
+                (Item::Static(a), Item::Static(b)) => self.same_type(&a.ty, &b.ty),
+                _ => false,
+            };
+            if !alike {
+                let what = match item {
+                    Item::Static(_) => "extern static",
+                    _ => "extern fn",
+                };
                 return self.err(
                     line,
-                    format!("`extern fn {name}` is declared at {there} with a different signature"),
+                    format!("`{what} {name}` is declared at {there} with a different signature"),
                 );
             }
         }
@@ -1174,7 +1185,7 @@ impl Resolver {
             }
             Item::Static(s) => {
                 self.ty(&s.ty)?;
-                self.expr(&s.init)
+                s.init.as_ref().map_or(Ok(()), |init| self.expr(init))
             }
             Item::Impl(i) => self.impl_body(id, i),
             Item::Trait(t) => self.trait_body(id, t),

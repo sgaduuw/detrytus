@@ -108,7 +108,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -134,7 +134,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -160,7 +160,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -173,4 +173,140 @@ status = 65
 stdout = ''
 stderr = '''
 detrytus: --crate: `tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name
+'''
+
+[[case]]
+name = "a section has no start code and every symbol under its prefix"
+args = ["tryst", "{here}/programs/section.tst", "--section", "fs", "-S"]
+status = 0
+stdout = '''
+# Compiled by detrytus tryst from {here}/programs/section.tst: docs/tryst.md, docs/abi.md.
+# A server section, symbols under `fs$` (section 28).
+
+# Tryst functions, then their data
+        .compress
+
+# fn entry, {here}/programs/section.tst:9
+fs$entry:
+        addi  sp, sp, -3
+        sw    ra, 0(sp)
+        la    t0, fs$TABLE
+        bltz  a0, fs$entry$oob
+        li    t1, 3
+        bge   a0, t1, fs$entry$oob
+        shi   a0, a0, 1
+        add   t0, t0, a0
+        lw    a0, 0(t0)
+        la    t0, HOST_CELL
+        lw    a1, 0(t0)
+        call  host_add
+        j     fs$entry$ret
+fs$entry$oob:
+        li    a1, 19
+        la    a0, .fs$tryst$str$1
+        call  tryst_panic
+fs$entry$ret:
+        lw    ra, 0(sp)
+        addi  sp, sp, 3
+        ret
+
+.fs$tryst$str$1:.tryte 105, 110, 100, 101, 120, 32, 111, 117, 116, 32, 111, 102
+                .tryte 32, 98, 111, 117, 110, 100, 115
+fs$TABLE:       .word  1, 2, 4
+        .nocompress
+'''
+stderr = ''
+
+[[case]]
+name = "a section goes to a file with -o"
+args = ["tryst", "{here}/programs/section.tst", "--section", "fs", "-S", "-o", "{tmp}/section.s"]
+status = 0
+stdout = ''
+stderr = ''
+
+[[case]]
+name = "--section needs -S"
+args = ["tryst", "{here}/programs/section.tst", "--section", "fs"]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --section needs -S: a section is assembly for a host to include
+'''
+
+[[case]]
+name = "-S with an image output is refused"
+args = ["tryst", "{here}/programs/hello.tst", "-S", "-o", "{tmp}/hello.dti"]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: -S writes assembly: an image (.dti) needs start code, so drop -S
+'''
+
+[[case]]
+name = "--section does not go with --test"
+args = ["tryst", "{here}/programs/section.tst", "--test", "--section", "fs", "-S"]
+status = 2
+stdout = ''
+stderr = '''
+usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
+       detrytus link [-o FILE] [--map] FILE...
+       detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
+                    [--profile FILE [--symbols ROOT=FILE]...]
+                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
+                    [--forward HOST:GUEST]...
+                    [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
+                    [--device-latency realistic|none] [--ram tryte|packed] [--threads] [FILE...]
+       detrytus debug [--ram-pages N] [-b ADDR]... [-x FILE] [--batch] [--input FILE]
+                    [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--disk FILE [--disk-blocks N]] [--clock SECONDS]
+                    [--device-latency realistic|none] [FILE...]
+       detrytus tc [-c] FILE [-o FILE]
+       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
+                   [--no-binary-float] [--prune] FILE... [-o FILE]
+detrytus: --section does not go with --test: a test image needs start code
+'''
+
+[[case]]
+name = "a section prefix is a name"
+args = ["tryst", "{here}/programs/section.tst", "--section", "f$s", "-S"]
+status = 65
+stdout = ''
+stderr = '''
+detrytus: {here}/programs/section.tst: --section needs a name (letters, digits and `_`, not starting with a digit), not `f$s`
 '''

@@ -416,7 +416,8 @@ names are taken: a root item named `_start`, `putc` or `tryst_panic`
 is an error, unless it is an `extern fn` declaring the start code's
 own. Two items that would have the same symbol, such as two root items
 of one name, are an error naming both. A crate's symbols begin with its
-name and `$` (section 27).
+name and `$` (section 27). An `extern static`'s symbol is its name,
+as an `extern fn`'s is.
 
 ## 7. Parameters and borrows
 
@@ -2026,8 +2027,15 @@ differs from a program's assembly in four ways:
   that is not `pub`, and a prelude function nothing calls, is code only
   where it is called, as in a program.
 
-Statics go in the section's data, as they do in a program. An
-`extern static` is how a section reaches data that the host defines:
+Statics go in the section's data, as they do in a program, except that
+a static of zeros is stored in the section too (a `.zero` of its size),
+since the host owns the memory map and has no room set aside for it. The
+compiler's own labels are under the prefix as well: a `DWord` division's
+helper is `fs$tryst$ddiv`, a string literal's data `.fs$tryst$str$1`. A
+section needs the host to define `tryst_panic` (and the `extern` names it
+declares) and to set `sp` before it calls an entry; abi.md's calling
+convention does the rest. An `extern static` is how a section reaches data
+that the host defines:
 
 ```text
 extern fn syscall(n: Word, a: Word, b: Word) -> Word;

@@ -10644,3 +10644,41 @@ to the builder.
    The checker types the call under the loop's own id, as a method
    call's is, so instancing and lowering find it as any call; each
    round moves `Some`'s payload into the variable.
+
+### 2026-12-21 · Tryst stage 3, part 1: the server section as built
+
+How section 28 of docs/tryst.md is built, where it leaves the way open.
+
+1. **One prefix rule, in one place.** `Typed::own` spells a symbol the
+   program defines: `PREFIX$` before it in a section, as written
+   otherwise. Functions, methods, trait instances, statics, closures,
+   the `DWord` division helpers and the data labels all go through it,
+   so a crate's symbol is `fs$tryfs$..` and `tryst$ddiv` is
+   `fs$tryst$ddiv`. A pass over the finished text would have been
+   shorter and would have guessed at which names were the host's.
+2. **The host provides `tryst_panic`.** The start code's three symbols
+   stay the start code's, and a section calls only `tryst_panic` of
+   them, as an `extern` name left as written. Emitting a copy under the
+   prefix would have two panics that print differently, and a host
+   already has a console.
+3. **A static of zeros is data in a section.** A program reserves it in
+   the memory map the start code reads; a section has no map, so it
+   stores a `.zero` of the static's size (a word first, where the
+   static is word-aligned, since a tryte directive binds its label at the
+   low tryte and a word is named by its centre). A big zero static is
+   therefore as many trytes in the host's image as it has, which is the
+   host's to size.
+4. **A section's entries are the root's `pub fn`s, nothing else.** In a
+   program every function that is not generic is code, and `main` is
+   needed; a section needs no `main`, keeps the root's `pub fn`s and
+   what they call, and emits no method or other function that no entry
+   reaches.
+5. **`extern static` is a `static mut` without data.** It parses to a
+   static whose initialiser is absent and which is mutable, so `unsafe`
+   and the place rules are the ones `static mut` has; the checker
+   refuses a struct, enum or tuple (the host lays out what the program
+   cannot see), and two declarations of one name must agree.
+6. **`-S` is a flag with rules, not a new default.** The command wrote
+   assembly to standard output or a file that is not `.dti` before;
+   that stays. `-S` states it, is refused with a `.dti` output, and
+   `--section` needs it and does not go with `--test`.

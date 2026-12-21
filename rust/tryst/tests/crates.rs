@@ -294,20 +294,22 @@ fn a_crate_name_is_an_identifier() {
     }
 }
 
-/// `--section` is not built yet: asking for one is refused by name, never
-/// answered with a program's assembly.
+/// `--section` gives a section, not a program (section 28): the crates
+/// it names are in it, and no start code is.
 #[test]
-fn a_section_is_refused_until_it_is_built() {
-    let files = [("main.tst", "pub fn serve() {}\nfn main() {}")];
+fn a_section_is_built_with_its_crates() {
+    let files = [
+        ("main.tst", "use c::one;\npub fn serve() -> Word { one() }"),
+        ("c/lib.tst", "pub fn one() -> Word { 1 }"),
+    ];
     let opts = Options { tests: false, section: Some("fs".into()) };
-    let got = with_files(&files, |root| compile_with(root, &[], &opts));
-    match got {
-        Ok(_) => panic!("compiled, but should not have"),
-        Err(e) => {
-            let e = e.error.to_string();
-            assert!(e.contains("a server section is not supported yet (stage 3)"), "{e}");
-        }
-    }
+    let got = with_files(&files, |root| {
+        let lib = root.parent().unwrap().join("c/lib.tst");
+        compile_with(root, &[("c".to_string(), lib)], &opts)
+    });
+    let asm = got.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly;
+    assert!(asm.contains("fs$serve:") && asm.contains("fs$c$one:"), "{asm}");
+    assert!(!asm.contains("_start"), "{asm}");
 }
 
 /// `Self` in an impl names its type (section 14): a crate named `Self`

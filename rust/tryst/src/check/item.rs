@@ -484,8 +484,11 @@ impl Checker<'_> {
 
     fn static_item(&mut self, id: ItemId, s: &StaticDef) -> R<()> {
         let ty = self.static_ty(id)?;
-        self.expect(&s.init, &ty)?;
-        self.static_init(&s.init)?;
+        let Some(init) = &s.init else {
+            return self.extern_static(&ty, s);
+        };
+        self.expect(init, &ty)?;
+        self.static_init(init)?;
         // Section 23: threads share a static, so its type must be `Sync`;
         // a `static mut` is reached only in `unsafe`, the program's to
         // answer for.
@@ -503,6 +506,27 @@ impl Checker<'_> {
                     "a static shared between threads must be Sync: `{}` is `{}`, {holds} (section 23)",
                     s.name,
                     self.show(&ty)
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// An `extern static` is data the host lays out, so its type is one
+    /// whose layout abi.md gives without the program's help: a primitive
+    /// or an array of them (section 28).
+    fn extern_static(&mut self, ty: &Ty, s: &StaticDef) -> R<()> {
+        let mut elem = ty;
+        while let Ty::Array(e, _) = elem {
+            elem = e;
+        }
+        if matches!(elem, Ty::Adt(..) | Ty::Tuple(..) | Ty::Param(..) | Ty::Assoc(..)) {
+            return self.err(
+                s.line,
+                format!(
+                    "an `extern static` is an array or a primitive: `{}` is `{}`",
+                    s.name,
+                    self.show(ty)
                 ),
             );
         }
