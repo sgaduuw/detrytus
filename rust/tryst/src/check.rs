@@ -733,6 +733,7 @@ impl Checker<'_> {
                 self.assign(*op, target, value, line)?;
                 Ty::Unit
             }
+            ExprKind::Closure { .. } => unreachable!("the resolver refuses a closure for now"),
             ExprKind::Range { .. } => {
                 return self.err(line, "a range is written only as a slice index or in a `for`");
             }

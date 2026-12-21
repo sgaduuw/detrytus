@@ -48,8 +48,22 @@ fn operator_traits() {
 
 #[test]
 fn closures_and_match_guards() {
-    says("fn main() { let f = |x: Word| x; }", &format!("a closure {STAGE_3}"));
-    says("fn main() { let f = || 1; }", &format!("a closure {STAGE_3}"));
+    // Parsed (section 24), not checked yet.
+    says("fn main() { let f = fn(x: Word) x; }", &format!("a closure {STAGE_3}"));
+    says("fn main() { let f = fn() { 1 }; }", &format!("a closure {STAGE_3}"));
+    says("fn f[F: Fn(Word) -> bool](g: F) {} fn main() {}", &format!("an `Fn` bound {STAGE_3}"));
+    says(
+        "fn f[F](g: F) where F: FnMut(inout Word) {} fn main() {}",
+        &format!("an `FnMut` bound {STAGE_3}"),
+    );
+    says(
+        "struct S { x: Word } impl S { fn m[F: FnOnce()](self, f: F) {} } fn main() {}",
+        &format!("an `FnOnce` bound {STAGE_3}"),
+    );
+    says(
+        "fn main() { let mut v = [1, 2]; for inout d in v { d = 0; } }",
+        &format!("`for inout` {STAGE_3}"),
+    );
     says(
         "fn main() -> Word { match 3 { x if x > 1 => 1, _ => 0 } }",
         &format!("a match guard {STAGE_3}"),

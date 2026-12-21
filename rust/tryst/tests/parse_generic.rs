@@ -202,7 +202,9 @@ fn every_example_in_the_spec_parses() {
     let doc = include_str!("../../../docs/tryst.md");
     let start = doc.find("\n## 13. Generics").expect("section 13");
     let mut blocks = Vec::new();
-    let mut rest = &doc[start..];
+    // Section 24 on has its own test (parse_closures.rs).
+    let end = doc.find("\n## 24. ").expect("section 24");
+    let mut rest = &doc[start..end];
     while let Some(open) = rest.find("```rust\n") {
         let body = &rest[open + "```rust\n".len()..];
         let close = body.find("```").expect("a closed fence");

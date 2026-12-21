@@ -34,6 +34,23 @@ impl Resolver {
         g: &Generics,
         method: Option<usize>,
     ) -> R<()> {
+        // The parser reads `Fn` bounds; the checker that gives them
+        // meaning is not there yet, so a program is refused by name here
+        // and no later pass meets one.
+        let fn_bound = g
+            .params
+            .iter()
+            .flat_map(|p| &p.fn_bounds)
+            .chain(g.fn_wheres.iter().map(|(_, b)| b))
+            .next();
+        if let Some(b) = fn_bound {
+            let name = match b.kind {
+                FnKind::Fn => "Fn",
+                FnKind::FnMut => "FnMut",
+                FnKind::FnOnce => "FnOnce",
+            };
+            return self.err(b.line, not_yet(&format!("an `{name}` bound"), STAGE_3));
+        }
         let first = self.type_params.get(&owner).map_or(0, Vec::len);
         for (i, p) in g.params.iter().enumerate() {
             self.check_ident(&p.name, p.line)?;

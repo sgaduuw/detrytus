@@ -354,6 +354,7 @@ impl Lower<'_> {
             ExprKind::Assign { op, target, value } => {
                 self.assign(op.is_some(), target, value, e.line)?
             }
+            ExprKind::Closure { .. } => unreachable!("the resolver refuses a closure for now"),
             ExprKind::Range { lo, hi } => {
                 for end in [lo, hi].into_iter().flatten() {
                     self.value(end, Site::Temp)?;

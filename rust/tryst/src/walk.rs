@@ -64,6 +64,7 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>, lets: &mut Vec<ExprId>) {
         | ExprKind::GenericPath { .. }
         | ExprKind::Break
         | ExprKind::Continue => {}
+        ExprKind::Closure { body, .. } => kids.push(body),
         ExprKind::Unary { expr, .. }
         | ExprKind::Cast { expr, .. }
         | ExprKind::Field { expr, .. }

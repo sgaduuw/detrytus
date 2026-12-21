@@ -26,11 +26,26 @@ pub type Path = Vec<String>;
 pub struct Generics {
     pub params: Vec<GenericParam>,
     pub wheres: Vec<(TypeExpr, Vec<Path>)>,
+    /// `where F: Fn(Word) -> bool` (section 24): the `Fn` bounds of a
+    /// `where` clause, kept apart from the trait bounds, since a closure
+    /// bound is no path and appears nowhere but in a bound.
+    pub fn_wheres: Vec<(TypeExpr, FnBound)>,
+}
+
+/// A `where` clause as the parser reads it: trait bounds, and `Fn` bounds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Wheres {
+    pub traits: Vec<(TypeExpr, Vec<Path>)>,
+    pub fns: Vec<(TypeExpr, FnBound)>,
 }
 
 impl Generics {
+    pub fn new(params: Vec<GenericParam>, wheres: Wheres) -> Self {
+        Generics { params, wheres: wheres.traits, fn_wheres: wheres.fns }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.params.is_empty() && self.wheres.is_empty()
+        self.params.is_empty() && self.wheres.is_empty() && self.fn_wheres.is_empty()
     }
 }
 
@@ -38,6 +53,28 @@ impl Generics {
 pub struct GenericParam {
     pub name: String,
     pub bounds: Vec<Path>,
+    /// The `Fn` bounds written inline (`F: Fn(Word) -> bool`).
+    pub fn_bounds: Vec<FnBound>,
+    pub line: usize,
+}
+
+/// Which of the three closure traits a bound names (section 24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnKind {
+    Fn,
+    FnMut,
+    FnOnce,
+}
+
+/// `Fn(A, inout B) -> R`: a bound a closure or a function meets. It is
+/// its own type, not a `TypeKind`, so that it cannot be written where a
+/// type is wanted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnBound {
+    pub kind: FnKind,
+    pub params: Vec<(Mode, TypeExpr)>,
+    /// `None` is `()`.
+    pub ret: Option<Box<TypeExpr>>,
     pub line: usize,
 }
 
@@ -80,6 +117,19 @@ pub struct Param {
     /// `sink mut name: T` (section 7); false for every other mode.
     pub mutable: bool,
     pub ty: TypeExpr,
+    pub line: usize,
+}
+
+/// A closure's parameter (section 24): a function's, but its mode and
+/// type are inferred from the bound the closure meets when not written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosureParam {
+    pub id: ExprId,
+    pub name: String,
+    pub mode: Option<Mode>,
+    /// `sink mut name`.
+    pub mutable: bool,
+    pub ty: Option<TypeExpr>,
     pub line: usize,
 }
 
@@ -499,8 +549,15 @@ pub enum ExprKind {
     Loop {
         body: Block,
     },
-    /// `for var in iter { body }`; `iter` is a range in stage 1.
+    /// `fn(a, b: Word) expr` or `fn(a) { .. }` (section 24).
+    Closure {
+        params: Vec<ClosureParam>,
+        body: Box<Expr>,
+    },
+    /// `for var in iter { body }`, or `for inout var in iter { body }`
+    /// (section 25); `mode` is `Let` or `Inout`.
     For {
+        mode: Mode,
         var: String,
         /// Names the loop variable's binding.
         var_id: ExprId,
