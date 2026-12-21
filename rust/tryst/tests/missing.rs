@@ -48,9 +48,9 @@ fn operator_traits() {
 
 #[test]
 fn closures_for_inout_and_match_guards() {
-    // Checked (section 24), not compiled yet.
-    says("fn main() { let f = fn(x: Word) x; }", &format!("compiling a closure {STAGE_3}"));
-    says("fn main() { let f = fn() { 1 }; }", &format!("compiling a closure {STAGE_3}"));
+    // Closures are compiled (section 24).
+    compiled("fn main() { let f = fn(x: Word) x; }");
+    compiled("fn main() { let f = fn() { 1 }; }");
     // A bound alone asks no code of a closure.
     compiled("fn f[F: Fn(Word) -> bool](g: F) {} fn main() {}");
     compiled("fn f[F](g: F) where F: FnMut(inout Word) {} fn main() {}");

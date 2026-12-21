@@ -23,6 +23,7 @@
 mod aggregate;
 mod atomic;
 mod call;
+mod closure;
 mod compare;
 mod dword;
 mod expr;
@@ -44,8 +45,8 @@ use crate::check::{Sig, Typed};
 use crate::emit::Data;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
-use crate::types::Ty;
-use crate::walk::walk_body;
+use crate::types::{CaptureMode, Ty};
+use crate::walk::{walk_body, walk_expr};
 
 /// A register: virtual (`%...`), or a fixed one (`a0`, `s0`, `zero`).
 pub(crate) type Reg = &'static str;
@@ -70,12 +71,12 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::Float | Ty::Ptr(..) => Some(1),
         Ty::DWord | Ty::Slice(_) => Some(2),
-        Ty::Unit | Ty::Never => Some(0),
-        Ty::Array(..) | Ty::Adt(..) | Ty::Tuple(_) => None,
+        // A function passed as a closure keeps nothing (abi.md 2.6).
+        Ty::Unit | Ty::Never | Ty::FnItem(..) => Some(0),
+        Ty::Array(..) | Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) => None,
         Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
             unreachable!("generic code is refused before lowering")
         }
-        Ty::Closure(_) | Ty::FnItem(..) => unreachable!("closures are refused before lowering"),
     }
 }
 
@@ -194,30 +195,20 @@ pub(crate) fn function(
     inst: &mono::Instance,
     main: bool,
 ) -> R<Vec<String>> {
+    if inst.closure.is_some() {
+        return closure_code(m, file, inst);
+    }
     let t = m.t;
     let f = mono::body(t, inst.def).expect("an instance has a body");
     let sig = mono::sig(t, inst);
-    let sym = mono::symbol(t, inst);
-    let sym = sym.as_str();
-    let mut l = Lower {
-        t,
-        m,
-        inst: Some(inst.clone()),
-        file: file.to_string(),
-        sym: sym.to_string(),
-        body: Vec::new(),
-        labels: 0,
-        slots: 0,
-        locals: HashMap::new(),
-        addressed: addressed(t, f.block),
-        loops: Vec::new(),
-        ret: sig.ret.clone(),
-        unit_main: main && sig.ret == Ty::Unit,
-        ret_slot: None,
-        panics: Vec::new(),
-    };
-    let results = if l.unit_main { 1 } else { words(&sig.ret) };
-    let stack_params = l.params(&f, &sig, mono::receiver(t, inst))?;
+    let mut l = Lower::new(m, file, inst, addressed(t, Code::Body(f.block)), &sig);
+    l.unit_main = main && sig.ret == Ty::Unit;
+    let mut params: Vec<(ExprId, Mode, Ty)> = Vec::new();
+    if let (Some(r), Some(ty)) = (f.receiver, mono::receiver(t, inst)) {
+        params.push((r.id, r.mode, ty));
+    }
+    params.extend(f.params.iter().zip(&sig.params).map(|(p, pt)| (p.id, p.mode, pt.ty.clone())));
+    let (stack_params, _) = l.params(params, false);
     let v = match l.ret_slot {
         // Built where the caller wants it.
         Some(slot) => {
@@ -229,36 +220,119 @@ pub(crate) fn function(
         }
         None => l.block(f.block)?,
     };
-    l.set_results(&v);
-    if !l.panics.is_empty() {
-        l.emit(format!("j     {}$ret", l.sym));
-        for (label, message) in std::mem::take(&mut l.panics) {
-            l.label(&label);
-            l.panic_with(message);
+    l.finish(v, stack_params, main, f.line)
+}
+
+/// The code of a closure (abi.md 2.6): a function whose first argument,
+/// after an aggregate result's address, is the address of the closure's
+/// value, which holds what it captured; then the closure's parameters.
+/// Its body reads each capture where the value holds it, or through the
+/// address it holds.
+fn closure_code(m: &mut Module, file: &str, inst: &mono::Instance) -> R<Vec<String>> {
+    let t = m.t;
+    let c = inst.closure.expect("a closure's code");
+    let (cparams, body) = mono::closure_body(t, c);
+    let sig = mono::sig(t, inst);
+    let mut l = Lower::new(m, file, inst, addressed(t, Code::Closure(body)), &sig);
+    let params = cparams.iter().zip(&sig.params).map(|(p, pt)| (p.id, pt.mode, pt.ty.clone()));
+    let (stack_params, env) = l.params(params.collect(), true);
+    let env = env.expect("a closure's code takes its value");
+    // Its type here: as its body has it, at the instance's types.
+    let info = &t.adts.closures[c.0 as usize];
+    let Ty::Closure(_, args) = l.mono(&t.types[&info.expr]) else {
+        unreachable!("a closure's type")
+    };
+    let (offsets, _) = t.closure_layout(c, &args);
+    let fields = t.closure_fields(c, &args);
+    for ((k, off), field) in info.captures.iter().zip(offsets).zip(fields) {
+        let loc = if closure::held_by_address(k, &field) {
+            let p = l.vreg();
+            l.emit(format!("lw    {p}, {off}({env})"));
+            Loc::Mem(p, 0)
+        } else {
+            Loc::Mem(env, i128::from(off))
+        };
+        l.locals.insert(k.place, loc);
+    }
+    let v = match l.ret_slot {
+        Some(slot) => {
+            l.init_at(&Loc::Mem(slot, 0), &sig.ret, body)?;
+            Vec::new()
+        }
+        None => l.value_as(body, &sig.ret)?,
+    };
+    l.finish(v, stack_params, false, info.line)
+}
+
+impl<'a, 'm> Lower<'a, 'm> {
+    fn new(
+        m: &'m mut Module<'a>,
+        file: &str,
+        inst: &mono::Instance,
+        addressed: HashSet<LocalId>,
+        sig: &Sig,
+    ) -> Lower<'a, 'm> {
+        let t = m.t;
+        Lower {
+            t,
+            m,
+            inst: Some(inst.clone()),
+            file: file.to_string(),
+            sym: mono::symbol(t, inst),
+            body: Vec::new(),
+            labels: 0,
+            slots: 0,
+            locals: HashMap::new(),
+            addressed,
+            loops: Vec::new(),
+            ret: sig.ret.clone(),
+            unit_main: false,
+            ret_slot: None,
+            panics: Vec::new(),
         }
     }
-    let ret = format!("        j     {}$ret", l.sym);
-    if l.body.last() == Some(&ret) {
-        l.body.pop();
+
+    /// The code's end, once its value `v` is made: the results, the
+    /// panics its checks jump to, a copy of it kept to put into its
+    /// callers if it is small, and its registers and frame.
+    fn finish(
+        mut self,
+        v: Vec<Reg>,
+        stack_params: bool,
+        main: bool,
+        line: usize,
+    ) -> R<Vec<String>> {
+        let results = if self.unit_main { 1 } else { words(&self.ret) };
+        self.set_results(&v);
+        if !self.panics.is_empty() {
+            self.emit(format!("j     {}$ret", self.sym));
+            for (label, message) in std::mem::take(&mut self.panics) {
+                self.label(&label);
+                self.panic_with(message);
+            }
+        }
+        let ret = format!("        j     {}$ret", self.sym);
+        if self.body.last() == Some(&ret) {
+            self.body.pop();
+        }
+        let Lower { body, slots, m, sym, file, .. } = self;
+        let vregs = &mut *m.vregs;
+        let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
+            *vregs += 1;
+            alloc::vreg(*vregs)
+        });
+        if !main
+            && let Some(cost) = alloc::inline_cost(&body, slots, stack_params)
+            && cost <= INLINE_MAX
+        {
+            m.inlinable.insert(sym.clone(), alloc::Inline { body: body.clone() });
+        }
+        let done = alloc::finish(alloc::Func { name: &sym, results, slots, stack_params, body })
+            .map_err(|e| Error::new(&file, line, e))?;
+        let mut out = vec![format!("{sym}:")];
+        out.extend(br3_reach(&sym, done));
+        Ok(out)
     }
-    let body = std::mem::take(&mut l.body);
-    let (slots, m) = (l.slots, l.m);
-    let vregs = &mut *m.vregs;
-    let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
-        *vregs += 1;
-        alloc::vreg(*vregs)
-    });
-    if !main
-        && let Some(cost) = alloc::inline_cost(&body, slots, stack_params)
-        && cost <= INLINE_MAX
-    {
-        m.inlinable.insert(sym.to_string(), alloc::Inline { body: body.clone() });
-    }
-    let done = alloc::finish(alloc::Func { name: sym, results, slots, stack_params, body })
-        .map_err(|e| Error::new(file, f.line, e))?;
-    let mut out = vec![format!("{sym}:")];
-    out.extend(br3_reach(sym, done));
-    Ok(out)
 }
 
 /// The comment a `Trit` match puts before its `br3`, then `file:line`.
@@ -297,12 +371,28 @@ fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
     out
 }
 
-/// The locals of `body` that need an address: those passed `inout` by
-/// name, and those a place given to `builtin::addr` or `addr_mut` starts
-/// from (section 22).
-fn addressed(t: &Typed, body: &Block) -> HashSet<LocalId> {
+/// Code to lower: a function's body, or a closure's.
+enum Code<'a> {
+    Body(&'a Block),
+    Closure(&'a Expr),
+}
+
+/// The locals of `code` that need an address: those passed `inout` by
+/// name, those a place given to `builtin::addr` or `addr_mut` starts from
+/// (section 22), and those a closure borrows other than a slice, which it
+/// holds by address (abi.md 2.6).
+fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
     let mut out = HashSet::new();
-    let _ = walk_body(body, &mut |e: &Expr| -> Result<(), ()> {
+    let mut f = |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Closure { .. } = e.kind {
+            let Ty::Closure(c, _) = &t.types[&e.id] else { unreachable!("a closure's type") };
+            let borrowed = t.adts.closures[c.0 as usize].captures.iter().filter(|k| {
+                matches!(k.mode, CaptureMode::Let | CaptureMode::Inout)
+                    && !matches!(k.ty, Ty::Slice(_))
+            });
+            out.extend(borrowed.map(|k| k.place));
+            return Ok(());
+        }
         let (args, taken) = match &e.kind {
             ExprKind::Call { callee, args } => {
                 let b = t.program.uses.get(&callee.id);
@@ -328,7 +418,11 @@ fn addressed(t: &Typed, body: &Block) -> HashSet<LocalId> {
             }
         }
         Ok(())
-    });
+    };
+    let _ = match code {
+        Code::Body(b) => walk_body(b, &mut f),
+        Code::Closure(e) => walk_expr(e, &mut f),
+    };
     out
 }
 
@@ -418,32 +512,33 @@ impl<'a> Lower<'a, '_> {
 
     // --- the function ----------------------------------------------------------
 
-    /// Binds the receiver and parameters from where the caller put them,
-    /// after the hidden address of an aggregate result; whether any came
-    /// on the stack.
-    fn params(&mut self, f: &mono::Body, sig: &Sig, recv: Option<Ty>) -> R<bool> {
-        let hidden = usize::from(width(&sig.ret).is_none());
-        let mut params: Vec<(ExprId, Mode, Ty, usize)> = Vec::new();
-        if let (Some(r), Some(ty)) = (f.receiver, recv) {
-            params.push((r.id, r.mode, ty, r.line));
-        }
-        for (p, pt) in f.params.iter().zip(&sig.params) {
-            params.push((p.id, p.mode, pt.ty.clone(), p.line));
-        }
-        let widths: Vec<usize> = std::iter::repeat_n(1, hidden)
-            .chain(params.iter().map(|(_, mode, ty, _)| {
+    /// Binds the parameters (the receiver first, for a method) from where
+    /// the caller put them, after the hidden address of an aggregate
+    /// result and, for a closure's code (`env`), the address of the
+    /// closure's value, which it gives; and whether any came on the stack.
+    fn params(&mut self, params: Vec<(ExprId, Mode, Ty)>, env: bool) -> (bool, Option<Reg>) {
+        let hidden = usize::from(width(&self.ret).is_none());
+        let widths: Vec<usize> = std::iter::repeat_n(1, hidden + usize::from(env))
+            .chain(params.iter().map(|(_, mode, ty)| {
                 if by_address(*mode, ty) { 1 } else { width(ty).expect("by value: a scalar") }
             }))
             .collect();
-        let mut slots = arg_slots(&widths);
+        let mut slots = arg_slots(&widths).into_iter();
         if hidden == 1 {
             let slot = self.vreg();
             self.emit(format!("mv    {slot}, a0"));
             self.ret_slot = Some(slot);
-            slots.remove(0);
+            slots.next();
         }
+        // The first or second word: always a register.
+        let env = env.then(|| {
+            slots.next();
+            let r = self.vreg();
+            self.emit(format!("mv    {r}, {}", ARGS[hidden]));
+            r
+        });
         let mut stack = false;
-        for ((id, mode, ty, _), places) in params.into_iter().zip(slots) {
+        for ((id, mode, ty), places) in params.into_iter().zip(slots) {
             let regs = self.vregs(places.len());
             for (r, s) in regs.iter().zip(&places) {
                 match s {
@@ -468,7 +563,7 @@ impl<'a> Lower<'a, '_> {
             };
             self.locals.insert(local, loc);
         }
-        Ok(stack)
+        (stack, env)
     }
 
     /// Leaves a function's result in `a0` (and `a1`); `main` giving `()`

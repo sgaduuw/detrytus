@@ -262,7 +262,7 @@ impl Lower<'_> {
     /// nothing here can reach it.
     fn hold(&mut self, l: LocalId, srcs: Vec<Held>, line: usize) -> R<()> {
         let x = self.t.program.locals[l.0 as usize].name.clone();
-        let closure = matches!(self.t.locals[l.0 as usize].ty, Ty::Closure(_));
+        let closure = matches!(self.t.locals[l.0 as usize].ty, Ty::Closure(..));
         self.outlived(&x, closure, &srcs, line)?;
         for (place, kind) in srcs {
             let root = &self.t.locals[place.root.0 as usize];
@@ -402,7 +402,7 @@ impl Lower<'_> {
             // A closure holds what it borrows, and what the values it
             // moves in hold (section 24).
             ExprKind::Closure { .. } => {
-                let Ty::Closure(c) = ty else { unreachable!("a closure's type") };
+                let Ty::Closure(c, _) = ty else { unreachable!("a closure's type") };
                 for k in &self.t.adts.closures[c.0 as usize].captures {
                     match k.mode {
                         CaptureMode::Let => out.push((Place::local(k.place), ProjKind::Shared)),
@@ -528,7 +528,7 @@ impl Lower<'_> {
     }
 
     fn is_closure(&self, e: &Expr) -> bool {
-        matches!(self.t.types.get(&e.id), Some(Ty::Closure(_)))
+        matches!(self.t.types.get(&e.id), Some(Ty::Closure(..)))
     }
 
     /// `sources`, a view of a temporary refused for `x`.
@@ -1230,7 +1230,7 @@ impl Lower<'_> {
     /// borrows is read here, then borrowed by whatever holds the closure
     /// (a local, a value, a call) for as long as that does.
     fn closure(&mut self, e: &Expr) {
-        let Ty::Closure(c) = self.ty(e) else { unreachable!("a closure's type") };
+        let Ty::Closure(c, _) = self.ty(e) else { unreachable!("a closure's type") };
         for k in &self.t.adts.closures[c.0 as usize].captures {
             let how = match k.mode {
                 CaptureMode::Move => Use::Move(Site::Literal),
@@ -1248,7 +1248,7 @@ impl Lower<'_> {
         if let Some(el) = self.t.collected_borrow(self.ty(e)) {
             let who = crate::types::name(&el, &self.t.program);
             let srcs = self.sources_for(e, &who)?;
-            let closure = matches!(el, Ty::Closure(_));
+            let closure = matches!(el, Ty::Closure(..));
             return self.escapes(e.line, (&who, closure), &srcs, "go into a collection");
         }
         // `panic` and its kind do not come back.

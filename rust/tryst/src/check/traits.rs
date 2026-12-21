@@ -544,6 +544,7 @@ impl Impls<'_> {
             Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
             Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::Closure(c, ts) => Ty::Closure(*c, ts.iter().map(|t| self.normalize(t)).collect()),
             _ => ty.clone(),
         }
     }

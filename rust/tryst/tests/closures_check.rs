@@ -4,7 +4,7 @@
 //! values, parameters inferred from a bound, and the move and
 //! exclusivity checks over captures. Each program is loaded and checked,
 //! then put through the exhaustiveness, move and exclusivity checks.
-//! Compiling a closure to code is refused by name until it is built.
+//! tests/closures_run.rs runs closures.
 
 mod common;
 
@@ -12,10 +12,10 @@ use common::with_file;
 use detrytus_tryst::check::{Typed, check};
 use detrytus_tryst::exclusive::check_exclusive;
 use detrytus_tryst::exhaust::check_matches;
+use detrytus_tryst::load;
 use detrytus_tryst::moves::check_moves;
 use detrytus_tryst::syntax::FnKind;
 use detrytus_tryst::types::{CaptureMode, Ty};
-use detrytus_tryst::{compile, load};
 
 /// The checked program, or the first refusal of any check, as printed.
 fn run(src: &str) -> Result<Typed, String> {
@@ -356,17 +356,25 @@ fn a_closure_returns_no_view() {
     );
 }
 
+/// A closure's code is one for every instance of the function it is
+/// written in, and a call through an `Fn` bound passes values: neither
+/// has the constant an `Order` parameter needs (section 22).
 #[test]
-fn compiling_a_closure_is_refused_by_name() {
-    let src = "fn main() -> Word {\n    let f = fn(x: Word) x + 1;\n    f(2)\n}\n";
-    match with_file(src, |p| compile(p)) {
-        Ok(_) => panic!("compiled"),
-        Err(e) => assert!(
-            e.error.message.contains("compiling a closure is not supported yet (stage 3)"),
-            "{}",
-            e.error
-        ),
-    }
+fn an_order_parameter_does_not_reach_a_closure() {
+    refused(
+        "fn st(p: *mut Word, o: Order) {\n    let f = fn() unsafe {\n        builtin::store(p, 1, o);\n    };\n    f();\n}\nfn main() {}\n",
+        3,
+        "in a closure a parameter is none",
+    );
+    refused(
+        "fn ld(w: Word, o: Order) -> Word { w }\nfn two[F: Fn(Word, Order) -> Word](f: F) -> Word { f(1, Order::SeqCst) }\nfn main() -> Word {\n    two(ld)\n}\n",
+        4,
+        "`ld` takes `o` as a constant `Order`, which a call through an `Fn` bound cannot give",
+    );
+    // A variant written in a closure is a constant.
+    ok(
+        "fn st(p: *mut Word) {\n    let f = fn() unsafe { builtin::store(p, 1, Order::Release); };\n    f();\n}\nfn main() {}\n",
+    );
 }
 
 #[test]

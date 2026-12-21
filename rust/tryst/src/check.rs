@@ -225,10 +225,6 @@ pub struct Typed {
     /// parameter with an `Fn` bound), by the call's id: the signature the
     /// call has, and the trait that says how it uses the value.
     pub value_calls: HashMap<ExprId, FnSig>,
-    /// Where the program first makes a closure, passes a function as
-    /// one, or calls a value: code is not made for these yet, so lowering
-    /// refuses such a program here.
-    pub unlowered: Option<(String, usize)>,
 }
 
 impl Typed {
@@ -309,6 +305,20 @@ impl Typed {
         self.adts.tuple_layout(elems, &|x| i.normalize(x))
     }
 
+    /// The offsets of what closure `c` keeps at type arguments `args`, and
+    /// its layout (abi.md 2.6).
+    pub(crate) fn closure_layout(&self, c: ClosureId, args: &[Ty]) -> (Vec<i64>, Layout) {
+        let i = self.impls();
+        self.adts.closure_layout(c, args, &|x| i.normalize(x))
+    }
+
+    /// What closure `c` keeps of each capture at `args`: the types of the
+    /// words of its value.
+    pub(crate) fn closure_fields(&self, c: ClosureId, args: &[Ty]) -> Vec<Ty> {
+        let i = self.impls();
+        self.adts.closures[c.0 as usize].fields(args, &|x| i.normalize(x))
+    }
+
     /// The types of `fields` at `args`, as their layouts have them.
     pub(crate) fn field_types(&self, fields: &[Field], args: &[Ty]) -> Vec<Ty> {
         let i = self.impls();
@@ -335,6 +345,8 @@ struct Body {
     /// The function's result type; `None` outside a function.
     ret: Option<Ty>,
     unsafe_depth: u32,
+    /// How many closures the code being checked is inside.
+    closures: u32,
     /// One per enclosing loop: whether a `break` leaves it.
     loops: Vec<bool>,
     /// For each `while` condition being checked, how many loops enclose
@@ -394,7 +406,6 @@ struct Checker<'p> {
     /// being checked, put in when that use is finished.
     open_closures: Vec<ClosureId>,
     value_calls: HashMap<ExprId, FnSig>,
-    unlowered: Option<(String, usize)>,
 }
 
 pub fn check(p: Program) -> Result<Typed, Error> {
@@ -430,7 +441,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         pending: Vec::new(),
         open_closures: Vec::new(),
         value_calls: HashMap::new(),
-        unlowered: None,
     };
     c.program()?;
     let Checker {
@@ -452,7 +462,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         order,
         fn_bounds,
         value_calls,
-        unlowered,
         ..
     } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
@@ -476,7 +485,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         order,
         fn_bounds,
         value_calls,
-        unlowered,
     })
 }
 

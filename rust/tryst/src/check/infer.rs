@@ -86,6 +86,7 @@ impl Checker<'_> {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.zonk(t)).collect()),
             Ty::Assoc(b, tr, i) => Ty::Assoc(z(b), *tr, *i),
             Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.zonk(t)).collect()),
+            Ty::Closure(c, ts) => Ty::Closure(*c, ts.iter().map(|t| self.zonk(t)).collect()),
             _ => ty.clone(),
         }
     }
@@ -111,6 +112,7 @@ impl Checker<'_> {
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, ys),
             (Ty::Assoc(x, t, i), Ty::Assoc(y, u, j)) => t == u && i == j && self.unify(x, y),
             (Ty::FnItem(d, xs), Ty::FnItem(e, ys)) => d == e && self.unify_all(xs, ys),
+            (Ty::Closure(c, xs), Ty::Closure(d, ys)) => c == d && self.unify_all(xs, ys),
             _ => a == b,
         }
     }

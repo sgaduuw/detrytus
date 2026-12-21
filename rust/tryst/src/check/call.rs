@@ -210,6 +210,14 @@ impl Checker<'_> {
     pub(super) fn constant_order(&self, callee: &str, name: &str, e: &Expr) -> R<OrderArg> {
         let order = self.order.expect("the prelude declares `Order`");
         match order_arg(&self.p.uses, |l| self.locals[l.0 as usize].as_ref(), order, e) {
+            // A closure's code is one for every instance of the function
+            // it is in, so a parameter's value is no constant there.
+            Some(OrderArg::Param(_)) if self.body.closures > 0 => self.err(
+                e.line,
+                format!(
+                    "`{callee}` takes `{name}` as a constant `Order`, and in a closure a parameter is none: write a variant, such as `Order::SeqCst`"
+                ),
+            ),
             Some(a) => Ok(a),
             None => self.err(
                 e.line,

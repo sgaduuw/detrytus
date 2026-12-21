@@ -101,15 +101,6 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     if !has_main && !tests {
         return Err(Error::new(root, 0, "a program needs `fn main()` in its root module".into()));
     }
-    // The checker takes closures and values called (section 24); their
-    // code comes later.
-    if let Some((file, line)) = &t.unlowered {
-        return Err(Error::new(
-            file,
-            *line,
-            crate::error::not_yet("compiling a closure", crate::error::STAGE_3),
-        ));
-    }
     let mut data = Data::default();
     let mut vregs = 0;
     let mut code = vec![
@@ -165,7 +156,8 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     // Written out in item order, a generic item's instances where it
     // stands, in the order they were made.
     let mut order: Vec<usize> = (0..nodes.len()).collect();
-    order.sort_by_key(|&i| place(nodes[i].inst.def));
+    // A closure's code goes after the function it is written in.
+    order.sort_by_key(|&i| (place(nodes[i].inst.def), nodes[i].inst.closure));
     for i in order {
         code.push(String::new());
         code.push(comment(t, &nodes[i].inst));
@@ -290,6 +282,10 @@ fn as_written(t: &Typed, def: Def) -> bool {
 fn comment(t: &Typed, inst: &Instance) -> String {
     let id = mono::item_of(inst.def);
     let file = &t.program.meta[id.0].file;
+    if let Some(c) = inst.closure {
+        let line = t.adts.closures[c.0 as usize].line;
+        return format!("# closure {}, {file}:{line}", mono::symbol(t, inst));
+    }
     let line = mono::body(t, inst.def).expect("an instance has a body").line;
     match (&t.program.items[id.0].1, inst.types.is_empty() && inst.orders.is_empty()) {
         (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),

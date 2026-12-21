@@ -82,7 +82,7 @@ impl Lower<'_, '_> {
         // (detrytus #164).
         let call = match &e.kind {
             ExprKind::Call { callee, .. } => {
-                !matches!(self.t.program.uses[&callee.id], Def::Variant(..))
+                !matches!(self.t.program.uses.get(&callee.id), Some(Def::Variant(..)))
             }
             kind => matches!(kind, ExprKind::MethodCall { .. }),
         };
@@ -151,6 +151,9 @@ impl Lower<'_, '_> {
                 }
                 _ => unreachable!("a call of a function, which `init_at` takes"),
             },
+            (ExprKind::Closure { .. }, Ty::Closure(c, args)) => {
+                self.closure_at(base, off, *c, args)
+            }
             (ExprKind::Tuple(elems), Ty::Tuple(ts)) => {
                 let offsets = self.t.tuple_layout(ts).0;
                 for ((x, et), at) in elems.iter().zip(ts).zip(offsets) {

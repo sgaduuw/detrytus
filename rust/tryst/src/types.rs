@@ -46,8 +46,13 @@ pub enum Ty {
     /// so it fits where any type is expected.
     Never,
     /// A closure's own type, which cannot be written (section 24): one
-    /// per closure expression, described by `Adts::closures`.
-    Closure(ClosureId),
+    /// per closure expression, described by `Adts::closures`, at the type
+    /// arguments of the function it is written in (its `within`): one per
+    /// type parameter of that function's item, a trait's `Self` last, as
+    /// an instance holds them. In the function's own body they are its
+    /// parameters; each instance of the function makes a closure type of
+    /// its own, laid out at its types.
+    Closure(ClosureId, Vec<Ty>),
     /// A named function or method passed where an `Fn` bound takes it
     /// (section 24), at its type arguments: a function is no value
     /// otherwise, so this type is met only as such an argument.
@@ -109,13 +114,34 @@ pub struct ClosureInfo {
 }
 
 impl ClosureInfo {
-    /// Whether the closure holds a borrow (section 26): it borrows a
-    /// capture, or copies or moves in one that holds a borrow.
-    fn holds_borrow(&self, adts: &Adts, norm: Norm) -> bool {
+    /// Whether the closure, at `args`, holds a borrow (section 26): it
+    /// borrows a capture, or copies or moves in one that holds a borrow.
+    fn holds_borrow(&self, args: &[Ty], adts: &Adts, norm: Norm) -> bool {
         self.captures.iter().any(|c| match c.mode {
             CaptureMode::Let | CaptureMode::Inout => true,
-            CaptureMode::Copy | CaptureMode::Move => holds_borrow(&c.ty, adts, norm),
+            CaptureMode::Copy | CaptureMode::Move => {
+                holds_borrow(&norm(&subst(&c.ty, args)), adts, norm)
+            }
         })
+    }
+
+    /// What the closure keeps of each capture, in order, at `args`
+    /// (abi.md 2.6): a copy or a move is the value itself; a borrow is the
+    /// place's address, as a pointer to it, except a borrowed slice, which
+    /// is a view already and is kept as itself, its address and length.
+    pub fn fields(&self, args: &[Ty], norm: Norm) -> Vec<Ty> {
+        self.captures
+            .iter()
+            .map(|c| {
+                let ty = norm(&subst(&c.ty, args));
+                match c.mode {
+                    CaptureMode::Copy | CaptureMode::Move => ty,
+                    _ if matches!(ty, Ty::Slice(_)) => ty,
+                    CaptureMode::Inout => Ty::Ptr(true, Box::new(ty)),
+                    CaptureMode::Let => Ty::Ptr(false, Box::new(ty)),
+                }
+            })
+            .collect()
     }
 }
 
@@ -204,7 +230,7 @@ pub fn missing(
         // Its `==` has a NaN (section 4).
         Ty::Float => matches!(d, Derived::Copy | Derived::Clone),
         // A closure is none of them; a function item is a name, copied.
-        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(_) => false,
+        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(..) => false,
         Ty::FnItem(..) => matches!(d, Derived::Copy | Derived::Clone),
         Ty::Array(t, _) => return missing(t, d, derives, bounded),
         Ty::Tuple(ts) => return ts.iter().find_map(|t| missing(t, d, derives, bounded)),
@@ -247,6 +273,7 @@ pub(crate) fn map_params(ty: &Ty, f: &dyn Fn(ItemId, u32) -> Option<Ty>) -> Ty {
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| map_params(t, f)).collect()),
         Ty::Assoc(base, tr, i) => Ty::Assoc(m(base), *tr, *i),
         Ty::FnItem(def, args) => Ty::FnItem(*def, args.iter().map(|a| map_params(a, f)).collect()),
+        Ty::Closure(c, args) => Ty::Closure(*c, args.iter().map(|a| map_params(a, f)).collect()),
         _ => ty.clone(),
     }
 }
@@ -256,7 +283,9 @@ pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
     f(ty)
         || match ty {
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => any_part(t, f),
-            Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) => ts.iter().any(|t| any_part(t, f)),
+            Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) | Ty::Closure(_, ts) => {
+                ts.iter().any(|t| any_part(t, f))
+            }
             _ => false,
         }
 }
@@ -284,7 +313,7 @@ pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
                     .flatten()
                     .any(|f| holds_borrow(&norm(&subst(&f.ty, args)), adts, norm))
         }
-        Ty::Closure(c) => adts.closures[c.0 as usize].holds_borrow(adts, norm),
+        Ty::Closure(c, args) => adts.closures[c.0 as usize].holds_borrow(args, adts, norm),
         _ => false,
     }
 }
@@ -357,7 +386,7 @@ pub fn name(ty: &Ty, p: &Program) -> String {
         }
         Ty::Var(_) => "_".into(),
         Ty::Never => "!".into(),
-        Ty::Closure(_) => "closure".into(),
+        Ty::Closure(..) => "closure".into(),
         Ty::FnItem(def, _) => fn_name(*def, p),
     }
 }
@@ -475,9 +504,14 @@ impl Adts {
             // Laid out as a struct of the same fields (section 16).
             Ty::Tuple(ts) => place(&self.try_layouts(ts.iter(), norm)?).1,
             Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => return Err(NoLayout::Generic),
-            // How a closure and a function passed as one are laid out is
-            // decided where their code is made; nothing lowers them yet.
-            Ty::Closure(_) | Ty::FnItem(..) => return Err(NoLayout::Generic),
+            // A struct of what it keeps (abi.md 2.6).
+            Ty::Closure(c, args) => {
+                let fields = self.closures[c.0 as usize].fields(args, norm);
+                place(&self.try_layouts(fields.iter(), norm)?).1
+            }
+            // A function passed as a closure keeps nothing: its type says
+            // which function it is.
+            Ty::FnItem(..) => Layout { size: 0, word_aligned: false },
         };
         if l.size <= MEMORY_TRYTES { Ok(l) } else { Err(NoLayout::LargerThanMemory) }
     }
@@ -494,6 +528,13 @@ impl Adts {
     /// type arguments `args` (none for a struct that is not generic).
     pub fn struct_layout(&self, s: ItemId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
         self.try_struct_layout(s, args, norm).expect("a lowered type fits memory")
+    }
+
+    /// A closure's offsets of what it keeps, one per capture, and its
+    /// layout (abi.md 2.6).
+    pub fn closure_layout(&self, c: ClosureId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        let fields = self.closures[c.0 as usize].fields(args, norm);
+        place(&self.try_layouts(fields.iter(), norm).expect("a lowered type fits memory"))
     }
 
     /// A tuple's element offsets from its address, and its layout: a

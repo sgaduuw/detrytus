@@ -61,6 +61,10 @@ impl Lower<'_, '_> {
     #[inline(never)]
     fn other_value(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
         let ty = ty.clone();
+        // A function named as a value keeps nothing (abi.md 2.6).
+        if let Ty::FnItem(..) = ty {
+            return Ok(Vec::new());
+        }
         Ok(match &e.kind {
             ExprKind::Unit => Vec::new(),
             ExprKind::Int(v) => self.literal(*v, &ty),
@@ -97,10 +101,8 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
-            ExprKind::Closure { .. } => {
-                unreachable!("a program with a closure is refused before lowering")
-            }
             ExprKind::StructLit { .. }
+            | ExprKind::Closure { .. }
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }
             | ExprKind::Tuple(_)

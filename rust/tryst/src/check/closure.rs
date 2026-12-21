@@ -183,7 +183,7 @@ impl<'p> Checker<'p> {
             }
             let want = self.norm_fn(&b.sig.subst(args));
             let arg = args[i as usize].clone();
-            if let Ty::Closure(c) = arg {
+            if let Ty::Closure(c, _) = arg {
                 self.force(c, Some(&want))?;
             }
             if let Err(why) = self.meets(&arg, &want) {
@@ -252,11 +252,11 @@ impl<'p> Checker<'p> {
         };
         match ty {
             Ty::Never => Ok(()),
-            Ty::Closure(c) if self.pending.iter().any(|p| p.id == *c) => {
+            Ty::Closure(c, _) if self.pending.iter().any(|p| p.id == *c) => {
                 Err("the closure's parameters are not known there: write their types".to_string())
             }
-            Ty::Closure(c) => {
-                let have = self.norm_fn(&self.closure_fn(*c));
+            Ty::Closure(c, args) => {
+                let have = self.norm_fn(&self.closure_fn(*c).subst(args));
                 if rank(have.kind) > rank(want.kind) {
                     let info = &self.adts.closures[c.0 as usize];
                     let (mode, verb) = match have.kind {
@@ -369,6 +369,18 @@ impl<'p> Checker<'p> {
                 ),
             );
         }
+        // An `Order` parameter makes an instance per value (section 22),
+        // and a call through a bound passes a value.
+        let order = self.order.map(|o| Ty::Adt(o, Vec::new()));
+        if let Some(p) = sig.params.iter().find(|p| Some(&p.ty) == order.as_ref()) {
+            return self.err(
+                e.line,
+                format!(
+                    "`{shown}` takes `{}` as a constant `Order`, which a call through an `Fn` bound cannot give: pass a closure that calls it",
+                    p.name
+                ),
+            );
+        }
         // A bound has no `from`, so the code that calls the function
         // through it could not see what its result views (section 19).
         if sig.from.is_some() {
@@ -401,7 +413,6 @@ impl<'p> Checker<'p> {
             self.unify(&have.ret, &hint.ret);
         }
         let args = self.finish(inst, e.line)?;
-        self.unlowered_at(e.line);
         Ok(Ty::FnItem(def, args))
     }
 
@@ -424,11 +435,11 @@ impl<'p> Checker<'p> {
             _ => "this value".to_string(),
         };
         let (sig, names) = match &ty {
-            Ty::Closure(c) => {
+            Ty::Closure(c, a) => {
                 self.force(*c, None)?;
                 let info = &self.adts.closures[c.0 as usize];
                 let names = info.sig.params.iter().map(|p| p.name.clone()).collect();
-                (self.closure_fn(*c), names)
+                (self.closure_fn(*c).subst(a), names)
             }
             Ty::FnItem(def, a) => (self.item_fn(*def, a), Vec::new()),
             Ty::Param(..) | Ty::Assoc(..) => {
@@ -479,15 +490,7 @@ impl<'p> Checker<'p> {
         self.args(&shown, &params, args, line)?;
         let ret = self.normalize(&sig.ret);
         self.value_calls.insert(id, sig);
-        self.unlowered_at(line);
         Ok(ret)
-    }
-
-    /// Notes the first place lowering will meet what it does not build.
-    fn unlowered_at(&mut self, line: usize) {
-        if self.unlowered.is_none() {
-            self.unlowered = Some((self.body.file.clone(), line));
-        }
     }
 
     // --- closures --------------------------------------------------------------------
@@ -517,13 +520,12 @@ impl<'p> Checker<'p> {
             within,
             line: e.line,
         });
-        self.unlowered_at(e.line);
         let pending = Pending { id, unsafe_depth: self.body.unsafe_depth };
         match self.fn_hints.remove(&e.id) {
             Some(h) => self.closure_body(pending, Some(&h))?,
             None => self.pending.push(pending),
         }
-        Ok(Ty::Closure(id))
+        Ok(Ty::Closure(id, own_args(self.p, within)))
     }
 
     /// Checks closure `id`'s body now, against `hint`, if it waits.
@@ -693,7 +695,9 @@ impl<'p> Checker<'p> {
         let saved_loops = std::mem::take(&mut self.body.loops);
         let saved_conds = std::mem::take(&mut self.body.while_conds);
         let saved_unsafe = std::mem::replace(&mut self.body.unsafe_depth, p.unsafe_depth);
+        self.body.closures += 1;
         let r = self.arg_against(body, &ret).and_then(|()| self.no_move_by_index(body));
+        self.body.closures -= 1;
         self.body.ret = saved_ret;
         self.body.loops = saved_loops;
         self.body.while_conds = saved_conds;
@@ -912,7 +916,7 @@ impl<'p> Checker<'p> {
             // A closure inside takes what it captures from outside this
             // one through this one, as it holds it.
             ExprKind::Closure { .. } => {
-                if let Some(Ty::Closure(c)) = self.types.get(&e.id) {
+                if let Some(Ty::Closure(c, _)) = self.types.get(&e.id) {
                     for k in &self.adts.closures[c.0 as usize].captures {
                         caps.add(k.place, k.mode);
                     }
@@ -1000,13 +1004,26 @@ fn by_mode(m: Mode) -> How {
 /// Each closure type in `ty`.
 fn closures_in(ty: &Ty, out: &mut Vec<ClosureId>) {
     match ty {
-        Ty::Closure(c) => out.push(*c),
+        Ty::Closure(c, ts) => {
+            out.push(*c);
+            ts.iter().for_each(|t| closures_in(t, out));
+        }
         Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => closures_in(t, out),
         Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) => {
             ts.iter().for_each(|t| closures_in(t, out))
         }
         _ => {}
     }
+}
+
+/// The type parameters of the item `within` belongs to, a trait's `Self`
+/// last, each as itself: a closure's type arguments in the body it is
+/// written in (`Ty::Closure`), which an instance of that body replaces.
+fn own_args(p: &Program, within: Def) -> Vec<Ty> {
+    let item = within_item(within);
+    let n = p.type_params.get(&item).map_or(0, Vec::len) as u32;
+    let me = matches!(within, Def::TraitMethod(..)).then_some(n);
+    (0..n).chain(me).map(|i| Ty::Param(item, i)).collect()
 }
 
 /// The item a function, method or trait default belongs to.

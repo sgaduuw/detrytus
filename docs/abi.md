@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.3, **draft**. How compiled code lays out data and calls
+Version 0.4, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -191,6 +191,36 @@ A function's entry point is an aligned word. A return address may name
 slot B of a bundle (isa.md 6.1), so a function returns with `jalr zero,
 0(ra)` (`ret`), never by adding to `ra`.
 
+### 2.6 Closures
+
+A closure (tryst.md section 24) is a value laid out as a struct
+(1.2) of what it keeps of each name it captures, in the order its body
+first uses them:
+
+- a value it copies or moves in is that value;
+- a name it borrows, `let` or `inout`, is a pointer to the borrowed
+  place, except a slice, which is a view already and is kept as its
+  address and length.
+
+A closure that captures nothing has size 0. A closure value is an
+aggregate, so it is passed and returned as one (2.2, 2.3).
+
+A closure's code is a function whose first argument, after the hidden
+address of an aggregate result, is the address of the closure's value;
+its own parameters follow, as any function's do. The code reads its
+captures from that value and changes an `inout` one through the
+pointer, so the value itself is changed only by a `FnOnce` closure,
+which a call uses up.
+
+Each closure has a type of its own, and a function that takes one is
+made once for each closure type it is given (tryst.md section 13), so a
+call through a closure calls that closure's code by name: nothing is
+called through a pointer and nothing is boxed. A closure written in a
+generic function has a type, and code, for each instance of that
+function. A function or method passed where a closure is taken is a
+value of size 0, whose type names the function, and a call through it
+is a call of that function.
+
 ## 3. Symbols
 
 A program assembled from one source shares one symbol table among all
@@ -198,7 +228,9 @@ its names (assembler.md, Includes); one linked from objects shares its
 global names (linker.md). A compiler
 emits a function or global under its source name, so listings and the
 debugger show it, and names the labels it invents with a `$`, which
-assembly names may contain but source identifiers may not.
+assembly names may contain but source identifiers may not. Tryst names
+a closure's code after the function it is written in, then `.$c` and
+the closure's number (`main.$c0`).
 
 A name another object uses is made `.global`. The object format and
 the linker are in [`linker.md`](linker.md); a Rust backend will use

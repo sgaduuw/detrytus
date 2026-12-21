@@ -273,7 +273,7 @@ pub fn graphs(t: &Typed) -> Result<Vec<Cfg>, Error> {
 fn closures(t: &Typed, file: &str, body: &Block, out: &mut Vec<Cfg>) -> Result<(), Error> {
     walk_body(body, &mut |e| {
         if let ExprKind::Closure { params, body } = &e.kind {
-            let Some(Ty::Closure(c)) = t.types.get(&e.id) else {
+            let Some(Ty::Closure(c, _)) = t.types.get(&e.id) else {
                 unreachable!("the checker gives a closure its type")
             };
             let info = &t.adts.closures[c.0 as usize];

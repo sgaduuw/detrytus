@@ -10560,3 +10560,50 @@ No ABI change is written here: how a closure is laid out (an anonymous
 struct of its captures) and how a `Fn` call lowers are the builder's,
 and `docs/abi.md` takes them, with a version bump, if they change
 anything it states.
+
+### 2026-12-21 · Tryst stage 3, part 1: closures compiled (abi.md 0.4)
+
+abi.md goes to 0.4 with section 2.6, how a closure is laid out and
+called. Nothing it said before changes; the section is new.
+
+1. **A closure is a struct of what it keeps, one field per capture.** A
+   copy or a move is the value itself. A borrow, `let` or `inout`, is a
+   pointer to the place, except a borrowed slice, which is a view
+   already and is kept as its address and length. Keeping a `let`
+   borrow of a scalar by value was the other choice (it is what a `let`
+   argument does): nothing can change the place while the borrow lives,
+   so the value would read the same. It was not taken, because it makes
+   the closure's layout depend on whether a type is a scalar at each
+   instance, and `builtin::addr` of the capture would name the copy.
+   Only a value that is not `Copy` is ever borrowed by a read, so the
+   cost, a load, falls on generic code alone.
+2. **A closure's code takes the closure's address first.** After the
+   hidden result address, as a method's receiver comes, then the
+   parameters. A `Fn` or `FnMut` closure's value is never written by
+   its code (a change goes through the pointer it keeps), so the
+   caller passes the value's place, with no copy; a `FnOnce` closure is
+   used up by the call, so its code may move out of it.
+3. **A closure's type carries the type arguments of the function it is
+   written in.** `Ty::Closure(id, args)`, the function's own parameters
+   in its body and the instance's types once instanced, so one closure
+   in a generic function is a type per instance, with a layout and code
+   of its own, and a function given two of them is made twice. The
+   other shape, the arguments kept aside by lowering, would make two
+   instances of the function share one closure type whose captures
+   differ in size.
+4. **Calls through closures are direct.** The function a closure is
+   given to is instanced per closure type (as for any type argument),
+   so a call of the closure calls its code by name; a function passed
+   as one is a value of size 0 whose type names it, and the call is a
+   call of that function. Nothing is boxed and nothing is called
+   through a pointer, as the language design asks.
+5. **A closure's code is named after the function it is in, then `.$c`
+   and its number.** No function's symbol followed by `$` begins it, so
+   inlining that function, which renames what begins so, leaves a call
+   of the closure as it is.
+6. **An `Order` does not reach a closure.** A closure's code is one per
+   closure type, not per value of the enclosing function's `Order`
+   parameters (section 22), and a call through an `Fn` bound passes a
+   value, so an `Order` parameter used as a constant inside a closure,
+   and a function with an `Order` parameter passed as a closure, are
+   refused, naming what to write instead.
