@@ -537,22 +537,50 @@ impl<'p> Checker<'p> {
 
     /// Checks each waiting closure in `tys`, at any depth, whose
     /// parameters' types are all written: nothing is left to read from a
-    /// bound but their modes, which are then `let`.
-    pub(super) fn force_written(&mut self, tys: &[Ty]) -> R<()> {
+    /// bound but their modes, which are then `let`. Whether it checked
+    /// any.
+    pub(super) fn force_written(&mut self, tys: &[Ty]) -> R<bool> {
+        let mut forced = false;
+        for (c, params) in self.waiting_in(tys) {
+            if params.iter().all(|q| q.ty.is_some()) {
+                self.force(c, None)?;
+                forced = true;
+            }
+        }
+        Ok(forced)
+    }
+
+    /// A trait bound refused (`e`) for a use whose type arguments hold a
+    /// waiting closure with a parameter's type unwritten: the bound behind
+    /// a trait cannot give it, so the error says to write it.
+    pub(super) fn name_unwritten(&self, mut e: Error, tys: &[Ty]) -> Error {
+        let unwritten =
+            self.waiting_in(tys).into_iter().flat_map(|(_, ps)| ps).find(|q| q.ty.is_none());
+        if let Some(q) = unwritten {
+            e.message.push_str(&format!(
+                ": the closure's parameter `{n}` has no type written, and a bound behind a trait gives it none: write it, as `{n}: T`",
+                n = q.name
+            ));
+        }
+        e
+    }
+
+    /// The waiting closures in `tys`, at any depth, with their parameters.
+    fn waiting_in(&self, tys: &[Ty]) -> Vec<(ClosureId, &'p [ClosureParam])> {
         let mut found = Vec::new();
         for t in tys {
             closures_in(t, &mut found);
         }
-        for c in found {
-            let Some(p) = self.pending.iter().find(|p| p.id == c) else { continue };
-            let info = &self.adts.closures[p.id.0 as usize];
-            let e = self.find_closure(info.within, info.expr);
-            let ExprKind::Closure { params, .. } = &e.kind else { unreachable!("a closure") };
-            if params.iter().all(|q| q.ty.is_some()) {
-                self.force(c, None)?;
-            }
-        }
-        Ok(())
+        found
+            .into_iter()
+            .filter(|c| self.pending.iter().any(|p| p.id == *c))
+            .map(|c| {
+                let info = &self.adts.closures[c.0 as usize];
+                let e = self.find_closure(info.within, info.expr);
+                let ExprKind::Closure { params, .. } = &e.kind else { unreachable!("a closure") };
+                (c, &params[..])
+            })
+            .collect()
     }
 
     /// Checks every waiting closure made after `after` (all, for `None`)

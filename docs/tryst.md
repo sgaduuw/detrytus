@@ -1567,8 +1567,8 @@ through a `sink` parameter, as an adapter does), put in a collection or
 a field of a type that is not borrow-holding, or kept past its block.
 Those places are what "escapes" means: `a closure that escapes cannot
 capture `v`, a borrow`. A closure that captures only by move or by
-copy holds no borrow and may go anywhere. A function
-cannot return a closure, since its type cannot be written.
+copy holds no borrow and may go anywhere. A function cannot return a
+closure, since its type cannot be written.
 
 ```rust
 struct Holder[F] { f: F }

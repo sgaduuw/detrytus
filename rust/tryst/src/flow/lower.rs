@@ -369,7 +369,10 @@ impl Lower<'_> {
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } if matches!(ty, Ty::Slice(_)) => {}
             ExprKind::Call { callee, args } => {
                 // A value call's `sink` arguments are its signature's;
-                // the value called is no argument (section 24).
+                // the value called is no argument (section 24). A `let`
+                // or `inout` argument's borrows never reach the result:
+                // this rests on no borrow-holding type being `Copy` or
+                // `Clone`, so none can be copied out of one.
                 let sinks = match self.t.value_calls.get(&e.id) {
                     Some(sig) => sig.params.iter().map(|(m, _)| *m == Mode::Sink).collect(),
                     None => self.sinks(self.t.program.uses.get(&callee.id).copied(), args.len()),

@@ -252,13 +252,18 @@ impl Checker<'_> {
         }
         self.close_open_closures();
         self.vars.truncate(inst.mark);
-        // `Fn` bounds first, which give a closure its parameters; then a
-        // closure the use holds in a type argument (`H[closure]`), whose
-        // parameters are written, is checked, so it can meet an impl's
-        // `Fn` bound behind a trait bound.
         self.check_fn_bounds(&inst, &args, line)?;
-        self.force_written(&args)?;
-        self.check_bounds(&inst, &args, line)?;
+        // A closure the use holds in a type argument (`H[closure]`) waits
+        // for a bound that gives it its modes. Only when a trait bound
+        // needs it now is it checked, if its parameters' types are
+        // written, with `let` modes; then the bounds are tried again.
+        if let Err(e) = self.check_bounds(&inst, &args, line) {
+            if !self.force_written(&args)? {
+                return Err(self.name_unwritten(e, &args));
+            }
+            let again = self.check_bounds(&inst, &args, line);
+            again.map_err(|e| self.name_unwritten(e, &args))?;
+        }
         Ok(args)
     }
 

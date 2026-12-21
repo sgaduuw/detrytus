@@ -520,3 +520,27 @@ fn a_closure_meets_a_trait_impl_s_fn_bound() {
         fn go[R: Run](r: R) -> Word { r.run() }\n\
         fn main() -> Word { go(H { f: fn(j: Word) j + 1 }) }\n");
 }
+
+/// A closure whose parameter types are written still reads their modes
+/// from the bound it meets later (section 24): here an inherent impl's
+/// `FnMut(inout Word)`, met at the method call after the struct literal.
+#[test]
+fn a_written_type_still_takes_its_mode_from_a_later_bound() {
+    ok("struct H[F] { f: F }\n\
+        impl[F: FnMut(inout Word)] H[F] {\n    fn call(inout self, inout x: Word) { (self.f)(inout x); }\n}\n\
+        fn main() -> Word {\n    let mut h = H { f: fn(x: Word) { x += 1; } };\n    let mut n = 1;\n    h.call(inout n);\n    n\n}\n");
+}
+
+/// A trait's bound gives a closure in a type argument no parameter types,
+/// so one with a type unwritten is refused by name, saying to write it.
+#[test]
+fn an_unwritten_type_behind_a_trait_bound_is_named() {
+    refused(
+        "trait Run { fn run(self) -> Word; }\nstruct H[F] { f: F }\n\
+         impl[F: Fn(Word) -> Word] Run for H[F] {\n    fn run(self) -> Word { (self.f)(1) }\n}\n\
+         fn go[R: Run](r: R) -> Word { r.run() }\n\
+         fn main() -> Word {\n    go(H { f: fn(j) j + 1 })\n}\n",
+        8,
+        "the closure's parameter `j` has no type written, and a bound behind a trait gives it none: write it, as `j: T`",
+    );
+}
