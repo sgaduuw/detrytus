@@ -76,16 +76,24 @@ This table is the contract. A difference that is not in it is a bug.
 | integer overflow | an error | grows without limit |
 | `bool` | not a number; `True == 1` is `False` | an `int` |
 | a float as a dict key | an error | allowed |
-| `float` | the machine's 27-trit float, so other digits print | a 64-bit double |
+| `float` | the machine's 27-trit float: 21 trits of precision, about 1e±173, no `-0.0`; results, comparisons and printed digits differ | a 64-bit double |
+| a negative number to a fractional power | `ValueError` | a complex number |
+| `keys`, `values`, `items`, `enumerate` | give a new list | live views, an iterator |
 | `sorted(xs, key)` | the key by position | by keyword only |
 | `type(x)` | the kind's name, a string | a type object |
 | `argv`, `exists`, `exit` | built in | in `sys` and `os.path` |
 | error kinds | a fixed set, not classes; a program cannot add one | classes |
+| messages of the interpreter's own errors | Trython's wording | CPython's |
+| `str(e)` of a `KeyError` | the message | the `repr` of it |
+| recursion | 2,187 calls deep | 1,000 by default |
 | `exit()` inside `try` | always ends the script | raises `SystemExit` |
 
 `//` floors and `%` takes the divisor's sign, as in Python, although the
 machine's `div` and `rem` truncate. `/` always gives a float. `**` gives
 an `int` for two `int`s when the exponent is not negative, else a float.
+Dividing by zero is a `ZeroDivisionError` for floats too, although the
+machine gives an infinity. An `int` and a `float` compare by their exact
+values, as in Python, not by rounding the `int` first.
 
 **Three-valued logic.** `and` and `or` keep Python's rule on other
 values: they give one of their operands, and skip the right side when
@@ -139,9 +147,8 @@ trits, strings, and lists and tuples element by element.
 - `dict`: `get`, `keys`, `values`, `items`, `pop`.
 - `file`: `read`, `readline`, `write`, `close`, and `for line in f`.
 
-`type(x)` gives the kind's name as a string. `sorted(xs, key)` takes its
-key function by position. `print` puts spaces between its arguments and
-ends the line; it has no `sep` or `end` until keyword arguments exist.
+`print` puts spaces between its arguments and ends the line; it has no
+`sep` or `end` until keyword arguments exist.
 
 ### Errors
 
@@ -154,14 +161,17 @@ except OSError as e:
 
 Error kinds are a fixed set of names, Python's own, so shared scripts can
 use them: `OSError`, `ValueError`, `TypeError`, `KeyError`, `IndexError`,
-`NameError`, `ZeroDivisionError`, `OverflowError`, `RecursionError` and
-`RuntimeError`. They are not classes.
+`NameError`, `AttributeError` (an unknown method), `EOFError` (`input` at
+the end of its file), `ZeroDivisionError`, `OverflowError`,
+`RecursionError` and `RuntimeError`. They are not classes, but
+`except RuntimeError` catches a `RecursionError` too, as in Python.
 
 - `except KIND:`, `except (KIND, KIND):` and either with `as name`.
   `except Exception:` and a bare `except:` catch every kind. The first
   that fits runs; with none, the error goes on outwards.
 - `raise KIND("message")` starts an error, and a bare `raise` in an
-  `except` block passes the caught one on. `str(e)` is its message and
+  `except` block passes the caught one on, whatever has happened to `e`:
+  the block keeps it in a register of its own. `str(e)` is its message and
   `type(e)` its kind's name.
 - `name` in `as name` is an ordinary variable and keeps its value after
   the block.
@@ -179,7 +189,7 @@ count.try:5: in tally
 TypeError: int and str cannot be added
 ```
 
-A syntax error is one `file:line: message`, exit 2, before anything
+A syntax error is one `file:line: message`, exit 1, before anything
 runs. At the prompt an error returns to the prompt and keeps the globals.
 
 ## The interpreter
@@ -207,12 +217,13 @@ to each other by index:
 enum Value { None, Bool(bool), Trit(Trit), Int(Word), Float(Float), Obj(Word) }
 
 enum Object {
-    Str(String), List(Vec[Value]), Tuple(Vec[Value]), Dict(Dict),
-    Func(Func), Range(Word, Word, Word), File(File),
+    Str(Text), List(Vec[Value]), Tuple(Vec[Value]), Dict(Dict),
+    Func(Func), Range(Word, Word, Word), File(File), Error(Error),
 }
 ```
 
-`Value` is `Copy`; every object is in one `Vec[Object]`. That needs no
+`Text` is a `String` and its length in code points; `Error` is a kind and
+a message. `Value` is `Copy`; every object is in one `Vec[Object]`. That needs no
 `unsafe` and no `dyn`, and cycles are harmless. Its cost is
 exclusivity: with one object borrowed `inout`, no other can be read, so
 `a.extend(b)` copies `Value`s across by index. Methods must be written
@@ -223,8 +234,10 @@ is a long-running script or prompt that keeps making strings. The
 upgrade is mark and sweep over the object store, and the bytecode machine
 is chosen partly for it: every live `Value` is in a machine register,
 in a global or in a constant, never only in a Tryst local across an
-instruction that allocates. That rule holds from v1, though nothing
-collects yet.
+allocation. Built-ins need care, since `split` allocates many times and
+`sorted` runs Trython code half way: they keep unfinished results in
+registers above the caller's window. The rule holds from v1, though
+nothing collects yet.
 
 **Registers.** A function's locals and temporaries are its registers, a
 window on one array of `Value`s; a call's window starts at its arguments.
@@ -242,13 +255,17 @@ machine (`sorted`'s key) stops the search at its own call and returns the
 error through itself.
 
 **Calls** push a frame on a `Vec`, so Trython recursion does not use the
-Tryst stack. Depth is limited (729 calls) and going past it is an error
-with a message. Code that does recurse in Tryst (the parser, printing or
+Tryst stack, up to 2,187 calls. The exception is a key function, whose
+call re-enters the run loop: that nesting has a much smaller limit of its
+own. Past either is a `RecursionError`. Code that does recurse in Tryst (the parser, printing or
 comparing nested lists) has a depth limit too, so that a list holding
-itself is an error or prints `[...]`, never a crash.
+itself prints `[...]` and never crashes. `==` first asks whether both
+sides are the same object, so `a == a` holds for such a list, as in Python.
 
-**Integers** use `checked_add` and its siblings, and a `None` from them
-is Trython's overflow error.
+**Integers** use `checked_add`, `checked_sub` and `checked_mul`, whose
+`None` is an `OverflowError`; from `checked_div` and `checked_rem` it is a
+`ZeroDivisionError`. Tryst's `<<` wraps and has no checked form, so
+Trython checks the range itself.
 
 **The dict** keeps its entries in insertion order in a `Vec`, with a
 separate table of indices whose size is a power of three, so a slot is
@@ -292,9 +309,9 @@ definition that both use:
 | Made | Judged | Shared definition |
 |------|--------|-------------------|
 | instructions, by `compile` | `vm` | the enum and its encoding in `op` |
-| `repr` of a value | `lex` | one escape table; `repr` of a number, string, trit or collection reads back as an equal value |
-| `str(n)` | `int(s)`, the lexer | one digit reader |
-| a key's hash | a key's equality | both in `value`: equal keys hash equal, which is why floats are refused as keys |
+| `repr` of a value | `lex` | one escape table; `repr` of an `int`, a finite `float`, a string, a trit or a collection of these reads back as an equal value |
+| `str(n)` | `int(s)`, the lexer | one digit accumulator; each keeps its own rules around it, as Python's do (`int(" 007")` is 7, the literal `007` an error, `0x` only in a literal) |
+| a key's hash | a key's equality | both in `value`: equal keys hash equal, which is why floats are refused as keys, inside a tuple too |
 | kind names in errors | `type(x)` | one function |
 | error kinds, by the interpreter and `raise` | `except` | one enum with its names |
 
@@ -305,7 +322,8 @@ Scripts with expected output, run in the guest by trylobite's tests:
 - **Shared scripts** keep to what Trython and Python have in common. The
   test runs each under the host's CPython as well and compares, so
   CPython is the oracle and no expected output is written by hand. They
-  do not print floats, whose digits differ; own scripts cover those.
+  do not print floats or the interpreter's own error messages, which
+  differ; own scripts cover those.
 - **Own scripts** cover each row of the differences table, with recorded
   output.
 - **Refused scripts**: every construct v1 leaves out gives an error that
@@ -343,7 +361,8 @@ three runs and include start-up, under 0.01 s.
 | CPython 3.15 on the host itself | 0.007 s | 0.0012 s |
 
 - **The register machine takes a third to a half of the stack machine's
-  steps**, so it is the design. The first draft had a stack machine.
+  steps**, so it is the design. Part of that is its instructions with a
+  constant operand (`n - 1`, `n < 2`), which the stack code did not have.
 - **Against Tryst** it is about 78 times slower on the loop and 25 on
   calls. Against CPython on the host, about 75 and 160.
 - **In use** that is about half a million loop rounds, or 300,000 calls, a
@@ -357,7 +376,8 @@ three runs and include start-up, under 0.01 s.
 
 Not measured: the same under trylobite, where memory is translated; real
 strings, lists and dicts; and the cost of errors as `Result`s, which the
-measured loop does not have (it panics).
+measured loop does not have (it panics). The loop also used fixed arrays
+where the interpreter has `Vec`s, and 6-trit jump operands.
 
 ## Order of work
 
@@ -376,6 +396,8 @@ Each is refused by name, never approximated:
 
 - classes, `finally`, generators, `with`, `import`, decorators, `async`;
 - nested functions, `lambda`, comprehensions, keyword arguments, `*args`;
+- `del`, `assert`, `:=`, `else` on a loop, `is` other than with `None`,
+  `raise Exception(..)`;
 - slices with a step, format specifiers in f-strings, sets, bytes;
 - integers larger than a word;
 - starting other programs (part 2's trystd core does not cover it).
@@ -385,7 +407,6 @@ keyword arguments, `finally`.
 
 ## Anti-goals
 
-- Drifting into "almost Python": a difference is in the table or is fixed.
 - Binary by the back door: no bitwise meaning for any operator.
 - `unsafe` in the interpreter. If it needs some, the design is wrong or
   Tryst lacks something, and either is worth knowing.
@@ -415,8 +436,8 @@ Is the measured speed good enough to go ahead once part 2 lands?
 
 ## Left to the builder
 
-- The instruction set, and how a call from inside a
-  built-in (`sorted`'s key) re-enters the run loop.
+- The instruction set, and how a key function's call re-enters the run
+  loop.
 - Whether the prompt can share the shell's line editor (`bin/sh/edit.rs`,
   which is Rust) or starts with plain lines.
 - The hash function.
