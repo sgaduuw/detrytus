@@ -90,7 +90,7 @@ fn return_break_and_continue_drop_what_they_leave() {
             }
             while i < 3 { let g = n(8); i += 1; }
         }";
-    assert_eq!(logged(src), 212_314_657_58);
+    assert_eq!(logged(src), 21_231_465_758);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn a_pattern_takes_its_parts_and_the_rest_is_dropped() {
         fn g(sink o: Option[Noisy]) { match o { Some(x) => note(1), None => note(2) } note(3); }
         fn h(sink p: Pair) { let Pair { left: a, right: _ } = p; note(3); }
         fn work() { f(Some(n(4))); f(None); g(Some(n(5))); g(None); h(pair(6, 7)); }";
-    assert_eq!(logged(src), 13_423_153_233_67);
+    assert_eq!(logged(src), 1_342_315_323_367);
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn a_closure_that_took_a_value_drops_it_once() {
             let c = n(3); never(fn() eat(c)); note(5);
             let d = n(4); let g = fn() eat(d); note(5);
         }";
-    assert_eq!(logged(src), 1_525_935_54);
+    assert_eq!(logged(src), 152_593_554);
 }
 
 #[test]

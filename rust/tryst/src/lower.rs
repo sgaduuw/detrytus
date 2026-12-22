@@ -25,6 +25,7 @@ mod atomic;
 mod call;
 mod closure;
 mod compare;
+pub(crate) mod drop;
 mod dword;
 mod expr;
 mod matching;
@@ -217,6 +218,9 @@ pub(crate) fn function(
 ) -> R<Vec<String>> {
     if inst.closure.is_some() {
         return closure_code(m, file, inst);
+    }
+    if inst.drops {
+        return drop::function(m, file, inst);
     }
     let t = m.t;
     let f = mono::body(t, inst.def).expect("an instance has a body");

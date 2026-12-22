@@ -350,6 +350,9 @@ fn comment(t: &Typed, inst: &Instance) -> String {
         let line = t.adts.closures[c.0 as usize].line;
         return format!("# closure {}, {file}:{line}", mono::symbol(t, inst));
     }
+    if inst.drops {
+        return format!("# {}: drops a value", mono::symbol(t, inst));
+    }
     let line = mono::body(t, inst.def).expect("an instance has a body").line;
     match (&t.program.items[id.0].1, inst.types.is_empty() && inst.orders.is_empty()) {
         (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),

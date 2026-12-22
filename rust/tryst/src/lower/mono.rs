@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use crate::Error;
 use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
 use crate::emit;
+use crate::lower::drop;
 use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{
@@ -40,6 +41,9 @@ pub(crate) struct Instance {
     /// `def`'s own (section 24): one per closure type, `Ty::Closure` at
     /// `types`, whose words are in a value of that type.
     pub closure: Option<ClosureId>,
+    /// The function that drops a value of `types[0]` (section 29), which
+    /// no text gives; `def` is `Drop::drop`, for its name and place.
+    pub drops: bool,
 }
 
 impl Instance {
@@ -50,7 +54,7 @@ impl Instance {
                 *ty = Ty::Unit;
             }
         }
-        Instance { def, types, orders: Vec::new(), closure: None }
+        Instance { def, types, orders: Vec::new(), closure: None, drops: false }
     }
 
     /// The code of closure `c` at its type's arguments `args`.
@@ -61,7 +65,13 @@ impl Instance {
 
     /// `def` where it is not generic.
     pub fn plain(def: Def) -> Instance {
-        Instance { def, types: Vec::new(), orders: Vec::new(), closure: None }
+        Instance { types: Vec::new(), orders: Vec::new(), closure: None, drops: false, def }
+    }
+
+    /// The function that drops a value of `ty`, which needs it.
+    pub fn drops(t: &Typed, ty: Ty) -> Instance {
+        let tr = t.drop.expect("the prelude declares `Drop`");
+        Instance { drops: true, types: vec![ty], ..Instance::plain(Def::TraitMethod(tr, 0)) }
     }
 }
 
@@ -139,6 +149,12 @@ fn refused_order(t: &Typed, inst: &Instance) -> Result<Option<String>, Error> {
         Ok(())
     });
     found
+}
+
+/// The `drop` the program gives `ty` itself, if it does.
+pub(crate) fn own_drop(t: &Typed, ty: &Ty) -> Option<Instance> {
+    t.drop_impl(ty)?;
+    trait_method(t, t.drop?, 0, vec![ty.clone()]).ok()
 }
 
 /// The item that declares a function, method or trait method.
@@ -305,6 +321,12 @@ pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
     if let Some(c) = inst.closure {
         let within = Instance { closure: None, ..inst.clone() };
         return format!("{}.$c{}", symbol(t, &within), c.0);
+    }
+    if inst.drops {
+        // Beside the type's own `drop`, and like a closure's code no
+        // symbol that begins with it and `$`.
+        let own = Instance { drops: false, ..inst.clone() };
+        return format!("{}.$all", symbol(t, &own));
     }
     let p = &t.program;
     let in_trait = |tr: ItemId, name: &str, me: &Ty| {
@@ -539,6 +561,13 @@ enum Call<'t> {
 /// function's types too, so their callees are made with it.
 fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
     let mut out = Vec::new();
+    if inst.drops {
+        let ty = &inst.types[0];
+        let parts = drop::parts(t, ty);
+        let parts = parts.types().into_iter().map(|p| Instance::drops(t, p.clone()));
+        out.extend(own_drop(t, ty).into_iter().chain(parts).map(|i| (Call::Value(i), 0)));
+        return out;
+    }
     let mut f = |e: &Expr| -> Result<(), ()> {
         if let Some(c) = t.calls.get(&e.id) {
             out.push((Call::Named(c), e.line));
@@ -603,7 +632,7 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
 /// of an expression. A closure's code is part of the body it is written
 /// in, whose instance at the same types has looked.
 fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
-    if inst.closure.is_some() {
+    if inst.closure.is_some() || inst.drops {
         return None;
     }
     let b = body(t, inst.def)?;
@@ -703,8 +732,7 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
         // `Order`s never grow, so the holes are in the types alone.
-        let mut at =
-            Instance { def: from.def, types: shape.clone(), orders: Vec::new(), closure: None };
+        let mut at = Instance { types: shape.clone(), ..Instance::plain(from.def) };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {
