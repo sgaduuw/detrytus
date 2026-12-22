@@ -10927,3 +10927,35 @@ turns are 1,000 lower, each from one `li 1; add` folded into an `addi`.
 Not done: folding a chain of `addi` whose base is written more than
 once, since a write between the two would change it and the IR does not
 say where one is.
+
+### 2026-12-22 · Tryst fills a repeat of zeros or of trytes with `tfill`
+
+`[0; N]` was a store an element up to 8 elements, and a loop of a
+store, two `addi` and a branch an element above that: the file
+server's arrays of zeros, from 8 to 244 elements, cost four steps an
+element each time one was made. `tfill` (isa.md 7.14) stores one
+tryte over a run in a step a page, and every tryte of a zero is 0, so a repeat whose
+element is the literal 0, of any scalar type, or whose element is one
+tryte wide, of any value, is now `addi`, `li` and `tfill`
+(`aggregate::fill`). `tfill` counts trytes: an array of words starts a
+tryte below its address (abi.md 1.2) and covers its size in trytes,
+padding included, which no value reads.
+
+From 3 elements up (`TFILL_MIN`): three instructions against a store
+an element and the constant's `li`. Other values, and repeats of
+aggregates, are as they were.
+
+MEASURED (as the two entries before; steps net of a boot):
+
+| | boot | create | ls | lookups | instructions | stack |
+|---|---:|---:|---:|---:|---:|---:|
+| folding, limit 40 | 1,723,079 | 136,832,673 | 141,488,409 | 27,969,031 | 23,934 | 5,838 |
+| `tfill` from 3 | 1,691,804 | 131,989,443 | 134,488,845 | 25,757,636 | 23,712 | 5,838 |
+| `tfill` from 2 | 1,691,804 | 131,989,443 | 134,488,845 | 25,757,636 | 23,712 | 5,838 |
+| `tfill` from 9 (loops only) | 1,691,914 | 132,070,254 | 134,548,891 | 25,757,636 | 23,762 | 5,838 |
+
+Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
+28,332,945; the Tryst file server now takes fewer steps on each.
+Almost all of it is the loops; from 3 adds a little and shortens the
+code. At 2 a `tfill` and two stores cost the same, and
+the file server has none that matter.
