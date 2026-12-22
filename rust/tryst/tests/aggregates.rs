@@ -724,7 +724,8 @@ fn an_empty_local_array_takes_no_frame() {
     assert!(functions.iter().any(|(name, _)| name == "empty"), "no `empty`:\n{assembly}");
     for (name, lines) in &functions {
         let uses = lines.iter().any(|l| l.contains("s0"));
-        let sets = lines.iter().any(|l| l.contains("addi  s0, sp,"));
+        // A frame past an immediate's reach sets s0 from t0.
+        let sets = lines.iter().any(|l| l.contains("addi  s0, sp,") || l.trim() == "mv    s0, t0");
         assert!(!uses || sets, "`{name}` uses s0 without setting it up:\n{}", lines.join("\n"));
     }
     assert_eq!(run_with(src, extra), (1, String::new()));
