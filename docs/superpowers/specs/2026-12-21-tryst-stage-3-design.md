@@ -142,6 +142,14 @@ trystd and programs alone (fsd would wait). See Approaches.
   detrytus tests `Drop`, `Vec` and `format` without trylobite. The
   print forms write to a writer the target supplies (trystd's console
   in the guest, the console device on the bare machine).
+  *Amended 2026-12-22, by part 2's plan:* the allocator itself is in
+  that library, not in trystd, and the one thing a target supplies for
+  it is `tryst_brk`, which makes memory reach an address. A crate cannot
+  define a symbol for an `extern fn` to name (its functions carry its
+  prefix, and are code only where Tryst code calls them), so trystd
+  could not supply `alloc`. One allocator then serves both targets, and
+  detrytus tests the one the guest runs. For the print forms a target
+  supplies `tryst_write`.
 - **`Box`, `Vec`, `String`:** built on the allocator and `Drop`, with
   projections for element access (`v[i]`, `v[a..b]`, `s.as_str()`),
   never a stored reference. `String` uses the variable-tryte encoding
