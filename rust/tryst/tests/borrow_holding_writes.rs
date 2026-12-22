@@ -268,3 +268,40 @@ fn main() -> Word {{
         &["`n` holds a borrow of `b`", "`place_in` may store it in `w`"],
     );
 }
+
+/// A temporary passed `inout` outlives nothing: whatever the callee might
+/// put in it ends with the call.
+#[test]
+fn a_temporary_inout_argument_is_not_a_place_a_sink_value_outlives() {
+    let src = "fn fold[A, F: FnMut(sink A, Word) -> A](v: [Word], sink init: A, inout f: F) -> A {
+    let mut acc = init;
+    for x in v { acc = f(acc, x); }
+    acc
+}
+fn main() -> Word {
+    let a = [1, 2, 3];
+    let ks = a[1..];
+    let it = fold(a[..], a[..].copied(), fn(acc, x) { let y = ks[0] + x; acc });
+    it.count()
+}
+";
+    assert_eq!(exit(src), 3);
+}
+
+#[test]
+fn a_captures_borrow_is_named_as_its_makers() {
+    refused_saying(
+        &format!(
+            "{W}fn main() -> Word {{
+    let a = [1, 2];
+    let mut w = W {{ v: a[..] }};
+    let w2 = W {{ v: a[..] }};
+    let f = fn() {{ w = w2; }};
+    f();
+    w.v[0]
+}}
+"
+        ),
+        &["`w2` holds a borrow its maker gave it, so it cannot be assigned to a capture"],
+    );
+}

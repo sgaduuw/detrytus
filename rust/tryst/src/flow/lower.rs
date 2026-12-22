@@ -530,8 +530,11 @@ impl Lower<'_> {
         }
         let of = match srcs.first() {
             Some((p, _)) => {
-                let y = &self.t.program.locals[self.origin(p.root).0 as usize].name;
-                if y == x { " its caller gave it".to_string() } else { format!(" of `{y}`") }
+                let o = self.origin(p.root);
+                let y = &self.t.program.locals[o.0 as usize].name;
+                // A capture's borrow came from the closure's maker.
+                let giver = if self.captured.contains(&o) { "maker" } else { "caller" };
+                if y == x { format!(" its {giver} gave it") } else { format!(" of `{y}`") }
             }
             None => String::new(),
         };
@@ -1341,11 +1344,11 @@ impl Lower<'_> {
             if m != Mode::Inout || !blind || !self.holds(target) {
                 continue;
             }
+            // A temporary ends with its statement, a static is never a
+            // holder, and a write through a pointer is not tracked.
             let root = self.place_of(target);
-            let name = match &root {
-                Root::Local(p) => self.t.program.locals[p.root.0 as usize].name.clone(),
-                _ => self.who(target),
-            };
+            let Root::Local(p) = &root else { continue };
+            let name = self.t.program.locals[p.root.0 as usize].name.clone();
             for &(value, vm) in args {
                 let borrows = self.t.types.get(&value.id).is_some_and(|ty| self.t.holds_borrow(ty));
                 if vm == Mode::Sink && borrows {
