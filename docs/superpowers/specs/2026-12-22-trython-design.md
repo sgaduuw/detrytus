@@ -29,8 +29,9 @@ that keeps to what Trython shares with Python prints what CPython prints.
 Indentation, `def`, `if`/`elif`/`else`, `while`, `for .. in`, `break`,
 `continue`, `return`, `pass`, `global`, `match`/`case`, `try`/`except`,
 `raise`, assignment to several names (`a, b = b, a`), augmented
-assignment, chained comparisons (`0 <= i < n`), `x if c else y`, `in`, `is None`, slices `a[i:j]`,
-negative indices, and f-strings with plain `{expression}` parts.
+assignment, chained comparisons (`0 <= i < n`), `x if c else y`, `in`,
+`is None`, slices `a[i:j]`, negative indices, and f-strings with plain
+`{expression}` parts.
 
 Scope is Python's: a name assigned anywhere in a function is local to
 it unless declared `global`. Functions are values, take positional
