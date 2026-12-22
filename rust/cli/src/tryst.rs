@@ -1,7 +1,8 @@
 //! `detrytus tryst`: compile a Tryst program (docs/tryst.md) to
 //! assembly, or straight to an image; with `--test`, the image of its
-//! tests; with `--checks`, its debug asserts run (section 9); with `--crate NAME=PATH`, using the crates it names (section 27);
-//! with `-S --section PREFIX`, a server section (section 28).
+//! tests; with `--checks`, its debug asserts run (section 9); with
+//! `--crate NAME=PATH`, using the crates it names (section 27); with
+//! `-S --section PREFIX`, a server section (section 28).
 
 use crate::program::{write_file, write_image};
 use crate::{BAD_INPUT, Fail, usage};
