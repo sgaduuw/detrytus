@@ -182,18 +182,22 @@ impl Checker<'_> {
     /// section 12); one in a `where` clause on a projection is reported
     /// at `line`.
     pub(super) fn no_sync_bound(&self, item: ItemId, line: usize) -> R<()> {
-        let Some(sync) = self.sync else { return Ok(()) };
-        let params = self.p.type_params.get(&item).into_iter().flatten();
-        let at = params.filter(|p| p.bounds.contains(&sync)).map(|p| p.line).min().or_else(|| {
-            let mut w = self.p.where_bounds.iter();
-            w.any(|w| w.owner == item && w.bounds.contains(&sync)).then_some(line)
-        });
-        match at {
+        match self.sync.and_then(|tr| self.bound_by(item, tr, line)) {
             Some(line) => {
                 self.err(line, crate::error::not_yet("a `Sync` bound", crate::error::NO_STAGE))
             }
             None => Ok(()),
         }
+    }
+
+    /// Where `item` has a bound that names `tr`: the parameter's line, or
+    /// `line` for one in a `where` clause on a projection.
+    pub(super) fn bound_by(&self, item: ItemId, tr: ItemId, line: usize) -> Option<usize> {
+        let params = self.p.type_params.get(&item).into_iter().flatten();
+        params.filter(|p| p.bounds.contains(&tr)).map(|p| p.line).min().or_else(|| {
+            let mut w = self.p.where_bounds.iter();
+            w.any(|w| w.owner == item && w.bounds.contains(&tr)).then_some(line)
+        })
     }
 
     // --- Sync ------------------------------------------------------------------

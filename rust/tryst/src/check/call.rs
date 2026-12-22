@@ -88,6 +88,7 @@ impl Checker<'_> {
         };
         let shown = path.join("::");
         let def = self.p.uses[&callee.id];
+        self.no_drop_call(def, line)?;
         match def {
             Def::Local(_) if given.is_empty() => self.value_call(id, callee, args, line),
             Def::Fn(_) | Def::Method(..) => {
@@ -463,6 +464,7 @@ impl Checker<'_> {
             }
             Found::Trait(tr, j) => {
                 let def = Def::TraitMethod(tr, j);
+                self.no_drop_call(def, line)?;
                 let sig = self.sigs[&def].clone();
                 self.receiver(recv, sig.receiver, name, &ty_name, line)?;
                 let inst = self.begin(&shown, tr, Some(j as usize), true);

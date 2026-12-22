@@ -902,10 +902,12 @@ impl Resolver {
             Some(m) => {
                 self.err(line, format!("`{shown}` is private to {}", self.module_name(m.module)))
             }
-            None => self.err(
-                line,
-                format!("`{}` has no variant or function `{seg}`", self.item_names[ty.0]),
-            ),
+            None => {
+                let name = &self.item_names[ty.0];
+                // `Noisy::drop(inout x)`: what it was meant to do has a name.
+                let hint = if seg == "drop" { ": to drop `x` now, write `drop(x)`" } else { "" };
+                self.err(line, format!("`{name}` has no variant or function `{seg}`{hint}"))
+            }
         }
     }
 

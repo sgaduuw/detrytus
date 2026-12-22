@@ -28,6 +28,7 @@ pub(crate) mod atomic;
 mod call;
 mod closure;
 mod derive;
+mod drop;
 mod infer;
 mod item;
 mod method;
@@ -221,6 +222,8 @@ pub struct Typed {
     /// The prelude's `Order`, a function parameter of which is a
     /// compile-time constant (ruling E).
     pub order: Option<ItemId>,
+    /// The prelude's `Drop` (section 29).
+    pub drop: Option<ItemId>,
     /// Every `Fn` bound (section 24), with its types.
     pub fn_bounds: Vec<FnBoundTy>,
     /// Each call of a value (a closure, a function passed as one, or a
@@ -272,6 +275,19 @@ impl Typed {
     pub fn holds_borrow(&self, ty: &Ty) -> bool {
         let i = self.impls();
         holds_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// The `impl` of `Drop` for `ty` itself, and its arguments there.
+    pub(crate) fn drop_impl(&self, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
+        self.impls().impl_for(self.drop?, ty)
+    }
+
+    /// Whether a value of `ty` has anything to run when it is dropped
+    /// (section 29). In a generic body a type parameter may.
+    pub(crate) fn needs_drop(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        let drops = |t: &Ty| self.drop_impl(t).is_some();
+        crate::types::needs_drop(ty, &self.adts, &|x| i.normalize(x), &drops)
     }
 
     /// Whether the parts of `ty` never end (`types::endless`).
@@ -408,6 +424,8 @@ struct Checker<'p> {
     option: Option<ItemId>,
     result: Option<ItemId>,
     order: Option<ItemId>,
+    /// The prelude's `Drop` (section 29).
+    drop: Option<ItemId>,
     /// The prelude's `Iterator`, which a `for` runs over, and `Range`,
     /// which `a..b` is as a method's receiver (section 25).
     iterator: Option<ItemId>,
@@ -457,6 +475,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option: None,
         result: None,
         order: None,
+        drop: None,
         iterator: None,
         range: None,
         bounds: HashMap::new(),
@@ -487,6 +506,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        drop,
         fn_bounds,
         value_calls,
         ..
@@ -510,6 +530,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        drop,
         fn_bounds,
         value_calls,
         section: None,

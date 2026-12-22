@@ -57,7 +57,6 @@ pub fn missing_name(name: &str) -> Option<String> {
         "BitOrAssign",
     ];
     Some(match name {
-        "Drop" => not_yet("`Drop`", STAGE_3),
         "Send" => not_yet("`Send`", NO_STAGE),
         "Vec" | "Box" | "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
         _ if OPERATOR_TRAITS.contains(&name) => {

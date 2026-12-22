@@ -68,6 +68,7 @@ impl Checker<'_> {
         self.derive_all()?;
         self.impl_types()?;
         self.coherent()?;
+        self.drop_impls()?;
         for (i, (path, item)) in items.iter().enumerate() {
             if matches!(item, Item::Struct(_) | Item::Enum(_))
                 && endless(&self.own_type(ItemId(i)), &self.adts, &|x| self.normalize(x))
@@ -172,7 +173,7 @@ impl Checker<'_> {
             }
         }
         self.no_sync_bound(id, line)?;
-        Ok(())
+        self.no_drop_bound(id, line)
     }
 
     /// A `where` bound on a type with no parameter in it holds or not
@@ -319,6 +320,7 @@ impl Checker<'_> {
             Item::Extern(f) => {
                 let sig = self.in_item(id, |c| {
                     let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), true)?;
+                    c.extern_drops_nothing(&sig, f.line)?;
                     c.returns_from(sig, None, f.line)
                 })?;
                 self.sigs.insert(Def::Fn(id), sig);

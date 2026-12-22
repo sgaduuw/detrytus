@@ -368,6 +368,7 @@ impl<'p> Checker<'p> {
         given: &[SegmentArgs],
         hint: &FnSig,
     ) -> R<Ty> {
+        self.no_drop_call(def, e.line)?;
         let shown = path.join("::");
         let sig = self.sigs[&def].clone();
         if sig.external {

@@ -6,8 +6,8 @@ use super::*;
 use crate::types::{Derived, missing};
 
 impl Checker<'_> {
-    /// Finds the prelude's compiler-known traits, `UnsafeCell`, `Option`,
-    /// `Result` and `Order`.
+    /// Finds the prelude's compiler-known traits, `Drop`, `UnsafeCell`,
+    /// `Option`, `Result` and `Order`.
     pub(super) fn known_items(&mut self) {
         for (i, (path, item)) in self.p.items.iter().enumerate() {
             if path.len() != 2 || path[0] != PRELUDE {
@@ -15,6 +15,7 @@ impl Checker<'_> {
             }
             match item {
                 Item::Trait(_) if path[1] == "Sync" => self.sync = Some(ItemId(i)),
+                Item::Trait(_) if path[1] == "Drop" => self.drop = Some(ItemId(i)),
                 Item::Trait(_) if path[1] == "Iterator" => self.iterator = Some(ItemId(i)),
                 Item::Struct(_) if path[1] == "Range" => self.range = Some(ItemId(i)),
                 Item::Trait(_) => {

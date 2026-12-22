@@ -15,17 +15,6 @@ fn says(src: &str, want: &str) {
 }
 
 #[test]
-fn drop_in_a_bound_or_an_impl() {
-    let cases = [
-        "struct S { x: Word } impl Drop for S { fn drop(inout self) {} } fn main() {}",
-        "fn f[T: Drop](x: T) {} fn main() {}",
-    ];
-    for src in cases {
-        says(src, &format!("`Drop` {STAGE_3}"));
-    }
-}
-
-#[test]
 fn send_in_a_bound_or_an_impl() {
     let cases = [
         "fn f[T](x: T) where T: Send {} fn main() {}",

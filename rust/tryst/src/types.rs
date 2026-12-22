@@ -291,6 +291,9 @@ pub(crate) enum At<R> {
     Found(R),
     /// Its parts are looked at next.
     Into,
+    /// Its parts are, but not a struct's or enum's type arguments, which
+    /// it may name without holding a value of them.
+    Held,
     /// Nothing in it is looked at.
     Past,
 }
@@ -341,7 +344,7 @@ impl<R> Search<'_, R> {
         match (self.at)(ty) {
             At::Found(r) => return Ok(Some(r)),
             At::Past => return Ok(None),
-            At::Into => {}
+            At::Into | At::Held => {}
         }
         match ty {
             Ty::Array(t, _) | Ty::Slice(t) => self.look(t),
@@ -367,7 +370,8 @@ impl<R> Search<'_, R> {
                         return Ok(found);
                     }
                 }
-                let found = self.all(args)?;
+                let held = matches!((self.at)(ty), At::Held);
+                let found = if held { None } else { self.all(args)? };
                 self.path.pop();
                 Ok(found)
             }
@@ -435,6 +439,21 @@ pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
         _ => At::Into,
     };
     search(ty, adts, norm, &at).ok().flatten()
+}
+
+/// Whether dropping a value of `ty` runs anything (docs/tryst.md section
+/// 29): it, or a value it holds, is of a type that implements `Drop`,
+/// which `drops` tells. What a slice or a raw pointer leads to is not the
+/// value's. A type parameter may be such a type, so a generic body takes
+/// it to be one, and its instances ask again.
+pub fn needs_drop(ty: &Ty, adts: &Adts, norm: Norm, drops: &dyn Fn(&Ty) -> bool) -> bool {
+    let at = |t: &Ty| match t {
+        Ty::Slice(_) | Ty::Ptr(..) => At::Past,
+        Ty::Param(..) | Ty::Assoc(..) => At::Found(()),
+        Ty::Adt(..) if drops(t) => At::Found(()),
+        _ => At::Held,
+    };
+    matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
 /// Whether `ty` is generic: it holds a type parameter or a projection, so
