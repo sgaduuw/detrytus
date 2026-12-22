@@ -164,9 +164,10 @@ pub(crate) struct Module<'a> {
 /// function copied into every caller (`alloc::inline_candidate`); one
 /// with a single call is copied whatever its size, as tc does, and left
 /// out once copied (`emit`). Chosen by measuring trylobite's file server
-/// (CONTEXT.md): below it the chains of small reads stay calls, above
-/// it code grows faster than steps fall.
-const INLINE_MAX: usize = 24;
+/// (CONTEXT.md), counted after the back end folds constants: below it
+/// the chains of small reads stay calls, above it code grows and steps
+/// do not fall.
+const INLINE_MAX: usize = 40;
 
 pub(crate) struct Lower<'a, 'm> {
     t: &'a Typed,

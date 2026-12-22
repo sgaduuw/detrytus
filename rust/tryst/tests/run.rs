@@ -637,11 +637,14 @@ mk:     li a0, 11
 
 /// A small function is copied into its callers (R38): `num.abs`, a
 /// dotted symbol with a label of its own, called twice in `main`, leaves
-/// no call to it there, and each copy's label is its own.
+/// no call to it there, and each copy's label is its own. The arguments
+/// are loaded, since a constant one would decide the copy's branch and
+/// leave it no label.
 #[test]
 fn small_functions_are_inlined() {
     let root = "mod num;
-        fn main() -> Word { num::abs(-7) * 100 + num::abs(5) }";
+        static V: [Word; 2] = [-7, 5];
+        fn main() -> Word { num::abs(V[0]) * 100 + num::abs(V[1]) }";
     let num = "pub fn abs(x: Word) -> Word { if x < 0 { -x } else { x } }";
     let out = with_files(&[("main.tst", root), ("num.tst", num)], |p| compile(p)).unwrap();
     let main = out.assembly.split("\nmain:").nth(1).unwrap();

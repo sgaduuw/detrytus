@@ -10863,3 +10863,67 @@ a panic stub where the copy put it (a jump over it on every call that
 returns, and one stub per copy); copying functions that make calls that
 return (the file server's reads need none once copies go bottom up, and a
 call kept in a copy makes the caller's values live across it).
+
+### 2026-12-22 · The back end folds constants
+
+Tryst's lowering writes constants as `li` and arithmetic on registers,
+and copies of small functions (the entry before) bring their callers'
+constant arguments into their bounds checks and offsets. The back end,
+which Trice and `detrytus ll` share, used none of it: trylobite's file
+server in Tryst had 749 `addi r, r, 0`, 516 `mul` (most by 3^k, a
+word's or a tryte's stride), and 66 branches of a register against
+itself (a slice of a whole array checked against its own length).
+
+`alloc::fold` runs with `reuse` as `finish` begins (`alloc::clean`),
+and before an inline candidate's cost is counted, so that cost is the
+folded one. On virtual registers written once, the same values `reuse`
+reads copies through:
+
+- arithmetic on constants is a constant (`add`, `sub`, `mul`, `addi`,
+  `neg`), wrapped as the machine wraps it (isa.md 7.1);
+- an `add` or `sub` of a constant is an `addi` if it fits an
+  immediate, of 0 a copy, and `addi r, s, 0` and `shi r, s, 0` copies;
+- a `mul` by 0 is 0, by 1 a copy, by 3^k `shi` (isa.md 7.3: `wrap(rs *
+  3^k)`, the low word `mul` gives; `pow3_exponent`, which `detrytus ll`
+  already used, moved to `alloc`);
+- a chain of `addi` is one, and a load's or store's offset takes the
+  `addi` that made its base, while the sum fits 16 trits;
+- a branch on constants, or on one register against itself, is decided:
+  a jump if taken, gone if not; a compare with a constant 0 is the
+  branch on the other register (`beqz` and the rest).
+
+Nothing that traps is folded: no division or remainder (a zero divisor
+traps), no load or store taken away, and `add`, `sub`, `mul` and the
+shifts never trap. A test build's overflow checks (docs/tryst.md
+section 21) are instructions of their own and fold by the same rules,
+so a check on constants is decided as the machine would decide it.
+
+MEASURED (as the entry before; steps net of a boot):
+
+| | boot | create | ls | lookups | instructions | stack |
+|---|---:|---:|---:|---:|---:|---:|
+| inlining, limit 24 | 1,946,931 | 151,762,412 | 158,365,746 | 30,901,294 | 25,504 | 5,853 |
+| and folding, limit 24 | 1,724,796 | 137,764,808 | 143,223,613 | 28,320,181 | 23,734 | 5,844 |
+| limit 12 | 1,747,611 | 142,282,740 | 147,216,785 | 28,925,338 | 22,453 | 5,853 |
+| limit 16 | 1,743,862 | 139,434,007 | 145,343,313 | 28,806,541 | 23,329 | 5,847 |
+| limit 32 | 1,724,582 | 137,717,003 | 143,113,707 | 28,292,190 | 23,846 | 5,838 |
+| limit 40 (chosen) | 1,723,079 | 136,832,673 | 141,488,409 | 27,969,031 | 23,934 | 5,838 |
+| limit 64 | 1,721,814 | 136,435,858 | 140,988,549 | 27,969,031 | 24,874 | 5,838 |
+
+Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
+28,332,945. With folding counted, a function's cost is smaller, so the
+limit was measured again: 40 takes 1.2% more off lookups and ls than 24
+for 0.8% more code, and 64 adds 4% more code for under 0.4%. The
+limit is 40.
+
+The same back end's other users: trylobite's kernel (`detrytus ll`)
+has 16,769 instructions for 16,886, its Rust file server 24,773 for
+25,008, and its Trice programs change where a constant was added or
+stored through an address (`st t1, 13(t0)` for an `addi` and a store).
+One golden changed (`link.toml`, `li t0, 22` and an `add` into
+`addi a0, a0, 22`); three `ll` tests that pin steps of a loop of 1,000
+turns are 1,000 lower, each from one `li 1; add` folded into an `addi`.
+
+Not done: folding a chain of `addi` whose base is written more than
+once, since a write between the two would change it and the IR does not
+say where one is.

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::ir::*;
 use crate::Error;
-use crate::alloc;
+use crate::alloc::{self, pow3_exponent};
 
 mod abi;
 #[cfg(test)]
@@ -201,15 +201,6 @@ fn float_bits(double: u64, f: &str) -> R<(i128, u32)> {
 
 fn mask(bits: u32) -> i128 {
     (1i128 << bits) - 1
-}
-
-/// The `k` of a constant `3^k` that `shi rd, rs, k` multiplies by
-/// (#150): isa.md 7.3 defines a left shift by `k` as `wrap(rs * 3^k)`,
-/// which is the low word `mul` gives, for any sign. Not 1 (`k` = 0
-/// needs no instruction) and not past 26, where the constant no longer
-/// fits a word and a shift gives 0.
-fn pow3_exponent(c: i128) -> Option<u32> {
-    (1..=26).find(|&k| 3i128.pow(k) == c)
 }
 
 const REGISTERS: [&str; 33] = [
