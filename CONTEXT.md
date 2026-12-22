@@ -11076,3 +11076,56 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
 
 MEASURED: the ROM takes 1,261 of the 9,842 trytes from address 0 to the
 end of the boot page (371 before).
+
+### 2026-12-22 · Tryst: five compiler faults, and what their fixes chose
+
+Five faults found in review and in porting trylobite's servers (#211,
+#212, #213, #215, #217), fixed one a commit. What was not obvious:
+
+1. **A value of no size has the address 0** (#217). It gets no frame
+   slot, so an address from `s0` assumed a frame pointer that a function
+   with no other slot never set up. Nothing is read or written through
+   it, and abi.md 1.1 lets an empty slice have any address. Rejected:
+   setting up a frame whenever such an address is taken, which costs a
+   frame and still gives an address that depends on the caller.
+2. **Immediates out of reach are legalised in the back end** (#213):
+   `alloc::legalise` builds an offset or an `addi` immediate past 16
+   trits in a register, before folding and again after spills, and a
+   frame past the reach moves `sp` by a register and reaches its saves
+   through `t0`. One pass covers every place Tryst makes an offset (a
+   constant index, a field, a slot or a spill far down a big frame) and
+   Trice and `detrytus ll` with it. Rejected: a check at each of Tryst's
+   emitting sites, about fifteen, which the frame code would still have
+   needed beside it.
+3. **A held borrow clashes only once its holder takes it** (#215). A use
+   of a borrow-holding local keeps all it ever holds live, and liveness
+   runs backward, so a use before the view was made stretched the view
+   to the function's start. The exclusivity check now also runs forward
+   (the held borrows made on some path to each point) and checks a held
+   borrow only where it is both live and made. A holder that takes a
+   view in an inner block is refused already, by the rule that keeps
+   such a value in its block, so a view taken on only some of the paths
+   to a write does not arise today; the forward set is a may-set all the
+   same, joined over every path.
+4. **Exhaustiveness types fields as layouts do** (#212):
+   `Typed::field_types`, which normalises projections. A projection of
+   a type parameter stays as it is and needs a wildcard.
+5. **A call's result address is made after its arguments, and a
+   match's last arm has no way on to its end** (#211). A chain of
+   `x.checked_add(1).unwrap()` compiled in quadratic time because every
+   link's values were live across the whole chain: each `Option`'s
+   address was made before its receiver, the rest of the chain, and
+   each `unwrap`'s result was live from the function's start, since a
+   failed test of the match's last arm (a tag that is neither variant)
+   fell through to the match's end with no result. Both are needed: with
+   either alone the chain stays quadratic (MEASURED, a debug build, 400
+   links: 13.4 s with the address moved only, 10.8 s with the match
+   fixed only, 1.1 s with both; 35 s before, on a loaded machine). The failed test now jumps to a
+   panic, `no arm matched`, a cold block kept once a function and made
+   only where the last arm's test can fail. Exhaustiveness rules it out,
+   so it costs no step; were exhaustiveness ever wrong, the program
+   would stop with a message rather than run on with whatever a register
+   held. Rejected: giving the result a made-up value on that path, which
+   would hide such a fault; and leaving out the last arm's tests, which
+   would save a branch a match but is a larger change to how every
+   match is lowered.
