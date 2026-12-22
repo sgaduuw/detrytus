@@ -18,6 +18,7 @@ impl Lower<'_, '_> {
             ExprKind::Path(_) => match self.t.program.uses[&e.id] {
                 Def::Local(l) => Ok(self.locals[&l].clone()),
                 Def::Static(s) => {
+                    self.m.reached.insert(s);
                     let r = self.vreg();
                     self.emit(format!("la    {r}, {}", symbol(self.t, Def::Static(s))));
                     Ok(Loc::Mem(r, 0))

@@ -1,6 +1,6 @@
 # Tryst
 
-Version 0.5, **draft**. Sections 1 to 11 are stage 1 of the language,
+Version 0.5.1, **draft**. Sections 1 to 11 are stage 1 of the language,
 sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
 overflow traps in test builds, atomics and a thread-safety rule, and
@@ -636,6 +636,12 @@ image. Only an initialiser written as zeros counts: `false` is −1
 a `const fn` (`UnsafeCell::new([0; N])`), in full. A reserved static
 has no label, so the debugger's `where` shows its addresses unnamed;
 its name still works in the debugger's expressions.
+
+A static of the prelude or of a crate (section 27) is part of the output
+only where emitted code uses it, as its functions are code only where
+called; a program's own statics are always emitted. A crate's test model,
+a large disk of zeros, thus costs a program that does not touch it
+neither reserved RAM nor data.
 
 **RAM.** A program needs every RAM page up to the one holding the last
 tryte of its image: at least 244 (the stack's 243 and the program's
@@ -2016,7 +2022,8 @@ a `fn find`, a `struct Node` and a `static` of the same name in each
 link, and each call reaches its own. An `extern fn` is the assembly
 symbol it names whichever crate says it, so two crates declaring one
 `extern fn` declare one function. A crate's functions, as the
-prelude's (section 17), are code only where something calls them, and
+prelude's (section 17), are code only where something calls them, its
+statics are data only where emitted code names them (section 6), and
 its tests run only when it is itself the program compiled.
 
 **What stays refused.** `extern crate foo;`, a path from `std`, `core`
@@ -2058,6 +2065,9 @@ differs from a program's assembly in four ways:
 Statics go in the section's data, as they do in a program, except that
 a static of zeros is stored in the section too (a `.zero` of its size),
 since the host owns the memory map and has no room set aside for it.
+Only the statics that are part of the output count (section 6): a
+crate's static that no emitted code names is not in the section, so a
+server that links a crate with a large test model does not carry it.
 The compiler's own labels are under the prefix as well: a `DWord`
 division's helper is `fs$tryst$ddiv`, a string literal's data
 `.fs$tryst$str$1`. A section needs the host to define `tryst_panic` (and

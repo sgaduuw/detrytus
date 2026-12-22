@@ -43,7 +43,7 @@ use detrytus_tc::alloc;
 use crate::Error;
 use crate::check::{Hold, LocalKind, Sig, Typed};
 use crate::emit::Data;
-use crate::resolve::{Def, LocalId};
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{CaptureMode, Ty};
 use crate::walk::{walk_body, walk_expr};
@@ -148,6 +148,10 @@ pub(crate) struct Module<'a> {
     pub inlined: usize,
     /// The helper functions the code calls (`dword::DIV`, `dword::REM`).
     pub helpers: BTreeSet<&'static str>,
+    /// The statics whose address emitted code takes (`place`), inlined
+    /// copies included. A crate's or the prelude's is data only if it is
+    /// here, as its functions are code only where called.
+    pub reached: BTreeSet<ItemId>,
     /// A test build's: `+ - *` on an integer panic where they would wrap
     /// (docs/tryst.md section 21).
     pub trap_overflow: bool,
