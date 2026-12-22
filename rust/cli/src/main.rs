@@ -53,7 +53,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]";
 

@@ -42,6 +42,26 @@ test b ... panicked: assert_eq failed
 stderr = ''
 
 [[case]]
+name = "a build without --checks runs past a failing debug assert"
+setup = [["tryst", "{here}/programs/checks.tst", "-o", "{tmp}/unchecked.dti"]]
+args = ["run", "{tmp}/unchecked.dti"]
+status = 0
+stdout = '''
+ok
+'''
+stderr = ''
+
+[[case]]
+name = "--checks runs the debug asserts"
+setup = [["tryst", "--checks", "{here}/programs/checks.tst", "-o", "{tmp}/checked.dti"]]
+args = ["run", "{tmp}/checked.dti"]
+status = 1
+stdout = '''
+panicked: assert failed
+'''
+stderr = ''
+
+[[case]]
 name = "a warning goes to stderr, the status stays 0, with -o X.s"
 args = ["tryst", "{here}/programs/warn.tst", "-o", "{tmp}/warn.s"]
 status = 0
@@ -108,7 +128,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -134,7 +154,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -160,7 +180,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --crate needs NAME=PATH
@@ -226,6 +246,32 @@ file = "{tmp}/section.s"
 file_hex = "2320436f6d70696c65642062792064657472797475732074727973742066726f6d2070726f6772616d732f73656374696f6e2e7473743a20646f63732f74727973742e6d642c20646f63732f6162692e6d642e0a232041207365727665722073656374696f6e2c2073796d626f6c7320756e646572206066732460202873656374696f6e203238292e0a0a232054727973742066756e6374696f6e732c207468656e20746865697220646174610a20202020202020202e636f6d70726573730a0a2320666e20656e7472792c2070726f6772616d732f73656374696f6e2e7473743a390a667324656e7472793a0a202020202020202061646469202073702c2073702c202d330a202020202020202073772020202072612c2030287370290a20202020202020206c612020202074302c206673245441424c450a2020202020202020626c747a202061302c20667324656e747279246f6f620a20202020202020206c692020202074312c20330a202020202020202062676520202061302c2074312c20667324656e747279246f6f620a202020202020202073686920202061302c2061302c20310a202020202020202061646420202074302c2074302c2061300a20202020202020206c772020202061302c2030287430290a20202020202020206c612020202074302c20484f53545f43454c4c0a20202020202020206c772020202061312c2030287430290a202020202020202063616c6c2020686f73745f6164640a20202020202020206c772020202072612c2030287370290a202020202020202061646469202073702c2073702c20330a20202020202020207265740a667324656e747279246f6f623a0a20202020202020206c692020202061312c2031390a20202020202020206c612020202061302c202e66732474727973742473747224310a202020202020202063616c6c202074727973745f70616e69630a0a2e66732474727973742473747224313a2e7472797465203130352c203131302c203130302c203130312c203132302c2033322c203131312c203131372c203131362c2033322c203131312c203130320a202020202020202020202020202020202e74727974652033322c2039382c203131312c203131372c203131302c203130302c203131350a6673245441424c453a202020202020202e776f72642020312c20322c20340a20202020202020202e6e6f636f6d70726573730a"
 
 [[case]]
+name = "--checks goes with --section"
+args = ["tryst", "{here}/programs/checks_section.tst", "--checks", "--section", "fs", "-S"]
+status = 0
+stdout = '''
+# Compiled by detrytus tryst from {here}/programs/checks_section.tst: docs/tryst.md, docs/abi.md.
+# A server section, symbols under `fs$` (section 28).
+
+# Tryst functions, then their data
+        .compress
+
+# fn serve, {here}/programs/checks_section.tst:4
+fs$serve:
+        bgtz  a0, fs$serve$1
+        li    a1, 13
+        la    a0, .fs$tryst$str$1
+        call  tryst_panic
+fs$serve$1:
+        ret
+
+.fs$tryst$str$1:.tryte 97, 115, 115, 101, 114, 116, 32, 102, 97, 105, 108, 101
+                .tryte 100
+        .nocompress
+'''
+stderr = ''
+
+[[case]]
 name = "--section needs -S"
 args = ["tryst", "{here}/programs/section.tst", "--section", "fs"]
 status = 2
@@ -245,7 +291,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --section needs -S: a section is assembly for a host to include
@@ -271,7 +317,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: -S writes assembly: an image (.dti) needs start code, so drop -S
@@ -297,7 +343,7 @@ usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
                     [--disk FILE [--disk-blocks N]] [--clock SECONDS]
                     [--device-latency realistic|none] [FILE...]
        detrytus tc [-c] FILE [-o FILE]
-       detrytus tryst [--test] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
+       detrytus tryst [--test] [--checks] FILE [--crate NAME=PATH]... [-S [--section PREFIX]] [-o FILE]
        detrytus ll [--include FILE]... [--root NAME]... [--signed-pointers] [--sections CODE,DATA]
                    [--no-binary-float] [--prune] FILE... [-o FILE]
 detrytus: --section does not go with --test: a test image needs start code
