@@ -699,3 +699,50 @@ fn clone_copies_a_value_field_by_field() {
         }";
     assert_eq!(exit(src), 9000 + 100 + 20 + 3 + 50000);
 }
+
+/// A value of no size has no frame slot, so its address must not come
+/// from a frame pointer the function may not have set up (#217): it
+/// would point into whatever frame the caller's `s0` names, and differ
+/// from caller to caller.
+#[test]
+fn an_empty_local_array_takes_no_frame() {
+    let src = "
+        extern fn base(s: [Word]) -> Word;
+        fn empty() -> Word {
+            let none: [Word; 0] = [];
+            unsafe { base(none[..]) }
+        }
+        fn deeper(n: Word) -> Word {
+            let pad = [n, n, n];
+            pad[0] - n + empty()
+        }
+        fn main() -> Word { if empty() == deeper(7) { 1 } else { 2 } }";
+    // The slice's address, which comes in a0.
+    let extra = "base:\n        ret\n";
+    let (_, assembly) = load_with(src, extra);
+    let functions = functions(&assembly);
+    assert!(functions.iter().any(|(name, _)| name == "empty"), "no `empty`:\n{assembly}");
+    for (name, lines) in &functions {
+        let uses = lines.iter().any(|l| l.contains("s0"));
+        let sets = lines.iter().any(|l| l.contains("addi  s0, sp,"));
+        assert!(!uses || sets, "`{name}` uses s0 without setting it up:\n{}", lines.join("\n"));
+    }
+    assert_eq!(run_with(src, extra), (1, String::new()));
+}
+
+/// The functions of `assembly`, by name: each runs from its label to the
+/// next label that is not one of its own (`name$...`).
+fn functions(assembly: &str) -> Vec<(String, Vec<&str>)> {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in assembly.lines() {
+        let label = line.strip_suffix(':').filter(|l| !l.starts_with(char::is_whitespace));
+        match (label, out.last_mut()) {
+            (Some(l), _) if !l.contains('$') && !l.starts_with('.') => {
+                out.push((l.to_string(), Vec::new()));
+            }
+            (_, Some((_, lines))) => lines.push(line),
+            _ => {}
+        }
+    }
+    out
+}
