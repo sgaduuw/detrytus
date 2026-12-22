@@ -11095,7 +11095,5 @@ every other boot leaves `a2` 0 (platform.md, Booting from a disk).
 - **One number, not a command line.** One flag has a use. A string would
   need a place in RAM that the image does not load over, and a parser on
   both sides. Values other than 0 and 1 are reserved.
-- **One spelling.** `boot -s` is a name in the ROM's command table, so
-  `boot  -s` is unknown; a parser for one flag is not worth its code.
 - **A failed `boot -s` is over.** The ROM puts `a2` back to 0 before it
   asks again, so the next plain `boot` is one.

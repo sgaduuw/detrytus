@@ -14,10 +14,10 @@ const HALF: i64 = PAGE / 2;
 const MAGIC: i64 = 20261128;
 
 /// Two pages from page 2: code in the first jumps to code in the second,
-/// which prints and powers off with 7 + a0 + 10 * a2 + BLOCK + (COUNT - 1)
-/// + LIST, so a status of 7 also says the ROM started it with a0 = 0 and
-/// a2 = 0 and put the block device's registers back as reset left them,
-/// and 17 that a2 was 1.
+/// which prints and powers off with 7 + a0 + BLOCK + (COUNT - 1) + LIST +
+/// 10 * a2, so a status of 7 also says the ROM started it with a0 and a2
+/// 0 and put the block device's registers back as reset left them, and 17
+/// that a2 was 1.
 const PROGRAM: &str = "
         .equ  PAGE, 19683
         .section one, 2 * PAGE - 9840, 2 * PAGE - 9840
@@ -389,7 +389,7 @@ fn a_boot_s_that_failed_leaves_nothing_for_the_next_boot() {
     let good = Disk::bootable().write("single-good");
     fs::copy(&good, &run.path).unwrap();
     fs::remove_file(&good).unwrap();
-    run.type_in("boot\n");
+    run.type_in("boot\nhalt\n"); // halt: as above, should it ask again
     let (status, out) = run.end();
     assert!(out.contains("boot: no boot record in block 0\n"), "{out}");
     assert_eq!(status, 7, "{out}");
