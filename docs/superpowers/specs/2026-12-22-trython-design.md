@@ -76,7 +76,7 @@ This table is the contract. A difference that is not in it is a bug.
 | integer overflow | an error | grows without limit |
 | `bool` | not a number; `True == 1` is `False` | an `int` |
 | a float as a dict key | an error | allowed |
-| `float` | the machine's 27-trit float: 21 trits of precision, about 1e±173, no `-0.0`; results, comparisons and printed digits differ | a 64-bit double |
+| `float` | the machine's 27-trit float: 21 trits of precision, about 1e±173, no `-0.0`; results, comparisons and printed digits differ; a NaN is not found in a list that holds it | a 64-bit double |
 | a negative number to a fractional power | `ValueError` | a complex number |
 | `keys`, `values`, `items`, `enumerate` | give a new list | live views, an iterator |
 | `sorted(xs, key)` | the key by position | by keyword only |
@@ -85,7 +85,7 @@ This table is the contract. A difference that is not in it is a bug.
 | error kinds | a fixed set, not classes; a program cannot add one | classes |
 | messages of the interpreter's own errors | Trython's wording | CPython's |
 | `str(e)` of a `KeyError` | the message | the `repr` of it |
-| recursion | 2,187 calls deep | 1,000 by default |
+| recursion | 2,187 calls deep, 27 through a key function | 1,000 by default |
 | `exit()` inside `try` | always ends the script | raises `SystemExit` |
 
 `//` floors and `%` takes the divisor's sign, as in Python, although the
@@ -223,8 +223,8 @@ enum Object {
 ```
 
 `Text` is a `String` and its length in code points; `Error` is a kind and
-a message. `Value` is `Copy`; every object is in one `Vec[Object]`. That needs no
-`unsafe` and no `dyn`, and cycles are harmless. Its cost is
+a message. `Value` is `Copy`; every object is in one `Vec[Object]`. That
+needs no `unsafe` and no `dyn`, and cycles are harmless. Its cost is
 exclusivity: with one object borrowed `inout`, no other can be read, so
 `a.extend(b)` copies `Value`s across by index. Methods must be written
 with that in mind, and `a.extend(a)` is a test.
@@ -256,11 +256,15 @@ error through itself.
 
 **Calls** push a frame on a `Vec`, so Trython recursion does not use the
 Tryst stack, up to 2,187 calls. The exception is a key function, whose
-call re-enters the run loop: that nesting has a much smaller limit of its
-own. Past either is a `RecursionError`. Code that does recurse in Tryst (the parser, printing or
-comparing nested lists) has a depth limit too, so that a list holding
-itself prints `[...]` and never crashes. `==` first asks whether both
-sides are the same object, so `a == a` holds for such a list, as in Python.
+call re-enters the run loop: that nesting is limited to 27. Past either is
+a `RecursionError`.
+
+Code that does recurse in Tryst (the parser, printing or comparing nested
+lists) has a depth limit too: a syntax error in the parser, a
+`RecursionError` elsewhere. Printing also keeps track of the objects it is
+inside, so a list holding itself prints `[[...]]`, as in Python. Comparing,
+`==` and ordering alike, first asks whether two elements are the same
+object, so `a == a` holds for such a list.
 
 **Integers** use `checked_add`, `checked_sub` and `checked_mul`, whose
 `None` is an `OverflowError`; from `checked_div` and `checked_rem` it is a
