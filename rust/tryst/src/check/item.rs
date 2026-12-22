@@ -5,7 +5,7 @@
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
 use crate::syntax::TraitItem;
-use crate::types::any_part;
+use crate::types::{any_part, endless, grows_for_ever};
 
 impl Checker<'_> {
     pub(super) fn in_item<T>(&mut self, id: ItemId, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -68,6 +68,14 @@ impl Checker<'_> {
         self.derive_all()?;
         self.impl_types()?;
         self.coherent()?;
+        for (i, (path, item)) in items.iter().enumerate() {
+            if matches!(item, Item::Struct(_) | Item::Enum(_))
+                && endless(&self.own_type(ItemId(i)), &self.adts, &|x| self.normalize(x))
+            {
+                let file = &self.p.meta[i].file;
+                return Err(Error::new(file, item_line(item), grows_for_ever(&path.join("::"))));
+            }
+        }
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }

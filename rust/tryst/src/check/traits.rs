@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::infer::Inst;
 use super::*;
 use crate::syntax::TraitItem;
-use crate::types::{Derived, missing};
+use crate::types::{At, Derived, missing, search};
 
 /// How deep a bound may lead through impls' own bounds before it is taken
 /// as not holding: `impl[T: A] B for T` and `impl[T: B] A for T` would
@@ -204,31 +204,14 @@ impl Checker<'_> {
     /// impl Sync` (ruling I). `None` when `ty` is `Sync`.
     pub(super) fn unsync_part(&self, ty: &Ty) -> Option<Ty> {
         let sync = self.sync?;
-        match ty {
-            Ty::Ptr(..) => Some(ty.clone()),
-            Ty::Array(t, _) | Ty::Slice(t) => self.unsync_part(t),
-            Ty::Tuple(ts) => ts.iter().find_map(|t| self.unsync_part(t)),
-            Ty::Adt(id, args) => {
-                if self.impl_for(sync, ty).is_some() {
-                    return None;
-                }
-                if Some(*id) == self.unsafe_cell {
-                    return Some(ty.clone());
-                }
-                let variants = match self.adts.structs.get(id) {
-                    Some(fields) => std::slice::from_ref(fields),
-                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
-                };
-                let mut parts: Vec<Ty> = variants
-                    .iter()
-                    .flatten()
-                    .map(|f| self.normalize(&subst(&f.ty, args)))
-                    .collect();
-                parts.extend(args.iter().cloned());
-                parts.iter().find_map(|t| self.unsync_part(t))
-            }
-            _ => None,
-        }
+        let at = |t: &Ty| match t {
+            Ty::Ptr(..) => At::Found(t.clone()),
+            Ty::Adt(..) if self.impl_for(sync, t).is_some() => At::Past,
+            Ty::Adt(id, _) if Some(*id) == self.unsafe_cell => At::Found(t.clone()),
+            Ty::Closure(..) => At::Past,
+            _ => At::Into,
+        };
+        search(ty, &self.adts, &|x| self.normalize(x), &at).ok().flatten()
     }
 
     /// Whether `ty` is or holds an `UnsafeCell`, in place: in a field, an
@@ -242,11 +225,8 @@ impl Checker<'_> {
                 if Some(*id) == self.unsafe_cell {
                     return true;
                 }
-                let variants = match self.adts.structs.get(id) {
-                    Some(fields) => std::slice::from_ref(fields),
-                    None => self.adts.enums.get(id).map_or(&[][..], Vec::as_slice),
-                };
-                variants
+                self.adts
+                    .variants(*id)
                     .iter()
                     .flatten()
                     .any(|f| self.holds_cell(&self.normalize(&subst(&f.ty, args))))

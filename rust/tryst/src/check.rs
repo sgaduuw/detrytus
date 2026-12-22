@@ -274,6 +274,12 @@ impl Typed {
         holds_borrow(ty, &self.adts, &|x| i.normalize(x))
     }
 
+    /// Whether the parts of `ty` never end (`types::endless`).
+    pub(crate) fn endless(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        crate::types::endless(ty, &self.adts, &|x| i.normalize(x))
+    }
+
     /// The element of an array in `ty` that holds a borrow, which no
     /// collection may (section 26).
     pub(crate) fn collected_borrow(&self, ty: &Ty) -> Option<Ty> {

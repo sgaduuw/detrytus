@@ -18,12 +18,10 @@ use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
 use crate::emit;
 use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
-use crate::types::{self, ClosureId, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
+use crate::types::{
+    self, ClosureId, DEPTH, MEMORY_TRYTES, NoLayout, PARTS, Ty, any_part, map_params, parts,
+};
 use crate::walk::{walk_body, walk_expr, walk_with_lets};
-
-/// How deep a chain of instances may go, each made by a call in the one
-/// before it: a limit of this compiler (section 13).
-pub(crate) const DEPTH: usize = 64;
 
 /// A function, method or trait default body at one set of type
 /// arguments and `Order`s: what lowering makes one function of, and the
@@ -456,19 +454,16 @@ pub(crate) struct Node<'t> {
     parent: Option<(usize, Option<&'t Callee>)>,
 }
 
-/// At most this many parts (each type a type is made of, itself
-/// included) in an instance's types. A loop of calls whose types grow
-/// that `endless` cannot tell grows (it gives up rather than guess)
-/// reaches it long before `DEPTH` when they grow fast, as `(T, T)` does:
-/// a backstop, so that no program makes the compiler build types past
-/// its memory.
-pub(crate) const PARTS: usize = 1 << 16;
-
 /// Every instance the program needs: `roots`, the functions that are not
 /// generic, then what their calls make, breadth first, so each instance's
-/// depth is its shortest chain. A chain deeper than `DEPTH`, one that
-/// would grow without end, one whose types pass `PARTS`, and an instance
-/// with a value larger than memory are refused at the call that makes it.
+/// depth is its shortest chain. A chain deeper than `DEPTH` (a limit of
+/// this compiler, section 13), one that would grow without end, one whose
+/// types pass `PARTS`, and an instance with a value larger than memory, or
+/// of a type whose parts never end, are refused at the call that makes it.
+/// `PARTS` is a backstop: a loop of calls whose types grow that `endless`
+/// cannot tell grows (it gives up rather than guess) reaches it long
+/// before `DEPTH` when they grow fast, as `(T, T)` does, so that no
+/// program makes the compiler build types past its memory.
 pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<Node<'t>>, Error> {
     let mut nodes: Vec<Node> = roots
         .into_iter()
@@ -477,9 +472,9 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
     for n in &nodes {
         // The checker sizes what is not generic, but not a type with a
         // projection it laid out before the `impl`s were known.
-        if let Some((ty, line)) = too_large(t, &n.inst) {
+        if let Some((message, line)) = no_size(t, &n.inst) {
             let file = &t.program.meta[item_of(n.inst.def).0].file;
-            return Err(Error::new(file, line, larger_than_memory(t, &ty)));
+            return Err(Error::new(file, line, message));
         }
     }
     let mut index: HashMap<Instance, usize> =
@@ -511,8 +506,8 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
                 Some(format!("instantiating {name} goes deeper than {DEPTH} levels"))
             } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
                 Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
-            } else if let Some((ty, _)) = too_large(t, &inst) {
-                Some(larger_than_memory(t, &ty))
+            } else if let Some((message, _)) = no_size(t, &inst) {
+                Some(message)
             } else {
                 refused_order(t, &inst)?
             };
@@ -593,17 +588,6 @@ pub(crate) fn closure_body(t: &Typed, c: ClosureId) -> (&[ClosureParam], &Expr) 
     found.expect("a closure is in the body it was made in")
 }
 
-/// How many types `ty` is made of, itself included.
-fn parts(ty: &Ty) -> usize {
-    1 + match ty {
-        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
-        Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Closure(_, ts) | Ty::FnItem(_, ts) => {
-            ts.iter().map(parts).sum()
-        }
-        _ => 0,
-    }
-}
-
 /// The holes in `ty`, each once, in order.
 fn holes(ty: &Ty, out: &mut Vec<u32>) {
     match ty {
@@ -614,31 +598,41 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
     }
 }
 
-/// A type in `inst`, at its types, larger than memory, and the line of
-/// the code that has it: a parameter, the result, a local or the value
+/// Why a type in `inst`, at its types, is refused, larger than memory or
+/// of parts that never end, and the line of the code that has it: a parameter, the result, a local or the value
 /// of an expression. A closure's code is part of the body it is written
 /// in, whose instance at the same types has looked.
-fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
+fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     if inst.closure.is_some() {
         return None;
     }
     let b = body(t, inst.def)?;
-    let big = |ty: &Ty| {
+    let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
-        (t.try_layout(&ty) == Err(NoLayout::LargerThanMemory)).then_some(ty)
+        let name = |ty| types::name(ty, &t.program);
+        if t.try_layout(&ty) == Err(NoLayout::LargerThanMemory) {
+            Some(format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", name(&ty)))
+        } else if any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
+            && t.endless(&ty)
+        {
+            // The checker has asked it of each type that is not generic.
+            Some(types::grows_for_ever(&name(&ty)))
+        } else {
+            None
+        }
     };
     let sig = &t.sigs[&inst.def];
     let at_sig = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
-    if let Some(ty) = at_sig.into_iter().find_map(big) {
-        return Some((ty, b.line));
+    if let Some(message) = at_sig.into_iter().find_map(refused) {
+        return Some((message, b.line));
     }
     let mut lets = Vec::new();
     let mut found = None;
     let _ = walk_with_lets(
         b.block,
-        &mut |e: &Expr| match t.types.get(&e.id).and_then(big) {
-            Some(ty) => {
-                found = Some((ty, e.line));
+        &mut |e: &Expr| match t.types.get(&e.id).and_then(refused) {
+            Some(message) => {
+                found = Some((message, e.line));
                 Err(())
             }
             None => Ok(()),
@@ -648,14 +642,10 @@ fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
     found.or_else(|| {
         lets.iter().find_map(|id| {
             let l = t.program.bindings[id];
-            big(&t.locals[l.0 as usize].ty).map(|ty| (ty, t.program.locals[l.0 as usize].line))
+            let line = t.program.locals[l.0 as usize].line;
+            refused(&t.locals[l.0 as usize].ty).map(|message| (message, line))
         })
     })
-}
-
-/// The checker's message for a type larger than memory.
-fn larger_than_memory(t: &Typed, ty: &Ty) -> String {
-    format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", types::name(ty, &t.program))
 }
 
 /// The item the holes of `endless` are parameters of: none of the
