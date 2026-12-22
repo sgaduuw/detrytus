@@ -933,20 +933,62 @@ filesystem's header.
 | −9,819 | 7 | `BOOT_ENTRY` | the physical address to start it at |
 | −9,816 | 8 | | reserved: 0 |
 
-**What the ROM does.** It reads block 0 into page 1, checks the
+**The prompt.** With someone at the console, the ROM asks before it
+boots, as OpenBSD's boot loader does:
+
+```text
+>> Detrytus BOOT 1.0
+boot> machine
+memory: 59049 pages
+harts: 1
+disk0: 243 blocks
+net0: no link
+boot>
+booting disk0: 17 blocks at 1
+```
+
+| Command | Does |
+|---------|------|
+| `boot`, or just Enter | boots the disk, as below |
+| `machine` | says what the machine has: RAM pages, harts present, the disk's blocks, whether the network device has a link |
+| `help` | lists the commands |
+| `halt` | powers off with exit status 0 |
+
+With nothing typed for 5 seconds, by the monotonic clock, it boots by
+itself; any key ends that countdown, and then it
+waits for good. Backspace takes back a character and Ctrl-U the line,
+which holds 72 characters of printable ASCII.
+
+Someone is at the console when its size is known (console rows is not 0)
+and no input waits (`PENDING(1)` is 0). So a terminal gets the prompt,
+and so does a page that gives the WebAssembly module a size before its
+first turn. Everything unattended boots at once and prints nothing of
+the ROM's: a run with `--input`, whose input the ROM never reads, a run
+with nothing to type into it, `--live` from a pipe without
+`--console-size`, and `debug`. If the console closes at the prompt, the
+ROM drops what was typed since the last Enter and boots as if there had
+been none.
+
+A pipe given a size (`--live --console-size`) counts as someone. If it
+has sent something by the time the ROM looks there is no prompt, and all
+it sends is the image's; if not, what it sends is typed at the prompt. A
+script that drives one should wait for `boot> `, or leave the size out.
+
+**What the ROM does to boot.** It reads block 0 into page 1, checks the
 record, reads the image's blocks into their pages with one command, and
 jumps to `BOOT_ENTRY` in ring +1, untranslated, with `a0` = 0, as a
-program loaded at address 0 starts. It polls the block device rather
-than take its interrupt, so the interrupt controller, the trap CSRs and
+program loaded at address 0 starts. It polls the devices rather
+than take their interrupts, so the interrupt controller, the trap CSRs and
 the other harts are as reset left them, and the block device has no
 command in flight and nothing to acknowledge, and its BLOCK, COUNT and
-LIST registers read 0, 1 and 0 again, as at reset. The first words of page 1
-are its scratch: block 0 and the scatter list. An image may load over
-them, and RAM it does not load stays zero. Other registers hold what
+LIST registers read 0, 1 and 0 again, as at reset. Page 1
+is its scratch: the line typed, block 0 and the scatter list. An image
+may load over it, and RAM it does not load stays zero. Other registers hold what
 the ROM left in them.
 
 **When it cannot boot**, it prints `boot: ` and why on the console,
-and powers off with exit status `BOOT_FAILED` (1):
+and powers off with exit status `BOOT_FAILED` (1), or, if it had asked,
+asks again:
 
 | Message | Why |
 |---------|-----|

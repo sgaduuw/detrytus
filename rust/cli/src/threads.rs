@@ -64,6 +64,12 @@ pub(crate) fn run(args: &RunArgs) -> Result<u8, Fail> {
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
         live::Live::start(terminal, terminal && args.console_size.is_none())
     });
+    // Before the harts start: the boot ROM asks at once whether there is
+    // a terminal.
+    if let Some((rows, columns)) = live.as_mut().and_then(|live| live.first.take()) {
+        let console = &mut machine.bus().console;
+        (console.rows, console.columns) = (rows, columns);
+    }
     // This thread waits only for keys: the device thread looks at the
     // link, when it announces a frame or on its schedule.
     let take = live.as_mut().map(|live| move |wait| live.take(wait));

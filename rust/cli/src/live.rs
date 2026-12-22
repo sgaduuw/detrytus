@@ -82,8 +82,9 @@ pub struct Live {
     /// Set on a terminal: the mode to put back, and Ctrl-D/Ctrl-] apply.
     raw: Option<RawMode>,
     ended: bool,
-    /// The size asked at the start, until the first look takes it.
-    first: Option<(i64, i64)>,
+    /// The size asked at the start, until the first look takes it, or
+    /// `threads::run` does, whose harts do not wait for a look.
+    pub first: Option<(i64, i64)>,
 }
 
 impl Live {
@@ -261,8 +262,11 @@ impl RawMode {
             return None;
         }
         let saved = String::from_utf8(saved.stdout).ok()?.trim().to_string();
+        // icrnl: Enter, a carriage return, is a newline to a program.
         let set = Command::new("stty")
-            .args(["-icanon", "-echo", "-isig", "-iexten", "-ixon", "min", "1", "time", "0"])
+            .args([
+                "icrnl", "-icanon", "-echo", "-isig", "-iexten", "-ixon", "min", "1", "time", "0",
+            ])
             .stdin(Stdio::inherit())
             .status()
             .ok()?;

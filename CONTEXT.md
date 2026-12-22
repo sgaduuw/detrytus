@@ -11041,3 +11041,45 @@ only with checks; a section runs them with `--checks`), and three
 cases in `rust/cli/tests/golden/tryst.toml`. Each was seen to fail with
 the strip turned off, made unconditional, matched by name, moved before
 the move check, or with a part of the walk skipped.
+
+### 2026-12-22 · The boot ROM asks first: a `boot>` prompt
+
+Eelco wanted the feel of an OpenBSD or Sun machine on a serial console,
+and a firmware prompt is most of that for little machinery. The ROM now
+stops at `boot> `, modelled on OpenBSD's boot loader rather than
+OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
+`machine`, `help` and `halt` (platform.md, Booting from a disk).
+
+- **It asks only when someone is there, by two registers that existed.**
+  The console has a size and has no input waiting. `--input` always has
+  something waiting (its text, or the closed console behind it), so the
+  ROM never reads a character meant for the image and scripted runs print
+  what they did. A pipe has no size, so a container's `--live` console
+  boots at once. Rejected: a flag or a register that says "interactive",
+  which would be a second way to say what these two already do.
+- **It polls, asleep.** `wrs` with a deadline 20,000 ticks away, on a
+  reservation of its own that an `sc` then ends, so waiting costs the
+  host 50 wake-ups a second and the interrupt controller, `ie` and the
+  reservation are as reset left them when the image starts. Enabling the
+  console's interrupt would wake it at once, and leave more to put back.
+- **The five seconds are the monotonic clock's.** Counted in `time` they
+  took 6.9 at a terminal (measured): a live console never moves `time`
+  past the deadline waited for, so what the host overslept on each of
+  250 waits was lost. With `--clock` the monotonic clock is `time`, so a
+  live run with it still takes about seven.
+- **Enter is a newline, and the host sees to it.** A live console now sets
+  `icrnl` on its terminal along with the other flags, which it had relied
+  on without asking. The ROM taking a carriage return as Enter too was
+  tried: a line ending in CR LF was then two, so `help` also booted.
+- **A failed boot asks again** when it had asked before, as OpenBSD's
+  does. Unattended it still powers off with status 1. A console that
+  closes at the prompt counts as unattended from then on, since asking
+  again would find it closed for ever.
+- **No `ls`, no naming a kernel.** A disk has one boot record, and a
+  filesystem reader in the ROM would tie it to trylobite's format.
+- **Not yet: `boot -s`.** A flag for the image needs a register the boot
+  protocol does not define. `a0` will not do: trylobite's firmware takes
+  a nonzero `a0` for the address to enter the kernel at.
+
+MEASURED: the ROM takes 1,261 of the 9,842 trytes from address 0 to the
+end of the boot page (371 before).
