@@ -11020,6 +11020,14 @@ Decisions:
 5. **Nothing else.** `--checks` does not trap overflow, which only a
    test image does (section 21): that would change what arithmetic
    computes in a build that ships its checks, a separate choice.
+6. **Operands that may not run.** The move check reads a debug assert as
+   a branch that may be skipped (`flow/lower.rs`), in every build. Read
+   as code that always runs, an assignment inside one counted as made
+   after it, so a build without checks read memory the stripped code
+   would have written: `let p: H; debug_assert({ p = H { .. }; true });
+   p.s[n]` read past a slice no one had made, in safe code. Now that read
+   is refused, a move inside one is a maybe-move, and a panic inside one
+   does not end the path. The exclusivity check reads the same graph.
 
 A closure written in a debug assert keeps its number when stripped, so
 the closures after it have the same symbols with checks and without.

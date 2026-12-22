@@ -299,3 +299,69 @@ fn a_section_runs_them_with_checks_on() {
     assert!(!off.contains("tryst_panic"), "{off}");
     assert_eq!(host_run(&off), 7);
 }
+
+/// A debug assert's operands run only in some builds, so the checker
+/// takes them as code that may not run: what they assign is not assigned
+/// after them, what they move is maybe moved, and a panic in one does not
+/// end the path. In every build, so a build without checks cannot read
+/// memory the skipped code would have written.
+#[test]
+fn an_assignment_inside_a_debug_assert_does_not_assign_after_it() {
+    let cases = [
+        "fn main() -> Word { let x: Word; debug_assert({ x = 5; true }); x }",
+        "fn f(c: bool) -> Word { let x: Word; if c { x = 1; } else { debug_assert(panic(\"no\")); } x }\n\
+         fn main() -> Word { f(false) }",
+        "struct H { s: [Tryte] }\n\
+         fn main() -> Word { let p: H; debug_assert({ p = H { s: \"abc\" }; true }); p.s[0] as Word }",
+        "fn main() -> Word { let x: Word; debug_assert_eq({ x = 5; x }, 5); x }",
+    ];
+    for src in cases {
+        for checks in [false, true] {
+            let opts = Options { checks, ..Options::default() };
+            match with_file(src, |root| compile_with(root, &[], &opts)) {
+                Ok(_) => panic!("compiled (checks {checks}):\n{src}"),
+                Err(e) => {
+                    let e = e.error.to_string();
+                    assert!(e.contains("read before it is assigned"), "`{e}`:\n{src}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_move_or_a_conflict_inside_a_debug_assert_is_refused() {
+    let cases = [
+        (
+            "struct P { a: Word }\nfn take(sink p: P) -> bool { p.a == 1 }\n\
+             fn main() -> Word { let mut p = P { a: 1 }; let q = p; \
+             debug_assert({ p = P { a: 2 }; true }); q.a + p.a }",
+            "moved",
+        ),
+        (
+            "fn both(inout a: Word, inout b: Word) -> bool { a == b }\n\
+             fn main() -> Word { let mut x = 1; debug_assert(both(inout x, inout x)); x }",
+            "x",
+        ),
+    ];
+    for (src, want) in cases {
+        for opts in [Options::default(), with_checks()] {
+            match assembly(src, &opts) {
+                Ok(asm) => panic!("compiled (checks {}):\n{src}\n{asm}", opts.checks),
+                Err(e) => {
+                    let e = e.error.to_string();
+                    assert!(e.contains(want), "`{e}` does not say `{want}`:\n{src}");
+                }
+            }
+        }
+    }
+}
+
+/// What is assigned before one may be read in it, and code after a
+/// panic in one is reached in a build without checks.
+#[test]
+fn code_around_a_debug_assert_is_checked_as_reached() {
+    let src = "fn main() -> Word { let x: Word; x = 4; debug_assert(x == 4); debug_assert(panic(\"no\")); x }";
+    assert_eq!(run_as(src, &Options::default()), (4, String::new()));
+    assert_eq!(run_as(src, &with_checks()), (1, "panicked: no\n".into()));
+}

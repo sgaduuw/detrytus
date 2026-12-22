@@ -628,7 +628,11 @@ invariants.
 They are checked in every build all the same: names, types, moves and
 borrows, as any other expression is, so a program with an error in one
 is refused whether its build runs it or not, and a check cannot rot
-unseen in the builds that skip it. Only the evaluation is left out, so
+unseen in the builds that skip it. The checks take the operands as code
+that may not run, as the body of an `if` whose condition they cannot
+know: what an operand assigns is not assigned after the assert, so a
+later read of it is refused; what it moves may be moved; and a panic or
+`return` in it does not end the path. Only the evaluation is left out, so
 whatever the condition or an operand does, such as calling a function
 that writes a static, happens only in a build that runs it. A program
 must not rely on such effects: a correct one computes the same with
