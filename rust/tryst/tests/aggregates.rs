@@ -273,6 +273,20 @@ fn a_repeat_of_zeros_or_trytes_is_filled() {
     assert_eq!(exit(src), 15 * 10000 + 66);
 }
 
+/// A repeat of a tryte whose value is its own length (a name of 32
+/// spaces): the fill's tryte and count are one constant, and must still
+/// be two registers, since a block operation's three must differ
+/// (isa.md 7.14).
+#[test]
+fn a_tryte_repeat_whose_value_is_its_length_runs() {
+    let src = "
+        fn main() -> Word {
+            let name: [Tryte; 32] = [32; 32];
+            name[0] as Word + name[31] as Word
+        }";
+    assert_eq!(run(src), (64, String::new()));
+}
+
 /// A struct passed down and returned up through 1,000 calls.
 #[test]
 fn deep_recursion() {

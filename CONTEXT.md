@@ -10775,7 +10775,12 @@ The rule now (`lower.rs`, `alloc::inline_candidate`):
    `tryst_panic` never returns). Nothing is live after it, so it neither
    keeps values in saved registers nor makes a function keep `ra`: a
    function whose only calls are panics is a leaf with no frame, and may
-   be copied. Calls that return still refuse a copy.
+   be copied. What refuses a copy (`alloc::inline_candidate`): a `call`,
+   inline `asm`, frame slots or parameters on the stack. A system call
+   (`sys`), a call through a register (`callr`) and a helper call
+   (`hcall`) return too but do not refuse one: none needs `ra` kept or a
+   frame, and the copy keeps the argument registers it sets, so it is
+   correct, as the old rule's copies were.
 2. **Cost is counted on the paths that return, after the clean-up the
    back end does first** (values reused, dead code gone; folding too,
    once the back end folds): the instructions other than copies in
@@ -10786,13 +10791,16 @@ The rule now (`lower.rs`, `alloc::inline_candidate`):
    epilogue (`alloc::finish`), so the code that returns falls through
    instead of jumping over the panics, and blocks of the same code are
    kept once: each copy of a checked function brings its own `$oob`
-   stub, which would otherwise repeat in the caller. Tidying now sees
+   stub, which would otherwise repeat in the caller. A block a `br3`
+   targets stays where it is, since `br3` reaches 3,280 words (isa.md
+   7.10) and lowering placed the arm within them. Tidying now sees
    the return as a label at the end, so a jump to it from the line
    before goes, which also drops a `j f$ret` before `f$ret:` that
    `detrytus ll` left (MEASURED: 7 in trylobite's kernel, 34 in its Rust
    file server, nothing else changed in either).
-4. **The limit is 24, and a function with one call is copied whatever
-   its size**, as tc does (`emit::call_sites` counts the calls mono
+4. **The limit is 24 (40 from the next entry, where costs are counted
+   after folding), and a function with one call is copied whatever its
+   size**, as tc does (`emit::call_sites` counts the calls mono
    records; a root, which the host, the start code or the test runner
    may call, counts as more than one).
 5. **An instance that no written-out code names is left out**
@@ -10860,8 +10868,8 @@ Rejected: an `#[inline]` attribute (a language change the owner chose
 against); counting the cost on the code as lowered (constants and copies
 that clean-up removes pushed every helper over any small limit); keeping
 a panic stub where the copy put it (a jump over it on every call that
-returns, and one stub per copy); copying functions that make calls that
-return (the file server's reads need none once copies go bottom up, and a
+returns, and one stub per copy); copying functions that make `call`s
+(the file server's reads need none once copies go bottom up, and a
 call kept in a copy makes the caller's values live across it).
 
 ### 2026-12-22 · The back end folds constants
@@ -10874,10 +10882,14 @@ server in Tryst had 749 `addi r, r, 0`, 516 `mul` (most by 3^k, a
 word's or a tryte's stride), and 66 branches of a register against
 itself (a slice of a whole array checked against its own length).
 
-`alloc::fold` runs with `reuse` as `finish` begins (`alloc::clean`),
-and before an inline candidate's cost is counted, so that cost is the
-folded one. On virtual registers written once, the same values `reuse`
-reads copies through:
+`alloc::fold` (`rust/tc/src/alloc/fold.rs`) runs with `reuse` as
+`finish` begins (`alloc::clean`), and before an inline candidate's cost
+is counted, so that cost is the folded one. On virtual registers written
+once, the same values `reuse` reads copies through, and only where the
+write comes before every read in line order (one read first is a loop's
+next turn reading the last turn's value, which a register a fold reads
+instead may no longer hold; no code generator makes one today, and the
+guard costs a fold rather than a wrong value if one ever does):
 
 - arithmetic on constants is a constant (`add`, `sub`, `mul`, `addi`,
   `neg`), wrapped as the machine wraps it (isa.md 7.1);
@@ -10940,6 +10952,13 @@ tryte wide, of any value, is now `addi`, `li` and `tfill`
 (`aggregate::fill`). `tfill` counts trytes: an array of words starts a
 tryte below its address (abi.md 1.2) and covers its size in trytes,
 padding included, which no value reads.
+
+A block operation's three registers must differ (isa.md 7.14), and a
+fill's tryte and count can be one constant (`[32; 32]`): `reuse` makes
+the count a copy of the tryte, and the copy's sides did not interfere,
+so coalescing gave both one register, which the assembler refuses. The
+back end's interference graph (`alloc::graph`) now joins every two
+registers of a `tmove` or `tfill`, for Trice and `detrytus ll` too.
 
 From 3 elements up (`TFILL_MIN`): three instructions against a store
 an element and the constant's `li`. Other values, and repeats of

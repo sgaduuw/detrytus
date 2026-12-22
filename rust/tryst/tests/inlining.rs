@@ -73,24 +73,59 @@ fn a_chain_of_checked_reads_is_copied_in_whole() {
     assert_eq!((status, out.as_str()), (1, "panicked: index out of bounds\n"));
 }
 
+/// The constants of [`mix`]'s lines: 20 lines of about seven
+/// instructions each, three times the most a function called from two
+/// places may cost to be copied (40), so no small change in what the
+/// back end makes of a line brings it under.
+const MIX: [(i64, i64); 20] = [
+    (7, 11),
+    (13, 17),
+    (19, 23),
+    (29, 31),
+    (37, 41),
+    (43, 47),
+    (53, 59),
+    (61, 67),
+    (71, 73),
+    (79, 83),
+    (89, 97),
+    (101, 103),
+    (107, 109),
+    (113, 127),
+    (131, 137),
+    (139, 149),
+    (151, 157),
+    (163, 167),
+    (173, 179),
+    (181, 191),
+];
+
+/// `fn NAME[GENERICS](PARAMS) -> Word` in Tryst, a line of a `+ * k -
+/// b * j` for each of [`MIX`]'s pairs, and the value it computes.
+fn mix(name: &str, generics: &str, params: &str) -> String {
+    let lines: String =
+        MIX.iter().map(|(k, j)| format!("            x = x * 2 + a * {k} - b * {j};\n")).collect();
+    format!(
+        "fn {name}{generics}({params}a: Word, b: Word) -> Word {{\n            let mut x = 0;\n{lines}            x\n        }}"
+    )
+}
+
+/// What [`mix`]'s function returns for `a` and `b`.
+fn mixed(a: i64, b: i64) -> i64 {
+    MIX.iter().fold(0, |x, (k, j)| x * 2 + a * k - b * j)
+}
+
 /// A function that calls itself is not copied in, nor one past the size
 /// a copy may be, called from two places.
 #[test]
 fn a_recursive_or_large_callee_is_called() {
-    let src = "
-        fn depth(n: Word) -> Word { if n <= 0 { 0 } else { 1 + depth(n - 1) } }
-        fn mix(a: Word, b: Word) -> Word {
-            let mut x = a * 7 + b;
-            x = x * 5 + a - b * 11;
-            x = x * 13 - a * 17 + b * 19;
-            x = x * 23 + a * 29 - b * 31;
-            x = x * 37 - a * 41 + b * 43;
-            x = x * 47 + a * 53 - b * 59;
-            x = x * 61 - a * 67 + b * 71;
-            x
-        }
-        fn main() -> Word { depth(4) + mix(1, 2) - mix(2, 1) }";
-    let assembly = compiled(src).assembly;
+    let src = format!(
+        "fn depth(n: Word) -> Word {{ if n <= 0 {{ 0 }} else {{ 1 + depth(n - 1) }} }}
+        {}
+        fn main() -> Word {{ depth(4) + mix(1, 2) - mix(2, 1) }}",
+        mix("mix", "", "")
+    );
+    let assembly = compiled(&src).assembly;
     let main = code_of(&assembly, "main");
     // The precondition: `depth` is a leaf but for its own call.
     assert!(calls(&code_of(&assembly, "depth"), "depth"), "{assembly}");
@@ -100,16 +135,36 @@ fn a_recursive_or_large_callee_is_called() {
     // `depth` too: `main` itself has no branch.
     let branch = |l: &&str| l.trim_start().starts_with("b") && !l.contains("bst");
     assert!(!main.iter().any(branch), "{}", main.join("\n"));
-    let mix = |a: i64, b: i64| {
-        let mut x = a * 7 + b;
-        x = x * 5 + a - b * 11;
-        x = x * 13 - a * 17 + b * 19;
-        x = x * 23 + a * 29 - b * 31;
-        x = x * 37 - a * 41 + b * 43;
-        x = x * 47 + a * 53 - b * 59;
-        x * 61 - a * 67 + b * 71
-    };
-    assert_eq!(exit(src), 4 + mix(1, 2) - mix(2, 1));
+    assert_eq!(exit(&src), 4 + mixed(1, 2) - mixed(2, 1));
+}
+
+/// A function with one call is copied into it whatever its size, and
+/// left out, as tc does: the call is all the code it would save. The
+/// same function called twice is called. (A generic one, since a
+/// program's own functions are roots, which something outside may call.)
+#[test]
+fn a_function_called_once_is_copied_whatever_its_size() {
+    let once = format!(
+        "{}
+        fn main() -> Word {{ let w = [1, 2]; big(w[..], 1, 2) }}",
+        mix("big", "[T: Copy]", "s: [T], ")
+    );
+    let assembly = compiled(&once).assembly;
+    let main = code_of(&assembly, "main");
+    assert!(!calls(&main, "big$Word"), "{}", main.join("\n"));
+    assert!(
+        assembly.lines().any(|l| l.ends_with(": copied into every caller, as big$Word")),
+        "{assembly}"
+    );
+    assert_eq!(exit(&once), mixed(1, 2));
+    let twice = format!(
+        "{}
+        fn main() -> Word {{ let w = [1, 2]; big(w[..], 1, 2) - big(w[..], 2, 1) }}",
+        mix("big", "[T: Copy]", "s: [T], ")
+    );
+    let assembly = compiled(&twice).assembly;
+    assert!(calls(&code_of(&assembly, "main"), "big$Word"), "{assembly}");
+    assert_eq!(exit(&twice), mixed(1, 2) - mixed(2, 1));
 }
 
 /// A generic accessor's instance that every caller holds a copy of is
@@ -131,4 +186,30 @@ fn an_instance_every_caller_copied_is_left_out() {
         "{assembly}"
     );
     assert_eq!(exit(src), 4 + 6);
+}
+
+/// A long function whose `Trit` match has a panicking arm: the arm is
+/// within reach of its `br3` as written (isa.md 7.10: 3,280 words), so
+/// it stays where it is rather than going after the return with the
+/// other code that only panics.
+#[test]
+fn a_panicking_arm_of_a_long_function_stays_in_reach_of_its_br3() {
+    let mut body = String::new();
+    for _ in 0..6000 {
+        body.push_str("    s = s + r(s);\n");
+    }
+    let src = format!(
+        "fn r(n: Word) -> Word {{ if n <= 0 {{ 0 }} else {{ r(n - 1) }} }}
+fn f(t: Trit) -> Word {{
+    let mut s = 0;
+    match t {{
+        Trit::Neg => panic(\"neg\"),
+        Trit::Zero => {{ s = 1; }},
+        Trit::Pos => {{ s = 2; }},
+    }}
+{body}    s
+}}
+fn main() -> Word {{ f(Trit::Pos) - 2 }}"
+    );
+    assert_eq!(exit(&src), 0);
 }
