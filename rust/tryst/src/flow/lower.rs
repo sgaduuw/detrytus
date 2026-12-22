@@ -59,6 +59,7 @@ pub(super) fn lower_closure(
     let own = params.iter().map(|p| (t.program.bindings[&p.id], p.line));
     let locals: Vec<(LocalId, usize)> = captured.chain(own).collect();
     let mut l = Lower::new(t, info.within, file);
+    l.captured = info.captures.iter().map(|c| c.place).collect();
     l.enter(&locals);
     l.value(body, Site::Return)?;
     l.end_scopes(0);
@@ -132,6 +133,9 @@ struct Lower<'t> {
     /// made, moved or assigned: every value it has had, since one
     /// assigned in a branch may be the one used after.
     held: HashMap<LocalId, Vec<Held>>,
+    /// A closure's captures: its maker's places, which the maker cannot
+    /// see written here, so they count as parameters do.
+    captured: Vec<LocalId>,
 }
 
 impl<'t> Lower<'t> {
@@ -149,6 +153,7 @@ impl<'t> Lower<'t> {
             assign_into: 0,
             from: None,
             held: HashMap::new(),
+            captured: Vec::new(),
         }
     }
 
@@ -1133,36 +1138,51 @@ impl Lower<'_> {
             self.emit(Event::Set { place: place.clone(), how, line });
         }
         if self.holds(value) {
-            self.assign_holder(&root, target, value, line)?;
+            self.assign_holder(&root, target, value, line, None)?;
         }
         Ok(())
     }
 
     /// `target = value` of a borrow-holding value (section 26): one made
     /// in a block inside the binding's is refused, and the binding holds
-    /// what the value holds.
-    fn assign_holder(&mut self, root: &Root, target: &Expr, value: &Expr, line: usize) -> R<()> {
+    /// what the value holds. `via`: the call that may make the
+    /// assignment, and the place it may make it to.
+    fn assign_holder(
+        &mut self,
+        root: &Root,
+        target: &Expr,
+        value: &Expr,
+        line: usize,
+        via: Option<(&str, &str)>,
+    ) -> R<()> {
         let x = self.who(value);
         let srcs = self.sources_for(value, &x)?;
         let made_in = match self.place_of(value) {
             Root::Local(p) if is_place(self.t, value) => self.depth_of(p.root),
             _ => self.scopes.len() - 1,
         };
+        let by = via.map_or(String::new(), |(f, y)| format!(": `{f}` may store it in `{y}`"));
         // A parameter outlives the call, and its caller cannot see what
-        // is put in it.
-        // A binding matched out of a parameter writes through to it.
-        let into_param = matches!(root, Root::Local(p)
-            if matches!(self.t.locals[self.origin(p.root).0 as usize].kind, LocalKind::Param(_)));
-        if !srcs.is_empty() && into_param {
+        // is put in it; nor can a closure's maker see what is put in a
+        // capture. A binding matched out of either writes through to it.
+        let origin = match root {
+            Root::Local(p) => Some(self.origin(p.root)),
+            _ => None,
+        };
+        let into_capture = origin.is_some_and(|o| self.captured.contains(&o));
+        let into_param =
+            origin.is_some_and(|o| matches!(self.t.locals[o.0 as usize].kind, LocalKind::Param(_)));
+        if !srcs.is_empty() && (into_capture || into_param) {
             let x = (x.as_str(), self.is_closure(value));
-            return self.escapes(value.line, x, &srcs, "be assigned to a parameter");
+            let to = if into_capture { "a capture" } else { "a parameter" };
+            return self.escapes(value.line, x, &srcs, &format!("be assigned to {to}{by}"));
         }
         if !srcs.is_empty() && made_in > self.target_depth(target) {
             return self.escapes(
                 value.line,
                 (&x, self.is_closure(value)),
                 &srcs,
-                "be assigned to a binding declared outside its block",
+                &format!("be assigned to a binding declared outside its block{by}"),
             );
         }
         if let Root::Local(p) = root {
@@ -1208,10 +1228,14 @@ impl Lower<'_> {
             _ => args.iter().map(|_| (Mode::Let, Site::Temp)).collect(),
         };
         self.calls.push(Vec::new());
-        for (a, (m, site)) in args.iter().zip(modes) {
-            self.arg(&a.expr, m, site)?;
+        for (a, (m, site)) in args.iter().zip(&modes) {
+            self.arg(&a.expr, *m, *site)?;
         }
-        self.finish_call(e)
+        self.finish_call(e)?;
+        let def = self.t.program.uses[&callee.id];
+        let unseen = self.unseen(def);
+        let args: Vec<_> = args.iter().map(|a| &a.expr).zip(modes.iter().map(|m| m.0)).collect();
+        self.unseen_writes(&args, &unseen, &self.callee_name(def), e.line)
     }
 
     /// A call of a value (section 24): `Fn` borrows it for the call,
@@ -1235,12 +1259,22 @@ impl Lower<'_> {
         for (a, (m, _)) in args.iter().zip(&sig.params) {
             self.arg(&a.expr, *m, Site::Sink)?;
         }
-        self.finish_call(e)
+        self.finish_call(e)?;
+        // A closure written outside generic code has its body checked at
+        // these types; any other value (a type parameter with an `Fn`
+        // bound, a closure of generic code) may be generic code.
+        let seen =
+            matches!(self.t.types.get(&callee.id), Some(Ty::Closure(_, ts)) if ts.is_empty());
+        let args: Vec<_> =
+            args.iter().map(|a| &a.expr).zip(sig.params.iter().map(|p| p.0)).collect();
+        let unseen = vec![!seen; args.len()];
+        self.unseen_writes(&args, &unseen, &self.who(callee), e.line)
     }
 
     fn method_call(&mut self, e: &Expr, recv: &Expr, args: &[Arg]) -> R<()> {
         self.calls.push(Vec::new());
-        let params = match self.t.methods.get(&e.id) {
+        let def = self.t.methods.get(&e.id).copied();
+        let params = match &def {
             Some(def) => {
                 let sig = &self.t.sigs[def];
                 let (mode, _) = sig.receiver.expect("a method call calls a method");
@@ -1261,10 +1295,65 @@ impl Lower<'_> {
                 vec![Mode::Let; args.len()]
             }
         };
-        for (a, m) in args.iter().zip(params) {
-            self.arg(&a.expr, m, Site::Sink)?;
+        for (a, m) in args.iter().zip(&params) {
+            self.arg(&a.expr, *m, Site::Sink)?;
         }
-        self.finish_call(e)
+        self.finish_call(e)?;
+        let Some(def) = def else { return Ok(()) };
+        let recv_mode = self.t.sigs[&def].receiver.expect("a method call calls a method").0;
+        let all = std::iter::once(recv).chain(args.iter().map(|a| &a.expr));
+        let args: Vec<_> = all.zip(std::iter::once(recv_mode).chain(params)).collect();
+        self.unseen_writes(&args, &self.unseen(def), &self.callee_name(def), e.line)
+    }
+
+    /// For each of `def`'s arguments, receiver first: whether its body
+    /// cannot see what that argument holds, as where the parameter's
+    /// type is generic (an `impl`'s parameter, a trait's `Self`, the
+    /// function's own): there no type parameter holds a borrow.
+    fn unseen(&self, def: Def) -> Vec<bool> {
+        let Some(sig) = self.t.sigs.get(&def) else { return Vec::new() };
+        let receiver = sig.receiver.map(|_| match def {
+            Def::Method(imp, _) => crate::types::is_generic(&self.t.impl_self[&imp]),
+            _ => true,
+        });
+        receiver
+            .into_iter()
+            .chain(sig.params.iter().map(|p| crate::types::is_generic(&p.ty)))
+            .collect()
+    }
+
+    fn callee_name(&self, def: Def) -> String {
+        self.t.sigs.get(&def).map_or(String::new(), |s| s.name.clone())
+    }
+
+    /// A call of code that cannot see what an `inout` argument holds
+    /// (`unseen`) may put any `sink` argument that holds a borrow in it,
+    /// as `target = value` would (section 26): each such pair is checked
+    /// and held so, after the call.
+    fn unseen_writes(
+        &mut self,
+        args: &[(&Expr, Mode)],
+        unseen: &[bool],
+        callee: &str,
+        line: usize,
+    ) -> R<()> {
+        for (&(target, m), &blind) in args.iter().zip(unseen) {
+            if m != Mode::Inout || !blind || !self.holds(target) {
+                continue;
+            }
+            let root = self.place_of(target);
+            let name = match &root {
+                Root::Local(p) => self.t.program.locals[p.root.0 as usize].name.clone(),
+                _ => self.who(target),
+            };
+            for &(value, vm) in args {
+                let borrows = self.t.types.get(&value.id).is_some_and(|ty| self.t.holds_borrow(ty));
+                if vm == Mode::Sink && borrows {
+                    self.assign_holder(&root, target, value, line, Some((callee, &name)))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn arg(&mut self, e: &Expr, m: Mode, site: Site) -> R<()> {

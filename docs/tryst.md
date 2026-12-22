@@ -1606,16 +1606,19 @@ fn main() -> Word {
 ```
 
 ```text
+struct Dev { id: Word }
+
 fn main() -> Word {
-    let v = [4, 5, 6];
-    let h;
-    {
-        let w = v[..];
-        h = Holder { f: fn(j) w[j] };   // refused: h holds w, a
-    }                                   // borrow, past its block
-    h.call(0)
+    let h = {
+        let d = Dev { id: 3 };
+        Holder { f: fn(j) d.id + j }    // borrows d, which ends here
+    };
+    h.call(4)
 }
 ```
+
+This is refused with "`h` holds a borrow of `d`, which cannot outlive
+its block".
 
 Misuse is refused naming the closure and the trait. A `FnOnce` value
 called twice is a use of a moved value (section 8); a closure that
@@ -1932,6 +1935,19 @@ fn main() -> Word {
     read(v[..]) + sum_copied(v[..])
 }
 ```
+
+**Writes the caller cannot see.** A parameter, or a closure's capture,
+is a place its caller or maker owns, so a borrow-holding value is never
+assigned to one: the caller would not see the borrow. Generic code
+cannot see one either, since a type parameter holds no borrow until it
+is instanced, and nor can a call of a value whose body is not known
+here (a type parameter with an `Fn` bound, or a closure written in
+generic code). So at a call of such code, each `inout` argument of a
+borrow-holding type is taken as assigned each `sink` argument that
+holds a borrow: the rules above apply at the call, and the place holds
+those borrows from there on. With `fn put[T](inout h: T, sink x: T)`,
+`put(inout w, W { v: b[..] })` is refused where `w = W { v: b[..] }`
+would be, and otherwise `w` holds `b`.
 
 **Returning one.** A function may return a borrow-holding value in one
 way: it says so with `from`, as section 19 does for a slice, and

@@ -10514,7 +10514,13 @@ entry records why the language came out as written, so that part 2
    type, and a borrow-holding value moved in through a `sink` parameter
    may come out inside a new one, which is how an adapter returns the
    iterator it was given (decisions made in the document: the design
-   says only "a return other than a `from` projection").
+   says only "a return other than a `from` projection"). Giving one to
+   a `sink` parameter is safe because nothing the callee can store it
+   in goes unseen: a closure's body treats its captures as parameters,
+   which it cannot assign a borrow to, and a call of generic code (or
+   of a value whose body is not known here) treats each `inout`
+   argument of a borrow-holding type as assigned each `sink` argument
+   that holds a borrow, at the call, where the types are known.
 6. **The adapters are the ones the proof uses.** `map`, `filter`,
    `enumerate`, `take`, `sum`, `count`, `all`, `any`, `position`,
    `find`, `max` and `min` on iterators, and `map`, `and_then`,
