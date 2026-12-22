@@ -214,7 +214,8 @@ detrytus run --disk disk.img
 ```
 
 At a terminal it stops at a `boot>` prompt first: press Enter, or wait
-five seconds, to boot, or type `help`.
+five seconds, to boot, or type `help`. `boot -s` asks the image to start
+single-user, if it knows how.
 
 To put the machine on a network and forward port 2222 on your computer
 to its ssh server:
