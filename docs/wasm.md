@@ -26,7 +26,7 @@ The module imports nothing and needs no generated glue.
 | `buffer(len) -> ptr` | a buffer of `len` bytes for the next `boot` or `feed` argument |
 | `boot(seed, harts) -> i32` | boot the disk in the buffer (a `--disk` file's bytes: two per tryte, little-endian) on `harts` harts (1 to 729, as `--harts`); `seed` seeds the entropy CSR. 0, or -1 with the reason in the output buffer |
 | `feed()` | type the UTF-8 text in the buffer |
-| `resize(rows, columns)` | the console's size registers |
+| `resize(rows, columns)` | the console's size registers. Set before the first `run`, they make the boot ROM stop at its `boot>` prompt for up to five seconds (platform.md, Booting from a disk); a page that wants none types a newline first (`feed`), or sets the size later |
 | `run(micros, mono_nanos, budget) -> i32` | one turn: the time now, then up to `budget` steps. 0 busy, 1 idle, 2 powered off, 3 failed, -1 with nothing booted |
 
 A step is a round: every running hart executes once. With several busy

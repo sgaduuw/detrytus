@@ -10978,3 +10978,40 @@ Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
 Almost all of it is the loops; from 3 adds a little and shortens the
 code. At 2 a `tfill` and two stores cost the same, and
 the file server has none that matter.
+
+### 2026-12-22 · The boot ROM asks first: a `boot>` prompt
+
+Eelco wanted the feel of an OpenBSD or Sun machine on a serial console,
+and a firmware prompt is most of that for little machinery. The ROM now
+stops at `boot> `, modelled on OpenBSD's boot loader rather than
+OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
+`machine`, `help` and `halt` (platform.md, Booting from a disk).
+
+- **It asks only when someone is there, by two registers that existed.**
+  The console has a size and has no input waiting. `--input` always has
+  something waiting (its text, or the closed console behind it), so the
+  ROM never reads a character meant for the image and scripted runs print
+  what they did. A pipe has no size, so a container's `--live` console
+  boots at once. Rejected: a flag or a register that says "interactive",
+  which would be a second way to say what these two already do.
+- **It polls, asleep.** `wrs` with a deadline 20,000 ticks away, on a
+  reservation of its own that an `sc` then ends, so waiting costs the
+  host 50 wake-ups a second and the interrupt controller, `ie` and the
+  reservation are as reset left them when the image starts. Enabling the
+  console's interrupt would wake it at once, and leave more to put back.
+- **The five seconds are the monotonic clock's.** Counted in `time` they
+  took 6.9 at a terminal (measured): a live console never moves `time`
+  past the deadline waited for, so what the host overslept on each of
+  250 waits was lost.
+- **A failed boot asks again** when it had asked before, as OpenBSD's
+  does. Unattended it still powers off with status 1. A console that
+  closes at the prompt counts as unattended from then on, since asking
+  again would find it closed for ever.
+- **No `ls`, no naming a kernel.** A disk has one boot record, and a
+  filesystem reader in the ROM would tie it to trylobite's format.
+- **Not yet: `boot -s`.** A flag for the image needs a register the boot
+  protocol does not define. `a0` will not do: trylobite's firmware takes
+  a nonzero `a0` for the address to enter the kernel at.
+
+MEASURED: the ROM takes 1,264 of the 9,842 trytes from address 0 to the
+end of the boot page (371 before).

@@ -317,4 +317,44 @@ mod tests {
             assert_eq!(s.run(0, 0, 10), turn);
         }
     }
+
+    /// A blank disk at the boot prompt, on a page that has given its size.
+    fn at_the_prompt() -> Session {
+        let Ok(mut s) = Session::boot(&vec![0; 2 * BLOCK_TRYTES], 1, 1) else { panic!("boot") };
+        s.resize(24, 80);
+        assert_eq!(s.run(0, 0, 1_000_000), Turn::Idle);
+        assert_eq!(s.take_output(), ">> Detrytus BOOT 1.0\nboot> ");
+        s
+    }
+
+    #[test]
+    fn the_boot_prompt_boots_by_itself_after_five_seconds() {
+        let mut s = at_the_prompt();
+        assert_eq!(s.run(0, 4_999_000_000, 1_000_000), Turn::Idle);
+        assert_eq!(s.take_output(), "", "too early");
+        // It looks at the clock every 20,000 ticks, more than one turn's.
+        for _ in 0..3 {
+            assert_eq!(s.run(0, 5_000_000_000, 1_000_000), Turn::Idle);
+        }
+        // The disk is blank, so booting it fails, which asks again.
+        assert_eq!(s.take_output(), "\nboot: no boot record in block 0\nboot> ");
+        // It gives up once: the second prompt waits for good.
+        for second in 5..100 {
+            assert_eq!(s.run(0, second * 1_000_000_000, 1_000_000), Turn::Idle);
+        }
+        assert_eq!(s.take_output(), "");
+    }
+
+    #[test]
+    fn a_key_at_the_boot_prompt_stops_the_countdown() {
+        let mut s = at_the_prompt();
+        s.feed("h");
+        for second in 0..100 {
+            assert_eq!(s.run(0, second * 1_000_000_000, 1_000_000), Turn::Idle);
+        }
+        assert_eq!(s.take_output(), "h");
+        s.feed("alt\n");
+        let off = (0..3).map(|_| s.run(0, 0, 1_000_000)).last().unwrap();
+        assert_eq!(off, Turn::Off(0));
+    }
 }
