@@ -96,13 +96,34 @@ impl Lower<'_, '_> {
         out: &[Reg],
         end: &str,
     ) -> R<()> {
-        for arm in arms {
+        for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
+            let start = self.body.len();
             self.test(&arm.pat, ty, v, &next);
+            let tested = start..self.body.len();
             self.arm(arm, bound, out, end)?;
-            self.label(&next);
+            self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         Ok(())
+    }
+
+    /// The label a failed test of an arm's pattern jumps to, after the
+    /// arm: the next arm's test, or, after the last arm, a panic. The
+    /// exhaustiveness check leaves no value for a failed test of the last
+    /// arm, but the back end cannot know that: on to the match's end,
+    /// that path would reach it with no result, which would then be live
+    /// from the function's start, and a chain of matches (each `unwrap`
+    /// of `x.checked_add(1).unwrap()...`) would hold every link's result
+    /// at once. The panic is a cold block, put after the return and kept
+    /// once a function; it is made only if the test (the lines `tested`)
+    /// jumps to `next`.
+    fn after_arm(&mut self, next: &str, last: bool, tested: std::ops::Range<usize>) {
+        self.label(next);
+        let jumps =
+            || self.body[tested.clone()].iter().any(|l| l.split([' ', ',']).any(|t| t == next));
+        if last && jumps() {
+            self.panic_with("no arm matched");
+        }
     }
 
     fn arm(&mut self, arm: &Arm, bound: &Loc, out: &[Reg], end: &str) -> R<()> {
@@ -227,13 +248,15 @@ impl Lower<'_, '_> {
         let (b, o) = self.memory(scrutinee)?;
         let out = self.vregs(words(&self.ty(e)));
         let end = self.new_label();
-        for arm in arms {
+        for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
+            let start = self.body.len();
             self.test_at(&arm.pat, &ty, b, o, &next);
+            let tested = start..self.body.len();
             let v = self.value(&arm.body)?;
             self.copy_into(&out, &v);
             self.emit(format!("j     {end}"));
-            self.label(&next);
+            self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         self.label(&end);
         Ok(out)

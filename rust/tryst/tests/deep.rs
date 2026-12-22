@@ -78,6 +78,32 @@ fn a_deep_chain_of_option_results_compiles() {
     assert_eq!(exit_within(src, 120), Ok(499));
 }
 
+/// A link's `Option` was given its address before its receiver, the rest
+/// of the chain, was worked out, so every link's address was live across
+/// the whole chain: the register allocator met them all at once, spilled
+/// about two a link, and took time quadratic in the chain's length
+/// (#211). An address made where it is used leaves nothing to spill: the
+/// frame holds no more than `ra`, `s0` and the links' `Option`s, and a
+/// long chain compiles well inside the bound.
+#[test]
+fn a_chain_of_option_results_keeps_one_address_at_a_time() {
+    let n = 450;
+    let src = format!(
+        "fn main() -> Word {{ let x: Word = 0; x{} }}",
+        ".checked_add(1).unwrap()".repeat(n)
+    );
+    let assembly = within(60, move || compiled(&src).assembly).expect("compiled in 60 s");
+    let main = &assembly[assembly.find("\nmain:\n").expect("a main")..];
+    let frame: i64 = main
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("addi  sp, sp, -"))
+        .expect("main has a frame")
+        .parse()
+        .unwrap();
+    // Two words for each link's `Option`: a tag and a word.
+    assert!(frame <= 3 * (2 + 2 * n as i64), "a frame of {frame} trytes: values spilled");
+}
+
 #[test]
 fn chains_inside_nested_arrays_compile() {
     // 60 arrays, each indexed, around chains of 14 sums: the nesting

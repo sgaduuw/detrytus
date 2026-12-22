@@ -10399,8 +10399,6 @@ have no entry of their own, and the calls that cross tasks.
 - A call of an `Order`-instanced function stores the constant `Order`
   argument, which the instance does not read: a dead store per call.
 - A tuple literal is not a constant, so a `static` cannot hold one.
-- `.checked_add(1).unwrap()` chains compile in roughly quadratic time:
-  499 links take about 10 s in a debug build.
 - Compile time is roughly cubic in the depth of an instance chain,
   which the 64-level limit bounds.
 - Trice's `long_call` and `detrytus ll`'s lowering store a call's stack
