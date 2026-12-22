@@ -11014,5 +11014,5 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
   protocol does not define. `a0` will not do: trylobite's firmware takes
   a nonzero `a0` for the address to enter the kernel at.
 
-MEASURED: the ROM takes 1,267 of the 9,842 trytes from address 0 to the
+MEASURED: the ROM takes 1,261 of the 9,842 trytes from address 0 to the
 end of the boot page (371 before).

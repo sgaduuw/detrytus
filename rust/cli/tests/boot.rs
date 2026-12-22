@@ -223,7 +223,7 @@ impl Live {
     fn at_a_terminal(disk: &Disk, name: &str, more: &str) -> Live {
         let path = disk.write(name);
         let run = format!(
-            "stty rows 24 cols 80; exec '{}' run {more} --disk '{}'",
+            "stty rows 24 cols 80 -icrnl; exec '{}' run {more} --disk '{}'",
             env!("CARGO_BIN_EXE_detrytus"),
             path.display()
         );
@@ -311,7 +311,10 @@ fn a_terminal_is_asked_in_either_mode() {
     for (name, mode) in [("rounds-tty", ""), ("threads-tty", "--threads")] {
         let mut run = Live::at_a_terminal(&Disk::bootable(), name, mode);
         run.prompts(1);
-        run.type_in("halt\n");
+        // Enter as the key sends it: detrytus has the terminal make it a
+        // newline, though this one was not doing so. If it did not, Ctrl-D,
+        // which closes the console, would boot instead (status 7).
+        run.type_in("halt\r\x04");
         let (status, out) = run.end();
         assert_eq!(status, 0, "{name}: {out}");
     }
@@ -342,6 +345,14 @@ fn a_line_can_be_corrected_and_an_unknown_one_asks_again() {
 }
 
 #[test]
+fn a_line_ending_in_crlf_is_one_enter() {
+    let (status, out) = attended(&Disk::bootable(), "crlf", &[], &["help\r\n", "halt\r\n"]);
+    assert_eq!(status, 0, "{out}");
+    let (status, _) = attended(&reader(), "crlf-image", &[], &["boot\r\nA"]);
+    assert_eq!(status, 65, "the image reads what follows the line");
+}
+
+#[test]
 fn a_line_too_long_keeps_its_first_72_characters() {
     let line = format!("{}\n", "x".repeat(100));
     let (_, out) = attended(&Disk::bootable(), "long", &[], &[&line, "halt\n"]);
@@ -362,8 +373,6 @@ fn a_console_that_closes_at_the_prompt_boots_or_powers_off() {
     for (disk, name, typed, status, end) in [
         (Disk::bootable(), "closed", "", 7, "booted from the disk\n"),
         (Disk::bootable(), "half", "halt", 7, "booted from the disk\n"),
-        // A terminal may send Enter as it is, a carriage return.
-        (Disk::bootable(), "return", "halt\r", 0, "boot> halt\n"),
         (Disk::new(2), "closed-blank", "", 1, "boot: no boot record in block 0\n"),
     ] {
         let mut run = Live::start(&disk, name, &SIZED);
