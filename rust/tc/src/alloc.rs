@@ -865,11 +865,11 @@ impl Graph {
     /// How good a register is to spill while it has `degree` neighbours:
     /// the more neighbours it frees a register for, and the fewer loads
     /// and stores it would need, the better (#125). A spill's own
-    /// temporary is worth nothing, so simplify takes it out last and it
-    /// is coloured before the values beside it: spilling it would only
-    /// make another just like it.
+    /// temporary, or a register `legalise` made, is worth nothing, so
+    /// simplify takes it out last and it is coloured before the values
+    /// beside it: spilling it would only make another just like it.
     fn spill_worth(&self, v: usize, degree: usize) -> u64 {
-        if self.names[v].starts_with(SPILL) {
+        if made_here(&self.names[v]) {
             return 0;
         }
         ((degree as u64) << 24) / self.cost[v].max(1)
@@ -1275,12 +1275,14 @@ fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str
         if free.is_empty() {
             // A spill's own temporary lives across one instruction:
             // spilling it again only makes another just like it, for
-            // ever. Spill the value live beside it best to spill instead.
-            let pick = if names[v].starts_with(SPILL) {
+            // ever. So may a register `legalise` made: in a frame past an
+            // immediate's reach its reload is built in `%far` registers
+            // again. Spill the value live beside it best to spill instead.
+            let pick = if made_here(&names[v]) {
                 adj[v]
                     .iter()
                     .copied()
-                    .filter(|&n| n < g.virt && !names[n].starts_with(SPILL))
+                    .filter(|&n| n < g.virt && !made_here(&names[n]))
                     .max_by_key(|&n| g.spill_worth(n, adj[n].len()))
                     .unwrap_or(v)
             } else {
@@ -1350,6 +1352,12 @@ fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str
 /// use, store it after each write, through a new short-lived register.
 /// The prefix of a spill's temporaries (spill).
 const SPILL: &str = "%spill";
+
+/// Whether `name` is a register the allocator made itself, for a spill
+/// ([`spill`]) or an immediate out of reach ([`legalise`]).
+fn made_here(name: &str) -> bool {
+    name.starts_with(SPILL) || name.starts_with(FAR)
+}
 
 fn spill(lines: &mut Vec<Line>, v: &str, off: i128, fresh: &mut usize) {
     let mut out = Vec::with_capacity(lines.len());
@@ -2336,6 +2344,62 @@ mod tests {
         let in_loop = &out[start..end];
         assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
+    }
+
+    /// A register `legalise` made is never the one spilled, as a spill's
+    /// own temporary is not: in a frame past an immediate's reach its
+    /// reload would be built in `%far` registers again. Two loads of one
+    /// far place share their address (reuse), which then lives across
+    /// more values than there are registers.
+    #[test]
+    fn a_far_address_is_not_the_value_spilled() {
+        // Loads from far down the frame, from far into what a0 points
+        // at, and those stored far down the frame.
+        let shapes = [
+            |c: i128| vec![format!("lw %c{c:03}, {}(s0)", -24_000_000 + 3 * c)],
+            |c: i128| vec![format!("lw %c{c:03}, {}(%p)", 22_000_000 + 3 * c)],
+            |c: i128| {
+                vec![
+                    format!("lw %c{c:03}, {}(%p)", 22_000_000 + 3 * c),
+                    format!("sw %c{c:03}, {}(s0)", -24_000_000 - 3 * c),
+                ]
+            },
+        ];
+        for (n, shape) in [22, 25, 30, 40, 60].into_iter().flat_map(|n| shapes.map(|s| (n, s))) {
+            let mut body = vec!["mv %p, a0".to_string()];
+            body.extend((0..n).flat_map(shape));
+            body.push("lw %first, 22500000(%p)".into());
+            body.push("li %s, 0".into());
+            for c in 0..n {
+                body.push(format!("add %s, %s, %c{c:03}"));
+                body.push(format!("sw %s, {}(%p)", 23_000_000 + 3 * c));
+            }
+            body.extend(
+                ["lw %again, 22500000(%p)", "add %s, %s, %again", "add %s, %s, %first"]
+                    .map(String::from),
+            );
+            body.push("mv a0, %s".into());
+            let mut lines = parse(body.into_iter().map(|l| format!("        {l}")).collect());
+            // `finish`'s rounds, keeping what each spills.
+            let mut fresh = 0;
+            legalise(&mut lines, &mut fresh);
+            clean(&mut lines);
+            let mut spilled: Vec<String> = Vec::new();
+            loop {
+                dead_code(&mut lines, 1);
+                coalesce(&mut lines, 1);
+                let Err(vs) = colour(&lines, 1) else { break };
+                assert!(spilled.len() < 1000, "{n}: spilling for ever");
+                for v in vs {
+                    let off = -3 * (2 + 8_000_000 + spilled.len() as i128 + 1);
+                    spill(&mut lines, &v, off, &mut fresh);
+                    spilled.push(v);
+                }
+                legalise(&mut lines, &mut fresh);
+            }
+            assert!(!spilled.is_empty(), "{n}: nothing spilled");
+            assert!(spilled.iter().all(|v| !v.starts_with(FAR)), "{n}: {spilled:?}");
+        }
     }
 
     /// Whether every offset and `addi` immediate of `out` fits 16 trits.
