@@ -1,6 +1,6 @@
 # Tryst
 
-Version 0.5.1, **draft**. Sections 1 to 11 are stage 1 of the language,
+Version 0.5.2, **draft**. Sections 1 to 11 are stage 1 of the language,
 sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
 overflow traps in test builds, atomics and a thread-safety rule, and
@@ -616,6 +616,35 @@ and which never returns: the bare-machine start code prints
 `panicked: ` and the message and ends the line with a newline, then
 stops the machine with exit status 1. Nothing is unwound.
 
+**Debug asserts.** `debug_assert(c)` and `debug_assert_eq(a, b)` take
+the operands `assert` and `assert_eq` take and panic with the same
+messages, `assert failed` and `assert_eq failed`, but only in a build
+that runs them: one with `--checks`, and every test image (section 11).
+Any other build leaves them out: nothing of them is in its output, no
+code, no data, and they cost no steps. They are for checks too costly to
+make on every call of a program that ships, such as a data structure's
+invariants.
+
+They are checked in every build all the same: names, types, moves and
+borrows, as any other expression is, so a program with an error in one
+is refused whether its build runs it or not, and a check cannot rot
+unseen in the builds that skip it. Only the evaluation is left out, so
+whatever the condition or an operand does, such as calling a function
+that writes a static, happens only in a build that runs it. A program
+must not rely on such effects: a correct one computes the same with
+checks or without.
+
+```rust
+fn take(inout free: Word, n: Word) {
+    free -= n;
+    debug_assert(free >= 0);
+}
+```
+
+`--checks` goes with `-S`, `--section` (section 28) and `--crate`; a
+test image runs them without it. It turns on nothing else: arithmetic
+still wraps, as in every build but a test image (section 21).
+
 **The bare machine's memory.** A program built for the bare machine
 lays out RAM ([`platform.md`](platform.md), Memory map) from the bottom
 up:
@@ -726,8 +755,8 @@ test adds ... ok
 test num::wraps ... panicked: assert_eq failed
 ```
 
-`detrytus run` runs the image. A test build also traps arithmetic
-overflow (section 21).
+`detrytus run` runs the image. A test build also runs the debug asserts
+(section 9) and traps arithmetic overflow (section 21).
 
 ## 12. What is still missing
 
@@ -2044,8 +2073,10 @@ detrytus tryst fsd/lib.tst --crate tryfs=tryfs/lib.tst \
 output it is refused, since an image needs start code. With
 `--section PREFIX` it writes a **section**: code and data that an
 assembly program includes as a part of itself, not a program of its own.
-`--section` is valid only with `-S`, and not with `--test`. A section
-differs from a program's assembly in four ways:
+`--section` is valid only with `-S`, and not with `--test`; with
+`--checks` a section runs its debug asserts (section 9), so a server
+can be built with its checks on while its tests run in a test image. A
+section differs from a program's assembly in four ways:
 
 - no start code: no `_start`, `putc` or `tryst_panic`, since the host
   provides them (a section's own `panic` calls `tryst_panic`, which the
