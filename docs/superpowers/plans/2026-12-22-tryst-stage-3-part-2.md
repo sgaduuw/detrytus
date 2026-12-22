@@ -25,7 +25,7 @@ Approving this plan accepts these. Each departs from the design or settles somet
 - The language is `docs/tryst.md` 0.5.2 plus sections 29 to 31, which Task 1 adds; where they disagree with this plan, `docs/tryst.md` wins. The tables below are what Task 1 writes.
 - The compiler depends on `detrytus-tc` and `detrytus-asm` only.
 - Errors are `file:line: message`, one per run, in plain words that name the fix; a refused program exits with `BAD_INPUT`; no input panics or overflows the compiler. A feature not built yet is refused through `error::not_yet`.
-- **A program that uses none of this compiles to the same assembly, byte for byte.** `tryst_brk` and `tryst_write` are therefore written only into programs that reach them. The goldens do not change, and neither does the output for trylobite's `tryst/tryfs` and `tryst/fsd` at the pin.
+- **A program that uses none of this compiles to the same assembly, byte for byte.** `tryst_brk` and `tryst_write` are therefore written only into programs that reach them, on the bare machine and in the guest. The goldens do not change, and neither does the output for trylobite's `tryst/tryfs` and `tryst/fsd` at the pin.
 - One concern per file. `check.rs` (1,769 lines), `parse.rs` (2,628) and `flow/lower.rs` (1,725) take calls into new files, not new bodies.
 - Each new test is watched failing once. A test of dropping counts drops and checks their order; "it ran" is not a test of it.
 - No binary in the language. Numbers print in decimal.
@@ -51,7 +51,7 @@ Approving this plan accepts these. Each departs from the design or settles somet
 | A temporary left by an early exit | Dropped: in `f(make(), other()?)` the first argument is dropped when `?` returns, and so are the fields already built of a half-built literal |
 | `let _ = e;` and `e;` | Drop the value at once |
 | Dropping early | `drop(x)`, a prelude `fn drop[T](sink x: T) {}`. Every call that resolves to `Drop::drop` is refused, naming it: `x.drop()` and `Drop::drop(inout x)`. `Drop` is not a bound, so generic code cannot call it either |
-| Assigning to a `static mut` | Drops the old value, as any assignment: a static always holds one |
+| Assigning to a `static mut` | Drops the old value, as any assignment: a static always holds one. An `extern static` may not, so one of a type that needs dropping is refused |
 | Refused | Moving a field out of a type that implements `Drop`; `Drop` on a `Copy` type, or deriving `Copy` or `Clone` on one; an `impl` for only some instances (`impl Drop for Vec[Word]`); a value that needs dropping as a `sink` argument of an `extern fn` |
 | `Drop` on a borrow-holding type | Refused, for a type or an instance. Its `drop` would read the borrow at the end of the block, later than the last use the exclusivity check goes by |
 
@@ -72,7 +72,7 @@ Five builtins, all `unsafe`, `T` taken from the pointer:
 | Question | Decision |
 |---|---|
 | `v[i]`, `v[a..b]`, `v[..]` | On a `Vec` or `String`, a place rooted at the `Vec`, checked as an array's: `v[i].f = e`, `inout v[i]`, `match v[i]`. Compiler-known, for the library's two types only. `Index` stays refused for programs |
-| `*b` | On a `Box`, its contents, with no `unsafe` |
+| `*b` | On a `Box`, its contents, with no `unsafe`: a place rooted at the `Box`, borrowed and checked as a field of it would be. Moving out of it is refused, naming `into_inner` |
 | Slice methods and `for` | Through a view: `v[..].position(..)`, `for x in v[..]`. No conversion from `Vec` to `[T]` is made unasked; the error says to write `v[..]` |
 | Borrows in a collection | `Vec` or `Box` of a borrow-holding type is refused, as section 26 says of collections |
 | `String` | Its trytes are read only through `s[i]` and `s[a..b]`, so its text stays text. A cut inside a two-tryte character panics with `not a character boundary` |
@@ -161,13 +161,14 @@ Each states the expected result and where it is tested. Those that say what happ
 - **A place whose address or view is kept while a later operand changes it is accepted today.** On arrays the later change is seen; on a `Vec` that grew, it is a read of freed memory. All of these run today: `see(a[i], change(inout a))` on a `Copy` struct, `a[0].see(change(inout a))`, a closure call and a tuple with the same shape, `a[0] == change(inout a)` on structs, `W { v: a[..], n: change(inout a) }`, `s.v[0][grow(inout s)]` and `s.v[0][..grow(inout s)]`. Expected: each refused, naming the place and the change. (Task 2)
 - `v[i] = e` and `v[i] += e` work out `e` first and the place after, so an `e` that changes `v` is sound and stays accepted. Expected: a test pins that order. (Task 6)
 - **A generic function that swaps two `inout` values moves borrows past the exclusivity check today**, and a view then outlives its array. Expected: unreachable from safe code, by the refusal of `take`, `put` and `copy` above; `docs/tryst.md` says that `unsafe` code copying a `T` through a pointer has the same duty. (Task 5, Task 7)
-- **Moving or assigning a value while a view of it is used later is refused today.** Expected: still so for a `Vec`, for `drop(v)`, `v.push(..)`, `replace(inout v, ..)`, and inside `match v[i]` and `for x in v[..]`. (Task 6)
+- **A `Copy` struct put in a literal is copied at once**, so `Q { p: a[0], n: change(inout a) }` is sound and stays accepted. (Task 2)
+- **Moving or assigning a value while a view of it is used later is refused today.** Expected: still so for a `Vec`, for `drop(v)`, `v.push(..)`, and inside `match v[i]` and `for x in v[..]` (Task 6), and for `replace(inout v, ..)` (Task 7).
 - **A trait method may itself be generic today**, which `Show` rests on. (Task 8)
 - Drop flags: a value moved in one arm, in a loop that then breaks, before a `?`, and by part (`p.left` in one arm, `p.right` in the other). Expected: each part dropped exactly once on each path. (Task 4)
 - A generic function at a `Copy` type and at one that needs dropping: no flag and no call in the first, one drop in the second. `MoveInfo` leaves generic bodies out today and records whole locals only. (Task 4)
 - `x = f(x)`: no drop of the old `x`. `x = g(x[..])`: one, after `g`. (Task 4)
 - `Some(_)` matched on an owned value: the payload is dropped, once, and the parts a pattern bound are not dropped again. (Task 4)
-- A closure that moved a `String` in: called through `FnOnce`, passed on and called, never called. One drop each. (Task 4)
+- A closure that moved an owned value in: called through `FnOnce`, passed on and called, never called. One drop each. (Task 4)
 - Zero-size elements, `Vec[()]`: pushes, counts and drops with no division by zero and no allocation. (Task 6)
 - Sort with a comparison that contradicts itself: some order, every element still there once. (Task 7)
 - A `Vec` that grows at the top of the heap is not copied; one with a block after it is. (Task 5)
@@ -183,7 +184,7 @@ Each states the expected result and where it is tested. Those that say what happ
 
 - [ ] **Step 1:** Write sections 29 to 31 from the tables above, each with a complete example program and the value its text works out.
 - [ ] **Step 2: Failing tests:** `a_struct_reaches_itself_through_a_generic_pointer`, `an_enum_does`, `two_types_reach_each_other`, `a_type_that_grows_at_each_step_is_refused` (`struct S[T] { p: Hold[S[(T, T)]] }` used at `Word`, which hangs the compiler today; the direct `p: *mut S[(T, T)]` compiles today and still does), `a_struct_that_holds_itself_directly_is_refused`.
-- [ ] **Step 3: Run** `cargo test -p detrytus-tryst --test recursive_types`: FAIL (the first with a stack overflow). **Step 4: Implement:** find which walk recurses first (a debugger's backtrace, not a guess), then give each such walk the set of instances it is inside; one met again adds nothing. A growing type never meets itself, so the walk also stops at the depth `mono` allows (64), with an error. **Step 5: Run**: PASS.
+- [ ] **Step 3: Run** `cargo test -p detrytus-tryst --test recursive_types`: FAIL (the first with a stack overflow). **Step 4: Implement:** find which walk recurses first (a debugger's backtrace, not a guess), then give each such walk the set of instances it is inside; one met again adds nothing. A growing type never meets itself, so the walk also stops, with an error, at the two limits `mono` has: `DEPTH` (64) and `PARTS` (65,536 parts in one type), whichever comes first. The depth alone is not enough: this type doubles at each level. The test has a time limit. **Step 5: Run**: PASS.
 - [ ] **Step 6: Commit** `docs: tryst.md 0.6, dropping, the heap and text` and `fix: tryst accepts a type that reaches itself through a pointer`.
 
 ### Task 2: A place stays borrowed until it is used
@@ -192,8 +193,8 @@ Each states the expected result and where it is tested. Those that say what happ
 
 The rule: when an operand is a place whose address or view the code keeps while a later operand of the same expression runs, it is borrowed from then until the expression uses it. A scalar read into a register at once is not kept.
 
-- [ ] **Step 1: Failing tests:** one for each shape in Review Focus, each expecting the refusal and the two names in it; and `a_scalar_operand_is_read_at_once` (`f(a[0], change(inout a))` on `Word`s stays accepted).
-- [ ] **Step 2: Run** `cargo test -p detrytus-tryst --test borrows`: FAIL (the programs compile). **Step 3: Implement**, for every operand list at once: arguments, receivers, comparisons, literals, tuples, indexes and range bounds. **Step 4: Run**: PASS.
+- [ ] **Step 1: Failing tests:** one for each shape in Review Focus, each expecting the refusal and the two names in it; and `a_scalar_operand_is_read_at_once` (`f(a[0], change(inout a))` on `Word`s stays accepted) and `a_struct_copied_into_a_literal_is_not_kept`.
+- [ ] **Step 2: Run** `cargo test -p detrytus-tryst --test borrows`: FAIL (the programs compile). **Step 3: Implement**, for every operand list at once: arguments, receivers, comparisons, literals, tuples, indexes and range bounds. What is kept is what lowering passes by address, or holds as a view; both ask one function, so that they cannot disagree. **Step 4: Run**: PASS.
 - [ ] **Step 5:** Compile trylobite's Tryst trees. Report anything now refused, with the line; do not weaken the rule to pass it.
 - [ ] **Step 6: Commit** `fix: tryst holds a place borrowed while later operands run`.
 
@@ -220,7 +221,7 @@ The rule: when an operand is a place whose address or view the code keeps while 
 
 ### Task 5: The memory builtins and the heap
 
-**Files:** Create `rust/tryst/src/check/memory.rs`, `rust/tryst/src/lower/memory.rs` (the five builtins), `rust/tryst/src/library/heap.tst`; Modify `load.rs` (the library is several files, all the one module `prelude`, each error naming its own file), `resolve.rs` (`BUILTINS`, `START_SYMBOLS`), `emit.rs`; create `rust/tryst/src/start_heap.s` (`tryst_brk`: from the end of the program to the end of RAM) and `start_write.s` (`tryst_write`: the console, for both streams), each added after `start.s` only when reached; Test `rust/tryst/tests/memory.rs`, `rust/tryst/tests/heap.rs`.
+**Files:** Create `rust/tryst/src/check/memory.rs`, `rust/tryst/src/lower/memory.rs` (the five builtins), `rust/tryst/src/library/heap.tst`; Modify `lower/mono.rs` (sees the builtins; keeps the line of each call, so that a refused instance is reported at the nearest caller outside the library), `load.rs` (the library is several files, all the one module `prelude`, each error naming its own file), `resolve.rs` (`BUILTINS`, `START_SYMBOLS`), `emit.rs`; create `rust/tryst/src/start_heap.s` (`tryst_brk`: from the end of the program to the end of RAM) and `start_write.s` (`tryst_write`: the console, for both streams), each added after `start.s` only when reached; Test `rust/tryst/tests/memory.rs`, `rust/tryst/tests/heap.rs`.
 
 **Interfaces (the library's own, not `pub`):** `heap_alloc(size) -> Word`, `heap_free(at, size)`, `heap_grow(at, old, new) -> Word`. Sizes in trytes; an address, or the panic.
 
@@ -232,7 +233,7 @@ The rule: when an operand is a place whose address or view the code keeps while 
 
 **Files:** Create `rust/tryst/src/library/vec.tst`, `library/boxed.tst`, `rust/tryst/src/check/heap_place.rs` (the one test for "a place through a library type"); Modify `check/place.rs`, `flow/lower.rs`, `exclusive.rs`, `lower/place.rs` (the header is read after the index is known), `error.rs`; Test `rust/tryst/tests/vec.rs`, `rust/tryst/tests/boxed.rs`, `borrows.rs`.
 
-- [ ] **Step 1: Failing tests:** every method in the API at `Word`, at `Tryte` and at the `Noisy` type, with drops counted: `truncate`, `remove`, `retain` and overwriting each drop exactly what they should. Then `an_element_is_matched_and_changed_in_place`, `a_vec_of_vecs`, `every_kept_place_is_refused_on_a_vec_too`, `a_value_that_changes_the_vec_is_stored_after`, `a_view_stops_push_move_and_drop`, `an_element_does_not_move_out`, `a_vec_of_a_borrow_is_refused`, `a_programs_own_vec_is_its_own`, `zero_size_elements`, `a_tree_of_boxes`, `ten_thousand_boxes_drop`, `for_over_a_vec_says_to_write_a_view`.
+- [ ] **Step 1: Failing tests:** every method in the API at `Word`, at `Tryte` and at the `Noisy` type, with drops counted: `truncate`, `remove`, `retain` and overwriting each drop exactly what they should. Then `an_element_is_matched_and_changed_in_place`, `a_vec_of_vecs`, `every_kept_place_is_refused_on_a_vec_too`, `and_on_a_box` (`see(*b, change(inout b))`), `a_boxs_contents_do_not_move_out`, `a_value_that_changes_the_vec_is_stored_after`, `a_view_stops_push_move_and_drop`, `an_element_does_not_move_out`, `a_vec_of_a_borrow_is_refused`, `a_programs_own_vec_is_its_own`, `zero_size_elements`, `a_tree_of_boxes`, `ten_thousand_boxes_drop`, `for_over_a_vec_says_to_write_a_view`.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run**: PASS.
 - [ ] **Step 5: Commit** `feat: Vec and Box`.
 
@@ -240,7 +241,7 @@ The rule: when an operand is a place whose address or view the code keeps while 
 
 **Files:** Create `library/string.tst`, `library/sort.tst`; Modify `prelude.tst` (`replace`, `swap`, `Option::take`, the slice methods), `check/derive.rs` (the refusal naming the field); Test `rust/tryst/tests/string.rs`, `rust/tryst/tests/sort.rs`.
 
-- [ ] **Step 1: Failing tests:** every method; `replace_swap_and_take_refuse_a_borrow_holder`; `compare_text_orders_by_code_point` (all pairs of: empty, `a`, `ab`, `é`, U+2672 (9,842, the first that takes two trytes), U+1D11E, U+10FFFF, against their code points); `a_cut_inside_a_character_panics`; `parse_word_takes_the_range_and_no_more` (both ends, one past each, empty, `-`, `+5`, a space). `sort_by`: against Rust's `sort_by` on 200 seeded inputs of length 0 to 200 with many equal keys, checking stability; `Noisy` elements all survive; `a_comparison_changes_its_captures`; `a_comparison_that_contradicts_itself_loses_nothing`.
+- [ ] **Step 1: Failing tests:** every method; `replace_swap_and_take_refuse_a_borrow_holder` (each at the line of the program's own call); `compare_text_orders_by_code_point` (all pairs of: empty, `a`, `ab`, `é`, U+2672 (9,842, the first that takes two trytes), U+1D11E, U+10FFFF, against their code points); `a_cut_inside_a_character_panics`; `parse_word_takes_the_range_and_no_more` (both ends, one past each, empty, `-`, `+5`, a space). `sort_by`: against Rust's `sort_by` on 200 seeded inputs of length 0 to 200 with many equal keys, checking stability; `Noisy` elements all survive; `a_comparison_changes_its_captures`; `a_comparison_that_contradicts_itself_loses_nothing`.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** The sort is `bin/sort`'s bottom-up merge through one scratch block. **Step 4: Run**: PASS.
 - [ ] **Step 5: Commit** `feat: String, and sorting`.
 
@@ -265,7 +266,7 @@ The rule: when an operand is a place whose address or view the code keeps while 
 
 ### Task 10: The pin, the glue and the baseline
 
-**Files:** Modify `detrytus.rev` (its own commit), `lib/tryst-sys.s` (`tryst_brk` over `SYS_BRK`, `tryst_write` over `SYS_WRITE`, both made again after `E_INTR`); Test `tests/tstheap.tst`, `tests/test_tryst_programs.py`.
+**Files:** Modify `detrytus.rev` (its own commit), `tools/fs.py` (`tryst_host` adds each new file only when the program calls it; `lib/tryst-sys.s` goes into every program); Create `lib/tryst-brk.s` (`tryst_brk` over `SYS_BRK`), `lib/tryst-write.s` (`tryst_write` over `SYS_WRITE`, made again after `E_INTR`); Test `tests/tstheap.tst`, `tests/test_tryst_programs.py`.
 
 - [ ] **Step 1:** Record the Rust `sort`, `grep` and `ls` before anything changes: image size in trytes, and steps on one hart at a fixed seed, for `sort`, `sort -n` and `sort -u` of `tools/benchmark.py`'s 10,000 lines, `grep` over the same, and `ls -l bin`.
 - [ ] **Step 2: Failing tests:** `test_a_tryst_program_grows_its_heap_and_frees_it`, `test_out_of_memory_is_said_and_ends_the_program` (standard error and `RUST_PANIC`), `test_a_program_without_a_heap_is_no_larger` (the programs already ported, against their sizes before the pin moved).
@@ -274,7 +275,7 @@ The rule: when an operand is a place whose address or view the code keeps while 
 
 ### Task 11: trystd's core
 
-**Files:** Modify `tryst/trystd/{lib,env,io,fs,error}.tst`, and the ported programs' `main.tst` where a signature changes; Create `tryst/trystd/time.tst` (`Utc` from seconds: year to minute); Test `tests/tststd.tst`, `tests/test_tryst_programs.py`.
+**Files:** Modify `tryst/trystd/{lib,env,io,fs,error,os}.tst`, and the ported programs' `main.tst` where a signature changes; Create `tryst/trystd/time.tst` (`Utc` from seconds: year to minute); Test `tests/tststd.tst`, `tests/test_tryst_programs.py`.
 
 **Interfaces:**
 
@@ -291,7 +292,7 @@ fs::Dir     open(path); next(inout self, inout name: String) -> Result[bool, Wor
 ```
 
 - [ ] **Step 1: Failing tests:** each of the above from a guest test program; `a_file_is_closed_when_dropped` (more opens than `NDESC` in a loop); `a_path_with_a_0_in_it_is_refused`; `utc_agrees_with_python` (a table: 1969, 1970, 2000-02-29, 2100-03-01, now); the existing long-path and error-text tests unchanged.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** A path is copied with its 0 into a `PATH_MAX + 1` buffer; a longer one is `E_NAMETOOLONG`. `env::tryte`, `length`, `is`, `first_var`, `next_var` and `var` go, and `printenv`, `head`, `uname` and `chmod` move to the calls above: they read any address from safe code. `error.tst` keeps its `o.str(..)` arms, which a test compares with the Rust's words, so `io::Out` keeps `str`. A new guest test program is one file: the build does not notice a change in a module of one. **Step 4: Run** the tests of every program already ported: PASS, with their sizes reported.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** A path is copied with its 0 into a `PATH_MAX + 1` buffer; a longer one is `E_NAMETOOLONG`. `env::tryte`, `length`, `is`, `first_var`, `next_var` and `var` go, and `printenv`, `head`, `uname` and `chmod` move to the calls above: they read any address from safe code. `error.tst` keeps its `o.str(..)` arms, which a test compares with the Rust's words, so `io::Out` keeps `str`. `Out::arg`, which takes an address, goes: its callers have text now, and `os::release` gets the kernel's as a view of the buffer it read. Two edges change panics if ported carelessly and get tests: `head ''` (an empty argument has no first tryte) and an environment entry with no `=` (its value is empty). A new guest test program is one file: the build does not notice a change in a module of one. **Step 4: Run** the tests of every program already ported: PASS, with their sizes reported.
 - [ ] **Step 5: Commit** `tryst: trystd's text, files and output on the heap types`.
 
 ### Task 12: `grep`
