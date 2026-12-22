@@ -15,13 +15,18 @@ use crate::types::Ty;
 
 impl Lower<'_, '_> {
     /// The call `e` of `callee`; `dest` is where an aggregate result goes,
-    /// which is passed as a hidden first argument (abi.md 2.3).
+    /// whose address is passed as a hidden first argument (abi.md 2.3).
+    ///
+    /// That address is made after the arguments, not before: an argument
+    /// may be a chain of such calls (`x.checked_add(1).unwrap()...`), and
+    /// an address made first would be live across all of it, one a link,
+    /// for the register allocator to meet at once.
     pub(super) fn call(
         &mut self,
         e: &Expr,
         callee: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         if self.t.value_calls.contains_key(&e.id) {
             return self.value_call(callee, args, dest);
@@ -30,7 +35,6 @@ impl Lower<'_, '_> {
             Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {
                 let (sym, sig) = self.callee(e)?;
                 let mut words = Vec::with_capacity(args.len() + 1);
-                words.extend(dest.map(|d| vec![d]));
                 // A trait method called by path takes its receiver first.
                 let recv = sig.receiver.map(|(mode, _)| (mode, self.ty(&args[0].expr)));
                 let params =
@@ -38,6 +42,7 @@ impl Lower<'_, '_> {
                 for ((mode, ty), a) in params.collect::<Vec<_>>().iter().zip(args) {
                     words.push(self.arg(*mode, ty, &a.expr, sig.external)?);
                 }
+                let dest = self.result_address(dest, &mut words);
                 Ok(self.finish_call(&sym, &sig.ret, &words, dest))
             }
             Def::Builtin(b) => self.builtin(b, args),
@@ -65,7 +70,7 @@ impl Lower<'_, '_> {
         e: &Expr,
         recv: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         let ExprKind::MethodCall { name, .. } = &e.kind else { unreachable!("a method call") };
         if self.t.methods.contains_key(&e.id) {
@@ -84,16 +89,16 @@ impl Lower<'_, '_> {
         e: &Expr,
         recv: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         let (sym, sig) = self.callee(e)?;
         let (mode, _) = sig.receiver.expect("a method has a receiver");
         let mut words = Vec::with_capacity(args.len() + 2);
-        words.extend(dest.map(|d| vec![d]));
         words.push(self.arg(mode, &self.ty(recv), recv, false)?);
         for (p, a) in sig.params.iter().zip(args) {
             words.push(self.arg(p.mode, &p.ty, &a.expr, false)?);
         }
+        let dest = self.result_address(dest, &mut words);
         Ok(self.finish_call(&sym, &sig.ret, &words, dest))
     }
 
@@ -103,7 +108,7 @@ impl Lower<'_, '_> {
         name: &str,
         recv: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         debug_assert!(args.is_empty());
         if name == "clone" {
@@ -113,8 +118,8 @@ impl Lower<'_, '_> {
             return match dest {
                 Some(d) => {
                     let (b, o) = self.memory(recv)?;
-                    self.copy(&Loc::Mem(d, 0), &Loc::Mem(b, o), &ty);
-                    Ok(vec![d])
+                    self.copy(d, &Loc::Mem(b, o), &ty);
+                    Ok(vec![self.address_of(d)])
                 }
                 None => self.value_as(recv, &ty),
             };
@@ -129,6 +134,18 @@ impl Lower<'_, '_> {
             Ty::Slice(_) => Ok(vec![self.value(recv)?[1]]),
             other => unreachable!("the checker gives `len` to arrays and slices, not {other:?}"),
         }
+    }
+
+    /// The address of `dest`, where an aggregate result goes, made now,
+    /// after the arguments (`call`), and put before them in `words`.
+    pub(super) fn result_address(
+        &mut self,
+        dest: Option<&Loc>,
+        words: &mut Vec<Vec<Reg>>,
+    ) -> Option<Reg> {
+        let d = self.address_of(dest?);
+        words.insert(0, vec![d]);
+        Some(d)
     }
 
     /// Calls `sym` with `args` (the hidden result address first, if

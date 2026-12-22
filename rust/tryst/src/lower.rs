@@ -513,8 +513,16 @@ impl<'a> Lower<'a, '_> {
     /// outermost call of its statement returns, so a view of one passed
     /// straight to a call (`two(mk(1).words(), mk(50).words())`) reads
     /// it intact. Reusing slots must keep that span.
+    ///
+    /// A value of no size gets no slot and the address 0, which nothing
+    /// is read or written through (abi.md 1.1: an empty slice may have
+    /// any address). An address from `s0` would assume a frame pointer
+    /// that a function with no other slot never sets up.
     fn allocate(&mut self, ty: &Ty) -> Loc {
         let layout = self.t.layout(ty);
+        if layout.size == 0 {
+            return Loc::Mem("zero", 0);
+        }
         self.slots += (i128::from(layout.size) + 2) / 3;
         let centre = -3 * (2 + self.slots);
         Loc::Mem("s0", if layout.word_aligned { centre } else { centre - 1 })

@@ -15,7 +15,7 @@ impl Lower<'_, '_> {
         name: &str,
         recv: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         let ty = self.ty(recv);
         let a = self.value_as(recv, &ty)?;
@@ -23,7 +23,8 @@ impl Lower<'_, '_> {
             Some(x) => self.value_as(&x.expr, &ty)?,
             None => Vec::new(),
         };
-        let opt = dest.map(|d| (d, self.ty(e)));
+        // After the receiver, as a call's result address is (`call`).
+        let opt = dest.map(|d| (self.address_of(d), self.ty(e)));
         Ok(self.primitive_op(name, &ty, &a, &b, opt))
     }
 

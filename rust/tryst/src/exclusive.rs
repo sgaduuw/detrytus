@@ -5,7 +5,8 @@
 //! loop's next round counts), a part of an expression that is kept while
 //! later ones run, a call's argument most of all, live until it is used, or
 //! one a borrow-holding value keeps (section 26), live while the value
-//! is.
+//! is, from where the value takes it (a forward pass over the graph:
+//! made on some path to the point).
 //! An exclusive borrow forbids any other access to its place; a shared
 //! one forbids writes, moves and exclusive borrows.
 //!
@@ -204,13 +205,60 @@ impl<'a> Exclusive<'a> {
         live_out
     }
 
+    /// The held borrow `ev` makes, if it makes one.
+    fn holds(&self, ev: &Event) -> Option<usize> {
+        match ev {
+            Event::Use { how: Use::Borrow(q), .. } if self.g.projs[*q].held => Some(*q),
+            _ => None,
+        }
+    }
+
+    /// The held borrows made on some path to the start of each node. A
+    /// use of a borrow-holding local keeps all it ever holds live, even a
+    /// use before it takes one: a held borrow clashes only once it is
+    /// made.
+    fn made(&self) -> Vec<Live> {
+        let n = self.g.nodes.len();
+        let mut made_in: Vec<Live> = vec![Live::new(); n];
+        if self.held_of.is_empty() {
+            return made_in;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 0..n {
+                let mut made = made_in[b].clone();
+                made.extend(self.g.nodes[b].events.iter().filter_map(|ev| self.holds(ev)));
+                for &s in &self.g.nodes[b].succs {
+                    let before = made_in[s].len();
+                    made_in[s].extend(made.iter().copied());
+                    changed |= made_in[s].len() != before;
+                }
+            }
+        }
+        made_in
+    }
+
     fn run(&self) -> Result<(), Error> {
         let live_out = self.liveness();
+        let made_in = self.made();
         let mut errors: Vec<(usize, usize, usize, Error)> = Vec::new();
         for b in self.g.reachable() {
+            let events = &self.g.nodes[b].events;
+            // The held borrows made by the end of each event.
+            let mut made = made_in[b].clone();
+            let made_after: Vec<Live> = events
+                .iter()
+                .map(|ev| {
+                    made.extend(self.holds(ev));
+                    made.clone()
+                })
+                .collect();
             let mut live = live_out[b].clone();
-            for (i, ev) in self.g.nodes[b].events.iter().enumerate().rev() {
-                if let Some(e) = self.check(ev, &live) {
+            for (i, ev) in events.iter().enumerate().rev() {
+                let held = |p: &usize| !self.g.projs[*p].held || made_after[i].contains(p);
+                let clashing: Live = live.iter().copied().filter(held).collect();
+                if let Some(e) = self.check(ev, &clashing) {
                     errors.push((e.line, b, i, e));
                 }
                 self.back(&mut live, ev);

@@ -34,8 +34,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod fold;
-use fold::fold;
 pub(crate) use fold::pow3_exponent;
+use fold::{IMM_MAX, fold};
 
 /// Marks a line from an `asm` block: passed through untouched.
 pub const RAW: &str = "\u{1}";
@@ -865,11 +865,11 @@ impl Graph {
     /// How good a register is to spill while it has `degree` neighbours:
     /// the more neighbours it frees a register for, and the fewer loads
     /// and stores it would need, the better (#125). A spill's own
-    /// temporary is worth nothing, so simplify takes it out last and it
-    /// is coloured before the values beside it: spilling it would only
-    /// make another just like it.
+    /// temporary, or a register `legalise` made, is worth nothing, so
+    /// simplify takes it out last and it is coloured before the values
+    /// beside it: spilling it would only make another just like it.
     fn spill_worth(&self, v: usize, degree: usize) -> u64 {
-        if self.names[v].starts_with(SPILL) {
+        if made_here(&self.names[v]) {
             return 0;
         }
         ((degree as u64) << 24) / self.cost[v].max(1)
@@ -1275,12 +1275,14 @@ fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str
         if free.is_empty() {
             // A spill's own temporary lives across one instruction:
             // spilling it again only makes another just like it, for
-            // ever. Spill the value live beside it best to spill instead.
-            let pick = if names[v].starts_with(SPILL) {
+            // ever. So may a register `legalise` made: in a frame past an
+            // immediate's reach its reload is built in `%far` registers
+            // again. Spill the value live beside it best to spill instead.
+            let pick = if made_here(&names[v]) {
                 adj[v]
                     .iter()
                     .copied()
-                    .filter(|&n| n < g.virt && !names[n].starts_with(SPILL))
+                    .filter(|&n| n < g.virt && !made_here(&names[n]))
                     .max_by_key(|&n| g.spill_worth(n, adj[n].len()))
                     .unwrap_or(v)
             } else {
@@ -1351,6 +1353,12 @@ fn colour(lines: &[Line], returns: usize) -> Result<HashMap<String, &'static str
 /// The prefix of a spill's temporaries (spill).
 const SPILL: &str = "%spill";
 
+/// Whether `name` is a register the allocator made itself, for a spill
+/// ([`spill`]) or an immediate out of reach ([`legalise`]).
+fn made_here(name: &str) -> bool {
+    name.starts_with(SPILL) || name.starts_with(FAR)
+}
+
 fn spill(lines: &mut Vec<Line>, v: &str, off: i128, fresh: &mut usize) {
     let mut out = Vec::with_capacity(lines.len());
     for mut line in lines.drain(..) {
@@ -1371,6 +1379,55 @@ fn spill(lines: &mut Vec<Line>, v: &str, off: i128, fresh: &mut usize) {
         if defined {
             out.push(Line::Op { op: "sw".into(), args: vec![t, format!("{off}(s0)")] });
         }
+    }
+    *lines = out;
+}
+
+/// The prefix of the registers [`legalise`] makes.
+const FAR: &str = "%far";
+
+/// Whether `v` fits the immediate of formats I and S.
+fn fits(v: i128) -> bool {
+    v.abs() <= IMM_MAX
+}
+
+/// Builds in a register each offset and `addi` immediate past the 16
+/// trits an instruction holds (isa.md 6): a constant index or a field
+/// far into a big static, or a slot or spill far down a big frame.
+/// `lw r, K(b)` becomes `li x, K`, `add y, b, x`, `lw r, 0(y)`, and
+/// `addi d, s, K` becomes `li x, K`, `add d, s, x`; folding keeps them
+/// apart, since it makes only immediates that fit.
+fn legalise(lines: &mut Vec<Line>, fresh: &mut usize) {
+    let mut far = || {
+        *fresh += 1;
+        format!("{FAR}{fresh}")
+    };
+    let li = |r: &str, k: i128| Line::Op { op: "li".into(), args: vec![r.into(), k.to_string()] };
+    let mut out = Vec::with_capacity(lines.len());
+    for mut line in lines.drain(..) {
+        if let Line::Op { op, args } = &mut line {
+            let imm = args.get(2).and_then(|a| a.parse::<i128>().ok());
+            if op == "addi"
+                && let Some(k) = imm.filter(|&k| !fits(k))
+            {
+                let x = far();
+                out.push(li(&x, k));
+                *op = "add".into();
+                args[2] = x;
+            }
+            for a in args.iter_mut() {
+                let Some(base) = base_of(a).map(String::from) else { continue };
+                let Ok(off) = a[..a.len() - base.len() - 2].parse::<i128>() else { continue };
+                if fits(off) {
+                    continue;
+                }
+                let (x, y) = (far(), far());
+                out.push(li(&x, off));
+                out.push(Line::Op { op: "add".into(), args: vec![y.clone(), base, x] });
+                *a = format!("0({y})");
+            }
+        }
+        out.push(line);
     }
     *lines = out;
 }
@@ -1554,16 +1611,28 @@ fn probes(frame: i128) -> Vec<String> {
     }
     let mut at: Vec<i128> = (0..).map(|k| 3 + k * PAGE).take_while(|&d| d < frame).collect();
     at.push(frame);
-    at.into_iter().map(|d| format!("sw    zero, {}(sp)", -d)).collect()
+    // Past an immediate's reach, through t0, which holds nothing on
+    // entry (abi.md 2.1).
+    at.into_iter()
+        .flat_map(|d| match fits(d) {
+            true => vec![format!("sw    zero, {}(sp)", -d)],
+            false => vec![
+                format!("li    t0, {}", -d),
+                "add   t0, sp, t0".into(),
+                "sw    zero, 0(t0)".into(),
+            ],
+        })
+        .collect()
 }
 
 /// Allocate registers for a function and build its frame: the lines
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
     let mut lines = parse(f.body);
+    let mut fresh = 0;
+    legalise(&mut lines, &mut fresh);
     clean(&mut lines);
     let mut spills: i128 = 0;
-    let mut fresh = 0;
     let colours = loop {
         dead_code(&mut lines, f.results);
         coalesce(&mut lines, f.results);
@@ -1578,6 +1647,7 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
                     let off = -3 * (2 + f.slots + spills);
                     spill(&mut lines, &v, off, &mut fresh);
                 }
+                legalise(&mut lines, &mut fresh);
             }
         }
     };
@@ -1665,23 +1735,46 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         // locals and spills below, then the saved registers.
         let save_at = |k: usize| -3 * (2 + memory + k as i128 + 1);
         let frame = 3 * (2 + memory + saved.len() as i128);
+        // The saved registers' stores or loads, from s0; past an
+        // immediate's reach, from t0, which holds nothing on entry or at
+        // the return (abi.md 2.1, 2.3).
+        let saves = |out: &mut Vec<String>, op: &str| {
+            let near = fits(save_at(saved.len()));
+            if !near && !saved.is_empty() {
+                emit(out, format!("li    t0, {}", save_at(0)));
+                emit(out, "add   t0, s0, t0".into());
+            }
+            for (k, r) in saved.iter().enumerate() {
+                match near {
+                    true => emit(out, format!("{op}    {r}, {}(s0)", save_at(k))),
+                    false => emit(out, format!("{op}    {r}, {}(t0)", -3 * k as i128)),
+                }
+            }
+        };
         for p in probes(frame) {
             emit(&mut out, p);
         }
-        emit(&mut out, format!("addi  sp, sp, {}", -frame));
-        emit(&mut out, format!("sw    ra, {}(sp)", frame - 3));
-        emit(&mut out, format!("sw    s0, {}(sp)", frame - 6));
-        emit(&mut out, format!("addi  s0, sp, {frame}"));
-        for (k, r) in saved.iter().enumerate() {
-            emit(&mut out, format!("sw    {r}, {}(s0)", save_at(k)));
+        if fits(frame) {
+            emit(&mut out, format!("addi  sp, sp, {}", -frame));
+            emit(&mut out, format!("sw    ra, {}(sp)", frame - 3));
+            emit(&mut out, format!("sw    s0, {}(sp)", frame - 6));
+            emit(&mut out, format!("addi  s0, sp, {frame}"));
+        } else {
+            // sp moved by a register, and ra and the caller's s0 saved
+            // from the old sp, the new s0, never below sp (abi.md 2.4).
+            emit(&mut out, format!("li    t0, {}", -frame));
+            emit(&mut out, "add   sp, sp, t0".into());
+            emit(&mut out, "sub   t0, sp, t0".into());
+            emit(&mut out, "sw    ra, -3(t0)".into());
+            emit(&mut out, "sw    s0, -6(t0)".into());
+            emit(&mut out, "mv    s0, t0".into());
         }
+        saves(&mut out, "sw");
         out.extend(body);
         if jumped {
             out.push(ret.clone());
         }
-        for (k, r) in saved.iter().enumerate() {
-            emit(&mut out, format!("lw    {r}, {}(s0)", save_at(k)));
-        }
+        saves(&mut out, "lw");
         emit(&mut out, "mv    sp, s0".into());
         emit(&mut out, "lw    ra, -3(sp)".into());
         emit(&mut out, "lw    s0, -6(sp)".into());
@@ -2251,6 +2344,98 @@ mod tests {
         let in_loop = &out[start..end];
         assert!(in_loop.iter().all(|l| !l.contains("(s0)")), "a load in the loop: {out:#?}");
         assert!(out.iter().any(|l| l.contains("(s0)")), "nothing spilled: {out:#?}");
+    }
+
+    /// A register `legalise` made is never the one spilled, as a spill's
+    /// own temporary is not: in a frame past an immediate's reach its
+    /// reload would be built in `%far` registers again. Two loads of one
+    /// far place share their address (reuse), which then lives across
+    /// more values than there are registers.
+    #[test]
+    fn a_far_address_is_not_the_value_spilled() {
+        // Loads from far down the frame, from far into what a0 points
+        // at, and those stored far down the frame.
+        let shapes = [
+            |c: i128| vec![format!("lw %c{c:03}, {}(s0)", -24_000_000 + 3 * c)],
+            |c: i128| vec![format!("lw %c{c:03}, {}(%p)", 22_000_000 + 3 * c)],
+            |c: i128| {
+                vec![
+                    format!("lw %c{c:03}, {}(%p)", 22_000_000 + 3 * c),
+                    format!("sw %c{c:03}, {}(s0)", -24_000_000 - 3 * c),
+                ]
+            },
+        ];
+        for (n, shape) in [22, 25, 30, 40, 60].into_iter().flat_map(|n| shapes.map(|s| (n, s))) {
+            let mut body = vec!["mv %p, a0".to_string()];
+            body.extend((0..n).flat_map(shape));
+            body.push("lw %first, 22500000(%p)".into());
+            body.push("li %s, 0".into());
+            for c in 0..n {
+                body.push(format!("add %s, %s, %c{c:03}"));
+                body.push(format!("sw %s, {}(%p)", 23_000_000 + 3 * c));
+            }
+            body.extend(
+                ["lw %again, 22500000(%p)", "add %s, %s, %again", "add %s, %s, %first"]
+                    .map(String::from),
+            );
+            body.push("mv a0, %s".into());
+            let mut lines = parse(body.into_iter().map(|l| format!("        {l}")).collect());
+            // `finish`'s rounds, keeping what each spills.
+            let mut fresh = 0;
+            legalise(&mut lines, &mut fresh);
+            clean(&mut lines);
+            let mut spilled: Vec<String> = Vec::new();
+            loop {
+                dead_code(&mut lines, 1);
+                coalesce(&mut lines, 1);
+                let Err(vs) = colour(&lines, 1) else { break };
+                assert!(spilled.len() < 1000, "{n}: spilling for ever");
+                for v in vs {
+                    let off = -3 * (2 + 8_000_000 + spilled.len() as i128 + 1);
+                    spill(&mut lines, &v, off, &mut fresh);
+                    spilled.push(v);
+                }
+                legalise(&mut lines, &mut fresh);
+            }
+            assert!(!spilled.is_empty(), "{n}: nothing spilled");
+            assert!(spilled.iter().all(|v| !v.starts_with(FAR)), "{n}: {spilled:?}");
+        }
+    }
+
+    /// Whether every offset and `addi` immediate of `out` fits 16 trits.
+    fn immediates_fit(out: &[String]) -> bool {
+        out.iter().all(|l| {
+            let Line::Op { op, args } = &parse(vec![l.clone()])[0] else { return true };
+            let offsets = args.iter().filter_map(|a| {
+                let base = base_of(a)?;
+                a[..a.len() - base.len() - 2].parse::<i128>().ok()
+            });
+            let addi = args.get(2).filter(|_| op == "addi").and_then(|a| a.parse::<i128>().ok());
+            offsets.chain(addi).all(fits)
+        })
+    }
+
+    /// A spill far down a frame of 8,000,000 words of locals, past what
+    /// an immediate reaches from s0, is loaded and stored through a
+    /// register, as the slots past the reach are.
+    #[test]
+    fn a_spill_past_the_immediate_is_reached_through_a_register() {
+        let n = colours().len() + 2;
+        let mut body = vec!["mv %p, a0".to_string()];
+        body.extend((0..n).map(|c| format!("lw %c{c:02}, {}(%p)", 3 * c)));
+        body.push("li %s, 0".into());
+        body.extend((0..n).map(|c| format!("add %s, %s, %c{c:02}")));
+        body.push("mv a0, %s".into());
+        let body = body.into_iter().map(|l| format!("        {l}")).collect();
+        let slots = 8_000_000;
+        let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body }).unwrap();
+        // The first spill's place, from s0.
+        let first = -3 * (2 + slots + 1);
+        assert!(!fits(first));
+        let spilled =
+            |l: &String| l.contains(&format!(", {first}")) || l.contains(&format!("{first}("));
+        assert!(out.iter().any(spilled), "nothing spilled: {out:#?}");
+        assert!(immediates_fit(&out), "{out:#?}");
     }
 
     /// The prologue of a function whose frame is `slots` words of locals

@@ -22,7 +22,7 @@ fn wrap(v: i128) -> i128 {
 
 /// The largest immediate of formats I and S (isa.md 6: 16 trits), which
 /// `addi` and a load's or store's offset hold.
-const IMM_MAX: i128 = (43_046_721 - 1) / 2;
+pub(super) const IMM_MAX: i128 = (43_046_721 - 1) / 2;
 
 /// What a virtual register written once holds, as far as [`fold`] uses
 /// it.
