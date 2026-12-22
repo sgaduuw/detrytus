@@ -244,6 +244,49 @@ fn big_struct() {
     assert!(out.assembly.contains("tmove"), "{}", out.assembly);
 }
 
+/// A repeat of zeros, or of a tryte, is one `tfill` over its trytes:
+/// each word's from the tryte below its address, a `DWord`'s six, the
+/// fields beside it untouched, and nothing left of what a frame before
+/// held at the same place.
+#[test]
+fn a_repeat_of_zeros_or_trytes_is_filled() {
+    let src = "
+        struct S { a: Word, w: [Word; 7], b: Tryte, t: [Tryte; 5], d: [DWord; 3], c: Word }
+        fn dirty() -> Word {
+            let mut x = [7; 60];
+            x[59] = 8;
+            x[0] + x[59]
+        }
+        fn fresh(k: Tryte) -> Word {
+            let s = S { a: 11, w: [0; 7], b: 22, t: [k; 5], d: [0; 3], c: 33 };
+            let mut bad = 0;
+            for i in 0..7 { if s.w[i] != 0 { bad += 1; } }
+            for i in 0..5 { if s.t[i] != k { bad += 1; } }
+            for i in 0..3 { if s.d[i] != (0 as DWord) { bad += 1; } }
+            bad * 1000 + s.a + s.b as Word + s.c
+        }
+        fn main() -> Word { dirty() * 10000 + fresh(-5 as Tryte) }";
+    let asm = compiled(src).assembly;
+    let fresh = asm.split("\nfresh:\n").nth(1).unwrap().split("\n\n").next().unwrap();
+    let fills = fresh.lines().filter(|l| l.trim_start().starts_with("tfill ")).count();
+    assert_eq!(fills, 3, "{fresh}");
+    assert_eq!(exit(src), 15 * 10000 + 66);
+}
+
+/// A repeat of a tryte whose value is its own length (a name of 32
+/// spaces): the fill's tryte and count are one constant, and must still
+/// be two registers, since a block operation's three must differ
+/// (isa.md 7.14).
+#[test]
+fn a_tryte_repeat_whose_value_is_its_length_runs() {
+    let src = "
+        fn main() -> Word {
+            let name: [Tryte; 32] = [32; 32];
+            name[0] as Word + name[31] as Word
+        }";
+    assert_eq!(run(src), (64, String::new()));
+}
+
 /// A struct passed down and returned up through 1,000 calls.
 #[test]
 fn deep_recursion() {

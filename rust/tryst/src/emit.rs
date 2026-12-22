@@ -171,7 +171,9 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     }
     // A generic body is code only at the instances the program's calls
     // make of it; one no call makes emits nothing.
+    let rooted = roots.len();
     let nodes = mono::instances(t, roots)?;
+    let syms: Vec<String> = nodes.iter().map(|n| mono::symbol(t, &n.inst)).collect();
     // Lowered callees first, so a small one is there to copy into its
     // callers.
     let mut m = Module {
@@ -180,6 +182,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         vregs: &mut vregs,
         inlinable: BTreeMap::new(),
         inlined: 0,
+        sites: call_sites(&nodes, rooted, &syms),
         helpers: BTreeSet::new(),
         reached: BTreeSet::new(),
         trap_overflow: tests,
@@ -195,10 +198,18 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     let mut order: Vec<usize> = (0..nodes.len()).collect();
     // A closure's code goes after the function it is written in.
     order.sort_by_key(|&i| (place(nodes[i].inst.def), nodes[i].inst.closure));
+    let kept = named(rooted, &lowered, &syms);
     for i in order {
         code.push(String::new());
-        code.push(comment(t, &nodes[i].inst));
-        code.extend(std::mem::take(&mut lowered[i]));
+        if kept[i] {
+            code.push(comment(t, &nodes[i].inst));
+            code.extend(std::mem::take(&mut lowered[i]));
+        } else {
+            // Where it would stand, so the reader of the assembly finds
+            // where the code went.
+            let what = comment(t, &nodes[i].inst);
+            code.push(format!("{what}: copied into every caller, as {}", syms[i]));
+        }
     }
     // The helpers the code calls, which call none.
     for sym in std::mem::take(&mut m.helpers) {
@@ -344,6 +355,48 @@ fn comment(t: &Typed, inst: &Instance) -> String {
         (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),
         _ => format!("# fn {}, {file}:{line}", mono::symbol(t, inst)),
     }
+}
+
+/// How many calls of each instance the code makes, by symbol. A root
+/// counts as called from outside too: the host, the start code or the
+/// test runner may call it, and a program's own functions are code
+/// whether called or not, so no copy of one ever stands in for it.
+fn call_sites(nodes: &[mono::Node], rooted: usize, syms: &[String]) -> HashMap<String, usize> {
+    let mut sites: HashMap<String, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if i < rooted {
+            *sites.entry(syms[i].clone()).or_default() += 2;
+        }
+        for &c in &n.calls {
+            *sites.entry(syms[c].clone()).or_default() += 1;
+        }
+    }
+    sites
+}
+
+/// Which instances are written out: the roots, and those that code
+/// written out names. One every caller holds a copy of is named by none
+/// and left out, its calls the copies' to make (section 27: a crate's
+/// and the prelude's functions are code only where something calls them).
+fn named(rooted: usize, lowered: &[Vec<String>], syms: &[String]) -> Vec<bool> {
+    let index: HashMap<&str, usize> =
+        syms.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+    let mut keep = vec![false; syms.len()];
+    let mut todo: Vec<usize> = (0..rooted).collect();
+    keep[..rooted].fill(true);
+    while let Some(i) = todo.pop() {
+        let words = lowered[i].iter().flat_map(|l| {
+            l.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        });
+        for w in words {
+            if let Some(&k) = index.get(w)
+                && !std::mem::replace(&mut keep[k], true)
+            {
+                todo.push(k);
+            }
+        }
+    }
+    keep
 }
 
 /// The indices of `nodes` in an order where each instance comes after the

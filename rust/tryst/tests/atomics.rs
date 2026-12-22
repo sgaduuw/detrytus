@@ -22,6 +22,30 @@ the_cell:
 
 const EXTERN: &str = "extern fn cell() -> *mut Word;\nextern fn tcell() -> *mut Tryte;\n";
 
+/// The symbols of the instances `asm` defines a label for, and of those
+/// it notes as copied into every caller.
+fn instances(asm: &str) -> Vec<&str> {
+    asm.lines()
+        .filter_map(|l| match l.split_once(": copied into every caller, as ") {
+            Some((_, sym)) => Some(sym),
+            None => l.strip_suffix(':').filter(|l| !l.starts_with(' ') && l.contains('$')),
+        })
+        .collect()
+}
+
+/// The forms of `amoadd` the program's code uses, each once, in order.
+fn amoadds(asm: &str) -> Vec<&str> {
+    let program = asm.split("# Tryst functions").nth(1).expect("the program's part");
+    let mut forms: Vec<&str> = program
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|op| op.starts_with("amoadd"))
+        .collect();
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
 /// `cas` stores `new` only when the word is `expect`, and gives the old
 /// word either way.
 #[test]
@@ -241,13 +265,13 @@ fn an_order_parameter_makes_an_instance_per_value() {
         }";
     let src = format!("{EXTERN}{src}");
     let asm = compiled(&src).assembly;
-    for label in ["bump$Acquire:", "bump$Release:", "twice$Release:"] {
-        assert!(asm.contains(&format!("\n{label}\n")), "no {label}:\n{asm}");
+    let made = instances(&asm);
+    for sym in ["bump$Acquire", "bump$Release", "twice$Release"] {
+        assert!(made.contains(&sym), "no {sym} in {made:?}:\n{asm}");
     }
-    assert!(!asm.contains("\nbump:\n"), "an Order function made with no value:\n{asm}");
-    let section = |f: &str| asm.split(&format!("\n{f}:\n")).nth(1).unwrap().split("\n\n").next();
-    assert!(section("bump$Acquire").unwrap().contains("amoadd.aq "), "{asm}");
-    assert!(section("bump$Release").unwrap().contains("amoadd.rl "), "{asm}");
+    assert!(!made.contains(&"bump"), "an Order function made with no value:\n{asm}");
+    // Each value's code, wherever it was copied, has its own suffix.
+    assert_eq!(amoadds(&asm), ["amoadd.aq", "amoadd.rl"], "{asm}");
     // 10, then 11 and 12 (summed), then 13; the word ends at 14.
     assert_eq!(run_with(&src, CELL).0, 10 * 1000000 + 23 * 1000 + 13 * 10 + 14);
 }
@@ -389,16 +413,15 @@ fn main() -> Word {{
 }}"
     );
     let asm = compiled(&src).assembly;
-    let labels: Vec<&str> = asm.lines().filter(|l| l.ends_with(':') && l.contains('$')).collect();
-    for (order, suffix) in [("Acquire", ".aq"), ("Release", ".rl"), ("SeqCst", ".aqrl")] {
-        let label = labels
-            .iter()
-            .find(|l| l.ends_with(&format!("${order}:")))
-            .unwrap_or_else(|| panic!("no {order} instance among {labels:?}"));
-        let code = asm.split(&format!("\n{label}\n")).nth(1).unwrap().split("\n\n").next();
-        assert!(code.unwrap().contains(&format!("amoadd{suffix} ")), "{label}:\n{asm}");
+    let labels = instances(&asm);
+    for order in ["Acquire", "Release", "SeqCst"] {
+        let found = labels.iter().any(|l| l.ends_with(&format!("${order}")));
+        assert!(found, "no {order} instance among {labels:?}");
     }
-    assert!(labels.iter().any(|l| l.contains("twice") && l.ends_with("$AcqRel:")), "{labels:?}");
+    // Each value's code, wherever it was copied, has its own suffix:
+    // `.aqrl` for SeqCst and for AcqRel (`twice`).
+    assert_eq!(amoadds(&asm), ["amoadd.aq", "amoadd.aqrl", "amoadd.rl"], "{asm}");
+    assert!(labels.iter().any(|l| l.contains("twice") && l.ends_with("$AcqRel")), "{labels:?}");
     // 0, then 1, 2, and 3 + 4 from `twice`; the word ends at 5.
     assert_eq!(run_with(&src, CELL).0, 10 + 2 * 100 + 7 * 1000 + 5 * 10000);
 }

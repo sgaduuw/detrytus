@@ -214,9 +214,8 @@ main:
 # {here}/programs/link/helper.tc:7
         li    a0, 10
         call  twice
-        li    t0, 22
 # {here}/programs/link/helper.tc:5
-        add   a0, a0, t0
+        addi  a0, a0, 22
         lw    ra, 0(sp)
         addi  sp, sp, 3
         ret

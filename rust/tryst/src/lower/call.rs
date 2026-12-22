@@ -175,6 +175,19 @@ impl Lower<'_, '_> {
     /// Calls `sym` with `args`, each argument's words in order, and gives
     /// the `results` words it returns.
     pub(super) fn emit_call(&mut self, sym: &str, args: &[Vec<Reg>], results: usize) -> Vec<Reg> {
+        self.call_as("call", sym, args, results)
+    }
+
+    /// Calls `tryst_panic` with the message `msg`. It never returns
+    /// (section 9), which the back end is told (`callnr`): nothing is
+    /// live after it, and a function whose only calls are panics keeps
+    /// no `ra` and can be copied into its callers.
+    fn call_panic(&mut self, msg: Vec<Reg>) {
+        self.call_as("callnr", "tryst_panic", &[msg], 0);
+    }
+
+    /// A call of `sym` by the back end's `op`, `call` or `callnr`.
+    fn call_as(&mut self, op: &str, sym: &str, args: &[Vec<Reg>], results: usize) -> Vec<Reg> {
         let widths: Vec<usize> = args.iter().map(Vec::len).collect();
         let slots = arg_slots(&widths);
         let pairs: Vec<(Reg, ArgSlot)> = args
@@ -206,7 +219,7 @@ impl Lower<'_, '_> {
             }
         }
         // The count tells the back end which registers the call reads.
-        self.emit(format!("call  {sym}, {regs}"));
+        self.emit(format!("{op:<5} {sym}, {regs}"));
         if stack > 0 {
             self.emit(format!("addi  sp, sp, {}", 3 * stack as i128));
         }
@@ -225,7 +238,7 @@ impl Lower<'_, '_> {
         let label = self.m.data.string(&trytes);
         let (addr, len) = (self.vreg(), self.int(trytes.len() as i128));
         self.emit(format!("la    {addr}, {label}"));
-        self.emit_call("tryst_panic", &[vec![addr, len]], 0);
+        self.call_panic(vec![addr, len]);
     }
 
     /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9).
@@ -233,7 +246,7 @@ impl Lower<'_, '_> {
         match b {
             "panic" => {
                 let msg = self.value_as(&args[0].expr, &Ty::Slice(Box::new(Ty::Tryte)))?;
-                self.emit_call("tryst_panic", &[msg], 0);
+                self.call_panic(msg);
                 return Ok(Vec::new());
             }
             "assert" => {

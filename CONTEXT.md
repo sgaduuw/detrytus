@@ -10754,3 +10754,227 @@ server never touches; emitted whole, the section did not fit an address
 space. A crate's test model must not cost a server that links the crate.
 The rule applies to every output, so a normal build's reserved map shrinks
 as well. An `extern static` is the host's and was never data here.
+
+### 2026-12-22 · Tryst copies small functions by a better rule: panics are cold
+
+trylobite's file server in Tryst took 30 to 46% more steps than its Rust
+original on its benchmark, and most of the gap was calls: the chain that
+reads a word of a tree node (`node.size`, `klen`, `Store.word`, the
+window's `base`) stayed several calls deep, where LLVM inlines it. The
+old rule copied a function into its callers only if it called nothing
+and had at most 4 instructions besides copies, counted on the code as
+lowered: a bounds check calls `tryst_panic` on its failing side, so no
+function with one was ever copied, and folding nothing first left most
+helpers just over 4. Tryst has no inline attribute, and the owner chose
+not to add one: the compiler decides.
+
+The rule now (`lower.rs`, `alloc::inline_candidate`):
+
+1. **A panic is a call that never returns** (`callnr` in the back end's
+   IR, which it writes as `call`; docs/tryst.md section 9 says
+   `tryst_panic` never returns). Nothing is live after it, so it neither
+   keeps values in saved registers nor makes a function keep `ra`: a
+   function whose only calls are panics is a leaf with no frame, and may
+   be copied. What refuses a copy (`alloc::inline_candidate`): a `call`,
+   inline `asm`, frame slots or parameters on the stack. A system call
+   (`sys`), a call through a register (`callr`) and a helper call
+   (`hcall`) return too but do not refuse one: none needs `ra` kept or a
+   frame, and the copy keeps the argument registers it sets, so it is
+   correct, as the old rule's copies were.
+2. **Cost is counted on the paths that return, after the clean-up the
+   back end does first** (values reused, dead code gone; folding too,
+   once the back end folds): the instructions other than copies in
+   blocks reached from the entry that reach the return. A bounds check
+   costs its compare and branch, not its panic.
+3. **Cold blocks go after the return.** A block that control only jumps
+   to and that ends in a call that never returns is placed after the
+   epilogue (`alloc::finish`), so the code that returns falls through
+   instead of jumping over the panics, and blocks of the same code are
+   kept once: each copy of a checked function brings its own `$oob`
+   stub, which would otherwise repeat in the caller. A block a `br3`
+   targets stays where it is, since `br3` reaches 3,280 words (isa.md
+   7.10) and lowering placed the arm within them. Tidying now sees
+   the return as a label at the end, so a jump to it from the line
+   before goes, which also drops a `j f$ret` before `f$ret:` that
+   `detrytus ll` left (MEASURED: 7 in trylobite's kernel, 34 in its Rust
+   file server, nothing else changed in either).
+4. **The limit is 24 (40 from the next entry, where costs are counted
+   after folding), and a function with one call is copied whatever its
+   size**, as tc does (`emit::call_sites` counts the calls mono
+   records; a root, which the host, the start code or the test runner
+   may call, counts as more than one).
+5. **An instance that no written-out code names is left out**
+   (`emit::named`), so a function every caller copied costs no code, as
+   in Trice. A note stands where it would have been (`# fn NAME,
+   FILE:LINE: copied into every caller, as SYMBOL`), so a reader of the
+   assembly, or a test of a symbol's name, can still find it. A
+   program's own functions, entries and tests are roots and stay, as
+   before: docs/tryst.md says a program's functions are code whether
+   called or not.
+6. **A function's first call gives a copy its arguments in new virtual
+   registers** (`alloc::inline`, shared with tc). The copy reads its
+   parameters through registers of its own where the caller set the
+   argument registers in straight-line code before the call, since fixed
+   registers do not coalesce; but a function's first call found its own
+   parameters' copies at its entry reading `a0`.. first, and left the
+   copy moving values through the argument registers. Now the last write
+   before the call starts the new register, if it does not read the
+   same register. Where the old rule applied it still does: trylobite's
+   four Trice files compile byte for byte as before.
+
+Callees are lowered first (`emit::callees_first`), so a chain is copied
+from the bottom up: `base` into `Store.word`, that into `klen`, and so
+on, each counted after its own copies. A function that calls itself
+keeps a call and is never copied; a recursive pair can copy one into
+the other once, which ends there. Frames do not grow from a copy's own
+memory, since a function with frame slots or stack parameters is still
+refused; what a copy can add is register pressure in its caller. The
+stack check of trylobite's `tools/server.py` holds (below).
+
+MEASURED (trylobite 393160d, `FSD_IMPL=tryst make fsbench`, only
+`servers/fsd/fsd-tryst.s` rebuilt with each compiler, the kernel and the
+Rust servers as cf07c39 builds them; steps net of a boot; instructions
+counted in fsd-tryst.s; stack is server.py's deepest chain against its
+budget of 29,508 trytes):
+
+| limit | one call | boot | create | ls | lookups | instructions | stack |
+|---|---|---:|---:|---:|---:|---:|---:|
+| cf07c39 (4, panics refuse) | no | 2,621,322 | 204,319,735 | 219,750,815 | 41,322,757 | 23,903 | 5,877 |
+| 4 | no | 2,561,868 | 196,184,574 | 212,393,350 | 40,695,992 | 23,517 | 5,874 |
+| 16 | no | 2,057,002 | 162,848,660 | 171,327,799 | 33,524,064 | 24,917 | 5,856 |
+| 24 | no | 2,029,629 | 157,754,197 | 166,398,256 | 32,480,194 | 26,145 | 5,853 |
+| 40 | no | 2,000,171 | 156,101,579 | 163,932,010 | 31,935,472 | 27,041 | 5,844 |
+| 16 | yes | 2,035,429 | 161,960,863 | 170,553,300 | 33,344,514 | 24,811 | 5,856 |
+| 24 | yes | 2,027,780 | 157,322,954 | 166,009,041 | 32,402,329 | 26,034 | 5,853 |
+| 24, and 6 | yes | 1,946,931 | 151,762,412 | 158,365,746 | 30,901,294 | 25,504 | 5,853 |
+
+The rows but the last are before point 6, with 5. Without 5, limit 24
+and no single callers wrote 27,476 instructions. Rust: boot 1,903,415,
+create 157,497,468, ls 152,082,611, lookups 28,332,945.
+
+Above 24 the steps fall by under 2% while the code grows by 3%, and
+below it the chains of reads are not all copied (16 leaves about 1M
+steps of lookups on the table). Copying single callers saves a little
+and shrinks the code, since the original goes. Point 6 saves 4.6% of
+lookups on its own and 530 instructions.
+
+Tests that named a small function's symbol to check how symbols are
+spelled (crates, sections, generic and `Order` instances) read the note
+of point 5 too, and those that read an instance's code (the `Order`
+suffixes) read it wherever it was copied; `trit_match_is_one_br3` counts
+`sign`'s own code, since `main` now holds copies of it.
+
+Rejected: an `#[inline]` attribute (a language change the owner chose
+against); counting the cost on the code as lowered (constants and copies
+that clean-up removes pushed every helper over any small limit); keeping
+a panic stub where the copy put it (a jump over it on every call that
+returns, and one stub per copy); copying functions that make `call`s
+(the file server's reads need none once copies go bottom up, and a
+call kept in a copy makes the caller's values live across it).
+
+### 2026-12-22 · The back end folds constants
+
+Tryst's lowering writes constants as `li` and arithmetic on registers,
+and copies of small functions (the entry before) bring their callers'
+constant arguments into their bounds checks and offsets. The back end,
+which Trice and `detrytus ll` share, used none of it: trylobite's file
+server in Tryst had 749 `addi r, r, 0`, 516 `mul` (most by 3^k, a
+word's or a tryte's stride), and 66 branches of a register against
+itself (a slice of a whole array checked against its own length).
+
+`alloc::fold` (`rust/tc/src/alloc/fold.rs`) runs with `reuse` as
+`finish` begins (`alloc::clean`), and before an inline candidate's cost
+is counted, so that cost is the folded one. On virtual registers written
+once, the same values `reuse` reads copies through, and only where the
+write comes before every read in line order (one read first is a loop's
+next turn reading the last turn's value, which a register a fold reads
+instead may no longer hold; no code generator makes one today, and the
+guard costs a fold rather than a wrong value if one ever does):
+
+- arithmetic on constants is a constant (`add`, `sub`, `mul`, `addi`,
+  `neg`), wrapped as the machine wraps it (isa.md 7.1);
+- an `add` or `sub` of a constant is an `addi` if it fits an
+  immediate, of 0 a copy, and `addi r, s, 0` and `shi r, s, 0` copies;
+- a `mul` by 0 is 0, by 1 a copy, by 3^k `shi` (isa.md 7.3: `wrap(rs *
+  3^k)`, the low word `mul` gives; `pow3_exponent`, which `detrytus ll`
+  already used, moved to `alloc`);
+- a chain of `addi` is one, and a load's or store's offset takes the
+  `addi` that made its base, while the sum fits 16 trits;
+- a branch on constants, or on one register against itself, is decided:
+  a jump if taken, gone if not; a compare with a constant 0 is the
+  branch on the other register (`beqz` and the rest).
+
+Nothing that traps is folded: no division or remainder (a zero divisor
+traps), no load or store taken away, and `add`, `sub`, `mul` and the
+shifts never trap. A test build's overflow checks (docs/tryst.md
+section 21) are instructions of their own and fold by the same rules,
+so a check on constants is decided as the machine would decide it.
+
+MEASURED (as the entry before; steps net of a boot):
+
+| | boot | create | ls | lookups | instructions | stack |
+|---|---:|---:|---:|---:|---:|---:|
+| inlining, limit 24 | 1,946,931 | 151,762,412 | 158,365,746 | 30,901,294 | 25,504 | 5,853 |
+| and folding, limit 24 | 1,724,796 | 137,764,808 | 143,223,613 | 28,320,181 | 23,734 | 5,844 |
+| limit 12 | 1,747,611 | 142,282,740 | 147,216,785 | 28,925,338 | 22,453 | 5,853 |
+| limit 16 | 1,743,862 | 139,434,007 | 145,343,313 | 28,806,541 | 23,329 | 5,847 |
+| limit 32 | 1,724,582 | 137,717,003 | 143,113,707 | 28,292,190 | 23,846 | 5,838 |
+| limit 40 (chosen) | 1,723,079 | 136,832,673 | 141,488,409 | 27,969,031 | 23,934 | 5,838 |
+| limit 64 | 1,721,814 | 136,435,858 | 140,988,549 | 27,969,031 | 24,874 | 5,838 |
+
+Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
+28,332,945. With folding counted, a function's cost is smaller, so the
+limit was measured again: 40 takes 1.2% more off lookups and ls than 24
+for 0.8% more code, and 64 adds 4% more code for under 0.4%. The
+limit is 40.
+
+The same back end's other users: trylobite's kernel (`detrytus ll`)
+has 16,769 instructions for 16,886, its Rust file server 24,773 for
+25,008, and its Trice programs change where a constant was added or
+stored through an address (`st t1, 13(t0)` for an `addi` and a store).
+One golden changed (`link.toml`, `li t0, 22` and an `add` into
+`addi a0, a0, 22`); three `ll` tests that pin steps of a loop of 1,000
+turns are 1,000 lower, each from one `li 1; add` folded into an `addi`.
+
+Not done: folding a chain of `addi` whose base is written more than
+once, since a write between the two would change it and the IR does not
+say where one is.
+
+### 2026-12-22 · Tryst fills a repeat of zeros or of trytes with `tfill`
+
+`[0; N]` was a store an element up to 8 elements, and a loop of a
+store, two `addi` and a branch an element above that: the file
+server's arrays of zeros, from 8 to 244 elements, cost four steps an
+element each time one was made. `tfill` (isa.md 7.14) stores one
+tryte over a run in a step a page, and every tryte of a zero is 0, so a repeat whose
+element is the literal 0, of any scalar type, or whose element is one
+tryte wide, of any value, is now `addi`, `li` and `tfill`
+(`aggregate::fill`). `tfill` counts trytes: an array of words starts a
+tryte below its address (abi.md 1.2) and covers its size in trytes,
+padding included, which no value reads.
+
+A block operation's three registers must differ (isa.md 7.14), and a
+fill's tryte and count can be one constant (`[32; 32]`): `reuse` makes
+the count a copy of the tryte, and the copy's sides did not interfere,
+so coalescing gave both one register, which the assembler refuses. The
+back end's interference graph (`alloc::graph`) now joins every two
+registers of a `tmove` or `tfill`, for Trice and `detrytus ll` too.
+
+From 3 elements up (`TFILL_MIN`): three instructions against a store
+an element and the constant's `li`. Other values, and repeats of
+aggregates, are as they were.
+
+MEASURED (as the two entries before; steps net of a boot):
+
+| | boot | create | ls | lookups | instructions | stack |
+|---|---:|---:|---:|---:|---:|---:|
+| folding, limit 40 | 1,723,079 | 136,832,673 | 141,488,409 | 27,969,031 | 23,934 | 5,838 |
+| `tfill` from 3 | 1,691,804 | 131,989,443 | 134,488,845 | 25,757,636 | 23,712 | 5,838 |
+| `tfill` from 2 | 1,691,804 | 131,989,443 | 134,488,845 | 25,757,636 | 23,712 | 5,838 |
+| `tfill` from 9 (loops only) | 1,691,914 | 132,070,254 | 134,548,891 | 25,757,636 | 23,762 | 5,838 |
+
+Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
+28,332,945; the Tryst file server now takes fewer steps on each.
+Almost all of it is the loops; from 3 adds a little and shortens the
+code. At 2 a `tfill` and two stores cost the same, and
+the file server has none that matter.

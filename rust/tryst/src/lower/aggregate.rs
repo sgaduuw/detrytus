@@ -40,6 +40,12 @@ const COPY_UNROLL: i64 = 4;
 /// take a loop, whose overhead a few stores beat.
 const FILL_UNROLL: i64 = 8;
 
+/// At least this many elements of a repeat that `tfill` can write (its
+/// trytes all alike: of zeros, or of a tryte each) are one `tfill`, which
+/// costs three instructions with its setup; fewer are stores, one an
+/// element and a constant.
+const TFILL_MIN: i64 = 3;
+
 impl Lower<'_, '_> {
     /// The address of `loc`, in a register.
     pub(super) fn address_of(&mut self, loc: &Loc) -> Reg {
@@ -111,7 +117,8 @@ impl Lower<'_, '_> {
             (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => {
                 if width(et).is_some() {
                     let v = self.value_as(elem, et)?;
-                    self.fill(base, off, et, &v, *n);
+                    let zero = matches!(elem.kind, ExprKind::Int(0));
+                    self.fill(base, off, et, &v, *n, zero);
                 } else if *n > 0 {
                     self.init_at(&Loc::Mem(base, off), et, elem)?;
                     self.repeat(base, off, et, *n);
@@ -283,9 +290,26 @@ impl Lower<'_, '_> {
         self.emit(format!("bgtz  {count}, {head}"));
     }
 
-    /// `n` copies of `v`, a scalar of `ty`, from `base + off` up.
-    fn fill(&mut self, base: Reg, off: i128, ty: &Ty, v: &[Reg], n: i64) {
-        let size = i128::from(self.t.layout(ty).size);
+    /// `n` copies of `v`, a scalar of `ty`, from `base + off` up; `zero`
+    /// if `v` is the literal 0.
+    fn fill(&mut self, base: Reg, off: i128, ty: &Ty, v: &[Reg], n: i64, zero: bool) {
+        let layout = self.t.layout(ty);
+        let size = i128::from(layout.size);
+        // `tfill` stores one tryte over and over: every tryte of a zero
+        // is 0, and a tryte is its own. Padding is filled too, which no
+        // value reads.
+        let tryte = !layout.word_aligned && layout.size == 1;
+        if (zero || tryte) && n >= TFILL_MIN {
+            // A word-aligned array begins a tryte below its address
+            // (abi.md 1.2); `tfill` counts trytes from the first.
+            let first = if layout.word_aligned { -1 } else { 0 };
+            let (p, count) = (self.vreg(), self.vreg());
+            let with = if zero { "zero" } else { v[0] };
+            self.emit(format!("addi  {p}, {base}, {}", off + first));
+            self.emit(format!("li    {count}, {}", i128::from(n) * size));
+            self.emit(format!("tfill {p}, {with}, {count}"));
+            return;
+        }
         if n <= FILL_UNROLL {
             for k in 0..n {
                 self.write(&Loc::Mem(base, off + i128::from(k) * size), ty, v);

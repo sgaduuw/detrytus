@@ -40,6 +40,13 @@ fn labels(asm: &str) -> Vec<String> {
         .collect()
 }
 
+/// The labels `asm` defines and the symbols of the functions it notes as
+/// copied into every caller: every symbol the section names as its own.
+fn named(asm: &str) -> Vec<String> {
+    let copied = asm.lines().filter_map(|l| l.split_once(": copied into every caller, as "));
+    labels(asm).into_iter().chain(copied.map(|(_, s)| s.to_string())).collect()
+}
+
 /// A program with every kind of symbol: functions, a static of data, one
 /// of zeros, a string, a `DWord` division (a helper), a method.
 const PROGRAM: &str = r#"
@@ -88,7 +95,7 @@ fn a_section_has_no_start_code_and_prefixes_its_symbols() {
     ] {
         assert!(!asm.contains(gone), "`{gone}` is in a section:\n{asm}");
     }
-    let defined = labels(&asm);
+    let defined = named(&asm);
     for want in [
         "fs$entry",
         "fs$twice",
@@ -148,7 +155,7 @@ fn a_crates_symbols_are_under_the_prefix_too() {
         ("fs.tst", "pub fn twice(x: Word) -> Word { x + x }\npub static K: Word = 3;"),
     ];
     let asm = build(&files, &[("tryfs", "lib.tst")], "fs").unwrap_or_else(|e| panic!("{e}"));
-    let defined = labels(&asm);
+    let defined = named(&asm);
     assert!(defined.iter().any(|l| l == "fs$tryfs$fs.twice"), "{defined:?}\n{asm}");
     assert!(defined.iter().any(|l| l == "fs$tryfs$fs.K"), "{defined:?}\n{asm}");
     assert!(defined.iter().all(|l| l.starts_with("fs$")), "{defined:?}");

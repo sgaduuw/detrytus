@@ -2070,27 +2070,32 @@ fn a_word_made_before_a_loop_is_split_once_not_each_turn() {
     // The steps before #112 (8f47599) were 16,041 and 16,046; a split in
     // each block that uses the word cost four more a turn (20,036 and 20,042) (Granny's
     // review of 33ab1c6). Splitting at the definition pays it once.
+    // The back end folds the loop's `li 1; add` into an `addi`, a step a
+    // turn under 16,040, the steps since #112.
     let (code, steps) = run_steps(HOISTED_SEXT);
     assert_eq!(code, 1);
     assert!(steps <= 16_041, "{steps}");
-    assert_eq!(steps, 16_040);
+    assert_eq!(steps, 15_040);
     let (code, steps) = run_steps(HOISTED_BUILTIN);
     assert_eq!(code, 1);
     // @id64 takes and returns -3 as one register since #123, so it is
-    // ten under what it was before.
+    // ten under what it was before, and a step a turn under that since
+    // its `li 1; add` is an `addi` too.
     assert!(steps <= 16_036, "{steps}");
-    assert_eq!(steps, 16_036);
+    assert_eq!(steps, 15_036);
 }
 
 #[test]
 fn a_phi_of_zexts_is_never_split() {
     // A phi whose inputs are all zexts holds 0 to 2^32 - 1, so its limbs
     // are the word and zero: before #112 it moved two limbs on each edge
-    // (23,531 steps), and it must not pay a split now.
+    // (23,531 steps), and it must not pay a split now. It took 21,531
+    // until the back end folded a constant add in its loop into an
+    // `addi`, a step a turn.
     let (code, steps) = run_steps(ZEXT_PHI);
     assert_eq!(code, 1);
     assert!(steps <= 23_531, "{steps}");
-    assert_eq!(steps, 21_531);
+    assert_eq!(steps, 20_531);
 }
 
 /// The ten integer compares, and what the host says each gives.
@@ -3113,8 +3118,9 @@ fn an_nsw_chain_past_the_word_range_stores_the_wrapped_sum() {
     let out = translate_bare(&src);
     let f = function_asm(&out.assembly, "f");
     // Two multiplies for the chain, and none to join: the sexts are
-    // words, and the products and sums are word ops.
-    assert_eq!(count_ops(&f, &["mul"]), 2, "{}", f.join("\n"));
+    // words, and the products and sums are word ops. Each multiplies by
+    // 3^9, so the back end makes it a shift.
+    assert_eq!(count_ops(&f, &["mul", "shi"]), 2, "{}", f.join("\n"));
     assert_eq!(execute("input", out).0, 1);
 }
 
