@@ -269,6 +269,8 @@ fn built_in(name: &str, ns: Ns) -> Option<Def> {
         (Ns::Value, "panic") => Def::Builtin("panic"),
         (Ns::Value, "assert") => Def::Builtin("assert"),
         (Ns::Value, "assert_eq") => Def::Builtin("assert_eq"),
+        (Ns::Value, "debug_assert") => Def::Builtin("debug_assert"),
+        (Ns::Value, "debug_assert_eq") => Def::Builtin("debug_assert_eq"),
         _ => return None,
     })
 }

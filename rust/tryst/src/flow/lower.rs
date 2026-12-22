@@ -1215,6 +1215,26 @@ impl Lower<'_> {
     // --- calls -----------------------------------------------------------------
 
     fn call(&mut self, e: &Expr, callee: &Expr, args: &[Arg]) -> R<()> {
+        // A debug assert runs only in some builds (docs/tryst.md section
+        // 9): a branch that may be skipped, as `if checks { .. }`. What it
+        // assigns is then only maybe assigned after it, what it moves
+        // maybe moved, and a panic in it does not end the path.
+        if let Some(Def::Builtin("debug_assert" | "debug_assert_eq")) =
+            self.t.program.uses.get(&callee.id)
+        {
+            let from = self.cur;
+            self.cur = self.fork(from);
+            self.plain_call(e, callee, args)?;
+            let ran = self.cur;
+            let skipped = self.fork(from);
+            self.join(&[ran, skipped]);
+            return Ok(());
+        }
+        self.plain_call(e, callee, args)
+    }
+
+    /// A call that runs wherever control reaches it.
+    fn plain_call(&mut self, e: &Expr, callee: &Expr, args: &[Arg]) -> R<()> {
         if let Some(sig) = self.t.value_calls.get(&e.id) {
             return self.value_call(e, callee, args, sig);
         }

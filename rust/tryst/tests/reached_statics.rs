@@ -16,7 +16,8 @@ fn build(files: &[(&str, &str)], section: bool) -> Result<String, Failure> {
     with_files(files, |root| {
         let dir = root.parent().unwrap();
         let crates = vec![("fs".to_string(), dir.join("lib.tst"))];
-        let options = Options { tests: false, section: section.then(|| "srv".into()) };
+        let options =
+            Options { tests: false, checks: false, section: section.then(|| "srv".into()) };
         compile_with(root, &crates, &options).map(|o| o.assembly)
     })
 }

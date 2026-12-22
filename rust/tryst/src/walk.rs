@@ -174,3 +174,90 @@ pub fn inner_blocks(e: &Expr) -> Vec<&Block> {
         _ => Vec::new(),
     }
 }
+
+/// Calls `f` on every expression of `body`, each before its
+/// sub-expressions, for a pass that rewrites them (`strip`). What `f`
+/// leaves is walked, not what it found. Its own stack, as `walk_body`'s.
+pub(crate) fn walk_body_mut(body: &mut Block, f: &mut impl FnMut(&mut Expr)) {
+    let mut work: Vec<&mut Expr> = Vec::new();
+    push_block_mut(&mut work, body);
+    while let Some(e) = work.pop() {
+        f(e);
+        children_mut(e, &mut work);
+    }
+}
+
+fn push_block_mut<'a>(work: &mut Vec<&'a mut Expr>, b: &'a mut Block) {
+    work.extend(b.tail.as_deref_mut());
+    for s in &mut b.stmts {
+        match s {
+            Stmt::Let { init, .. } => work.extend(init.as_mut()),
+            Stmt::LetPat { init, .. } | Stmt::Expr { expr: init, .. } => work.push(init),
+        }
+    }
+}
+
+/// `children` for `walk_body_mut`, in no particular order: a rewrite
+/// does not depend on it. Every kind is named, so a new one is a compile
+/// error here until it is walked.
+fn children_mut<'a>(e: &'a mut Expr, work: &mut Vec<&'a mut Expr>) {
+    match &mut e.kind {
+        ExprKind::Unit
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
+        | ExprKind::Break
+        | ExprKind::Continue => {}
+        ExprKind::Closure { body: expr, .. }
+        | ExprKind::Unary { expr, .. }
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Field { expr, .. }
+        | ExprKind::TupleField { expr, .. }
+        | ExprKind::Try(expr) => work.push(expr),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => work.extend(items),
+        ExprKind::IfLet { scrutinee, then, otherwise, .. } => {
+            work.push(scrutinee);
+            push_block_mut(work, then);
+            if let Some(b) = otherwise {
+                push_block_mut(work, b);
+            }
+        }
+        ExprKind::WhileLet { scrutinee: cond, body, .. }
+        | ExprKind::While { cond, body }
+        | ExprKind::For { iter: cond, body, .. } => {
+            work.push(cond);
+            push_block_mut(work, body);
+        }
+        ExprKind::Binary { lhs: a, rhs: b, .. }
+        | ExprKind::Assign { target: a, value: b, .. }
+        | ExprKind::Index { expr: a, index: b }
+        | ExprKind::Repeat { elem: a, count: b } => work.extend([&mut **a, &mut **b]),
+        ExprKind::Call { callee: head, args } | ExprKind::MethodCall { recv: head, args, .. } => {
+            work.push(head);
+            work.extend(args.iter_mut().map(|a| &mut a.expr));
+        }
+        ExprKind::Range { lo, hi } => work.extend(lo.iter_mut().chain(hi).map(|x| &mut **x)),
+        ExprKind::StructLit { fields, .. } => work.extend(fields.iter_mut().map(|f| &mut f.value)),
+        ExprKind::Return(v) => work.extend(v.as_deref_mut()),
+        ExprKind::Match { scrutinee, arms } => {
+            work.push(scrutinee);
+            work.extend(arms.iter_mut().map(|a| &mut a.body));
+        }
+        ExprKind::If { links, otherwise } => {
+            for l in links {
+                work.push(&mut l.cond);
+                push_block_mut(work, &mut l.then);
+            }
+            if let Some(b) = otherwise {
+                push_block_mut(work, b);
+            }
+        }
+        ExprKind::Loop { body } | ExprKind::Block(body) | ExprKind::Unsafe(body) => {
+            push_block_mut(work, body);
+        }
+    }
+}
