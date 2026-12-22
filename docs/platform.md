@@ -950,6 +950,7 @@ booting disk0: 17 blocks at 1
 | Command | Does |
 |---------|------|
 | `boot`, or just Enter | boots the disk, as below |
+| `boot -s` | the same, asking the image to start single-user (`a2` = 1) |
 | `machine` | says what the machine has: RAM pages, harts present, the disk's blocks, whether the network device has a link |
 | `help` | lists the commands |
 | `halt` | powers off with exit status 0 |
@@ -977,7 +978,11 @@ script that drives one should wait for `boot> `, or leave the size out.
 **What the ROM does to boot.** It reads block 0 into page 1, checks the
 record, reads the image's blocks into their pages with one command, and
 jumps to `BOOT_ENTRY` in ring +1, untranslated, with `a0` = 0, as a
-program loaded at address 0 starts. It polls the devices rather
+program loaded at address 0 starts, and in `a2` how it was asked to
+boot: 0 as usual, 1 (`boot -s`) single-user. What single-user means is
+the image's to say, and one that does not look at `a2` boots as usual;
+other values are reserved. A program loaded at address 0 finds 0 there
+too, as reset left it. The ROM polls the devices rather
 than take their interrupts, so the interrupt controller, the trap CSRs and
 the other harts are as reset left them, and the block device has no
 command in flight and nothing to acknowledge, and its BLOCK, COUNT and

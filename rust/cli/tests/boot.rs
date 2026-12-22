@@ -14,13 +14,16 @@ const HALF: i64 = PAGE / 2;
 const MAGIC: i64 = 20261128;
 
 /// Two pages from page 2: code in the first jumps to code in the second,
-/// which prints and powers off with 7 + a0 + BLOCK + (COUNT - 1) + LIST,
-/// so a status of 7 also says the ROM started it with a0 = 0 and put the
-/// block device's registers back as reset left them.
+/// which prints and powers off with 7 + a0 + BLOCK + (COUNT - 1) + LIST +
+/// 10 * a2, so a status of 7 also says the ROM started it with a0 and a2
+/// 0 and put the block device's registers back as reset left them, and 17
+/// that a2 was 1.
 const PROGRAM: &str = "
         .equ  PAGE, 19683
         .section one, 2 * PAGE - 9840, 2 * PAGE - 9840
-start:  mv    s0, a0
+start:  li    t1, 10
+        mul   s0, a2, t1
+        add   s0, s0, a0
         li    t1, -275562
         lw    t2, -6(t1)
         add   s0, s0, t2
@@ -365,6 +368,31 @@ fn a_boot_that_fails_asks_again() {
     let (status, out) = attended(&Disk::new(2), "again", &[], &["\n", "halt\n"]);
     let want = format!("{HELLO}\nboot: no boot record in block 0\nboot> halt\n");
     assert_eq!((status, out), (0, want));
+}
+
+#[test]
+fn boot_s_asks_the_image_for_single_user() {
+    // The image reads nothing, so `halt` is only there to end the run,
+    // rather than wait for good, if the ROM asks again.
+    let (status, out) = attended(&Disk::bootable(), "single", &[], &["boot -s\nhalt\n"]);
+    let want = format!("{HELLO}boot -s\nbooting disk0: 2 blocks at 1\nbooted from the disk\n");
+    assert_eq!((status, out), (17, want));
+}
+
+#[test]
+fn a_boot_s_that_failed_leaves_nothing_for_the_next_boot() {
+    let mut run = Live::start(&Disk::new(3), "single-again", &SIZED);
+    run.prompts(1);
+    run.type_in("boot -s\n");
+    run.prompts(2);
+    // The disk is good from here on: the run reads the file as it goes.
+    let good = Disk::bootable().write("single-good");
+    fs::copy(&good, &run.path).unwrap();
+    fs::remove_file(&good).unwrap();
+    run.type_in("boot\nhalt\n"); // halt: as above, should it ask again
+    let (status, out) = run.end();
+    assert!(out.contains("boot: no boot record in block 0\n"), "{out}");
+    assert_eq!(status, 7, "{out}");
 }
 
 #[test]

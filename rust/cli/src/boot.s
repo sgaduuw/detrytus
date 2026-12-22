@@ -11,7 +11,9 @@
 # To boot, it reads block 0, finds the boot record in its words 3 to 8, reads the
 # blocks the record names into consecutive RAM pages with one command,
 # and jumps to the record's entry address in ring +1, untranslated, with
-# a0 = 0, as a program loaded at address 0 starts. A disk it cannot boot
+# a0 = 0, as a program loaded at address 0 starts, and a2 = 1 after
+# `boot -s`, else 0. Nothing here uses a2 for anything else, so without
+# that command it is as reset left it. A disk it cannot boot
 # from gets a line on the console saying why, and power off with exit
 # status BOOT_FAILED, or the prompt again if there was one.
 #
@@ -221,6 +223,8 @@ machine:
 3:      call  puts
         j     prompt
 
+single:
+        li    a2, 1                      # for the image: single-user
 load:
         lw    t0, D_BLOCKS(s0)
         la    a0, no_disk
@@ -311,6 +315,7 @@ fail:
         call  puts
         la    a0, newline
         call  puts
+        li    a2, 0                      # `boot -s` was for this boot only
         bnez  s7, prompt
         li    t0, POWER_OFF
         li    t1, BOOT_FAILED
@@ -356,8 +361,9 @@ puts:
 
         .align 1
 commands:
-        .word c_boot, load, c_machine, machine, c_help, help, c_halt, halt, 0
+        .word c_boot, load, c_single, single, c_machine, machine, c_help, help, c_halt, halt, 0
 c_boot:      .string "boot"
+c_single:    .string "boot -s"
 c_machine:   .string "machine"
 c_help:      .string "help"
 c_halt:      .string "halt"
@@ -368,6 +374,7 @@ rubout:      .tryte 8, 32, 8, 0        # back, a space over it, back
 newline:     .string "\n"
 not_known:   .string "unknown command; help lists them\n"
 help_text:   .ascii  "boot     load the image on the disk and start it (or just Enter)\n"
+             .ascii  "boot -s  the same, single-user if the image knows how\n"
              .ascii  "machine  what this machine has\n"
              .ascii  "help     this list\n"
              .string "halt     power off\n"

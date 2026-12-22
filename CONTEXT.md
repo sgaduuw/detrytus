@@ -11070,12 +11070,26 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
   again would find it closed for ever.
 - **No `ls`, no naming a kernel.** A disk has one boot record, and a
   filesystem reader in the ROM would tie it to trylobite's format.
-- **Not yet: `boot -s`.** A flag for the image needs a register the boot
-  protocol does not define. `a0` will not do: trylobite's firmware takes
-  a nonzero `a0` for the address to enter the kernel at.
+- **`boot -s` was left for later** (the next entry).
 
 MEASURED: the ROM takes 1,261 of the 9,842 trytes from address 0 to the
 end of the boot page (371 before).
+
+### 2026-12-22 · `boot -s`: the ROM tells the image how to boot
+
+`boot -s` at the prompt starts the image with `a2` = 1, for single-user;
+every other boot leaves `a2` 0 (platform.md, Booting from a disk).
+
+- **`a2`, not `a0`.** trylobite's firmware takes a nonzero `a0` for the
+  address to enter the kernel at, and passes the hart's number in `a1`.
+- **No version to check.** No ROM before this one used `a2`, so it was
+  always 0 there, as it is for a program loaded at address 0. A new image
+  on an old ROM, or an old image on this one, boots as usual.
+- **One number, not a command line.** One flag has a use. A string would
+  need a place in RAM that the image does not load over, and a parser on
+  both sides. Values other than 0 and 1 are reserved.
+- **A failed `boot -s` is over.** The ROM puts `a2` back to 0 before it
+  asks again, so the next plain `boot` is one.
 
 ### 2026-12-22 · Tryst: five compiler faults, and what their fixes chose
 
