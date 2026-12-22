@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{CRATES_LATER, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
+use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -324,6 +324,7 @@ impl<'a> Parser<'a> {
             ExprKind::While { cond, body } => one(cond).max(self.block_height(body)),
             ExprKind::Loop { body } => self.block_height(body),
             ExprKind::For { iter, body, .. } => one(iter).max(self.block_height(body)),
+            ExprKind::Closure { body, .. } => one(body),
             ExprKind::Match { scrutinee, arms } => {
                 arms.iter().map(|a| one(&a.body)).chain([one(scrutinee)]).max().unwrap_or(0)
             }
@@ -378,11 +379,16 @@ impl<'a> Parser<'a> {
                 if matches!(self.peek(), Some(Tok::Ident(c)) if c == "crate") {
                     self.bump();
                     let name = self.ident()?;
-                    let refusal = not_yet("using another crate", CRATES_LATER);
-                    return self.err(format!("`extern crate {name}`: {refusal}"));
+                    return self.err(format!(
+                        "`extern crate {name}`: {CRATE_NAMED}, not declared in the program"
+                    ));
                 }
-                self.expect_kw("fn")?;
-                Item::Extern(self.extern_fn(public, line)?)
+                if matches!(self.peek(), Some(Tok::Keyword("static"))) {
+                    Item::Static(self.extern_static(public, line)?)
+                } else {
+                    self.expect_kw("fn")?;
+                    Item::Extern(self.extern_fn(public, line)?)
+                }
             }
             _ if test => {
                 return Err(Error::new(
@@ -488,8 +494,9 @@ impl<'a> Parser<'a> {
         while !self.is_punct("]") {
             let pline = self.line();
             let name = self.ident_for("a type parameter name")?;
-            let bounds = if self.eat_punct(":") { self.bounds()? } else { Vec::new() };
-            params.push(GenericParam { name, bounds, line: pline });
+            let (bounds, fn_bounds) =
+                if self.eat_punct(":") { self.bounds()? } else { (Vec::new(), Vec::new()) };
+            params.push(GenericParam { name, bounds, fn_bounds, line: pline });
             if !self.eat_punct(",") {
                 break;
             }
@@ -501,25 +508,73 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    /// `A + B`: the traits a type parameter is bounded by.
-    fn bounds(&mut self) -> R<Vec<Path>> {
-        let mut bounds = vec![self.path("a trait name")?];
-        while self.eat_punct("+") {
-            bounds.push(self.path("a trait name")?);
+    /// `A + B`: the traits a type parameter is bounded by, and the `Fn`
+    /// bounds among them (`F: Copy + Fn(Word) -> bool`), kept apart.
+    fn bounds(&mut self) -> R<(Vec<Path>, Vec<FnBound>)> {
+        let mut traits = Vec::new();
+        let mut fns = Vec::new();
+        loop {
+            match self.fn_kind_ahead() {
+                Some(kind) => fns.push(self.fn_bound(kind)?),
+                None => traits.push(self.path("a trait name")?),
+            }
+            if !self.eat_punct("+") {
+                return Ok((traits, fns));
+            }
         }
-        Ok(bounds)
     }
 
-    /// `where T: A + B, U: C`, if one is here.
-    fn where_clause(&mut self) -> R<Vec<(TypeExpr, Vec<Path>)>> {
-        let mut wheres = Vec::new();
+    /// `Fn`, `FnMut` or `FnOnce` followed by `(`: an `Fn` bound begins.
+    fn fn_kind_ahead(&self) -> Option<FnKind> {
+        let Some(Tok::Ident(name)) = self.peek() else { return None };
+        let kind = match name.as_str() {
+            "Fn" => FnKind::Fn,
+            "FnMut" => FnKind::FnMut,
+            "FnOnce" => FnKind::FnOnce,
+            _ => return None,
+        };
+        matches!(self.peek_at(1), Some(Tok::Punct("("))).then_some(kind)
+    }
+
+    /// `Fn(A, inout B) -> R`, at the name.
+    fn fn_bound(&mut self, kind: FnKind) -> R<FnBound> {
+        let line = self.line();
+        self.bump();
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        while !self.is_punct(")") {
+            let mode = if self.eat_kw("inout") {
+                Mode::Inout
+            } else if self.eat_kw("sink") {
+                Mode::Sink
+            } else {
+                Mode::Let
+            };
+            params.push((mode, self.ty(false)?));
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct(")")?;
+        let ret = self.ret()?.map(Box::new);
+        Ok(FnBound { kind, params, ret, line })
+    }
+
+    /// `where T: A + B, U: C`, if one is here: the trait bounds, and the
+    /// `Fn` bounds apart.
+    fn where_clause(&mut self) -> R<Wheres> {
+        let mut wheres = Wheres::default();
         if !self.eat_kw("where") {
             return Ok(wheres);
         }
         loop {
             let ty = self.ty(false)?;
             self.expect_punct(":")?;
-            wheres.push((ty, self.bounds()?));
+            let (traits, fns) = self.bounds()?;
+            if !traits.is_empty() || fns.is_empty() {
+                wheres.traits.push((ty.clone(), traits));
+            }
+            wheres.fns.extend(fns.into_iter().map(|b| (ty.clone(), b)));
             if !self.eat_punct(",") || self.is_punct("{") || self.is_punct(";") {
                 break;
             }
@@ -542,7 +597,7 @@ impl<'a> Parser<'a> {
             None
         };
         let wheres = self.where_clause()?;
-        let generics = Generics { params: params_of, wheres };
+        let generics = Generics::new(params_of, wheres);
         Ok(FnHead { name, generics, receiver, params, ret, returns_from, line })
     }
 
@@ -644,7 +699,7 @@ impl<'a> Parser<'a> {
     /// A type's parameters and `where` clause, after its name.
     fn type_generics(&mut self) -> R<Generics> {
         let params = self.generic_params()?;
-        Ok(Generics { params, wheres: self.where_clause()? })
+        Ok(Generics::new(params, self.where_clause()?))
     }
 
     fn struct_def(&mut self, public: bool, attrs: Vec<Attr>, line: usize) -> R<StructDef> {
@@ -710,9 +765,23 @@ impl<'a> Parser<'a> {
         self.expect_punct(":")?;
         let ty = self.ty(false)?;
         self.expect_punct("=")?;
-        let init = self.expr()?;
+        let init = Some(self.expr()?);
         self.expect_punct(";")?;
         Ok(StaticDef { name, public, mutable, ty, init, line })
+    }
+
+    /// An `extern static` after `extern`: a name and a type, written to
+    /// and read like a `static mut` but defined by the host (section 28).
+    fn extern_static(&mut self, public: bool, line: usize) -> R<StaticDef> {
+        self.bump();
+        let name = self.ident()?;
+        self.expect_punct(":")?;
+        let ty = self.ty(false)?;
+        if self.is_punct("=") {
+            return self.err("an `extern static` has no initialiser: the host defines its data");
+        }
+        self.expect_punct(";")?;
+        Ok(StaticDef { name, public, mutable: true, ty, init: None, line })
     }
 
     fn path(&mut self, what: &str) -> R<Vec<String>> {
@@ -744,8 +813,10 @@ impl<'a> Parser<'a> {
         } else {
             (None, first)
         };
-        let generics = Generics { params, wheres: self.where_clause()? };
-        if trait_.is_none() && !matches!(self_ty.kind, TypeKind::Path(_) | TypeKind::Generic(..)) {
+        let generics = Generics::new(params, self.where_clause()?);
+        // A slice's methods are the prelude's, which the resolver says.
+        let named = matches!(self_ty.kind, TypeKind::Path(_) | TypeKind::Generic(..));
+        if trait_.is_none() && !named && !matches!(self_ty.kind, TypeKind::Slice(_)) {
             return Err(Error::new(self.file, line, "an `impl` is for a struct or an enum".into()));
         }
         self.expect_punct("{")?;
@@ -833,6 +904,12 @@ impl<'a> Parser<'a> {
 
     fn ty_inner(&mut self, in_cast: bool) -> R<TypeExpr> {
         let line = self.line();
+        if self.fn_kind_ahead().is_some() {
+            return self.err(
+                "`Fn`, `FnMut` and `FnOnce` are bounds, not types: write a type parameter \
+                 with a bound, `F: Fn(..)`, and take an `F`",
+            );
+        }
         let kind = match self.peek() {
             Some(Tok::Keyword("fn")) => return self.err(not_yet("a function pointer", NO_STAGE)),
             Some(Tok::Punct("(")) => {
@@ -1041,11 +1118,12 @@ impl<'a> Parser<'a> {
             }
             Some(Tok::Keyword("for")) => {
                 self.bump();
+                let mode = if self.eat_kw("inout") { Mode::Inout } else { Mode::Let };
                 let var = self.ident_for("a loop variable")?;
                 let var_id = self.fresh_id();
                 self.expect_kw("in")?;
                 let iter = Box::new(self.nested(true, |p| p.expr())?);
-                ExprKind::For { var, var_id, iter, body: self.block()? }
+                ExprKind::For { mode, var, var_id, iter, body: self.block()? }
             }
             Some(Tok::Keyword("match")) => {
                 self.bump();
@@ -1622,8 +1700,11 @@ impl<'a> Parser<'a> {
                 self.nested(false, |p| p.array())?
             }
             Some(Tok::Punct("|" | "||")) => {
-                return self.err(not_yet("a closure", STAGE_3));
+                return self.err(
+                    "a closure is written `fn(x) expr` or `fn(x) { .. }`: `|` is the tritwise union",
+                );
             }
+            Some(Tok::Keyword("fn")) => self.closure()?,
             _ if self.block_like_ahead() => return self.block_like(),
             Some(Tok::Keyword("return")) => {
                 self.bump();
@@ -1645,6 +1726,48 @@ impl<'a> Parser<'a> {
             _ => return Err(self.unexpected("an expression")),
         };
         self.expr_node(kind, line)
+    }
+
+    /// `fn(a, inout b: Word) expr` or `fn(a) { .. }`, at `fn` (section
+    /// 24). A mode and a type are optional: the bound the closure meets
+    /// gives what is left out.
+    fn closure(&mut self) -> R<ExprKind> {
+        self.bump();
+        // A name after `fn` is an item, which a block does not hold.
+        if matches!(self.peek(), Some(Tok::Ident(_))) {
+            return self.err("a `fn` item is not allowed inside a block: put it at module level");
+        }
+        self.expect_punct("(")?;
+        let mut params = Vec::new();
+        while !self.is_punct(")") {
+            let line = self.line();
+            let mode = if self.eat_kw("inout") {
+                Some(Mode::Inout)
+            } else if self.eat_kw("sink") {
+                Some(Mode::Sink)
+            } else {
+                None
+            };
+            let mutable = self.eat_kw("mut");
+            if mutable && mode != Some(Mode::Sink) {
+                return self.err("`mut` applies to a `sink` parameter only: write `sink mut name`");
+            }
+            let name = self.ident_for("a parameter name")?;
+            let ty = if self.eat_punct(":") { Some(self.ty(false)?) } else { None };
+            params.push(ClosureParam { id: self.fresh_id(), name, mode, mutable, ty, line });
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct(")")?;
+        if self.is_punct("->") {
+            return self.err(
+                "a closure has no written result type: its body gives it \
+                 (a block body's last expression)",
+            );
+        }
+        let body = Box::new(self.nested(false, |p| p.expr())?);
+        Ok(ExprKind::Closure { params, body })
     }
 
     /// After a tuple's first element, at the `,`: the rest, with the `)`.
@@ -2195,8 +2318,8 @@ mod tests {
 
     #[test]
     fn other_unsupported_forms_are_named() {
-        assert!(ex_err("let f = |x| x;").message.contains("a closure"));
-        assert!(ex_err("let f = || 1;").message.contains("a closure"));
+        assert!(ex_err("let f = |x| x;").message.contains("a closure is written"));
+        assert!(ex_err("let f = || 1;").message.contains("a closure is written"));
         assert!(refused("struct S;").message.contains("braces"));
         assert!(refused("struct S(Word);").message.contains("braces"));
         assert!(refused("mod m { }").message.contains("mod m;"));
@@ -2248,7 +2371,7 @@ mod tests {
         );
         let Item::Static(s) = &m.items[5] else { panic!() };
         assert!(s.public && !s.mutable);
-        assert_eq!(show(&s.init), "[2 3 5 7]");
+        assert_eq!(show(s.init.as_ref().unwrap()), "[2 3 5 7]");
         let Item::Static(s) = &m.items[6] else { panic!() };
         assert!(!s.public && s.mutable);
         let Item::Struct(p) = &m.items[7] else { panic!() };

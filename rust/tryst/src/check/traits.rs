@@ -85,6 +85,10 @@ impl Checker<'_> {
             _ if depth > BOUND_DEPTH => Some((ty.clone(), tr)),
             _ => match self.impl_for(tr, ty) {
                 None => Some((ty.clone(), tr)),
+                // An impl's `Fn` bounds hold, or it gives `ty` nothing.
+                Some((imp, args)) if !self.impl_fn_bounds_hold(imp, &args) => {
+                    Some((ty.clone(), tr))
+                }
                 Some((imp, args)) => self.impl_lacking(imp, &args, depth + 1),
             },
         }
@@ -117,6 +121,27 @@ impl Checker<'_> {
     /// Refuses a use of a generic item unless the bounds of the parameters
     /// it gives hold of their arguments, with the bounds in scope.
     pub(super) fn check_bounds(&self, inst: &Inst, args: &[Ty], line: usize) -> R<()> {
+        let Some((ty, tr, part, lacks)) = self.first_lack(inst, args) else { return Ok(()) };
+        let tail = if part == ty && lacks == tr {
+            "and it is not".to_string()
+        } else {
+            format!("and `{}` is not `{}`", self.show(&part), self.trait_name(lacks))
+        };
+        self.err(
+            line,
+            format!(
+                "`{}` needs `{}` to be `{}`, {tail}{}",
+                inst.shown,
+                self.show(&ty),
+                self.trait_name(tr),
+                self.bound_hint(&part, lacks)
+            ),
+        )
+    }
+
+    /// The first trait bound of a use that does not hold at `args`: the
+    /// type and trait bound, and the part and trait it lacks.
+    pub(super) fn first_lack(&self, inst: &Inst, args: &[Ty]) -> Option<(Ty, ItemId, Ty, ItemId)> {
         let params = self.p.type_params.get(&inst.item).map_or(&[][..], Vec::as_slice);
         let mut need = Vec::new();
         for &i in &inst.open {
@@ -134,26 +159,10 @@ impl Checker<'_> {
                 need.extend(wb.bounds.iter().map(|&tr| (lhs.clone(), tr)));
             }
         }
-        for (ty, tr) in need {
-            if let Some((part, lacks)) = self.lacking(&ty, tr) {
-                let tail = if part == ty && lacks == tr {
-                    "and it is not".to_string()
-                } else {
-                    format!("and `{}` is not `{}`", self.show(&part), self.trait_name(lacks))
-                };
-                return self.err(
-                    line,
-                    format!(
-                        "`{}` needs `{}` to be `{}`, {tail}{}",
-                        inst.shown,
-                        self.show(&ty),
-                        self.trait_name(tr),
-                        self.bound_hint(&part, lacks)
-                    ),
-                );
-            }
-        }
-        Ok(())
+        need.into_iter().find_map(|(ty, tr)| {
+            let (part, lacks) = self.lacking(&ty, tr)?;
+            Some((ty, tr, part, lacks))
+        })
     }
 
     /// How to give a type parameter or projection a trait it lacks.
@@ -391,7 +400,9 @@ impl Checker<'_> {
             let set = |item: ItemId, i: usize| -> HashSet<ItemId> {
                 self.p.type_params[&item][i].bounds.iter().copied().collect()
             };
-            if set(tr, a) != set(imp, b) {
+            if set(tr, a) != set(imp, b)
+                || !self.same_fn_bounds((tr, j as usize, a), (imp, k, b), &args)
+            {
                 return fail(format!(
                     "`{}` is bounded otherwise than the trait's `{}`",
                     self.param_name(imp, b as u32),
@@ -537,6 +548,8 @@ impl Impls<'_> {
             Ty::Ptr(m, t) => Ty::Ptr(*m, n(t)),
             Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.normalize(t)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.normalize(t)).collect()),
+            Ty::Closure(c, ts) => Ty::Closure(*c, ts.iter().map(|t| self.normalize(t)).collect()),
             _ => ty.clone(),
         }
     }

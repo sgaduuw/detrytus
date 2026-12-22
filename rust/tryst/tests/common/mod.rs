@@ -18,16 +18,18 @@ pub fn with_file<T>(src: &str, f: impl FnOnce(&PathBuf) -> T) -> T {
     with_files(&[("main.tst", src)], f)
 }
 
-/// The same with more files beside it, the first the root.
+/// The same with more files beside it, the first the root. A name may
+/// hold directories (`c/lib.tst`), for a crate's files.
 pub fn with_files<T>(files: &[(&str, &str)], f: impl FnOnce(&PathBuf) -> T) -> T {
     let dir = std::env::temp_dir().join(format!(
         "detrytus-tryst-run-{}-{}",
         std::process::id(),
         COUNT.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).unwrap();
     for (name, text) in files {
-        std::fs::write(dir.join(name), text).unwrap();
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
     let r = f(&dir.join(files[0].0));
     std::fs::remove_dir_all(&dir).unwrap();

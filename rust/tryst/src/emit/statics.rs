@@ -14,6 +14,12 @@ use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{TRYTE_TRITS, Ty};
 
+/// The initialiser of a static the program defines, which an `extern
+/// static` is not.
+fn init(s: &StaticDef) -> &Expr {
+    s.init.as_ref().expect("a defined static has an initialiser")
+}
+
 /// A static's data: scalars, and arrays of them, as values under their
 /// directive; structs and enums, and arrays of them, as their trytes.
 pub(super) fn static_data(
@@ -42,7 +48,7 @@ pub(super) fn static_data(
     let env = ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file };
     let mut values = Vec::new();
     // A worklist, so a long array literal costs no stack.
-    let mut work: Vec<(&Expr, usize)> = vec![(&s.init, 1)];
+    let mut work: Vec<(&Expr, usize)> = vec![(init(s), 1)];
     while let Some((e, times)) = work.pop() {
         match &e.kind {
             // A repeated array literal repeats as a whole, in order.
@@ -79,13 +85,32 @@ pub(super) fn static_data(
     Ok(())
 }
 
+/// A static of zeros stored as its own data, `.zero` trytes under its
+/// label, for a section: the host's memory map has no room reserved for
+/// it (section 28).
+pub(super) fn zero_data(t: &Typed, id: ItemId, data: &mut Data) {
+    let layout = t.layout(&t.statics[&id]);
+    let head = format!("{}:", symbol(t, Def::Static(id)));
+    // A tryte directive binds its label at the low tryte, and a word is
+    // named by its centre: a word-aligned static starts with a word.
+    if layout.word_aligned && layout.size >= 3 {
+        data.lines.push(format!("{head:<16}.word  0"));
+        if layout.size > 3 {
+            data.lines.push(format!("{:<16}.zero {}", "", layout.size - 3));
+        }
+    } else {
+        // A static of nothing still has a tryte for its symbol to name.
+        data.lines.push(format!("{head:<16}.zero {}", layout.size.max(1)));
+    }
+}
+
 /// Whether a static's initialiser is all zero trytes, so that it needs
 /// no data: the memory map reserves it in RAM, which starts zero. Only
 /// what is certainly zero counts; anything else is stored as written.
 pub(super) fn is_zero(t: &Typed, id: ItemId, s: &StaticDef) -> bool {
     let file = &t.program.meta[id.0].file;
     let env = ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file };
-    zero(t, &env, &s.init, &t.statics[&id])
+    zero(t, &env, init(s), &t.statics[&id])
 }
 
 /// Whether `e`, a constant of `ty`, is all zero trytes, as `Image::put`
@@ -147,7 +172,7 @@ fn aggregate_data<'a>(
     };
     // A word-aligned value begins a tryte below its address (abi.md 1.2).
     let address = usize::from(layout.word_aligned);
-    image.put(&s.init, ty, address)?;
+    image.put(init(s), ty, address)?;
     let values: Vec<String> = if layout.word_aligned {
         image.trytes.chunks(3).map(|w| join(w).to_string()).collect()
     } else {

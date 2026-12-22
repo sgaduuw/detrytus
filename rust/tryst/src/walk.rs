@@ -15,6 +15,20 @@ pub fn walk_body<'a, E>(
     walk_with_lets(body, f, &mut Vec::new())
 }
 
+/// `walk_body` over one expression: a closure's body.
+pub fn walk_expr<'a, E>(
+    e: &'a Expr,
+    f: &mut impl FnMut(&'a Expr) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut work: Vec<&'a Expr> = vec![e];
+    let mut lets = Vec::new();
+    while let Some(e) = work.pop() {
+        f(e)?;
+        children(e, &mut work, &mut lets);
+    }
+    Ok(())
+}
+
 /// `walk_body`, which also gives the ids of the `let` statements of
 /// `body` and of every block in it, in `lets`: a `let` without a value
 /// has no expression to visit.
@@ -64,6 +78,7 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>, lets: &mut Vec<ExprId>) {
         | ExprKind::GenericPath { .. }
         | ExprKind::Break
         | ExprKind::Continue => {}
+        ExprKind::Closure { body, .. } => kids.push(body),
         ExprKind::Unary { expr, .. }
         | ExprKind::Cast { expr, .. }
         | ExprKind::Field { expr, .. }

@@ -284,9 +284,11 @@ fn the_prelude_gives_option_and_result_their_methods() {
     for (n, w) in want.iter().enumerate() {
         assert_eq!(&let_ty(&t, "f", n), w, "statement {n}");
     }
-    // The ones the closures of stage 3 would bring are not there.
-    refused("fn f(o: Option[Word]) { o.map(1); }", "has no method `map`");
-    refused("fn f(r: Result[Word, bool]) { r.map_err(1); }", "has no method `map_err`");
+    // The helpers that take a closure (section 25) are there.
+    checked("fn f(o: Option[Word]) -> Option[Word] { o.map(fn(v) v + 1) }");
+    checked(
+        "fn f(r: Result[Word, bool]) -> Result[Word, Word] { r.map_err(fn(b) if b { 1 } else { 0 }) }",
+    );
     // `unwrap_or`'s default is the payload's type.
     refused("fn f(o: Option[Word]) -> Word { o.unwrap_or(true) }", "expected `Word`, found `bool`");
     let _ = option(&t, Ty::Word);

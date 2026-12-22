@@ -124,6 +124,8 @@ pub struct Program {
     /// Methods and associated functions by type and name. A trait
     /// `impl`'s are not here: they are found by type and trait (`impls`).
     pub(crate) methods: HashMap<(ItemId, String), Def>,
+    /// The methods of a slice, by name: the prelude's (section 25).
+    pub(crate) slice_methods: HashMap<String, Def>,
     /// Every `impl`, in item order.
     pub impls: Vec<ImplInfo>,
     /// The type parameters each item declares, in the order of the index
@@ -137,6 +139,32 @@ pub struct Program {
     /// names it: `S::Key` is `Def::AssocType` in `uses` and the parameter
     /// `S` (or `Self`) here; `T::zero` is `Def::TraitMethod` and `T`.
     pub assoc_of: HashMap<ExprId, Def>,
+    /// The crates named to the compiler (section 27). Each one's modules
+    /// have paths that begin with its name, which no name of the root
+    /// module may be, so a path's first name tells a crate's item.
+    pub crates: Vec<String>,
+    /// The `Fn` bounds (section 24), inline and in `where` clauses.
+    pub fn_bounds: Vec<FnBoundInfo>,
+    /// The locals each closure declares, its parameters and every binding
+    /// in its body, by the closure expression's id: those from the first
+    /// to the one before the second. Locals are numbered as the walk
+    /// meets them, so any other local a closure's body names is one it
+    /// captures from the function around it.
+    pub closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
+}
+
+/// `F: Fn(Word) -> bool`: an `Fn` bound on a type parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnBoundInfo {
+    /// The item whose generics or `where` clause holds the bound, and
+    /// its method, as in `WhereBound`: the bound holds in that code.
+    pub owner: ItemId,
+    pub method: Option<usize>,
+    /// The bounded parameter, `Def::TypeParam`: the owner's own, or (in a
+    /// method's `where`) its `impl`'s.
+    pub param: Def,
+    /// As written; the types in it are resolved, under their ids.
+    pub bound: FnBound,
 }
 
 /// An `impl` block.
@@ -180,6 +208,27 @@ impl Program {
     pub fn method(&self, ty: ItemId, name: &str) -> Option<Def> {
         self.methods.get(&(ty, name.to_string())).copied()
     }
+
+    pub fn slice_method(&self, name: &str) -> Option<Def> {
+        self.slice_methods.get(name).copied()
+    }
+
+    /// Whether item `id` is a crate's, not the program's or the prelude's.
+    pub fn in_crate(&self, id: ItemId) -> bool {
+        self.meta[id.0].module.first().is_some_and(|m| self.crates.contains(m))
+    }
+
+    /// An item's path as a symbol spells it (sections 6 and 27): its names
+    /// joined by `.`, except that a crate's name, first, is followed by
+    /// `crate_mark`.
+    pub fn spelled(&self, path: &[String], crate_mark: &str) -> String {
+        match path.split_first() {
+            Some((first, rest)) if self.crates.contains(first) => {
+                format!("{first}{crate_mark}{}", rest.join("."))
+            }
+            _ => path.join("."),
+        }
+    }
 }
 
 // --- what the program declares ------------------------------------------------
@@ -191,6 +240,20 @@ const BUILTINS: &[&str] = &[
     "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
     "amomax", "amotlut", "load", "store", "addr", "addr_mut",
 ];
+
+/// The refusal of a register name where a name goes (section 2): a root
+/// item's name is its assembly symbol, and a crate's begins its symbols.
+pub(crate) fn register_name(name: &str) -> Option<String> {
+    // Exact case, as Trice's rule is: `Zero` and `S1` are names.
+    (name.bytes().all(|b| !b.is_ascii_uppercase()) && Operands::reg(name).is_ok())
+        .then(|| format!("`{name}` is a register name, so it cannot name anything"))
+}
+
+/// Whether `name` is in scope everywhere, in either namespace, without
+/// the prelude: a primitive type or a panicking function.
+pub(crate) fn is_built_in(name: &str) -> bool {
+    built_in(name, Ns::Type).is_some() || built_in(name, Ns::Value).is_some()
+}
 
 /// Names in scope everywhere, below a module's own: the primitive types
 /// and the panicking functions (section 9). The library written in Tryst
@@ -254,6 +317,9 @@ struct Decl {
 struct ModuleScope {
     path: Path,
     file: String,
+    /// The root module of its crate, where its `use` paths start: the
+    /// program's (0), a crate's, or the prelude, which is its own.
+    root: usize,
     /// Items and submodules the module declares: what a path through
     /// the module reaches.
     names: HashMap<(Ns, String), Decl>,
@@ -305,6 +371,7 @@ struct Resolver {
     /// Set while an array length is walked: no local may be read.
     const_ctx: bool,
     methods: HashMap<(ItemId, String), MethodDecl>,
+    slice_methods: HashMap<String, Def>,
     uses: HashMap<ExprId, Def>,
     bindings: HashMap<ExprId, LocalId>,
     locals: Vec<LocalInfo>,
@@ -316,6 +383,8 @@ struct Resolver {
     /// The prelude's module, which every other module reads below its own
     /// names and imports (section 17).
     prelude: Option<usize>,
+    /// Each crate named to the compiler, and its root module (section 27).
+    crates: HashMap<String, usize>,
     /// The module of each item.
     item_mod: Vec<usize>,
     /// What each trait declares, by item index (`Def::TraitMethod`,
@@ -333,6 +402,8 @@ struct Resolver {
     type_params: HashMap<ItemId, Vec<TypeParamInfo>>,
     where_bounds: Vec<WhereBound>,
     assoc_of: HashMap<ExprId, Def>,
+    fn_bounds: Vec<FnBoundInfo>,
+    closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
 }
 
 /// One item of a trait.
@@ -358,7 +429,7 @@ struct Declared {
     impls: Vec<(ItemId, usize)>,
 }
 
-pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
+pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Program> {
     let mut r = Resolver {
         mods: Vec::new(),
         item_names: Vec::new(),
@@ -366,6 +437,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         impl_type: HashMap::new(),
         const_ctx: false,
         methods: HashMap::new(),
+        slice_methods: HashMap::new(),
         uses: HashMap::new(),
         bindings: HashMap::new(),
         locals: Vec::new(),
@@ -373,6 +445,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         file: String::new(),
         scopes: Vec::new(),
         prelude: None,
+        crates: HashMap::new(),
         item_mod: Vec::new(),
         trait_members: HashMap::new(),
         tparams: Vec::new(),
@@ -383,8 +456,14 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         type_params: HashMap::new(),
         where_bounds: Vec::new(),
         assoc_of: HashMap::new(),
+        fn_bounds: Vec::new(),
+        closure_locals: HashMap::new(),
     };
     r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
+    for name in &crates {
+        let root = modules.iter().position(|m| m.path == [name.as_str()]);
+        r.crates.insert(name.clone(), root.expect("the loader loads each crate's root"));
+    }
     let root_file = modules[0].file.clone();
     let mod_lines = modules.iter().map(|m| (m.path.clone(), m.mod_line)).collect();
     let d = r.declare(modules)?;
@@ -412,10 +491,14 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>) -> R<Program> {
         locals: r.locals,
         impl_type: r.impl_type,
         methods,
+        slice_methods: r.slice_methods,
         impls: r.impls,
         type_params: r.type_params,
         where_bounds: r.where_bounds,
         assoc_of: r.assoc_of,
+        crates,
+        fn_bounds: r.fn_bounds,
+        closure_locals: r.closure_locals,
     })
 }
 
@@ -427,10 +510,8 @@ impl Resolver {
     /// Identifiers may not be register names: a root item's name is its
     /// assembly symbol (section 2).
     fn check_ident(&self, name: &str, line: usize) -> R<()> {
-        // Exact case, as Trice's rule is: `Zero` and `S1` are names.
-        if name.bytes().all(|b| !b.is_ascii_uppercase()) && Operands::reg(name).is_ok() {
-            return self
-                .err(line, format!("`{name}` is a register name, so it cannot name anything"));
+        if let Some(refusal) = register_name(name) {
+            return self.err(line, refusal);
         }
         Ok(())
     }
@@ -455,7 +536,10 @@ impl Resolver {
     fn check_unique<'a>(&self, what: &str, names: impl Iterator<Item = (&'a str, usize)>) -> R<()> {
         let mut seen: Vec<&str> = Vec::new();
         for (name, line) in names {
-            self.check_ident(name, line)?;
+            // A method may have a register's name (see `check_trait_items`).
+            if what != "method" {
+                self.check_ident(name, line)?;
+            }
             if seen.contains(&name) {
                 return self.err(line, format!("{what} `{name}` is declared twice"));
             }
@@ -469,9 +553,15 @@ impl Resolver {
         let index: HashMap<Path, usize> =
             modules.iter().enumerate().map(|(i, m)| (m.path.clone(), i)).collect();
         for m in &modules {
+            let root = match m.path.first() {
+                Some(first) if first == PRELUDE => index[&m.path],
+                Some(first) => self.crates.get(first).copied().unwrap_or(0),
+                None => 0,
+            };
             self.mods.push(ModuleScope {
                 path: m.path.clone(),
                 file: m.file.clone(),
+                root,
                 ..Default::default()
             });
         }
@@ -551,7 +641,11 @@ impl Resolver {
                 TraitItem::Fn(f) => ("method", f.name.as_str(), f.line),
                 TraitItem::Type { name, line } => ("associated type", name.as_str(), *line),
             };
-            self.check_ident(name, line)?;
+            // A method's symbol is under its type's (section 6), never its
+            // name alone, so it may be a register's name, as `Sum::zero` is.
+            if matches!(item, TraitItem::Type { .. }) {
+                self.check_ident(name, line)?;
+            }
             if seen.contains(&name) {
                 return self.err(line, format!("{what} `{name}` is declared twice"));
             }
@@ -592,24 +686,29 @@ impl Resolver {
             self.cur_mod = *mi;
             self.file = self.mods[*mi].file.clone();
             let (name, init) = path.split_last().expect("a use path has a segment");
-            // A path starts at the root; the prelude's own start at itself.
-            let mut cur = Cursor::Module(if Some(*mi) == self.prelude { *mi } else { 0 });
+            // A path starts at its crate's root: the program's, a crate's,
+            // or the prelude's, which is its own.
+            let start = self.mods[*mi].root;
+            let mut cur = Cursor::Module(start);
             for (i, seg) in init.iter().enumerate() {
                 let shown = path[..=i].join("::");
                 cur = match cur {
-                    // A first segment the root does not have may name
-                    // another crate, which section 12 refuses by name.
+                    // A first segment the root does not have may name a
+                    // crate given to the compiler (section 27).
                     Cursor::Module(m) if i == 0 => {
                         match self.lookup_in_module(m, seg, Ns::Type, &shown, *line)? {
                             Some(c) => c,
                             None if seg == PRELUDE => {
                                 return self.err(*line, crate::error::PRELUDE_UNNAMED);
                             }
-                            None => {
-                                let refusal =
-                                    crate::error::another_crate(seg, "in the root module");
-                                return self.err(*line, refusal);
-                            }
+                            None => match self.crates.get(seg) {
+                                Some(&root) => Cursor::Module(root),
+                                None => {
+                                    let place = format!("in {}", self.module_name(start));
+                                    let refusal = crate::error::another_crate(seg, &place);
+                                    return self.err(*line, refusal);
+                                }
+                            },
                         }
                     }
                     Cursor::Module(m) => self.in_module(m, seg, Ns::Type, &shown, *line)?,
@@ -689,10 +788,14 @@ impl Resolver {
     // --- paths ---------------------------------------------------------------
 
     fn module_name(&self, m: usize) -> String {
-        if m == 0 {
-            "the root module".into()
-        } else {
-            format!("module `{}`", self.mods[m].path.join("::"))
+        let path = &self.mods[m].path;
+        match path.split_first() {
+            None => "the root module".into(),
+            Some((c, [])) if self.crates.contains_key(c) => format!("crate `{c}`"),
+            Some((c, inner)) if self.crates.contains_key(c) => {
+                format!("module `{}` of crate `{c}`", inner.join("::"))
+            }
+            Some(_) => format!("module `{}`", path.join("::")),
         }
     }
 
@@ -771,6 +874,13 @@ impl Resolver {
                     Target::Module(m) => Cursor::Module(m),
                     Target::Def(d) => Cursor::Def(d),
                 });
+            }
+            // A crate given to the compiler, below every other name, so
+            // that naming one never changes what a program's names mean.
+            if ns == Ns::Type
+                && let Some(&root) = self.crates.get(name)
+            {
+                return Some(Cursor::Module(root));
             }
         }
         None
@@ -947,13 +1057,16 @@ impl Resolver {
         for (i, (_, item)) in items.iter().enumerate() {
             let (name, line, is_def) = match item {
                 Item::Fn(f) if item_mod[i] == 0 => (&f.name, f.line, true),
+                // An `extern static` declares data, as an `extern fn` code.
+                Item::Static(st) if st.init.is_none() => (&st.name, st.line, false),
                 Item::Static(st) if item_mod[i] == 0 => (&st.name, st.line, true),
                 Item::Extern(f) => (&f.name, f.line, false),
                 _ => continue,
             };
             self.cur_mod = item_mod[i];
             self.file = self.mods[item_mod[i]].file.clone();
-            if is_def && START_SYMBOLS.contains(&name.as_str()) {
+            let data = matches!(item, Item::Static(_)) && !is_def;
+            if (is_def || data) && START_SYMBOLS.contains(&name.as_str()) {
                 return self.err(
                     line,
                     format!(
@@ -972,11 +1085,19 @@ impl Resolver {
                     format!("`{name}` is the assembly symbol `{name}`, which the item at {there} has too"),
                 );
             }
-            let (Item::Extern(a), Item::Extern(b)) = (&items[j].1, item) else { unreachable!() };
-            if !self.same_signature(a, b) {
+            let alike = match (&items[j].1, item) {
+                (Item::Extern(a), Item::Extern(b)) => self.same_signature(a, b),
+                (Item::Static(a), Item::Static(b)) => self.same_type(&a.ty, &b.ty),
+                _ => false,
+            };
+            if !alike {
+                let what = match item {
+                    Item::Static(_) => "extern static",
+                    _ => "extern fn",
+                };
                 return self.err(
                     line,
-                    format!("`extern fn {name}` is declared at {there} with a different signature"),
+                    format!("`{what} {name}` is declared at {there} with a different signature"),
                 );
             }
         }
@@ -1064,7 +1185,7 @@ impl Resolver {
             }
             Item::Static(s) => {
                 self.ty(&s.ty)?;
-                self.expr(&s.init)
+                s.init.as_ref().map_or(Ok(()), |init| self.expr(init))
             }
             Item::Impl(i) => self.impl_body(id, i),
             Item::Trait(t) => self.trait_body(id, t),
@@ -1304,7 +1425,8 @@ impl Resolver {
                 self.block(body)?;
             }
             ExprKind::Loop { body } => self.block(body)?,
-            ExprKind::For { var, var_id, iter, body } => {
+            ExprKind::Closure { params, body } => self.closure(e.id, params, body)?,
+            ExprKind::For { var, var_id, iter, body, .. } => {
                 self.expr(iter)?;
                 let mark = self.scopes.len();
                 let l = self.bind(var, *var_id, e.line)?;
@@ -1334,6 +1456,24 @@ impl Resolver {
             | ExprKind::Field { .. } => unreachable!("a chain's kind, which `expr` takes"),
         }
         Ok(())
+    }
+
+    /// A closure (section 24): its parameters in scope over its body,
+    /// which sees the names of the function around it too.
+    fn closure(&mut self, id: ExprId, params: &[ClosureParam], body: &Expr) -> R<()> {
+        self.check_unique("parameter", params.iter().map(|p| (p.name.as_str(), p.line)))?;
+        for t in params.iter().filter_map(|p| p.ty.as_ref()) {
+            self.ty(t)?;
+        }
+        let (mark, first) = (self.scopes.len(), self.locals.len() as u32);
+        for p in params {
+            let l = self.bind(&p.name, p.id, p.line)?;
+            self.scopes.push((p.name.clone(), l));
+        }
+        let r = self.expr(body);
+        self.scopes.truncate(mark);
+        self.closure_locals.insert(id, (LocalId(first), LocalId(self.locals.len() as u32)));
+        r
     }
 
     /// `f` with the names `pat` binds in scope: a `match` arm, or the

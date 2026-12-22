@@ -18,7 +18,7 @@ pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
 
 /// `is_place`, by what each name stands for: the checker's view, before
 /// there is a `Typed`.
-fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
+pub(super) fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path(_) => matches!(uses.get(&e.id), Some(Def::Local(_) | Def::Static(_))),
         ExprKind::Field { expr, .. }
@@ -100,7 +100,11 @@ impl Checker<'_> {
                         LocalKind::Let => format!("declare it `let mut {n}`"),
                         LocalKind::Param(Mode::Sink) => format!("declare it `sink mut {n}`"),
                         LocalKind::Param(_) => format!("take it `inout {n}`"),
-                        LocalKind::For => "it is a loop's variable".to_string(),
+                        LocalKind::For(Hold::Owned) => "it is a loop's variable".to_string(),
+                        LocalKind::For(_) => {
+                            "a `for` binds each element as a `let` borrow: write `for inout`"
+                                .to_string()
+                        }
                         LocalKind::Pattern(_) => {
                             "a pattern binds it from a place that is not `inout`".to_string()
                         }
@@ -128,6 +132,16 @@ impl Checker<'_> {
                     ),
                 ),
             },
+            // A slice held in a value is a shared view, whatever holds it
+            // (section 26): nothing writes through it.
+            ExprKind::Field { .. } | ExprKind::TupleField { .. }
+                if matches!(self.types[&e.id], Ty::Slice(_)) =>
+            {
+                self.err(
+                    e.line,
+                    format!("a slice held in a field is read-only, so it cannot be {what}"),
+                )
+            }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
                 self.mutable_place(expr, what)
             }
@@ -162,9 +176,8 @@ impl Checker<'_> {
                             Hold::Exclusive
                         }
                         LocalKind::Let if matches!(local.ty, Ty::Slice(_)) => Hold::Shared,
-                        LocalKind::Let | LocalKind::For | LocalKind::Param(Mode::Sink) => {
-                            Hold::Owned
-                        }
+                        LocalKind::Let | LocalKind::Param(Mode::Sink) => Hold::Owned,
+                        LocalKind::For(h) => h,
                         LocalKind::Param(Mode::Let) => Hold::Shared,
                         LocalKind::Param(Mode::Inout) => Hold::Exclusive,
                         LocalKind::Pattern(h) => h,
@@ -173,6 +186,12 @@ impl Checker<'_> {
                 Def::Static(_) => Hold::Shared,
                 _ => Hold::Owned,
             },
+            // A slice held in a value is a shared view (section 26).
+            ExprKind::Field { .. } | ExprKind::TupleField { .. }
+                if matches!(self.types.get(&e.id), Some(Ty::Slice(_))) =>
+            {
+                Hold::Shared
+            }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.hold(expr),
             // Nothing moves out of an element (R33), so an element of an
             // owned array is held shared: Copy parts copy, the rest are

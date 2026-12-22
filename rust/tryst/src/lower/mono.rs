@@ -18,8 +18,8 @@ use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
 use crate::emit;
 use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
-use crate::types::{self, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
-use crate::walk::{walk_body, walk_with_lets};
+use crate::types::{self, ClosureId, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
+use crate::walk::{walk_body, walk_expr, walk_with_lets};
 
 /// How deep a chain of instances may go, each made by a call in the one
 /// before it: a limit of this compiler (section 13).
@@ -38,6 +38,10 @@ pub(crate) struct Instance {
     /// The value of each of its `Order` parameters (ruling E), an index
     /// into `check::atomic::ORDERS`, in the order `order_params` gives.
     pub orders: Vec<usize>,
+    /// The code of this closure, written in `def`'s body, rather than
+    /// `def`'s own (section 24): one per closure type, `Ty::Closure` at
+    /// `types`, whose words are in a value of that type.
+    pub closure: Option<ClosureId>,
 }
 
 impl Instance {
@@ -48,12 +52,18 @@ impl Instance {
                 *ty = Ty::Unit;
             }
         }
-        Instance { def, types, orders: Vec::new() }
+        Instance { def, types, orders: Vec::new(), closure: None }
+    }
+
+    /// The code of closure `c` at its type's arguments `args`.
+    pub fn closure(t: &Typed, c: ClosureId, args: Vec<Ty>) -> Instance {
+        let within = t.adts.closures[c.0 as usize].within;
+        Instance { closure: Some(c), ..Instance::new(t, within, args) }
     }
 
     /// `def` where it is not generic.
     pub fn plain(def: Def) -> Instance {
-        Instance { def, types: Vec::new(), orders: Vec::new() }
+        Instance { def, types: Vec::new(), orders: Vec::new(), closure: None }
     }
 }
 
@@ -252,9 +262,12 @@ pub(crate) fn body(t: &Typed, def: Def) -> Option<Body<'_>> {
     })
 }
 
-/// `inst`'s signature, at its types.
+/// `inst`'s signature, at its types: a closure's as its body has it.
 pub(crate) fn sig(t: &Typed, inst: &Instance) -> Sig {
-    let mut sig = t.sigs[&inst.def].clone();
+    let mut sig = match inst.closure {
+        Some(c) => t.adts.closures[c.0 as usize].sig.clone(),
+        None => t.sigs[&inst.def].clone(),
+    };
     for p in &mut sig.params {
         p.ty = concrete(t, inst, &p.ty);
     }
@@ -264,6 +277,9 @@ pub(crate) fn sig(t: &Typed, inst: &Instance) -> Sig {
 
 /// The type of `inst`'s `self`, if it is a method.
 pub(crate) fn receiver(t: &Typed, inst: &Instance) -> Option<Ty> {
+    if inst.closure.is_some() {
+        return None;
+    }
     t.sigs[&inst.def].receiver?;
     Some(match inst.def {
         Def::Method(imp, _) => concrete(t, inst, &t.impl_self[&imp]),
@@ -282,10 +298,19 @@ fn impl_trait(t: &Typed, imp: ItemId) -> Option<ItemId> {
 /// and the variant of each `Order` it is made at. A trait
 /// method, an impl's or the default body, is named under the trait and
 /// `Self`, since one `impl` gives a trait to a type: `Shape.area$Sq`.
+///
+/// A closure's code is its type's (section 24): the symbol of the
+/// instance it is written in, then `.$c` and its number. No function's
+/// symbol and `$` begins it, so inlining that function, which renames
+/// what begins so, leaves a call of it as it is.
 pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
+    if let Some(c) = inst.closure {
+        let within = Instance { closure: None, ..inst.clone() };
+        return format!("{}.$c{}", symbol(t, &within), c.0);
+    }
     let p = &t.program;
     let in_trait = |tr: ItemId, name: &str, me: &Ty| {
-        let mut s = format!("{}.{name}$", p.items[tr.0].0.join("."));
+        let mut s = t.own(&format!("{}.{name}$", p.spelled(&p.items[tr.0].0, "$")));
         spell(t, me, &mut s);
         s
     };
@@ -329,9 +354,12 @@ fn own_params(t: &Typed, item: ItemId, m: usize) -> Vec<usize> {
 /// A type as `types::name` writes it, with a struct's or enum's whole
 /// path joined by `.`, no spaces, and each other character an assembly
 /// symbol cannot hold made `$` and a digit: `(` 0, `)` 1, `[` 2, `]` 3,
-/// `;` 4, `,` 5, `*` 6, `!` 7. A spelling never begins with a digit, so a
-/// `$` and a digit is one of these and any other `$` starts the next
-/// argument: two instances never share a symbol.
+/// `;` 4, `,` 5, `*` 6, `!` 7, and a crate's `$` (section 27) 8. A
+/// closure's type is `$9c` and its number, a function passed as one `$9f`
+/// and its item (with `m` and the method's index), each with its type
+/// arguments. A spelling never begins with a digit, so a `$` and a digit
+/// is one of these and any other `$` starts the next argument: two
+/// instances never share a symbol.
 fn spell(t: &Typed, ty: &Ty, s: &mut String) {
     let list = |tys: &[Ty], s: &mut String| {
         for (i, x) in tys.iter().enumerate() {
@@ -365,7 +393,7 @@ fn spell(t: &Typed, ty: &Ty, s: &mut String) {
             spell(t, e, s);
         }
         Ty::Adt(id, args) => {
-            s.push_str(&t.program.items[id.0].0.join("."));
+            s.push_str(&t.program.spelled(&t.program.items[id.0].0, "$8"));
             if !args.is_empty() {
                 s.push_str("$2");
                 list(args, s);
@@ -379,6 +407,26 @@ fn spell(t: &Typed, ty: &Ty, s: &mut String) {
         }
         Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
             unreachable!("an instance's types are known")
+        }
+        Ty::Closure(c, args) => {
+            s.push_str(&format!("$9c{}", c.0));
+            if !args.is_empty() {
+                s.push_str("$2");
+                list(args, s);
+                s.push_str("$3");
+            }
+        }
+        Ty::FnItem(def, args) => {
+            s.push_str(&match def {
+                Def::Fn(id) => format!("$9f{}", id.0),
+                Def::Method(imp, k) => format!("$9f{}m{k}", imp.0),
+                other => unreachable!("a function passed as a closure, not {other:?}"),
+            });
+            if !args.is_empty() {
+                s.push_str("$2");
+                list(args, s);
+                s.push_str("$3");
+            }
         }
     }
 }
@@ -403,8 +451,9 @@ pub(crate) struct Node<'t> {
     pub calls: Vec<usize>,
     /// How many instances lead to it from one that is not generic.
     depth: usize,
-    /// The instance whose call first made it, and that call.
-    parent: Option<(usize, &'t Callee)>,
+    /// The instance whose call first made it, and that call: none for a
+    /// call of a value (section 24), whose callee its type gives.
+    parent: Option<(usize, Option<&'t Callee>)>,
 }
 
 /// At most this many parts (each type a type is made of, itself
@@ -439,17 +488,22 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
     while next < nodes.len() {
         let here = next;
         next += 1;
-        let Some(b) = body(t, nodes[here].inst.def) else { continue };
         let mut calls = Vec::new();
-        for (callee, line) in calls_in(t, b.block) {
-            let Some(inst) = resolve(t, &nodes[here].inst, callee)? else { continue };
+        for (call, line) in calls_of(t, &nodes[here].inst) {
+            let (inst, via) = match call {
+                Call::Named(callee) => match resolve(t, &nodes[here].inst, callee)? {
+                    Some(inst) => (inst, Some(callee)),
+                    None => continue,
+                },
+                Call::Value(inst) => (inst, None),
+            };
             if let Some(&k) = index.get(&inst) {
                 calls.push(k);
                 continue;
             }
             let depth = nodes[here].depth + 1;
             let name = name(t, inst.def);
-            let refused = if endless(t, &nodes, here, callee, &inst) {
+            let refused = if via.is_some_and(|c| endless(t, &nodes, here, c, &inst)) {
                 Some(format!(
                     "instantiating {name} never ends: its type arguments grow each time round"
                 ))
@@ -468,32 +522,84 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
             }
             index.insert(inst.clone(), nodes.len());
             calls.push(nodes.len());
-            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, callee)) });
+            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, via)) });
         }
         nodes[here].calls = calls;
     }
     Ok(nodes)
 }
 
-/// The calls of functions in `block`, in source order, with their lines.
-fn calls_in<'t>(t: &'t Typed, block: &Block) -> Vec<(&'t Callee, usize)> {
+/// A call an instance's code makes.
+enum Call<'t> {
+    /// Of a function or method, by name, at the type arguments it has
+    /// in the caller.
+    Named(&'t Callee),
+    /// Of a value (section 24): the closure's code, or the function, its
+    /// type at the caller's types gives.
+    Value(Instance),
+}
+
+/// The calls the code of `inst` makes, in source order, with their lines.
+/// A function's body holds its closures' bodies, whose calls are at the
+/// function's types too, so their callees are made with it.
+fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
     let mut out = Vec::new();
-    let _ = walk_body(block, &mut |e: &Expr| -> Result<(), ()> {
-        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
-            && let Some(c) = t.calls.get(&e.id)
+    let mut f = |e: &Expr| -> Result<(), ()> {
+        if let Some(c) = t.calls.get(&e.id) {
+            out.push((Call::Named(c), e.line));
+        } else if let ExprKind::Call { callee, .. } = &e.kind
+            && t.value_calls.contains_key(&e.id)
+            && let Some(v) = value_callee(t, &concrete(t, inst, &t.types[&callee.id]))
         {
-            out.push((c, e.line));
+            out.push((Call::Value(v), e.line));
+        }
+        Ok(())
+    };
+    let _ = match inst.closure {
+        Some(c) => walk_expr(closure_body(t, c).1, &mut f),
+        None => match body(t, inst.def) {
+            Some(b) => walk_body(b.block, &mut f),
+            None => Ok(()),
+        },
+    };
+    out
+}
+
+/// What a call of a value of type `ty`, known, runs: a closure's code or
+/// a function's instance. `None` for what never finishes.
+pub(crate) fn value_callee(t: &Typed, ty: &Ty) -> Option<Instance> {
+    match ty {
+        Ty::Closure(c, args) => Some(Instance::closure(t, *c, args.clone())),
+        Ty::FnItem(def, args) => Some(Instance::new(t, *def, args.clone())),
+        Ty::Never => None,
+        other => unreachable!("the checker calls closures and functions, not {other:?}"),
+    }
+}
+
+/// The closure expression `c`: its parameters and its body.
+pub(crate) fn closure_body(t: &Typed, c: ClosureId) -> (&[ClosureParam], &Expr) {
+    let info = &t.adts.closures[c.0 as usize];
+    let b = body(t, info.within).expect("a closure is in a body");
+    let mut found = None;
+    let _ = walk_body(b.block, &mut |e: &Expr| {
+        if e.id == info.expr
+            && let ExprKind::Closure { params, body } = &e.kind
+        {
+            found = Some((&params[..], &**body));
+            return Err(());
         }
         Ok(())
     });
-    out
+    found.expect("a closure is in the body it was made in")
 }
 
 /// How many types `ty` is made of, itself included.
 fn parts(ty: &Ty) -> usize {
     1 + match ty {
         Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
-        Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().map(parts).sum(),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Closure(_, ts) | Ty::FnItem(_, ts) => {
+            ts.iter().map(parts).sum()
+        }
         _ => 0,
     }
 }
@@ -510,8 +616,12 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
 
 /// A type in `inst`, at its types, larger than memory, and the line of
 /// the code that has it: a parameter, the result, a local or the value
-/// of an expression.
+/// of an expression. A closure's code is part of the body it is written
+/// in, whose instance at the same types has looked.
 fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
+    if inst.closure.is_some() {
+        return None;
+    }
     let b = body(t, inst.def)?;
     let big = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
@@ -582,7 +692,9 @@ fn endless(t: &Typed, nodes: &[Node], here: usize, last: &Callee, new: &Instance
                 return true;
             }
         }
-        let Some((parent, via)) = nodes[k].parent else { return false };
+        // A call of a value is not followed: the depth limit stops a loop
+        // through one.
+        let Some((parent, Some(via))) = nodes[k].parent else { return false };
         hops.push((via, nodes[k].inst.def));
         k = parent;
     }
@@ -601,7 +713,8 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
         // `Order`s never grow, so the holes are in the types alone.
-        let mut at = Instance { def: from.def, types: shape.clone(), orders: Vec::new() };
+        let mut at =
+            Instance { def: from.def, types: shape.clone(), orders: Vec::new(), closure: None };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

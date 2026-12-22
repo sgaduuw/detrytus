@@ -10432,3 +10432,308 @@ have no entry of their own, and the calls that cross tasks.
   named, both with no stage; `for` over anything but a range says
   iterators come with stage 3; `Iterator` and the other traits of
   stage 3's library are unknown names.
+
+### 2026-12-21 · Tryst stage 3, part 1: the design in the specification
+
+`docs/tryst.md` goes to 0.5 with sections 24 to 28: closures and the
+`Fn` traits, iteration, borrow-holding types, crates and the server
+section, and section 12's list of what is missing is brought in line.
+The design is the stage 3 design in `docs/superpowers/specs/`; this
+entry records why the language came out as written, so that part 2
+(`Drop`, the heap, `Show`) and later readers need not rediscover it.
+
+1. **A closure is `fn(x) x + 1`, not `|x| x + 1`.** `fn` already means a
+   function, and `|` keeps its one meaning, tritwise union
+   (tryst.md 12.1: each symbol means one thing). `x => x + 1` was the
+   third choice and lost because `=>` ends a match pattern. Parameters
+   take the modes of any function's (`fn(inout a) ..`), and both the
+   types and the modes are optional, read from the bound the closure
+   meets; a mode that is written is checked against it, so `fn(d)
+   d.free = true` given for `FnMut(inout Dev)` needs no `inout`.
+2. **No reference type, so borrows are passed down and never handed
+   back.** The comfortable Rust shape, `v.iter().position(|d| ..)`,
+   needs an iterator that yields a reference to one element, which is a
+   reference type in all but name, and the language design left those
+   out so that there are no lifetimes. A one-element borrow `Ref[T]`
+   would have ported Rust's chains almost as they stand, and was
+   refused for that reason. Instead the borrow goes down: `for d in v`
+   binds each element as a `let` borrow and `for inout d in v` as an
+   `inout` one (the slice is exclusively borrowed for the loop, so the
+   exclusivity rules of section 7 apply with nothing new), and the
+   slice methods take a closure whose parameter is that borrow.
+   `Iterator` yields owned values only (ranges, a copy of each element
+   of a `Copy` slice, indices), because an owned item needs no borrow
+   to be returned. fsd's `self.devs.iter().position(|d| ..)` becomes
+   `self.devs.position(fn(d) ..)`.
+3. **`Fn`, `FnMut` and `FnOnce` are compiler-known traits written in
+   bounds only, and closures are monomorphised.** As `Copy` and `Eq`
+   are known, they have no `impl`; each closure has a type of its own
+   that cannot be written, and each call site gets its own instance of
+   the function it is passed to. Nothing is boxed and there is no `dyn`,
+   as stage 2 set out. A function item meets any bound its signature
+   fits, since nothing in the proof needs a function pointer type,
+   which stays refused with no stage planned. The mode a parameter
+   holding a closure takes follows what the call does to it: `let` for
+   `Fn`, `inout` for `FnMut`, `sink` for `FnOnce`, so calling a `FnOnce`
+   twice is the move error of section 8 with no rule of its own. A
+   closure literal for an `inout` parameter is written without `inout`
+   (decision made in the document: it is a temporary, and the literal
+   has no place to mark).
+4. **A closure captures by its use of each name, and a closure that
+   captures a borrow is borrow-holding.** A read is a `let` borrow, a
+   change an `inout` one, a move a move, which fixes `Fn`, `FnMut` or
+   `FnOnce`. A closure holding a borrow follows the one rule of
+   decision 5, as a slice does: it may go to any parameter, `sink`
+   included, and into a field of a borrow-holding type, and is refused
+   when returned (except by `from` or a `sink` pass-through), put in a
+   collection or a field of a type that is not borrow-holding, or kept
+   past its block. Those places are what "escapes" means. The first
+   draft made a closure passed to `sink`, or stored in a field, capture
+   by move only; that would have refused every adapter and
+   `Option::map` over a borrowed slice, and contradicted the design's
+   block-local rule, so the one rule won. A read of a `Copy` value is
+   the exception, settled while the checker was built: it copies the
+   value in when the closure is made, so `fn(x) x + k` holds no borrow
+   of `k`, may leave `k`'s block, and leaves `k` free to change (the
+   closure keeps the old value). The first text made such a read a
+   borrow too, which refused a closure over a counter or a constant in
+   every place a borrow cannot go, for no safety it bought: a `Copy`
+   value holds no slice. A change of a `Copy` local is still an `inout`
+   borrow, since the change must reach the place, and a read of a value
+   that is not `Copy`, or of a `Copy` part of one, is still a `let`
+   borrow of the whole.
+5. **Borrow-holding types are inferred, never written.** A struct, enum,
+   tuple or closure that holds a slice, or a value that does, is
+   borrow-holding, as `Sync` is inferred (section 23): no new syntax,
+   no lifetime. It lives in a local until the end of its block, like a
+   projection, and never in a field of a type that is not itself
+   borrow-holding, a collection, an escaping closure or a return other
+   than a `from` projection. This is what lets `Copied`, an iterator
+   over a `Copy` slice, exist without a stored reference. The `from`
+   projection of section 19 is extended to a borrow-holding result
+   type, and a borrow-holding value moved in through a `sink` parameter
+   may come out inside a new one, which is how an adapter returns the
+   iterator it was given (decisions made in the document: the design
+   says only "a return other than a `from` projection"). Giving one to
+   a `sink` parameter is safe because nothing the callee can store it
+   in goes unseen: a closure's body treats its captures as parameters,
+   which it cannot assign a borrow to, and a call of generic code (or
+   of a value whose body is not known here) treats each `inout`
+   argument of a borrow-holding type as assigned each `sink` argument
+   that holds a borrow, at the call, where the types are known.
+6. **The adapters are the ones the proof uses.** `map`, `filter`,
+   `enumerate`, `take`, `sum`, `count`, `all`, `any`, `position`,
+   `find`, `max` and `min` on iterators, and `map`, `and_then`,
+   `is_some_and`, `is_none_or`, `unwrap_or_else`, `ok_or_else`,
+   `map_err` and `filter` on `Option` and `Result`, written in Tryst in
+   the prelude with default bodies, not Rust's library; others come as
+   later code needs them. `sum` needs no new bound syntax: a prelude
+   trait `Sum` (`zero`, `add`), implemented for `Word`, and `where
+   Self::Item: Sum`; `max` and `min` use `Self::Item: Ord`. On a slice
+   the closure-counting method is `count`, as the design names it, and
+   there is no `find`: with no reference to an element it would equal
+   `position`. `a..b` is a `Range` where a method is called on it or a
+   `for` takes it, and stays out of other places.
+7. **A crate is named to the compiler and used by its name.**
+   `--crate NAME=PATH`, repeatable, and `use NAME::module::Item`. Its
+   paths start at its own root, as the program's do, and its symbols are
+   prefixed `NAME$`, so one image holds several crates and two may
+   define one name. `pub` is the boundary, as between modules. The
+   command names every crate once and a crate says which it uses, so no
+   crate needs to know where another lives. Coherence is unchanged: an
+   `impl` stands in the module of its trait or type. A root module and a
+   crate of one name are an error (decision made in the document). The
+   refusal stays for `extern crate`, `std`, `core`, `alloc` and a
+   first name that is neither a module nor a named crate, as a plain
+   error that names `--crate`, with no stage to wait for.
+8. **A server section is assembly that a host includes.** A section
+   (`-S` with a prefix) leaves out the start code and the test runner,
+   prefixes every symbol the program defines with `PREFIX$`, leaves
+   `extern fn` and `extern static` names as written, and keeps the root
+   `pub fn`s as entries. fsd stays a section of the boot image, so its
+   symbols must not clash with the host's and its entries must survive
+   without callers. `extern static` is new: a section reaches the
+   host's buffers by name, read and written only in `unsafe` like a
+   `static mut`. `-S` is the assembly output the command gives today
+   without `-o FILE.dti`, made a flag that `--section` can require, and
+   refused with a `.dti` output (decision made in the document).
+9. **fsd's mode bits are arithmetic.** The Tryst fsd reads bit k of a
+   mode as `mode / 2^k % 2`, so no binary type comes in. The numbers on
+   the disk do not change: the kernel and every program read them.
+
+No ABI change is written here: how a closure is laid out (an anonymous
+struct of its captures) and how a `Fn` call lowers are the builder's,
+and `docs/abi.md` takes them, with a version bump, if they change
+anything it states.
+
+### 2026-12-21 · Tryst stage 3, part 1: closures compiled (abi.md 0.4)
+
+abi.md goes to 0.4 with section 2.6, how a closure is laid out and
+called. Nothing it said before changes; the section is new.
+
+1. **A closure is a struct of what it keeps, one field per capture.** A
+   copy or a move is the value itself. A borrow, `let` or `inout`, is a
+   pointer to the place, except a borrowed slice, which is a view
+   already and is kept as its address and length. Keeping a `let`
+   borrow of a scalar by value was the other choice (it is what a `let`
+   argument does): nothing can change the place while the borrow lives,
+   so the value would read the same. It was not taken, because it makes
+   the closure's layout depend on whether a type is a scalar at each
+   instance, and `builtin::addr` of the capture would name the copy.
+   Only a value that is not `Copy` is ever borrowed by a read, so the
+   cost, a load, falls on generic code alone.
+2. **A closure's code takes the closure's address first.** After the
+   hidden result address, as a method's receiver comes, then the
+   parameters. A `Fn` or `FnMut` closure's value is never written by
+   its code (a change goes through the pointer it keeps), so the
+   caller passes the value's place, with no copy; a `FnOnce` closure is
+   used up by the call, so its code may move out of it.
+3. **A closure's type carries the type arguments of the function it is
+   written in.** `Ty::Closure(id, args)`, the function's own parameters
+   in its body and the instance's types once instanced, so one closure
+   in a generic function is a type per instance, with a layout and code
+   of its own, and a function given two of them is made twice. The
+   other shape, the arguments kept aside by lowering, would make two
+   instances of the function share one closure type whose captures
+   differ in size.
+4. **Calls through closures are direct.** The function a closure is
+   given to is instanced per closure type (as for any type argument),
+   so a call of the closure calls its code by name; a function passed
+   as one is a value of size 0 whose type names it, and the call is a
+   call of that function. Nothing is boxed and nothing is called
+   through a pointer, as the language design asks.
+5. **A closure's code is named after the function it is in, then `.$c`
+   and its number.** No function's symbol followed by `$` begins it, so
+   inlining that function, which renames what begins so, leaves a call
+   of the closure as it is.
+6. **An `Order` does not reach a closure.** A closure's code is one per
+   closure type, not per value of the enclosing function's `Order`
+   parameters (section 22), and a call through an `Fn` bound passes a
+   value, so an `Order` parameter used as a constant inside a closure,
+   and a function with an `Order` parameter passed as a closure, are
+   refused, naming what to write instead.
+
+### 2026-12-21 · Tryst stage 3, part 1: iteration as built
+
+How section 25 of docs/tryst.md is built, where the section leaves it
+to the builder.
+
+1. **A `for` over a slice holds its borrow until the loop ends.** The
+   loop's variable is a projection of the slice, as a `let` view is,
+   but a projection is live only to its holder's last use, and the
+   section says the borrow is the whole loop's: `for inout d in v {
+   v.len(); }` uses no `d` and must still be refused. So the borrow is
+   ended where the loop ends, as a call's argument's borrow is at the
+   call, and a use of the slice anywhere in the loop meets it.
+2. **A slice's methods are inherent impls on `[T]`, in the prelude
+   only.** The section shows `impl[T: Copy] [T] { fn copied .. }` as
+   the prelude's, so the prelude may write one, and a program may not:
+   an impl belongs with its type, and `[T]` is the language's. A trait
+   implemented for `[T]` would have done the same with less in the
+   resolver, but would put a trait's name in programs' errors and let
+   `Trait::position(v, f)` be written.
+3. **A method's name may be a register's.** Section 2 bars register
+   names so that no symbol is a register; a method's symbol is under
+   its type's, so the bar does not need to reach it, and `Sum`'s
+   method is named `zero`, as the section has it.
+4. **`Map` carries its closure's result as a type parameter.** An
+   impl's parameters are bound by matching its type, and `B` in `F:
+   FnMut(I::Item) -> B` would otherwise be bound by nothing. Inferring
+   it from the closure's signature when the impl is matched was the
+   other way; the parameter costs nothing, since the type is never
+   written by a program.
+5. **`a..b` is the prelude's `Range` only as a method's receiver.** A
+   `for` over `a..b` still counts a `Word` with no iterator made, and a
+   range stays out of other places (section 4).
+6. **A `for` over an iterator records its `next` as the loop's call.**
+   The checker types the call under the loop's own id, as a method
+   call's is, so instancing and lowering find it as any call; each
+   round moves `Some`'s payload into the variable.
+
+### 2026-12-21 · Tryst stage 3, part 1: the server section as built
+
+How section 28 of docs/tryst.md is built, where it leaves the way open.
+
+1. **One prefix rule, in one place.** `Typed::own` spells a symbol the
+   program defines: `PREFIX$` before it in a section, as written
+   otherwise. Functions, methods, trait instances, statics, closures,
+   the `DWord` division helpers and the data labels all go through it,
+   so a crate's symbol is `fs$tryfs$..` and `tryst$ddiv` is
+   `fs$tryst$ddiv`. A pass over the finished text would have been
+   shorter and would have guessed at which names were the host's.
+2. **The host provides `tryst_panic`.** The start code's three symbols
+   stay the start code's, and a section calls only `tryst_panic` of
+   them, as an `extern` name left as written. Emitting a copy under the
+   prefix would have two panics that print differently, and a host
+   already has a console.
+3. **A static of zeros is data in a section.** A program reserves it in
+   the memory map the start code reads; a section has no map, so it
+   stores a `.zero` of the static's size (a word first, where the
+   static is word-aligned, since a tryte directive binds its label at the
+   low tryte and a word is named by its centre). A big zero static is
+   therefore as many trytes in the host's image as it has, which is the
+   host's to size.
+4. **A section's entries are the root's `pub fn`s, nothing else.** In a
+   program every function that is not generic is code, and `main` is
+   needed; a section needs no `main`, keeps the root's `pub fn`s and
+   what they call, and emits no method or other function that no entry
+   reaches. An entry cannot be generic (the host links to its symbol,
+   and a generic body has none until it is instanced), so a generic
+   root `pub fn` is an error rather than a quiet omission, and a
+   section with no entry at all is one too: the command has no warnings
+   channel a host's build would read. The prefix `tryst` is refused as
+   a crate's name is.
+5. **`extern static` is a `static mut` without data.** It parses to a
+   static whose initialiser is absent and which is mutable, so `unsafe`
+   and the place rules are the ones `static mut` has; the checker
+   refuses a struct, enum or tuple (the host lays out what the program
+   cannot see), and two declarations of one name must agree.
+6. **`-S` is a flag with rules, not a new default.** The command wrote
+   assembly to standard output or a file that is not `.dti` before;
+   that stays. `-S` states it, is refused with a `.dti` output, and
+   `--section` needs it and does not go with `--test`.
+
+### 2026-12-22 · Tryst stage 3, part 1, built
+
+Part 1 (closures, iteration, borrow-holding types, crates, the server
+section) is in `docs/tryst.md` 0.5 and `docs/abi.md` 0.4, and
+`rust/tryst/tests/doc_examples.rs` compiles and runs every complete
+program of sections 24 to 26 for the value its text works out, so the
+document cannot drift from the compiler unseen. What was decided while
+building it, where the design left it open, is below; the entries above
+hold the rest (a closure's layout and calls, abi.md 2.6; the slice
+impls kept to the prelude, and a method named for a register, in the
+iteration entry; the copy capture is in the design entry's decision 4,
+and the section's refusals in the section entry).
+
+1. **A slice held in a field is read-only.** A struct field's type is
+   `[T]` and does not say whether the view it came from may be written,
+   and a `let` parameter's view must not be. So `w.rows[0] = 5` and
+   `clear(inout w.rows)` are refused, and the struct's other fields
+   change as any field does.
+2. **A crate's name must mean one thing.** It begins its symbols and
+   becomes a path root, so the names that already mean something are
+   refused where the name enters, at `--crate`, naming `--crate` as the
+   place: `tryst` (begins the compiler's own labels, so a crate's
+   `entry` would meet `tryst$entry`), the prelude's and the built-in
+   names (a `use` and a path would otherwise disagree on `Option`), `_`
+   and register names (the rule section 2 gives every name), and
+   `Self` (inside an impl it names the type, so `use Self::s` and
+   `Self::s()` would reach different things).
+3. **A crate's code is only what is called, and its tests are its own.**
+   As the prelude's functions are code only where called, so are a
+   crate's, which keeps a large crate from filling every image that
+   uses one function of it. A crate's `#[test]`s run only when it is
+   itself the program compiled, since a program's `--test` is a test of
+   that program. An `impl` with no trait stands in its type's own crate,
+   which is coherence (section 14) with the crate as the unit: a crate
+   cannot add methods to another's type.
+4. **A named function whose `let` parameter is `Copy` meets a `sink`
+   bound.** The bound hands the callee its argument by value, and for a
+   `Copy` type a `let` parameter is passed as a copy (section 24), so
+   the function does what the bound asks.
+5. **The `inout self` adapters need a named place.** A method that
+   takes `inout self`, an iterator's `next` for one, changes the value
+   it is called on, so a temporary has nowhere to keep the change. The
+   call is refused saying to bind the value with `let mut` first,
+   instead of changing a copy that is then dropped.

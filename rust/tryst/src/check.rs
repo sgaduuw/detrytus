@@ -17,8 +17,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty, WORD_TRITS,
-    is_generic, name, subst,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty,
+    WORD_TRITS, holds_borrow, is_generic, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -26,6 +26,7 @@ const TABLE_MAX: i128 = (3i128.pow(TRYTE_TRITS) - 1) / 2;
 
 pub(crate) mod atomic;
 mod call;
+mod closure;
 mod derive;
 mod infer;
 mod item;
@@ -35,6 +36,7 @@ mod place;
 pub(crate) mod traits;
 mod try_let;
 
+pub use closure::{FnBoundTy, FnSig};
 pub(crate) use place::{constant_index, is_place};
 
 /// How a callee or a binding holds its value (sections 5 and 7).
@@ -44,8 +46,10 @@ pub enum LocalKind {
     Let,
     /// A parameter, or `self`.
     Param(Mode),
-    /// A `for` loop's variable.
-    For,
+    /// A `for` loop's variable: a `Word` of a range or an iterator's
+    /// item, owned, or a borrow of a slice's element, shared or (`for
+    /// inout`) exclusive (section 25).
+    For(Hold),
     /// A name a pattern binds, with how the matched place is held.
     Pattern(Hold),
 }
@@ -217,9 +221,28 @@ pub struct Typed {
     /// The prelude's `Order`, a function parameter of which is a
     /// compile-time constant (ruling E).
     pub order: Option<ItemId>,
+    /// Every `Fn` bound (section 24), with its types.
+    pub fn_bounds: Vec<FnBoundTy>,
+    /// Each call of a value (a closure, a function passed as one, or a
+    /// parameter with an `Fn` bound), by the call's id: the signature the
+    /// call has, and the trait that says how it uses the value.
+    pub value_calls: HashMap<ExprId, FnSig>,
+    /// `--section PREFIX` (section 28): the prefix every symbol the
+    /// program defines carries. Set after the checks, by the driver.
+    pub section: Option<String>,
 }
 
 impl Typed {
+    /// A symbol the program defines, as the output spells it: in a
+    /// section, under the prefix and `$`, so that two sections and a host
+    /// never share one (section 28).
+    pub fn own(&self, symbol: &str) -> String {
+        match &self.section {
+            Some(prefix) => format!("{prefix}${symbol}"),
+            None => symbol.to_string(),
+        }
+    }
+
     /// Whether the body of `def`, a function or a method, is generic: it
     /// has type parameters of its own or of its `impl`, so it is code only
     /// at its instances.
@@ -243,6 +266,19 @@ impl Typed {
         let bounds = self.bounds.get(&within).map_or(&[][..], Vec::as_slice);
         let bounded = |t: &Ty, d| traits::bounded(bounds, &self.known, t, d);
         crate::types::is_copy(ty, &self.derives, &bounded)
+    }
+
+    /// Whether a value of `ty` holds a borrow (section 26).
+    pub fn holds_borrow(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        holds_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// The element of an array in `ty` that holds a borrow, which no
+    /// collection may (section 26).
+    pub(crate) fn collected_borrow(&self, ty: &Ty) -> Option<Ty> {
+        let i = self.impls();
+        crate::types::collected_borrow(ty, &self.adts, &|x| i.normalize(x))
     }
 
     /// Whether `e` calls a function that returns a view of an argument
@@ -284,6 +320,20 @@ impl Typed {
         self.adts.tuple_layout(elems, &|x| i.normalize(x))
     }
 
+    /// The offsets of what closure `c` keeps at type arguments `args`, and
+    /// its layout (abi.md 2.6).
+    pub(crate) fn closure_layout(&self, c: ClosureId, args: &[Ty]) -> (Vec<i64>, Layout) {
+        let i = self.impls();
+        self.adts.closure_layout(c, args, &|x| i.normalize(x))
+    }
+
+    /// What closure `c` keeps of each capture at `args`: the types of the
+    /// words of its value.
+    pub(crate) fn closure_fields(&self, c: ClosureId, args: &[Ty]) -> Vec<Ty> {
+        let i = self.impls();
+        self.adts.closures[c.0 as usize].fields(args, &|x| i.normalize(x))
+    }
+
     /// The types of `fields` at `args`, as their layouts have them.
     pub(crate) fn field_types(&self, fields: &[Field], args: &[Ty]) -> Vec<Ty> {
         let i = self.impls();
@@ -298,13 +348,20 @@ type R<T> = Result<T, Error>;
 struct Body {
     /// The item being checked.
     item: Option<ItemId>,
+    /// The function, method or trait default whose body is being
+    /// checked; `None` outside a body.
+    def: Option<Def>,
     file: String,
     module: Path,
     /// The bounds the code being checked may use (`Typed::bounds`).
     bounds: Vec<(Ty, ItemId)>,
+    /// The `Fn` bounds it may use: a type parameter, and how it is called.
+    fn_bounds: Vec<(Ty, FnSig)>,
     /// The function's result type; `None` outside a function.
     ret: Option<Ty>,
     unsafe_depth: u32,
+    /// How many closures the code being checked is inside.
+    closures: u32,
     /// One per enclosing loop: whether a `break` leaves it.
     loops: Vec<bool>,
     /// For each `while` condition being checked, how many loops enclose
@@ -329,9 +386,11 @@ struct Checker<'p> {
     /// plain `=` may assign (section 5; Task 7 checks it is once).
     deferred: HashSet<LocalId>,
     /// Set once every struct and enum has its fields, so sizes can be
-    /// computed; types made before then wait in `to_size`.
+    /// computed and borrows found; types made before then wait in
+    /// `to_size`, and arrays' elements in `to_collect`.
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
+    to_collect: Vec<(Ty, String, usize)>,
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
@@ -343,12 +402,29 @@ struct Checker<'p> {
     option: Option<ItemId>,
     result: Option<ItemId>,
     order: Option<ItemId>,
+    /// The prelude's `Iterator`, which a `for` runs over, and `Range`,
+    /// which `a..b` is as a method's receiver (section 25).
+    iterator: Option<ItemId>,
+    range: Option<ItemId>,
     bounds: HashMap<Def, Vec<(Ty, ItemId)>>,
     impl_self: HashMap<ItemId, Ty>,
     /// Each trait `impl`'s associated types, by name.
     impl_assoc: HashMap<ItemId, Vec<(String, Ty)>>,
     /// The type variables of the calls being checked (crate::check::infer).
     vars: Vec<Option<Ty>>,
+    fn_bounds: Vec<FnBoundTy>,
+    /// The `Fn` bound a closure or a function passed as an argument
+    /// meets, by the argument's id, set by the call before its arguments
+    /// are checked: a closure reads its parameters from it.
+    fn_hints: HashMap<ExprId, FnSig>,
+    /// Closures whose bodies wait for the bound they meet (section 24),
+    /// in the order made: checked when a bound or a call needs them, and
+    /// at the latest when their function's body is done.
+    pending: Vec<closure::Pending>,
+    /// Closures whose signatures may still hold the variables of a use
+    /// being checked, put in when that use is finished.
+    open_closures: Vec<ClosureId>,
+    value_calls: HashMap<ExprId, FnSig>,
 }
 
 pub fn check(p: Program) -> Result<Typed, Error> {
@@ -366,6 +442,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         deferred: HashSet::new(),
         adts_ready: false,
         to_size: Vec::new(),
+        to_collect: Vec::new(),
         calls: HashMap::new(),
         derives: HashMap::new(),
         known: HashMap::new(),
@@ -374,10 +451,17 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option: None,
         result: None,
         order: None,
+        iterator: None,
+        range: None,
         bounds: HashMap::new(),
         impl_self: HashMap::new(),
         impl_assoc: HashMap::new(),
         vars: Vec::new(),
+        fn_bounds: Vec::new(),
+        fn_hints: HashMap::new(),
+        pending: Vec::new(),
+        open_closures: Vec::new(),
+        value_calls: HashMap::new(),
     };
     c.program()?;
     let Checker {
@@ -397,6 +481,8 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        fn_bounds,
+        value_calls,
         ..
     } = c;
     let locals = locals.into_iter().map(|l| l.expect("every local is checked")).collect();
@@ -418,6 +504,9 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        fn_bounds,
+        value_calls,
+        section: None,
     })
 }
 
@@ -493,6 +582,7 @@ impl Checker<'_> {
             TypeKind::Array(elem, len) => {
                 let el = self.ty(elem)?;
                 self.no_slice(&el, "an array's element", t.line)?;
+                self.no_collected_borrow(&el, t.line)?;
                 let ty = Ty::Array(Box::new(el), self.length(len)?);
                 self.sized(&ty, t.line)?;
                 ty
@@ -571,6 +661,11 @@ impl Checker<'_> {
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => {
                 ": write `x[..]` to pass an array as a slice"
             }
+            // Two closures, or two types alike but for the closures in
+            // them, are told apart by why (section 24).
+            _ if self.show(got) == self.show(want) && self.show(got).contains("closure") => {
+                ": each closure has a type of its own"
+            }
             _ => "",
         };
         let (want_shown, got_shown) = self.show_apart(want, got);
@@ -616,6 +711,35 @@ impl Checker<'_> {
             self.to_size.push((ty.clone(), self.body.file.clone(), line));
             Ok(())
         }
+    }
+
+    /// Whether a value of `ty` holds a borrow (section 26), its
+    /// projections made the types their `impl`s give.
+    fn holds(&self, ty: &Ty) -> bool {
+        holds_borrow(ty, &self.adts, &|x| self.normalize(x))
+    }
+
+    /// Refuses an array type written with an element that holds a borrow:
+    /// a collection never holds one (section 26). A value's own array is
+    /// refused by the move check, which names the borrow.
+    fn no_collected_borrow(&mut self, el: &Ty, line: usize) -> R<()> {
+        if !self.adts_ready {
+            self.to_collect.push((el.clone(), self.body.file.clone(), line));
+            return Ok(());
+        }
+        let file = self.body.file.clone();
+        self.collects_no_borrow(el, &file, line)
+    }
+
+    fn collects_no_borrow(&self, el: &Ty, file: &str, line: usize) -> R<()> {
+        if self.holds(el) {
+            return Err(Error::new(
+                file,
+                line,
+                format!("`{}` holds a borrow, so it cannot go into a collection", self.show(el)),
+            ));
+        }
+        Ok(())
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
@@ -733,8 +857,12 @@ impl Checker<'_> {
                 self.assign(*op, target, value, line)?;
                 Ty::Unit
             }
+            ExprKind::Closure { .. } => self.closure(e)?,
             ExprKind::Range { .. } => {
-                return self.err(line, "a range is written only as a slice index or in a `for`");
+                return self.err(
+                    line,
+                    "a range is written only as a slice index, in a `for`, or before a method: `(a..b).sum()`",
+                );
             }
             ExprKind::StructLit { path, fields } => self.struct_lit(e, path, fields, want)?,
             ExprKind::Array(elems) => self.array(elems, want, line)?,
@@ -777,16 +905,8 @@ impl Checker<'_> {
                     Ty::Never
                 }
             }
-            ExprKind::For { var_id, iter, body, .. } => {
-                let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &iter.kind else {
-                    return self.err(
-                        iter.line,
-                        "a `for` runs over a range `a..b` of Words (iterators come with stage 3)",
-                    );
-                };
-                self.expect(lo, &Ty::Word)?;
-                self.expect(hi, &Ty::Word)?;
-                let local = LocalTy { ty: Ty::Word, kind: LocalKind::For, mutable: false };
+            ExprKind::For { mode, var_id, iter, body, .. } => {
+                let local = self.for_subject(e.id, *mode, iter)?;
                 self.set_local(self.p.bindings[var_id], local);
                 self.loop_body(body)?;
                 Ty::Unit
@@ -804,8 +924,9 @@ impl Checker<'_> {
                     return self.err(line, "`return` outside a function");
                 };
                 match v {
+                    // A closure's result may wait for its body (section 24).
                     Some(x) => {
-                        self.expect(x, &ret)?;
+                        self.arg_against(x, &ret)?;
                         self.no_move_by_index(x)?;
                     }
                     None if ret != Ty::Unit => {
@@ -1363,6 +1484,56 @@ impl Checker<'_> {
     }
 
     /// A loop's body, which gives `()`; whether a `break` leaves the loop.
+    /// What a `for` binds, from what it runs over (section 25): a range's
+    /// `Word`, a borrow of each element of a slice, shared or, for `for
+    /// inout`, exclusive, which needs a mutable slice, or an iterator's
+    /// item, whose `next` is recorded as the loop's call.
+    fn for_subject(&mut self, id: ExprId, mode: Mode, iter: &Expr) -> R<LocalTy> {
+        let owned = |ty| LocalTy { ty, kind: LocalKind::For(Hold::Owned), mutable: false };
+        if let (Mode::Let, ExprKind::Range { lo: Some(lo), hi: Some(hi) }) = (mode, &iter.kind) {
+            self.expect(lo, &Ty::Word)?;
+            self.expect(hi, &Ty::Word)?;
+            return Ok(owned(Ty::Word));
+        }
+        if let ExprKind::Range { .. } = iter.kind {
+            let what = match mode {
+                Mode::Inout => "`for inout` runs over a slice, not a range",
+                _ => "a `for` runs over a range `a..b` with both ends",
+            };
+            return self.err(iter.line, what);
+        }
+        let ty = self.expr(iter, None)?;
+        let ty = self.resolved(&ty);
+        let iterator = self.iterator.expect("the prelude declares `Iterator`");
+        match (mode, ty) {
+            (Mode::Inout, Ty::Slice(el)) => {
+                self.mutable_place(iter, "run over by `for inout`")?;
+                Ok(LocalTy { ty: *el, kind: LocalKind::For(Hold::Exclusive), mutable: true })
+            }
+            (_, Ty::Slice(el)) => {
+                Ok(LocalTy { ty: *el, kind: LocalKind::For(Hold::Shared), mutable: false })
+            }
+            (Mode::Inout, ty) => self.err(
+                iter.line,
+                format!("`for inout` runs over a slice, and this is a `{}`", self.show(&ty)),
+            ),
+            (_, Ty::Array(..)) => {
+                self.err(iter.line, "a `for` runs over a slice, not an array: write `a[..]`")
+            }
+            (_, ty) if self.lacking(&ty, iterator).is_none() => {
+                let item = self.for_next(id, &ty, iter.line)?;
+                Ok(owned(item))
+            }
+            (_, ty) => self.err(
+                iter.line,
+                format!(
+                    "a `for` runs over a range `a..b`, a slice or an iterator, and this is a `{}`",
+                    self.show(&ty)
+                ),
+            ),
+        }
+    }
+
     fn loop_body(&mut self, b: &Block) -> R<bool> {
         self.body.loops.push(false);
         let r = self.block(b, Some(&Ty::Unit));

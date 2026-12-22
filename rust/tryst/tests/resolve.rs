@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use detrytus_tryst::resolve::{Def, ItemId, LocalId, Prim, Program};
+use detrytus_tryst::resolve::{Def, ItemId, LocalId, Prim, Program, WhereBound};
 use detrytus_tryst::syntax::*;
 use detrytus_tryst::{Error, load};
 
@@ -36,6 +36,14 @@ fn refused(files: &[(&str, &str)]) -> Error {
 
 fn one(src: &str) -> Program {
     loaded(&[("main.tst", src)])
+}
+
+/// The program's own `where` bounds, not the prelude's.
+fn own_wheres(p: &Program) -> Vec<&WhereBound> {
+    p.where_bounds
+        .iter()
+        .filter(|w| p.meta[w.owner.0].module.first().map(String::as_str) != Some("prelude"))
+        .collect()
 }
 
 fn one_refused(src: &str) -> Error {
@@ -390,14 +398,15 @@ fn register_names_are_not_identifiers() {
         ("fn f() { for s8 in 0..1 {} }", "s8"),
         ("const r13: Word = 1;", "r13"),
         ("enum E { A(Word) } fn f(e: E) { match e { E::A(fp) => {} } }", "fp"),
-        ("struct S {} impl S { fn gp(self) {} }", "gp"),
         ("fn f() { let a5 = 1; }", "a5"),
     ] {
         let e = one_refused(src);
         assert!(e.message.contains(name) && e.message.contains("register"), "{src}: {e}");
     }
-    // Names that only look like registers are fine.
+    // Names that only look like registers are fine, and so is a method's
+    // name: its symbol is under its type's.
     one("fn a6() {} fn r14() {} fn t7() {} fn spx() {}");
+    one("struct S {} impl S { fn gp(self) {} }\ntrait Z { fn zero() -> Self; }");
 }
 
 #[test]
@@ -1062,9 +1071,10 @@ impl[T: A] S[T] {
     // about the impl's parameter, so it does not change the impl's.
     assert_eq!(p.type_params[&imp][0].bounds, [a]);
     assert_eq!(p.type_params[&imp][1].bounds, [b]);
-    assert_eq!(p.where_bounds.len(), 1);
-    assert_eq!(p.where_bounds[0].owner, imp);
-    assert_eq!(p.where_bounds[0].bounds, [b]);
+    let wheres = own_wheres(&p);
+    assert_eq!(wheres.len(), 1);
+    assert_eq!(wheres[0].owner, imp);
+    assert_eq!(wheres[0].bounds, [b]);
     assert_eq!(p.impls[0].generics.len(), 1);
     // A bound is a trait.
     let e = one_refused("struct S {}\nfn f[T: S](x: T) {}");
@@ -1080,8 +1090,9 @@ impl[T: A] S[T] {
 fn a_where_clause_may_bound_a_projection() {
     let p = one("trait A { type K; }\ntrait B {}\nfn f[S: A](s: S) where S::K: B {}");
     let (b, _) = item(&p, "B");
-    assert_eq!(p.where_bounds.len(), 1);
-    assert_eq!(p.where_bounds[0].bounds, [b]);
+    let wheres = own_wheres(&p);
+    assert_eq!(wheres.len(), 1);
+    assert_eq!(wheres[0].bounds, [b]);
     let Item::Fn(f) = item(&p, "f").1 else { panic!() };
     assert!(matches!(p.uses[&f.generics.wheres[0].0.id], Def::AssocType(..)));
 }
@@ -1198,8 +1209,9 @@ fn a_where_clause_may_bound_a_projection_before_the_parameters_own_bound() {
     let (b, _) = item(&p, "B");
     let (f, _) = item(&p, "f");
     assert_eq!(p.type_params[&f][0].bounds, [a]);
-    assert_eq!(p.where_bounds.len(), 1);
-    assert_eq!(p.where_bounds[0].bounds, [b]);
+    let wheres = own_wheres(&p);
+    assert_eq!(wheres.len(), 1);
+    assert_eq!(wheres[0].bounds, [b]);
 }
 
 #[test]

@@ -1,12 +1,18 @@
 # Tryst
 
-Version 0.4, **draft**. Sections 1 to 11 are stage 1 of the language,
-and sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
+Version 0.5, **draft**. Sections 1 to 11 are stage 1 of the language,
+sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
-overflow traps in test builds, atomics and a thread-safety rule. The
-compiler builds and checks both. Section 12 says what is still
-missing. Later stages add to the language and may change it as the
-compiler meets real programs.
+overflow traps in test builds, atomics and a thread-safety rule, and
+sections 24 to 28 are the first part of stage 3: closures and the `Fn`
+traits, iteration, borrow-holding types, crates and the server
+section. 0.5 changes 0.4 where it must: `for` takes slices and
+iterators, a struct may hold a slice (section 26), `use` reaches
+named crates (section 27), `extern static` is new (section 28), and a
+method may have a register's name (section 2).
+The compiler builds and checks all of them. Section 12 says what is
+still missing. Later stages add to the language and may change it as
+the compiler meets real programs.
 
 Tryst is detrytus's own systems language: Rust's everyday features and
 safety, with balanced ternary as its ground. There is no binary in the
@@ -69,6 +75,8 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   `_`; not a keyword, and not `_` alone, which is the wildcard pattern.
   As in Trice, an identifier may not be a register name (`a0`, `sp`,
   `zero`), since a root item's name is its assembly symbol (section 6).
+  A method's name may be one, as its symbol is under its type's
+  (`Sum`'s `zero`, section 25).
   `Self` names the type an `impl` or a trait is for (sections 13 and
   14).
   `builtin` names the builtins (section 9) and may not name an item or
@@ -123,15 +131,17 @@ sizes are `Word`s. There is no binary integer type; binary data is
 `Word`s handled by builtins (section 9). A `DWord` holds `high × 3²⁷ +
 low` in two words, low first (abi.md 1.1).
 
-A slice type `[T]` appears in only four places: as the type of a
+A slice type `[T]` appears in only five places: as the type of a
 `let` or `inout` parameter, as a local bound by `let` to a slice
 expression, a string literal or a call of a function that returns a
-projection (sections 7 and 19), as the type of a
-string literal itself (section 10), and as the result of a function
-that says which parameter it borrows from (`from`, section 19). It is
-never a field, a tuple element, a type argument, any other function's
-result, a `static`, a `sink` parameter or an array's element, and a
-slice cannot be copied out of the block that made it.
+projection (sections 7 and 19), as the type of a string literal itself
+(section 10), as the result of a function that says which parameter it
+borrows from (`from`, section 19), and as a field of a struct or a
+variant's payload, which makes that type borrow-holding (section 26)
+and the field read-only (see the struct paragraph below). It is never a
+tuple element, a type argument, any other function's result, a
+`static`, a `sink` parameter or an array's element, and a slice cannot
+be copied out of the block that made it.
 
 `bool` has two values and is what `if`, `while`, `&&`, `||` and `!`
 take and comparisons give. `Trit` is three-valued data, not a truth
@@ -150,6 +160,12 @@ A struct's fields are named; an enum's variant carries nothing, a list
 of values, or named fields. Fields are private to the module that
 declares them unless marked `pub` (section 6); the variants of an enum
 are as visible as the enum.
+
+A field may be a slice, which makes the struct borrow-holding (section
+26). A slice held in a field is read-only, whatever holds it: `w.rows[0]
+= 5` and `clear(inout w.rows)` are refused, since the field's type does
+not say whether the view it came from may be written. The struct's other
+fields are its own and change as any field does.
 
 **Literals take the type expected of them.** An integer literal whose
 type is not otherwise fixed is a `Word`. `let t: Tryte = 9841;` is
@@ -191,7 +207,7 @@ group left to right. Comparisons, ranges and assignments do not chain:
 | `==` `!=` `<` `<=` `>` `>=` | comparison, giving `bool` |
 | `&&` | AND on `bool`, skipping its right side when the left is `false` |
 | `\|\|` | OR on `bool`, skipping its right side when the left is `true` |
-| `a..b` `a..` `..b` `..` | a range of `Word`s, only in a slice index and a `for` (section 5) |
+| `a..b` `a..` `..b` `..` | a range of `Word`s, only in a slice index, a `for` (section 5) and as a method's receiver (section 25) |
 | `=` `+=` `-=` `*=` `/=` `%=` `<<=` `>>=` `&=` `\|=` | assignment, giving `()` |
 
 **Arithmetic wraps.** `+ - * / %` and `<<` on a `Tryte`, `Word` or
@@ -275,7 +291,8 @@ and `inout y` need `let mut`.
   condition, outside a loop of its own there, is an error, as in Rust:
   which loop it would leave is not plain.
 - `for i in a..b { ... }` counts a `Word` `i` from `a` up to `b - 1`.
-  Only `Word` ranges are iterated, until iterators come (section 12).
+  `for d in v` and `for inout d in v` walk a slice, and `for x in it`
+  an iterator (section 25).
 - `return e;`, or `return;` in a function that gives `()`.
 - An expression followed by `;`.
 
@@ -376,6 +393,8 @@ extern fn putc(c: Word);                // defined in assembly
   called as `p.norm()`, and the receiver is not marked, but `inout self`
   needs a mutable place (section 5). A function without `self` is
   called through the type: `Point::origin()`.
+- `extern static NAME: T;` declares data written in assembly, reached
+  only in `unsafe` (section 28).
 - `extern fn name(params) -> T;` declares a function written in
   assembly. Calling one needs `unsafe`. Its arguments and result follow
   abi.md exactly: a struct, enum or array argument, `let` or `sink`, is
@@ -389,7 +408,8 @@ this one. `use a::b::item;` brings an item into scope by its path from
 the root module, the file given to the compiler. An item is private to
 its module and the modules inside it unless it is `pub`; an item named
 by a path is written `module::item`, `Type::function` or
-`Enum::Variant`. Each file is loaded once.
+`Enum::Variant`. Each file is loaded once. A path that starts at the
+name of a crate given to the compiler reaches that crate (section 27).
 
 `fn main()`, in the root module, takes no parameters and returns a
 `Word`, the program's exit status, or nothing, which exits with 0.
@@ -403,7 +423,9 @@ provides `_start`, `putc` and `tryst_panic` (section 9). Those three
 names are taken: a root item named `_start`, `putc` or `tryst_panic`
 is an error, unless it is an `extern fn` declaring the start code's
 own. Two items that would have the same symbol, such as two root items
-of one name, are an error naming both.
+of one name, are an error naming both. A crate's symbols begin with its
+name and `$` (section 27). An `extern static`'s symbol is its name,
+as an `extern fn`'s is.
 
 ## 7. Parameters and borrows
 
@@ -439,7 +461,8 @@ first.
 
 **References cannot be stored.** There are no reference types. A
 borrow exists only as a parameter for the length of a call, or as a
-projection held in a local.
+projection held in a local; a struct, closure or iterator that holds
+one is borrow-holding, and is held in a local alike (section 26).
 
 **Projections.** A projection is a borrow held in a local rather than
 a parameter. There are three kinds:
@@ -457,12 +480,13 @@ a parameter. There are three kinds:
 A projection is block-local: it lives at most to the end of the block
 (or `match` arm) that made it, and it cannot be returned, stored in a
 struct, enum, tuple or array, or assigned to a binding declared outside
-its block. The error says `a borrow cannot outlive its block`. Passing
-`a[i..j]` straight to a call borrows it for that call, `let` or
-`inout`, as passing a field does. A field bound by `let`, `let f =
-s.inner;`, is not a projection: it is copied or moved (section 8).
-A function may return a projection of one of its parameters, when it
-says so with `from` (section 19).
+its block. (A struct that is itself borrow-holding, section 26, may hold
+one, and is held in a local alike.) The error says `a borrow cannot
+outlive its block`. Passing `a[i..j]` straight to a call borrows it for
+that call, `let` or `inout`, as passing a field does. A field bound by
+`let`, `let f = s.inner;`, is not a projection: it is copied or moved
+(section 8). A function may return a projection of one of its
+parameters, when it says so with `from` (section 19).
 
 **Exclusivity.** While an `inout` borrow of a place is live, nothing
 else may reach that place. A borrow is live for the call it is passed
@@ -537,7 +561,7 @@ is needed for:
 
 - dereferencing a raw pointer, `*p`, to read or (through `*mut T`)
   write;
-- reading or writing a `static mut`;
+- reading or writing a `static mut` or an `extern static`;
 - builtins that reach memory, CSRs or the system (`builtin::sys`);
 - calling an `extern fn`;
 - taking the address of a place, `builtin::addr` and `addr_mut`, and the
@@ -701,21 +725,22 @@ overflow (section 21).
 ## 12. What is still missing
 
 A program that uses one of these is refused, never approximated. The
-error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN`
-is the stage that brings it or, where the design names no stage, what
-it waits on: `a closure is not supported yet (stage 3)`. A closure, a
-match guard, `Drop`, `Send`, a `Sync` bound, `Vec`, `Box`, `String`, an
-operator trait, a macro, another crate, a type alias and a function
-pointer type are refused in that form; the rest, `for` over anything
-but a range, a call of something that is not a function, a pointer to
-a slice and a tuple in a `static`, are refused in words of their own,
-as each item says. A name is refused only when the program leaves it
-unknown: a program's own `Vec` or `Add` is its own, as with the
-prelude's names (section 17).
+error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN` is
+the stage that brings it or, where the design names no stage, what it
+waits on: `Drop is not supported yet (stage 3)`. A match guard, `Drop`,
+`Send`, a `Sync` bound, `Vec`, `Box`, `String`, an operator trait, a
+macro, a type alias and a function pointer type are refused in that
+form; the rest, a `for` over something that is not a range, slice or
+`Iterator`, a crate that is not named, a call of something that is not a
+function, a pointer to a slice and a tuple in a `static`, are refused in
+words of their own, as each item says. A name is refused only when the
+program leaves it unknown: a program's own `Vec` or `Add` is its own, as
+with the prelude's names (section 17).
 
-- closures and iterators, so `for` runs only over `Word` ranges
-  (stage 3): a closure, `|x| ..`, is refused in that form, and a `for`
-  over anything but a range says iterators come with stage 3;
+- a closure's type, which cannot be written (section 24): a function
+  cannot return a closure, and there is no `dyn` or function pointer
+  type (below). A `for` over something that is neither a range, a
+  slice nor an `Iterator` (section 25) is a plain error naming its type;
 - destructors, `Drop` (stage 3, with the heap), which will read the
   moved states section 8 tracks;
 - the heap: `Vec`, `String` and `Box` (stage 3), each refused as
@@ -735,13 +760,15 @@ prelude's names (section 17).
 - `match` guards, `x if c => ..` (stage 3);
 - macros, a call `m!(..)` or `macro_rules!`: whether they come at all
   is a later decision, and the error says so;
-- one crate using another: `use` reaches the program's own modules and
-  the prelude (section 17), and nothing else, until a second crate
-  moves. A `use` whose first name the root module does not have, `use
-  std::mem;`, is refused as perhaps another crate's, and so is a path
-  in code or a type that starts at `std`, `core` or `alloc`, and
-  `extern crate foo;`. A path that starts at `prelude` is refused as
-  well: the prelude's names are in scope without one;
+- crates not named to the compiler: `use` reaches the program's own
+  modules, the prelude (section 17) and the crates named on the
+  command line (section 27), and nothing else. A `use` whose first name
+  is neither a module of the root nor a named crate, `use std::mem;`,
+  is refused with a plain error that says a crate is named with
+  `--crate NAME=PATH`, and so is a path in code or a type that starts
+  at `std`, `core` or `alloc`, and `extern crate foo;`. A path that
+  starts at `prelude` is refused as well: the prelude's names are in
+  scope without one;
 - type aliases, `type Slot = Word;`, with no stage planned, refused in
   the form: write the type itself, or a struct of one field where a
   name of its own matters;
@@ -759,6 +786,14 @@ unions and procedural macros. The design says why. `dyn`, `async` and
 planned for Tryst. `&x` and `&mut x` are not Tryst either (section
 12.1): the error points to `inout x` for an argument, and to
 `builtin::addr` and `addr_mut` for an address (section 22).
+
+What stage 2 listed as missing and stage 3's first part brings:
+closures and the `Fn` traits (section 24); `for` over slices and
+iterators, the slice, `Option` and `Result` methods that take closures
+(section 25); borrow-holding types (section 26); crates named to the
+compiler (section 27); and the server section with `extern static`
+(section 28). Still to come in stage 3: `Drop`, the heap and its types,
+`Send`, operator traits and match guards.
 
 What stage 1 listed as missing and stage 2 brings: generics, traits,
 `where` and `type` (sections 13 and 14); `Option`, `Result` and `?`
@@ -953,11 +988,13 @@ when the `impl` is used.
 
 **Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` are empty
 traits in the prelude (section 17), whose meaning is the compiler's.
-They may be named in bounds, but are only derived (section 15), never
-written with `impl`: a hand-written one would be an operator trait
-(section 12), which stage 2 does not have, and `impl[T: Eq] Eq for
-Pair[T]` is refused with an error that points to `#[derive]`. `Sync` is
-marked, not implemented, and a bound may not name it yet (section 23).
+Those four may be named in bounds, but are only derived (section 15),
+never written with `impl`: a hand-written one would be an operator
+trait (section 12), which stage 2 does not have, and `impl[T: Eq] Eq
+for Pair[T]` is refused with an error that points to `#[derive]`.
+`Fn`, `FnMut` and `FnOnce` are known the same way, and are written
+only in bounds, with arguments (section 24). `Sync` is marked, not
+implemented, and a bound may not name it yet (section 23).
 
 ## 15. Derive
 
@@ -1089,8 +1126,15 @@ What it holds:
   `unwrap(sink self) -> T`, `expect(sink self, msg: [Tryte]) -> T` and
   `unwrap_or(sink self, sink default: T) -> T`.
 
+  Both also have the methods that take closures (section 25).
+
   A default or an error moves into the result, so it is `sink`, as the
   receiver is (section 7).
+- **`Iterator`**, and the iterators `Range`, `Copied[T]` and
+  `Indices`, with the adapters on `Iterator` (section 25), whose
+  iterators are `Map`, `Filter`, `Enumerate` and `Take`; `Sum`,
+  which `sum` needs, implemented for `Word`; and the methods of `[T]`
+  that take closures.
 - **`Order`**, `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`, the
   memory ordering of an atomic operation (section 22); it derives
   `Copy`, `Clone` and `Eq`.
@@ -1098,16 +1142,17 @@ What it holds:
   are `const fn`s, so a `static` can be made with them.
 - **The compiler-known traits** `Copy`, `Clone`, `Eq`, `Ord` and
   `Sync`, empty, so that a program can name them: the first four in
-  bounds (section 14), `Sync` in its marker (section 23).
+  bounds (section 14), `Sync` in its marker (section 23); and `Fn`,
+  `FnMut` and `FnOnce`, which take arguments (section 24).
 
 A program's functions are code whether it calls them or not; the
 prelude's are code only where the program calls them, so a program pays
 for none it does not use.
 
 `unwrap` on a `None` panics with `unwrap on None`, and on an `Err` with
-`unwrap on Err`; `expect` panics with the message it is given. There is
-no `map`, `and_then` or `map_err`: they take closures, which are stage 3
-(section 12). `match` and `?` do their work.
+`unwrap on Err`; `expect` panics with the message it is given. `map`,
+`and_then` and `map_err` take closures and are section 25's. `match`
+and `?` do their work.
 
 ## 18. `?`, `if let` and `while let`
 
@@ -1220,8 +1265,9 @@ must return a slice of `p`, `p` itself if `p` is a slice, or one of its
 arrays or slices, or a call of another function that returns a
 projection of `p`.
 
-The result cannot be returned out of a block, put in a struct, enum,
-tuple or array, or used as a type argument, as any projection: `let t =
+The result cannot be returned out of a block, put in a tuple or array,
+or used as a type argument, as any projection (a struct that holds it is
+borrow-holding, section 26): `let t =
 (r.words(), 1);` is an error saying a borrow cannot be a tuple element,
 and `Some(r.words())` one saying it cannot be a type argument. Passing
 it straight to a call is fine, borrowed for the call:
@@ -1416,15 +1462,624 @@ static HITS: Counter = Counter { hits: AtomicWord::new(0) };   // fine
 
 A non-`mut` `static` whose type is not `Sync` is refused with `a static
 shared between threads must be Sync`, naming the static, its type and
-the part that is not `Sync` (`which holds UnsafeCell[Word]`).
-`static mut` is unchanged: it is reached only in `unsafe`, and the
-program answers for it (section 9). `AtomicWord` is marked `Sync` in the
-prelude, so a type built from it is `Sync` too. `unsafe impl Sync for
-T {}` is the program saying it has checked, as `// SAFETY:` comments do
+the part that is not `Sync` (`which holds UnsafeCell[Word]`). `static
+mut` is unchanged: it is reached only in `unsafe`, and the program
+answers for it (section 9). `AtomicWord` is marked `Sync` in the
+prelude, so a type built from it is `Sync` too. `unsafe impl Sync for T
+{}` is the program saying it has checked, as `// SAFETY:` comments do
 (section 9): it has no body, may be written only in the module that
 declares `T` (section 14), and says nothing else. Since stage 2 has no
-stored references and no closures, statics are the only way threads
-share data, and this rule keeps data races out of safe code. The rule
-is applied to statics only: a bound cannot name `Sync` yet, and `T:
-Sync` is refused (section 12). `Send`, moving a value into another
-thread, comes with `spawn` (section 12).
+stored references, and no `spawn` to carry a closure into a thread,
+statics are the only way threads share data, and this rule keeps data
+races out of safe code. The rule is applied to statics only: a bound
+cannot name `Sync` yet, and `T: Sync` is refused (section 12). `Send`,
+moving a value into another thread, comes with `spawn` (section 12).
+
+## 24. Closures and the `Fn` traits
+
+A closure is `fn` followed by parameters and a body. The body is one
+expression, or a block when it needs statements:
+
+```rust
+fn apply[F: Fn(Word) -> Word](f: F, x: Word) -> Word {
+    f(x)
+}
+
+fn double(x: Word) -> Word { x * 2 }
+
+fn main() -> Word {
+    let k = 5;
+    let a = apply(fn(x) x + k, 10);          // 15
+    let b = apply(fn(x: Word) { x * x }, 4); // 16
+    let c = apply(double, 4);                // 8: a function is one too
+    a + b + c
+}
+```
+
+`|` is not a closure's delimiter: it stays tritwise union
+(section 4), and `fn` is the word that already means a function. A
+parameter's type and its mode are optional and are read from the bound
+the closure meets, here `F: Fn(Word) -> Word`; a mode that is written
+(`fn(inout a) ..`) is checked against the bound. A closure with no
+parameters is `fn() e`. A closure has a type of its own that cannot be
+written, so it can be bound by `let` and passed on, but never named:
+`fn(Word) -> Word` as a type is still a function pointer type, refused
+as section 12 says.
+
+**Taking a closure.** `Fn`, `FnMut` and `FnOnce` are compiler-known
+traits, as `Copy` and `Eq` are (section 14). They are written in a
+bound only, with the arguments in parentheses and the result after
+`->`, and never implemented by hand:
+
+```text
+fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F)
+fn once[F: FnOnce() -> Word](sink f: F) -> Word
+fn wrapped[F](f: F, x: Word) -> Word where F: Fn(Word) -> Word
+```
+
+A closure that only reads what it captures is `Fn`. One that changes a
+capture is `FnMut`, and one that moves a capture out is `FnOnce`. `Fn`
+implies `FnMut`, which implies `FnOnce`, so a bound is met by every
+closure at least as capable. Calling `f(x)` is allowed on a value whose
+type has such a bound, and the parameter holding it takes the mode the
+call needs: `let` for `Fn`, `inout` for `FnMut` (the call changes the
+closure), `sink` for `FnOnce` (the call uses it up). A closure literal
+or a function passed for an `inout` parameter is a temporary the callee
+may change, and is written without `inout`. A field is called in
+parentheses, `(self.f)(x)`, since `self.f(x)` is a method call. Calls
+resolve statically, as section 14 says of every bound: each closure has
+its own instance of the function it is passed to, nothing is boxed and
+there is no `dyn`.
+
+**A function as a closure.** A named function, or a method by its path
+(`Dev::is_free`, `Self::is_free`), meets any bound its signature fits,
+as in `apply(double, 4)` above; a `let` parameter of a `Copy` type
+fits where the bound asks for `sink`, since the copy is what is passed.
+A function is not a value otherwise:
+calling something that is not a function or a closure stays an error
+(section 12).
+
+**What a closure captures** follows how it uses each name it takes from
+the enclosing function: a read borrows it as `let`, a change borrows it
+`inout`, and a move moves it, so the closure is `Fn`, `FnMut` or
+`FnOnce` by its body. A read of a `Copy` value copies it instead, when
+the closure is made: the closure holds no borrow of it, and a later
+change of the place is not seen by the closure. A read of a part of a
+value that is not `Copy` still borrows the whole value. The borrows are
+those of section 7: a captured `inout` borrow is exclusive, so the place
+it covers is out of reach until the closure's last use, as for a
+projection.
+
+```rust
+fn each_mut[F: FnMut(inout Word)](inout v: [Word], inout f: F) {
+    for inout x in v { f(inout x); }
+}
+
+fn once[F: FnOnce() -> Word](sink f: F) -> Word { f() }
+
+fn wrapped[F](f: F, x: Word) -> Word where F: Fn(Word) -> Word {
+    f(f(x))
+}
+
+struct Token { n: Word }
+fn spend(sink t: Token) -> Word { t.n }
+
+fn main() -> Word {
+    let mut seen = 0;
+    let mut v = [1, 2, 3];
+    each_mut(inout v[..], fn(x) { seen += 1; x += seen; });
+    let t = Token { n: 7 };
+    let n = once(fn() spend(t));         // t moves into the closure
+    seen + v[2] + n + wrapped(fn(x) x + 1, 5)
+}
+```
+
+**A closure that captures a borrow is borrow-holding** (section 26),
+like any other value that holds one. It may be passed to any
+parameter, `let`, `inout` or `sink`, and may be stored in a field of a
+type that is itself borrow-holding, which a generic struct holding it
+is. It is refused where section 26 refuses a borrow-holding value: it
+cannot be returned (except by a `from` projection or by passing it
+through a `sink` parameter, as an adapter does), put in a collection or
+a field of a type that is not borrow-holding, or kept past its block.
+Those places are what "escapes" means: `a closure that escapes cannot
+capture `v`, a borrow`. A closure that captures only by move or by
+copy holds no borrow and may go anywhere. A function cannot return a
+closure, since its type cannot be written.
+
+```rust
+struct Holder[F] { f: F }
+
+impl[F: Fn(Word) -> Word] Holder[F] {
+    fn call(self, x: Word) -> Word { (self.f)(x) }
+}
+
+fn pick(v: [Word], i: Word) -> Word {
+    let h = Holder { f: fn(j) v[j] };   // holds v, a borrow, in a local
+    h.call(i)
+}
+
+fn main() -> Word {
+    let v = [4, 5, 6];
+    pick(v[..], 1)
+}
+```
+
+```text
+struct Dev { id: Word }
+
+fn main() -> Word {
+    let h = {
+        let d = Dev { id: 3 };
+        Holder { f: fn(j) d.id + j }    // borrows d, which ends here
+    };
+    h.call(4)
+}
+```
+
+This is refused with "`h` holds a borrow of `d`, which cannot outlive
+its block".
+
+Misuse is refused naming the closure and the trait. A `FnOnce` value
+called twice is a use of a moved value (section 8); a closure that
+changes a capture is refused where `Fn` is bound; and a closure
+capturing a place `inout` while that place is borrowed elsewhere is an
+exclusivity error (section 7):
+
+```text
+fn twice[F: FnOnce() -> Word](sink f: F) -> Word { f() + f() }
+    // refused: f is moved by the first call
+let mut n = 0;
+apply(fn(x) { n += 1; x }, 1);   // refused: FnMut where Fn is bound
+```
+
+## 25. Iteration
+
+**`for` over a slice.** `for d in v` visits the elements of a slice in
+order and binds each one as a `let` borrow, so a struct or other
+non-`Copy` element is read where it lies, not copied. `for inout d in
+v` binds each as an `inout` borrow, which writes through, and borrows
+the slice exclusively for the whole loop. `v[a..b]` is as good as a
+slice. No iterator object is made: the loop counts the positions
+itself. `for i in a..b` counts a `Word`, as in section 5.
+
+```rust
+struct Dev { id: Word, free: bool }
+
+fn count_free(devs: [Dev]) -> Word {
+    let mut n = 0;
+    for d in devs {
+        if d.free { n += 1; }
+    }
+    n
+}
+
+fn claim(inout devs: [Dev], id: Word) {
+    for inout d in devs {
+        if d.id == id { d.free = false; }
+    }
+}
+
+fn tail_ids(devs: [Dev]) -> Word {
+    let mut t = 0;
+    for d in devs[1..] { t += d.id; }
+    t
+}
+
+fn main() -> Word {
+    let mut devs = [
+        Dev { id: 1, free: true },
+        Dev { id: 2, free: true },
+        Dev { id: 3, free: false },
+    ];
+    claim(inout devs[..], 2);
+    count_free(devs[..]) + tail_ids(devs[..])
+}
+```
+
+```text
+fn bad(inout devs: [Dev]) {
+    for inout d in devs { devs.len(); }  // refused: devs is
+}                                        // borrowed exclusively
+fn bad2(inout v: [Word]) {
+    for d in v { v[0] = 1; }             // refused: v is borrowed
+}
+```
+
+The binding is a borrow like any other (section 7): it cannot be
+stored, returned or moved, and an element borrowed by `for inout`
+cannot be reached by another name inside the loop. The borrow is
+exclusive or shared for the whole loop, not for one round.
+
+**Slice methods that take a closure** look at each element through a
+`let` borrow, the closure's parameter, so nothing is copied and no
+borrow is handed back. The `_mut` form gives an `inout` borrow, and the
+closure's mode is read from the bound, so `fn(d) d.free = true` needs
+no `inout` written.
+
+| Method on `[T]` | Gives |
+|-----------------|-------|
+| `any(f)`, `all(f)` | `bool`: whether `f` holds for some, or every, element |
+| `position(f)`, `rposition(f)` | `Option[Word]`: the first, or the last, index where `f` holds |
+| `count(f)` | `Word`: how many elements `f` holds for |
+| `for_each(f)` | `()`: calls `f` on each element |
+| `for_each_mut(f)` | `()`: calls `f` with each element `inout` |
+
+There is no `find` on a slice: with no reference to one element to
+hand back, it would give what `position` gives.
+
+```rust
+struct Dev { id: Word, free: bool }
+
+impl Dev {
+    fn is_free(self) -> bool { self.free }
+}
+
+fn first_free(devs: [Dev]) -> Option[Word] {
+    devs.position(fn(d) d.free)
+}
+
+fn none_free(devs: [Dev]) -> bool { !devs.any(Dev::is_free) }
+
+fn release_all(inout devs: [Dev]) {
+    devs.for_each_mut(fn(d) d.free = true);
+}
+
+fn busy(devs: [Dev], limit: Word) -> Word {
+    devs.count(fn(d) !d.free && d.id < limit)
+}
+
+fn main() -> Word {
+    let mut devs = [Dev { id: 1, free: false }, Dev { id: 2, free: true }];
+    let a = first_free(devs[..]).unwrap_or(-1);
+    let b = busy(devs[..], 5);
+    release_all(inout devs[..]);
+    if none_free(devs[..]) { 100 } else { a + b }
+}
+```
+
+**`Option` and `Result` helpers** take closures. Those on `sink self`
+give the closure the payload by value, those on `self` a `let` borrow
+of it:
+
+| Method | On | The closure | Gives |
+|--------|----|-------------|-------|
+| `map(f)` | both | takes `T` | `Option[U]`, `Result[U, E]` |
+| `and_then(f)` | both | takes `T`, gives the same kind | the closure's result |
+| `is_some_and(f)` | `Option` | borrows `T` | `bool` |
+| `is_none_or(f)` | `Option` | borrows `T` | `bool`, `true` for `None` |
+| `filter(f)` | `Option` | borrows `T` | `Option[T]`, `None` unless `f` holds |
+| `unwrap_or_else(f)` | both | takes nothing, or the `E` | the payload or the closure's value |
+| `ok_or_else(f)` | `Option` | takes nothing | `Result[T, E]` |
+| `map_err(f)` | `Result` | takes `E` | `Result[T, E2]` |
+
+```rust
+fn lookup(v: [Word], x: Word) -> Option[Word] {
+    v.position(fn(e) e == x)
+}
+
+fn tripled(v: [Word], x: Word) -> Option[Word] {
+    lookup(v, x).map(fn(i) i * 3)
+}
+
+fn checked(v: [Word], x: Word) -> Result[Word, Word] {
+    lookup(v, x).ok_or_else(fn() -1)
+}
+
+fn doubled_err(r: Result[Word, Word]) -> Result[Word, Word] {
+    r.map_err(fn(e) e * 2)
+}
+
+fn main() -> Word {
+    let v = [5, 6, 7];
+    let a = tripled(v[..], 6).unwrap_or(0);
+    let b = doubled_err(checked(v[..], 9)).unwrap_or(0);
+    a + b
+}
+```
+
+**`Iterator`** is a trait in the prelude (section 17) with one required
+method, and yields owned values:
+
+```text
+trait Iterator {
+    type Item;
+    fn next(inout self) -> Option[Self::Item];
+}
+```
+
+`for x in it` runs over any value whose type implements `Iterator`,
+taking it by value and calling `next` until it gives `None`. A type
+may implement it, in the module that declares the type (section 14):
+
+```rust
+struct Countdown { n: Word }
+
+impl Iterator for Countdown {
+    type Item = Word;
+    fn next(inout self) -> Option[Word] {
+        if self.n == 0 { return None; }
+        self.n -= 1;
+        Some(self.n)
+    }
+}
+
+fn main() -> Word {
+    let c = Countdown { n: 4 };
+    let mut t = 0;
+    for x in c { t += x; }                   // 3 + 2 + 1 + 0
+    t
+}
+```
+
+The prelude has these iterators:
+
+- **`Range`**, which `a..b` is when a method is called on it, as in
+  `(a..b).sum()`, or when it is the subject of a `for`. A range stays
+  out of other places (section 4);
+- **`Copied[T]`**, from `v.copied()` on a slice of a `Copy` type,
+  yielding a copy of each element. It holds the slice, so it is
+  borrow-holding (section 26);
+- **`Indices`**, from `v.indices()`, yielding `0` to `v.len() - 1`.
+
+and these methods on `Iterator`, written in Tryst with default bodies,
+not Rust's whole library:
+
+| Method | Gives |
+|--------|-------|
+| `map(f)`, `filter(f)` | an iterator of the closure's values, or of the items it holds for |
+| `enumerate()` | an iterator of `(Word, Item)` pairs |
+| `take(n)` | an iterator of the first `n` items |
+| `sum()` | `Self::Item`, the total, where `Self::Item: Sum` |
+| `max()`, `min()` | `Option[Self::Item]`, where `Self::Item: Ord` |
+| `count()` | `Word`: how many items are left |
+| `all(f)`, `any(f)` | `bool`, stopping at the first item that decides |
+| `position(f)`, `find(f)` | `Option[Word]`, the index, and `Option[Item]` |
+
+`Sum` is a prelude trait, `trait Sum { fn zero() -> Self; fn add(self,
+other: Self) -> Self; }`, implemented for `Word`, so `sum` adds items
+from `zero()`. It is an ordinary trait: a program may implement it for
+its own type. `max` and `min` compare with `Ord`'s comparison
+(section 15).
+
+`map`, `filter`, `enumerate`, `take`, `sum`, `max`, `min` and `count`
+take the iterator by `sink` and use it up. `all`, `any`, `position` and
+`find` take it `inout`, so what they leave unvisited can be read on. The
+closure of `filter` and `find` borrows the item, and the others' take it
+by value. An adapter keeps its closure in the iterator it gives back,
+and that iterator is borrow-holding when the closure captures a borrow
+(section 26), so a closure given to `map` or `filter` may look at a
+borrowed slice, and the result is held in a local.
+
+```rust
+fn evens(n: Word) -> Word {
+    (0..n).filter(fn(i) i % 2 == 0).sum()
+}
+
+fn first_big(v: [Word]) -> Option[Word] {
+    let mut it = v.copied();
+    it.find(fn(x) x > 100)
+}
+
+fn weighted(v: [Word]) -> Word {
+    let mut t = 0;
+    for p in v.copied().enumerate() { t += p.0 * p.1; }
+    t
+}
+
+fn largest(v: [Word]) -> Option[Word] { v.copied().max() }
+
+fn above(v: [Word], w: [Word]) -> Word {
+    v.copied().filter(fn(x) x > w[0]).count()   // the closure holds w
+}
+
+fn main() -> Word {
+    let v = [3, 150, 9];
+    evens(10) + first_big(v[..]).unwrap_or(0) + weighted(v[..])
+        + largest(v[..]).unwrap_or(0) + above(v[..], v[..1])
+}
+```
+
+## 26. Borrow-holding types
+
+Sections 7 and 19 say a borrow cannot be stored. That stands, with one
+widening: a type that holds a slice, or a closure that captures a
+borrow, may exist, as long as it stays where the borrow could not
+dangle. Such a type is **borrow-holding**, and it is never written:
+the compiler infers it, as it infers `Sync` (section 23).
+
+- A slice is borrow-holding.
+- A struct, enum or tuple is borrow-holding when a field, a variant's
+  payload or an element is.
+- A closure is borrow-holding when it captures a borrow (section 24).
+- A generic type is borrow-holding when a type argument is, so
+  `Option[Copied[Word]]` is.
+
+A borrow-holding value lives in a local until the end of its block,
+as a projection does (section 7). It may be passed to a call as a
+`let`, `inout` or `sink` argument, and stored in a field of a type that
+is itself borrow-holding, which makes that value borrow-holding. It is
+never put in a field of a type that is not borrow-holding, in a
+collection, returned (but see below), or assigned to a binding
+declared outside its block. Of these, the first needs no case of its
+own: a type with such a field is borrow-holding, and so the rule is
+about where that type may go. Its borrows are live from the value's
+making to its last use, so the places it borrows follow section 7's
+exclusivity, and `inout` ones stay out of reach.
+
+```rust
+struct Window { rows: [Word], at: Word }  // holds a slice
+
+impl Window {
+    fn get(self) -> Word { self.rows[self.at] }
+}
+
+fn read(v: [Word]) -> Word {
+    let w = Window { rows: v[1..4], at: 0 };   // ends with the block
+    w.get()
+}
+
+fn sum_copied(v: [Word]) -> Word {
+    let it = v.copied();                    // Copied[Word] holds v
+    let mut t = 0;
+    for x in it { t += x; }
+    t
+}
+
+// fn leak(v: [Word]) -> Window {           // refused: Window holds
+//     Window { rows: v, at: 0 }            // v, a borrow, and is not
+// }                                        // returned by a from
+
+fn main() -> Word {
+    let v = [1, 2, 3, 4, 5];
+    read(v[..]) + sum_copied(v[..])
+}
+```
+
+**Writes the caller cannot see.** A parameter, or a closure's capture,
+is a place its caller or maker owns, so a borrow-holding value is never
+assigned to one: the caller would not see the borrow. Generic code
+cannot see one either, since a type parameter holds no borrow until it
+is instanced, and nor can a call of a value whose body is not known
+here (a type parameter with an `Fn` bound, or a closure written in
+generic code). So at a call of such code, each `inout` argument of a
+borrow-holding type is taken as assigned each `sink` argument that
+holds a borrow: the rules above apply at the call, and the place holds
+those borrows from there on. With `fn put[T](inout h: T, sink x: T)`,
+`put(inout w, W { v: b[..] })` is refused where `w = W { v: b[..] }`
+would be, and otherwise `w` holds `b`.
+
+**Returning one.** A function may return a borrow-holding value in one
+way: it says so with `from`, as section 19 does for a slice, and
+the result is a block-local borrow of that parameter:
+
+```text
+impl[T: Copy] [T] {                    // the prelude's v.copied()
+    fn copied(self) -> Copied[T] from self
+}
+```
+
+A value that arrives through a `sink` parameter and is returned inside a
+new one carries its borrows with it, which is how an adapter returns
+the iterator it was given: `map(sink self, f)` gives a `Map` that holds
+`self` and `f`. The caller sees a borrow-holding result, and the same
+rules bind it. The errors name the value and the borrow it holds:
+`Window` holds a borrow of `v`, so it cannot be returned, and `w` holds
+a borrow of `a`, which cannot outlive its block.
+
+## 27. Crates
+
+A program is one crate: the file given to the compiler is its root, and
+its `mod`s and `use`s reach the files below it (section 6). It may use
+others, each named on the command line, and each its own root:
+
+```text
+detrytus tryst main.tst --crate tryfs=tryfs/lib.tst \
+    --crate fsd=fsd/lib.tst
+```
+
+`--crate NAME=PATH` is repeatable. `NAME` is an identifier that is not
+a keyword and not a name the root module has: a root `mod tryfs;` and
+a crate `tryfs` together are an error naming both. Nor is it `_`, a
+register name, `Self`, `tryst` (which begins the compiler's own
+symbols), `prelude`, `builtin`, a built-in name such as `Word`, or a
+name the prelude declares such as `Option`, so that naming a crate never
+changes what a name means. The path is the crate's root file. The
+command names every crate once, and a crate names the ones it uses with
+`use`, so `fsd` above may say `use tryfs::fs::Fs;` while `main.tst` need
+not.
+
+```text
+// in main.tst, or in fsd's own files
+use tryfs::fs::Fs;               // a pub item of a crate's module
+
+fn open(inout fs: Fs) -> Word {
+    tryfs::fs::mounted(fs)       // the same, by its path
+}
+```
+
+A path whose first name is a crate's reaches that crate's `pub` items
+from its root, `NAME::module::item`; a crate's own `use`s and paths
+start at its own root, as the program's start at its own. `pub` is the
+boundary between crates as between modules: a private item or field is
+out of reach, and an `impl` with no trait stands in its type's own
+crate. Coherence (section 14) holds across them: an `impl` stands in the
+module that declares the trait or the type, so a crate cannot give
+another crate's type another crate's trait.
+
+**Symbols.** Every symbol a crate defines is prefixed with its name and
+`$`, so `tryfs$fs.Fs.new` is the function `Fs::new` of module `fs` in
+crate `tryfs`, and a crate's statics and generic instances are prefixed
+likewise. The program's own symbols keep the form of section 6. Two
+crates, or a crate and the program, may therefore define one name:
+a `fn find`, a `struct Node` and a `static` of the same name in each
+link, and each call reaches its own. An `extern fn` is the assembly
+symbol it names whichever crate says it, so two crates declaring one
+`extern fn` declare one function. A crate's functions, as the
+prelude's (section 17), are code only where something calls them, and
+its tests run only when it is itself the program compiled.
+
+**What stays refused.** `extern crate foo;`, a path from `std`, `core`
+or `alloc`, and a `use` whose first name is neither a module of the
+root nor a crate named on the command line are refused as before, with
+a plain error that says a crate is named with `--crate NAME=PATH`
+(section 12).
+
+## 28. A server section
+
+```text
+detrytus tryst fsd/lib.tst --crate tryfs=tryfs/lib.tst \
+    --section fs -S -o fsd.s
+```
+
+`-S` writes assembly, to standard output or to `-o FILE`; with a `.dti`
+output it is refused, since an image needs start code. With
+`--section PREFIX` it writes a **section**: code and data that an
+assembly program includes as a part of itself, not a program of its own.
+`--section` is valid only with `-S`, and not with `--test`. A section
+differs from a program's assembly in four ways:
+
+- no start code: no `_start`, `putc` or `tryst_panic`, since the host
+  provides them (a section's own `panic` calls `tryst_panic`, which the
+  host must define);
+- no test runner;
+- every symbol the program defines, functions, instances and statics,
+  begins with `PREFIX$`, so a crate's `tryfs$`-prefixed names become
+  `fs$tryfs$..`; `extern fn` and `extern static` names are left as
+  written, since they are the host's;
+- the `pub fn` items of the root module are kept even when nothing
+  calls them, since they are the section's entries: with the prefix
+  `fs`, a root `pub fn serve(..)` is the symbol `fs$serve`. An entry
+  cannot be generic, since the host calls it by its symbol: a generic
+  root `pub fn` is an error, and so is a section with no root `pub fn`
+  at all. A function that is not `pub`, and a prelude function nothing
+  calls, is code only where it is called, as in a program.
+
+Statics go in the section's data, as they do in a program, except that
+a static of zeros is stored in the section too (a `.zero` of its size),
+since the host owns the memory map and has no room set aside for it.
+The compiler's own labels are under the prefix as well: a `DWord`
+division's helper is `fs$tryst$ddiv`, a string literal's data
+`.fs$tryst$str$1`. A section needs the host to define `tryst_panic` (and
+the `extern` names it declares) and to set `sp` before it calls an
+entry; abi.md's calling convention does the rest. An `extern static` is
+how a section reaches data that the host defines:
+
+```text
+extern fn syscall(n: Word, a: Word, b: Word) -> Word;
+extern static BUF: [Word; 243];       // the host's buffer, by its name
+
+pub fn serve(n: Word) -> Word {
+    unsafe {
+        // SAFETY: the host provides BUF, 243 words, and syscall.
+        BUF[0] = n;
+        syscall(1, n, 0)
+    }
+}
+```
+
+`extern static NAME: T;` declares data defined in assembly under that
+name, as `extern fn` declares code (section 6). It is read and written
+only in `unsafe`, as a `static mut` is (section 9), and has no
+initialiser. Its type is an array or a primitive, whose layout abi.md
+gives.

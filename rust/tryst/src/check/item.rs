@@ -31,8 +31,10 @@ impl Checker<'_> {
         f: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
         let bounds = self.scope_bounds(id, method);
+        let fn_bounds = self.scope_fn_bounds(id, method);
         self.in_item(id, |c| {
             c.body.bounds = bounds;
+            c.body.fn_bounds = fn_bounds;
             f(c)
         })
     }
@@ -53,6 +55,9 @@ impl Checker<'_> {
         for (ty, file, line) in std::mem::take(&mut self.to_size) {
             self.fits_memory(&ty, &file, line)?;
         }
+        for (el, file, line) in std::mem::take(&mut self.to_collect) {
+            self.collects_no_borrow(&el, &file, line)?;
+        }
         for (i, (_, item)) in items.iter().enumerate() {
             if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
                 continue;
@@ -66,6 +71,7 @@ impl Checker<'_> {
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
+        self.fn_bound_types()?;
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.concrete_bounds(ItemId(i)))?;
         }
@@ -232,10 +238,10 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A field may hold a slice, which makes its type borrow-holding
+    /// (section 26): where that type may go is the move check's.
     fn field_ty(&mut self, t: &TypeExpr) -> R<Ty> {
-        let ty = self.ty(t)?;
-        self.no_slice(&ty, "a field", t.line)?;
-        Ok(ty)
+        self.ty(t)
     }
 
     /// A struct or enum that holds itself, not through a pointer, has no
@@ -377,9 +383,11 @@ impl Checker<'_> {
 
     /// `sig` with the parameter its result views, `from` (section 19):
     /// `self` or a `let` or `inout` parameter, and a result that is a
-    /// slice. Only such a function returns a slice.
+    /// slice or holds a borrow (section 26). Only such a function returns
+    /// a slice; what a borrow-holding result may hold is the move check's.
     fn returns_from(&self, mut sig: Sig, from: Option<&str>, line: usize) -> R<Sig> {
         let slice = matches!(sig.ret, Ty::Slice(_));
+        let holds = slice || self.holds(&sig.ret);
         let Some(name) = from else {
             if !slice {
                 return Ok(sig);
@@ -392,11 +400,11 @@ impl Checker<'_> {
                 "a function cannot return a slice unless it returns a view of a parameter: write `-> [T] from p` (section 19)",
             );
         };
-        if !slice {
+        if !holds {
             return self.err(
                 line,
                 format!(
-                    "`from` names what a returned slice views, and `{}` is not a slice",
+                    "`from` names what a returned slice or borrow-holding value views, and `{}` is not a slice and holds no borrow",
                     self.show(&sig.ret)
                 ),
             );
@@ -447,6 +455,7 @@ impl Checker<'_> {
     ) -> R<()> {
         let sig = self.sigs[&def].clone();
         self.bounds.insert(def, self.body.bounds.clone());
+        self.body.def = Some(def);
         if let Some(r) = receiver {
             let ty = match def {
                 Def::Method(imp, _) => self.impl_self[&imp].clone(),
@@ -462,7 +471,10 @@ impl Checker<'_> {
         let got = self.block(body, Some(&sig.ret))?;
         let line = body.tail.as_ref().map_or(line, |t| t.line);
         self.coerce(&got, &sig.ret, line)?;
-        self.no_move_by_index_tail(body)
+        self.no_move_by_index_tail(body)?;
+        // A closure no bound has met by now meets none: its parameters
+        // are as written.
+        self.settle_pending()
     }
 
     fn param_local(&mut self, id: ExprId, mode: Mode, mutable: bool, ty: Ty) {
@@ -472,8 +484,11 @@ impl Checker<'_> {
 
     fn static_item(&mut self, id: ItemId, s: &StaticDef) -> R<()> {
         let ty = self.static_ty(id)?;
-        self.expect(&s.init, &ty)?;
-        self.static_init(&s.init)?;
+        let Some(init) = &s.init else {
+            return self.extern_static(&ty, s);
+        };
+        self.expect(init, &ty)?;
+        self.static_init(init)?;
         // Section 23: threads share a static, so its type must be `Sync`;
         // a `static mut` is reached only in `unsafe`, the program's to
         // answer for.
@@ -497,6 +512,27 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// An `extern static` is data the host lays out, so its type is one
+    /// whose layout abi.md gives without the program's help: a primitive
+    /// or an array of them (section 28).
+    fn extern_static(&mut self, ty: &Ty, s: &StaticDef) -> R<()> {
+        let mut elem = ty;
+        while let Ty::Array(e, _) = elem {
+            elem = e;
+        }
+        if matches!(elem, Ty::Adt(..) | Ty::Tuple(..) | Ty::Param(..) | Ty::Assoc(..)) {
+            return self.err(
+                s.line,
+                format!(
+                    "an `extern static` is an array or a primitive: `{}` is `{}`",
+                    s.name,
+                    self.show(ty)
+                ),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn static_ty(&mut self, id: ItemId) -> R<Ty> {
         if let Some(t) = self.statics.get(&id) {
             return Ok(t.clone());
@@ -505,6 +541,13 @@ impl Checker<'_> {
         let ty = self.in_item(id, |c| {
             let ty = c.ty(&s.ty)?;
             c.no_slice(&ty, "a static", s.line)?;
+            // A static outlives every block (section 26).
+            if c.holds(&ty) {
+                return c.err(
+                    s.line,
+                    format!("a borrow cannot be a static: `{}` holds one", c.show(&ty)),
+                );
+            }
             Ok(ty)
         })?;
         self.statics.insert(id, ty.clone());

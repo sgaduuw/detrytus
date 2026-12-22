@@ -26,6 +26,10 @@ impl Checker<'_> {
     ) -> R<Ty> {
         let shown = p.join("::");
         let def = self.p.uses[&e.id];
+        // A function where an `Fn` bound takes it (section 24).
+        if let Some(hint) = self.fn_hints.remove(&e.id) {
+            return self.fn_item(e, def, p, given, &hint);
+        }
         if !given.is_empty() && !matches!(def, Def::Variant(..)) {
             return self.err(e.line, format!("`{shown}` takes no type arguments here"));
         }
@@ -36,7 +40,8 @@ impl Checker<'_> {
                 if let Item::Static(st) = &self.p.items[s.0].1
                     && st.mutable
                 {
-                    self.need_unsafe(e.line, format!("reaching the `static mut` `{shown}`"))?;
+                    let kind = if st.init.is_none() { "extern static" } else { "static mut" };
+                    self.need_unsafe(e.line, format!("reaching the `{kind}` `{shown}`"))?;
                 }
                 self.static_ty(s)?
             }
@@ -78,16 +83,13 @@ impl Checker<'_> {
         let (path, given) = match &callee.kind {
             ExprKind::Path(p) => (p, &[][..]),
             ExprKind::GenericPath { path, args } => (path, &args[..]),
-            _ => {
-                return self.err(
-                    line,
-                    "only a function can be called (function pointers are not supported yet)",
-                );
-            }
+            // `(self.f)(x)`: a value (section 24).
+            _ => return self.value_call(id, callee, args, line),
         };
         let shown = path.join("::");
         let def = self.p.uses[&callee.id];
         match def {
+            Def::Local(_) if given.is_empty() => self.value_call(id, callee, args, line),
             Def::Fn(_) | Def::Method(..) => {
                 let sig = self.sigs[&def].clone();
                 if sig.receiver.is_some() {
@@ -185,6 +187,7 @@ impl Checker<'_> {
             .collect();
         self.hint(&subst(ret, &inst.args), want);
         let shown = inst.shown.clone();
+        self.hint_fns(&inst, declared.iter().map(|p| &p.ty).zip(args.iter().map(|a| &a.expr)));
         self.args(&shown, &params, args, line)?;
         let type_args = self.finish(inst, line)?;
         if let Some((id, item)) = record {
@@ -208,6 +211,14 @@ impl Checker<'_> {
     pub(super) fn constant_order(&self, callee: &str, name: &str, e: &Expr) -> R<OrderArg> {
         let order = self.order.expect("the prelude declares `Order`");
         match order_arg(&self.p.uses, |l| self.locals[l.0 as usize].as_ref(), order, e) {
+            // A closure's code is one for every instance of the function
+            // it is in, so a parameter's value is no constant there.
+            Some(OrderArg::Param(_)) if self.body.closures > 0 => self.err(
+                e.line,
+                format!(
+                    "`{callee}` takes `{name}` as a constant `Order`, and in a closure a parameter is none: write a variant, such as `Order::SeqCst`"
+                ),
+            ),
             Some(a) => Ok(a),
             None => self.err(
                 e.line,
@@ -222,7 +233,7 @@ impl Checker<'_> {
     /// (`max[Tryte]`), or after the type of a variant or associated
     /// function (`Option[Word]::None`). `Self::` in an impl names the
     /// impl's type.
-    fn give(
+    pub(super) fn give(
         &mut self,
         inst: &mut Inst,
         def: Def,
@@ -348,7 +359,15 @@ impl Checker<'_> {
     /// Refuses `inout` where the parameter has another mode, and its lack
     /// where it is `inout`.
     fn arg_mode(&self, callee: &str, p: &ParamTy, a: &Arg) -> R<()> {
+        // A closure or a function passed for an `inout` parameter is a
+        // temporary the callee may change (section 24): no `inout`.
+        let temporary = matches!(a.expr.kind, ExprKind::Closure { .. })
+            || matches!(
+                self.p.uses.get(&a.expr.id),
+                Some(Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..))
+            );
         match (p.mode, a.inout) {
+            (Mode::Inout, false) if temporary => Ok(()),
             (Mode::Inout, false) => self.err(
                 a.expr.line,
                 format!("`{callee}` takes `{}` inout: write `inout` before the argument", p.name),
@@ -376,6 +395,38 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A method's receiver's type. `a..b` there is the prelude's `Range`
+    /// (section 25); a range stays out of other places.
+    fn receiver_ty(&mut self, recv: &Expr) -> R<Ty> {
+        let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &recv.kind else {
+            return self.expr(recv, None);
+        };
+        self.expect(lo, &Ty::Word)?;
+        self.expect(hi, &Ty::Word)?;
+        let ty = Ty::Adt(self.range.expect("the prelude declares `Range`"), Vec::new());
+        self.types.insert(recv.id, ty.clone());
+        Ok(ty)
+    }
+
+    /// The `next` a `for` over iterator `ty` calls each round, recorded
+    /// under the loop's id as a method call's is; gives the item.
+    pub(super) fn for_next(&mut self, id: ExprId, ty: &Ty, line: usize) -> R<Ty> {
+        let tr = self.iterator.expect("the prelude declares `Iterator`");
+        let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
+        let next = t.items.iter().position(|it| matches!(it, TraitItem::Fn(f) if f.name == "next"));
+        let j = next.expect("`Iterator` has `next`") as u32;
+        let def = Def::TraitMethod(tr, j);
+        let sig = self.sigs[&def].clone();
+        let inst = self.begin("Iterator::next", tr, Some(j as usize), true);
+        let me = inst.args.last().expect("a trait's Self").clone();
+        self.unify(&me, ty);
+        let call = Call { record: Some((id, def)), params: &sig.params, ret: &sig.ret };
+        match self.call_with(call, inst, &[], None, line)? {
+            Ty::Adt(_, args) => Ok(args[0].clone()),
+            other => unreachable!("`next` gives an `Option`, not {other:?}"),
+        }
+    }
+
     pub(super) fn method_call(
         &mut self,
         id: ExprId,
@@ -385,7 +436,7 @@ impl Checker<'_> {
         want: Option<&Ty>,
         line: usize,
     ) -> R<Ty> {
-        let rt = self.expr(recv, None)?;
+        let rt = self.receiver_ty(recv)?;
         let ty_name = self.show(&rt);
         let shown = format!("{ty_name}::{name}");
         match self.find_method(&rt, name, line)? {
@@ -459,6 +510,15 @@ impl Checker<'_> {
             );
         };
         if mode == Mode::Inout {
+            // A temporary, such as an adapter's result, can be made a place.
+            if !super::place::is_place_in(&self.p.uses, recv) {
+                return self.err(
+                    recv.line,
+                    format!(
+                        "`{name}` takes `inout self`, and only a mutable place can be that: bind it with `let mut` first"
+                    ),
+                );
+            }
             self.mutable_place(recv, "the receiver of an `inout self` method")?;
         }
         if mode == Mode::Sink {
@@ -493,6 +553,11 @@ impl Checker<'_> {
             self.unify(&me, &written);
         }
         self.hint(&me, want);
+        let given: Vec<(&Ty, &Expr)> = inits
+            .iter()
+            .filter_map(|i| Some((&fields.iter().find(|f| f.name == i.name)?.ty, &i.value)))
+            .collect();
+        self.hint_fns(&inst, given.into_iter());
         let mut seen: Vec<&str> = Vec::new();
         for init in inits {
             let Some(f) = fields.iter().find(|f| f.name == init.name) else {

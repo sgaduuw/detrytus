@@ -304,8 +304,9 @@ fn slices_appear_in_three_places() {
     );
     assert_eq!(t.types[&let_init(&t, "main", 1).id], Ty::Slice(Box::new(Ty::Word)));
     assert_eq!(t.types[&let_init(&t, "main", 2).id], Ty::Slice(Box::new(Ty::Tryte)));
-    refused("struct S { v: [Word] }", "a slice cannot be a field");
-    refused("enum E { A([Word]) }", "a slice cannot be a field");
+    // A field may hold one, which makes its type borrow-holding (section
+    // 26, tests/borrow_holding.rs).
+    checked("struct S { v: [Word] }\nenum E { A([Word]) }");
     refused("fn f(v: [Word]) -> [Word] { v }", "cannot return a slice");
     refused("fn f(sink v: [Word]) {}", "`sink` parameter");
     refused("static S: [Word] = \"\";", "a slice cannot be a static");
@@ -440,7 +441,7 @@ fn branches_and_loops() {
     checked(
         "fn f() -> Word { let mut n = 0; for i in 0..10 { n += i; } while n > 3 { n -= 1; } n }",
     );
-    refused("fn f(a: [Word; 3]) { for x in a {} }", "iterators come with stage 3");
+    refused("fn f(a: [Word; 3]) { for x in a {} }", "a `for` runs over a slice, not an array");
     refused("fn f() { for i in 0.. {} }", "a range `a..b`");
     refused("fn f() { let r = 0..3; }", "a range is written only");
     refused("fn f() -> Word { return; }", "return a value");

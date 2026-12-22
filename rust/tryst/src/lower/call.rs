@@ -23,6 +23,9 @@ impl Lower<'_, '_> {
         args: &[Arg],
         dest: Option<Reg>,
     ) -> R<Vec<Reg>> {
+        if self.t.value_calls.contains_key(&e.id) {
+            return self.value_call(callee, args, dest);
+        }
         match self.t.program.uses[&callee.id] {
             Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {
                 let (sym, sig) = self.callee(e)?;
@@ -44,7 +47,7 @@ impl Lower<'_, '_> {
 
     /// The symbol and signature of what the call `e` calls, at the
     /// instance its type arguments make here.
-    fn callee(&self, e: &Expr) -> R<(String, Sig)> {
+    pub(super) fn callee(&self, e: &Expr) -> R<(String, Sig)> {
         let c = &self.t.calls[&e.id];
         let here = self.inst.as_ref().expect("only the program's functions make calls");
         Ok(match mono::resolve(self.t, here, c)? {
@@ -130,7 +133,7 @@ impl Lower<'_, '_> {
 
     /// Calls `sym` with `args` (the hidden result address first, if
     /// any) and gives its result: the result address for an aggregate.
-    fn finish_call(
+    pub(super) fn finish_call(
         &mut self,
         sym: &str,
         ret: &Ty,
@@ -149,12 +152,19 @@ impl Lower<'_, '_> {
     /// place, or a temporary's. A `sink` parameter, and any aggregate an
     /// `extern fn` takes, gets a copy the callee may change (abi.md 2.2):
     /// a value that is not a place is already a temporary of its own.
-    fn arg(&mut self, mode: Mode, ty: &Ty, e: &Expr, external: bool) -> R<Vec<Reg>> {
+    pub(super) fn arg(&mut self, mode: Mode, ty: &Ty, e: &Expr, external: bool) -> R<Vec<Reg>> {
         if !by_address(mode, ty) {
             return self.value_as(e, ty);
         }
         if mode == Mode::Inout {
-            return Ok(vec![self.address(e)?]);
+            if is_place(self.t, e) {
+                return Ok(vec![self.address(e)?]);
+            }
+            // A closure or a function written where an `inout` parameter
+            // takes it: a temporary the callee may change (section 24).
+            let loc = self.allocate(ty);
+            self.init_at(&loc, ty, e)?;
+            return Ok(vec![self.address_of(&loc)]);
         }
         if is_place(self.t, e) && !(external || mode == Mode::Sink) {
             return Ok(vec![self.address(e)?]);

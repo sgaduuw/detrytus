@@ -2,7 +2,9 @@
 //! else may reach its place in a way the borrow forbids. A borrow is a
 //! projection held in a local, live from where it is made to its last
 //! use on any path (a backward liveness over the graph, so a use in a
-//! loop's next round counts), or a call's argument, live until the call.
+//! loop's next round counts), a call's argument, live until the call, or
+//! one a borrow-holding value keeps (section 26), live while the value
+//! is.
 //! An exclusive borrow forbids any other access to its place; a shared
 //! one forbids writes, moves and exclusive borrows.
 //!
@@ -45,13 +47,24 @@ struct Exclusive<'a> {
     resolved: Vec<Place>,
     /// The projection each projection local holds.
     of_local: HashMap<LocalId, usize>,
+    /// The borrows each borrow-holding local keeps (section 26).
+    held_of: HashMap<LocalId, Vec<usize>>,
 }
 
 impl<'a> Exclusive<'a> {
     fn new(t: &'a Typed, g: &'a Cfg) -> Self {
-        let of_local: HashMap<LocalId, usize> =
-            g.projs.iter().enumerate().filter_map(|(n, p)| p.local.map(|l| (l, n))).collect();
-        let mut x = Exclusive { t, g, resolved: Vec::new(), of_local };
+        let of_local: HashMap<LocalId, usize> = g
+            .projs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.held)
+            .filter_map(|(n, p)| p.local.map(|l| (l, n)))
+            .collect();
+        let mut held_of: HashMap<LocalId, Vec<usize>> = HashMap::new();
+        for (n, p) in g.projs.iter().enumerate().filter(|(_, p)| p.held) {
+            held_of.entry(p.local.expect("a held borrow has its local")).or_default().push(n);
+        }
+        let mut x = Exclusive { t, g, resolved: Vec::new(), of_local, held_of };
         // A projection is made after the ones it is made from, so they are
         // resolved first.
         for p in &g.projs {
@@ -98,6 +111,31 @@ impl<'a> Exclusive<'a> {
         out
     }
 
+    /// The borrows kept by the borrow-holding values a place written
+    /// from `root` reaches: `root`'s own, and those of what it views or
+    /// holds, in turn. A use of the place keeps them live, as a use of a
+    /// projection keeps its own.
+    fn held_reach(&self, root: LocalId) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        // Most functions hold no borrow in a value: skip the walk.
+        if self.held_of.is_empty() {
+            return out;
+        }
+        let mut seen = BTreeSet::from([root]);
+        let mut work = vec![root];
+        while let Some(at) = work.pop() {
+            let viewed = self.of_local.get(&at).map(|&q| self.g.projs[q].place.root);
+            let held = self.held_of.get(&at).into_iter().flatten().copied();
+            let mut next: Vec<LocalId> = viewed.into_iter().collect();
+            for q in held {
+                out.insert(q);
+                next.push(self.g.projs[q].place.root);
+            }
+            work.extend(next.into_iter().filter(|l| seen.insert(*l)));
+        }
+        out
+    }
+
     /// The projections an event uses and the one it makes.
     fn gen_kill(&self, ev: &Event) -> (Vec<usize>, Option<usize>) {
         let of = |p: &Place| self.of_local.get(&p.root).copied();
@@ -107,12 +145,22 @@ impl<'a> Exclusive<'a> {
                     Use::Borrow(q) => Some(*q),
                     _ => None,
                 };
-                (of(place).into_iter().collect(), made)
+                let mut used: Vec<usize> = of(place).into_iter().collect();
+                used.extend(self.held_reach(place.root));
+                (used, made)
             }
             Event::Set { place, how: Set::Assign | Set::Compound, .. } => {
                 (of(place).into_iter().collect(), None)
             }
-            Event::Call { borrows, .. } => (borrows.clone(), None),
+            // A call's borrow of a borrow-holding value keeps what it
+            // holds borrowed to the call.
+            Event::Call { borrows, .. } => {
+                let mut used = borrows.clone();
+                for &b in borrows {
+                    used.extend(self.held_reach(self.g.projs[b].place.root));
+                }
+                (used, None)
+            }
             Event::Set { how: Set::Bind, .. } | Event::Declare(_) | Event::End(_) => {
                 (Vec::new(), None)
             }
@@ -265,6 +313,16 @@ impl<'a> Exclusive<'a> {
         let proj = &self.g.projs[p];
         let held = proj.place.show(self.t);
         let why = match (proj.local, proj.kind) {
+            _ if proj.looped && proj.local.is_none() => {
+                format!(
+                    "`{held}` is borrowed by the iterator of the `for` loop on line {}",
+                    proj.line
+                )
+            }
+            _ if proj.looped => {
+                let lp = if proj.kind == ProjKind::Exclusive { "for inout" } else { "for" };
+                format!("`{held}` is borrowed by the `{lp}` loop on line {}", proj.line)
+            }
             (Some(l), _) => format!(
                 "`{}` (line {}) borrows `{held}` and is used later",
                 self.t.program.locals[l.0 as usize].name, proj.line

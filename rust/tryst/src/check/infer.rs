@@ -61,7 +61,7 @@ impl Checker<'_> {
         Inst { shown: shown.to_string(), item, method, args, open, mark }
     }
 
-    fn fresh(&mut self) -> Ty {
+    pub(super) fn fresh(&mut self) -> Ty {
         self.vars.push(None);
         Ty::Var(self.vars.len() as u32 - 1)
     }
@@ -85,6 +85,8 @@ impl Checker<'_> {
             Ty::Adt(id, ts) => Ty::Adt(*id, ts.iter().map(|t| self.zonk(t)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.zonk(t)).collect()),
             Ty::Assoc(b, tr, i) => Ty::Assoc(z(b), *tr, *i),
+            Ty::FnItem(d, ts) => Ty::FnItem(*d, ts.iter().map(|t| self.zonk(t)).collect()),
+            Ty::Closure(c, ts) => Ty::Closure(*c, ts.iter().map(|t| self.zonk(t)).collect()),
             _ => ty.clone(),
         }
     }
@@ -109,6 +111,8 @@ impl Checker<'_> {
             (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && self.unify_all(xs, ys),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, ys),
             (Ty::Assoc(x, t, i), Ty::Assoc(y, u, j)) => t == u && i == j && self.unify(x, y),
+            (Ty::FnItem(d, xs), Ty::FnItem(e, ys)) => d == e && self.unify_all(xs, ys),
+            (Ty::Closure(c, xs), Ty::Closure(d, ys)) => c == d && self.unify_all(xs, ys),
             _ => a == b,
         }
     }
@@ -153,8 +157,14 @@ impl Checker<'_> {
     /// in the call gives the type.
     pub(super) fn args_against(&mut self, params: &[ParamTy], args: &[Arg]) -> R<()> {
         let mut late = Vec::new();
+        // A closure whose parameters are read from its bound waits for the
+        // rest of the call, which may fix the types the bound names.
+        let mut closures = Vec::new();
         for (p, a) in params.iter().zip(args) {
-            if self.typed_by_use(&a.expr) {
+            if matches!(&a.expr.kind, ExprKind::Closure { params, .. } if params.iter().any(|q| q.ty.is_none()))
+            {
+                closures.push((&p.ty, &a.expr));
+            } else if self.typed_by_use(&a.expr) {
                 late.push((&p.ty, &a.expr));
             } else {
                 self.arg_against(&a.expr, &p.ty)?;
@@ -167,6 +177,9 @@ impl Checker<'_> {
                 .or_else(|| late.iter().position(|(_, e)| flexible(e)))
                 .unwrap_or(0);
             let (want, e) = late.remove(k);
+            self.arg_against(e, want)?;
+        }
+        for (want, e) in closures {
             self.arg_against(e, want)?;
         }
         Ok(())
@@ -239,8 +252,20 @@ impl Checker<'_> {
                 );
             }
         }
+        self.close_open_closures();
         self.vars.truncate(inst.mark);
-        self.check_bounds(&inst, &args, line)?;
+        self.check_fn_bounds(&inst, &args, line)?;
+        // A closure the use holds in a type argument (`H[closure]`) waits
+        // for a bound that gives it its modes. Only when a trait bound
+        // needs it now is it checked, if its parameters' types are
+        // written, with `let` modes; then the bounds are tried again.
+        if let Err(e) = self.check_bounds(&inst, &args, line) {
+            if !self.force_written(&args)? {
+                return Err(self.name_unwritten(e, &inst, &args));
+            }
+            let again = self.check_bounds(&inst, &args, line);
+            again.map_err(|e| self.name_unwritten(e, &inst, &args))?;
+        }
         Ok(args)
     }
 

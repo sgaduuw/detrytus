@@ -78,6 +78,7 @@ impl Resolver {
                 }
             }
         }
+        self.fn_bounds_of(owner, g, first, method)?;
         for (lhs, bounds) in g.wheres.iter().filter(|(lhs, _)| own_param(lhs).is_none()) {
             self.ty(lhs)?;
             let mut traits = Vec::new();
@@ -88,6 +89,47 @@ impl Resolver {
                 self.scope_bounds.extend(traits.iter().map(|&t| (def, t)));
             }
             self.where_bounds.push(WhereBound { owner, ty: lhs.id, bounds: traits, method });
+        }
+        Ok(())
+    }
+
+    /// `g`'s `Fn` bounds (section 24), once its parameters are declared:
+    /// the types in each resolved, and each recorded against the type
+    /// parameter it bounds. `first` is the index of `g`'s first parameter
+    /// in `owner`'s.
+    fn fn_bounds_of(
+        &mut self,
+        owner: ItemId,
+        g: &Generics,
+        first: usize,
+        method: Option<usize>,
+    ) -> R<()> {
+        let inline = g.params.iter().enumerate().flat_map(|(i, p)| {
+            p.fn_bounds.iter().map(move |b| (Def::TypeParam(owner, (first + i) as u32), b))
+        });
+        let mut all: Vec<(Def, &FnBound)> = inline.collect();
+        for (lhs, b) in &g.fn_wheres {
+            self.ty(lhs)?;
+            match self.uses.get(&lhs.id) {
+                Some(&def @ Def::TypeParam(..)) if matches!(lhs.kind, TypeKind::Path(_)) => {
+                    all.push((def, b))
+                }
+                _ => {
+                    return self.err(
+                        lhs.line,
+                        "an `Fn` bound bounds a type parameter: write `where F: Fn(..)`",
+                    );
+                }
+            }
+        }
+        for (param, b) in all {
+            for (_, t) in &b.params {
+                self.ty(t)?;
+            }
+            if let Some(t) = &b.ret {
+                self.ty(t)?;
+            }
+            self.fn_bounds.push(FnBoundInfo { owner, method, param, bound: b.clone() });
         }
         Ok(())
     }

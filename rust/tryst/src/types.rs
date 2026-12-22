@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 
-use crate::resolve::{ItemId, PRELUDE, Prim, Program};
-use crate::syntax::{Item, TraitItem};
+use crate::check::Sig;
+use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Prim, Program};
+use crate::syntax::{ExprId, FnKind, Item, TraitItem};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -44,6 +45,104 @@ pub enum Ty {
     /// What `return`, `break`, `continue` and `panic` give: no value,
     /// so it fits where any type is expected.
     Never,
+    /// A closure's own type, which cannot be written (section 24): one
+    /// per closure expression, described by `Adts::closures`, at the type
+    /// arguments of the function it is written in (its `within`): one per
+    /// type parameter of that function's item, a trait's `Self` last, as
+    /// an instance holds them. In the function's own body they are its
+    /// parameters; each instance of the function makes a closure type of
+    /// its own, laid out at its types.
+    Closure(ClosureId, Vec<Ty>),
+    /// A named function or method passed where an `Fn` bound takes it
+    /// (section 24), at its type arguments: a function is no value
+    /// otherwise, so this type is met only as such an argument.
+    FnItem(Def, Vec<Ty>),
+}
+
+/// A closure, by its index in `Adts::closures`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClosureId(pub u32);
+
+/// How a closure holds a name it takes from the function around it, by
+/// how its body uses the name (section 24): a read borrows it, or copies
+/// it when its type is `Copy`; a change borrows it exclusively; a move
+/// takes it. Ordered weakest first: the strongest use is the capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CaptureMode {
+    Let,
+    /// A `Copy` value read: the closure keeps its own copy, made when the
+    /// closure is, and holds no borrow of the place.
+    Copy,
+    Inout,
+    Move,
+}
+
+/// One name a closure captures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capture {
+    /// The captured local, whole: a closure captures by name, not by
+    /// field (section 24), so a change to one field borrows all of it.
+    pub place: LocalId,
+    pub mode: CaptureMode,
+    /// The local's type, as the closure's code sees it: the value for a
+    /// move, the borrowed place's type otherwise. Kept here so what the
+    /// closure holds is known without the function's locals.
+    pub ty: Ty,
+}
+
+/// What a closure is, once its body is checked: what lowering reads to
+/// make its value and its code, and what the checks read to keep its
+/// captures borrowed while it lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureInfo {
+    /// In the order each name is first used in the body.
+    pub captures: Vec<Capture>,
+    /// The least capable trait the closure meets, by its body: `FnOnce`
+    /// if it moves a capture, else `FnMut` if it changes one, else `Fn`.
+    pub kind: FnKind,
+    /// Its parameters (modes and types read from the bound it meets
+    /// when not written) and result. No receiver, never `from`: a
+    /// closure returns no view.
+    pub sig: Sig,
+    /// The closure expression, whose body is the closure's code.
+    pub expr: ExprId,
+    /// The function, method or trait default it is written in: its type
+    /// parameters are the ones the captures' and signature's types may
+    /// name, made at each instance of that function.
+    pub within: Def,
+    pub line: usize,
+}
+
+impl ClosureInfo {
+    /// Whether the closure, at `args`, holds a borrow (section 26): it
+    /// borrows a capture, or copies or moves in one that holds a borrow.
+    fn holds_borrow(&self, args: &[Ty], adts: &Adts, norm: Norm) -> bool {
+        self.captures.iter().any(|c| match c.mode {
+            CaptureMode::Let | CaptureMode::Inout => true,
+            CaptureMode::Copy | CaptureMode::Move => {
+                holds_borrow(&norm(&subst(&c.ty, args)), adts, norm)
+            }
+        })
+    }
+
+    /// What the closure keeps of each capture, in order, at `args`
+    /// (abi.md 2.6): a copy or a move is the value itself; a borrow is the
+    /// place's address, as a pointer to it, except a borrowed slice, which
+    /// is a view already and is kept as itself, its address and length.
+    pub fn fields(&self, args: &[Ty], norm: Norm) -> Vec<Ty> {
+        self.captures
+            .iter()
+            .map(|c| {
+                let ty = norm(&subst(&c.ty, args));
+                match c.mode {
+                    CaptureMode::Copy | CaptureMode::Move => ty,
+                    _ if matches!(ty, Ty::Slice(_)) => ty,
+                    CaptureMode::Inout => Ty::Ptr(true, Box::new(ty)),
+                    CaptureMode::Let => Ty::Ptr(false, Box::new(ty)),
+                }
+            })
+            .collect()
+    }
 }
 
 /// Trits in a `Tryte`, a `Word` and a `DWord`.
@@ -130,7 +229,9 @@ pub fn missing(
         Ty::Bool | Ty::Unit | Ty::Ptr(..) => d != Derived::Ord,
         // Its `==` has a NaN (section 4).
         Ty::Float => matches!(d, Derived::Copy | Derived::Clone),
-        Ty::Slice(_) | Ty::Var(_) => false,
+        // A closure is none of them; a function item is a name, copied.
+        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(..) => false,
+        Ty::FnItem(..) => matches!(d, Derived::Copy | Derived::Clone),
         Ty::Array(t, _) => return missing(t, d, derives, bounded),
         Ty::Tuple(ts) => return ts.iter().find_map(|t| missing(t, d, derives, bounded)),
         Ty::Adt(id, args) => {
@@ -171,6 +272,8 @@ pub(crate) fn map_params(ty: &Ty, f: &dyn Fn(ItemId, u32) -> Option<Ty>) -> Ty {
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(|a| map_params(a, f)).collect()),
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| map_params(t, f)).collect()),
         Ty::Assoc(base, tr, i) => Ty::Assoc(m(base), *tr, *i),
+        Ty::FnItem(def, args) => Ty::FnItem(*def, args.iter().map(|a| map_params(a, f)).collect()),
+        Ty::Closure(c, args) => Ty::Closure(*c, args.iter().map(|a| map_params(a, f)).collect()),
         _ => ty.clone(),
     }
 }
@@ -180,9 +283,63 @@ pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
     f(ty)
         || match ty {
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Ptr(_, t) | Ty::Assoc(t, ..) => any_part(t, f),
-            Ty::Adt(_, ts) | Ty::Tuple(ts) => ts.iter().any(|t| any_part(t, f)),
+            Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::FnItem(_, ts) | Ty::Closure(_, ts) => {
+                ts.iter().any(|t| any_part(t, f))
+            }
             _ => false,
         }
+}
+
+/// Whether a value of `ty` holds a borrow (docs/tryst.md section 26), and
+/// so stays in a local to the end of its block: a slice, or a struct,
+/// enum, tuple or array with a part that holds one, a type argument
+/// included. Inferred, never written, as `Sync` is. A raw pointer is not a
+/// borrow, which also ends the search through a type that holds itself
+/// behind one; a type parameter is its instances' to answer for, so a
+/// generic body treats it as holding none.
+pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
+    match ty {
+        Ty::Slice(_) => true,
+        Ty::Array(t, _) => holds_borrow(t, adts, norm),
+        Ty::Tuple(ts) => ts.iter().any(|t| holds_borrow(t, adts, norm)),
+        Ty::Adt(id, args) => {
+            let variants = match adts.structs.get(id) {
+                Some(fields) => std::slice::from_ref(fields),
+                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+            };
+            args.iter().any(|a| holds_borrow(a, adts, norm))
+                || variants
+                    .iter()
+                    .flatten()
+                    .any(|f| holds_borrow(&norm(&subst(&f.ty, args)), adts, norm))
+        }
+        Ty::Closure(c, args) => adts.closures[c.0 as usize].holds_borrow(args, adts, norm),
+        _ => false,
+    }
+}
+
+/// The element of an array within `ty` (through its elements, fields and
+/// type arguments) that holds a borrow: a collection never holds one
+/// (section 26). `None` when there is none.
+pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
+    match ty {
+        Ty::Array(t, _) if holds_borrow(t, adts, norm) => Some((**t).clone()),
+        Ty::Array(t, _) => collected_borrow(t, adts, norm),
+        Ty::Tuple(ts) => ts.iter().find_map(|t| collected_borrow(t, adts, norm)),
+        Ty::Adt(id, args) => {
+            let variants = match adts.structs.get(id) {
+                Some(fields) => std::slice::from_ref(fields),
+                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
+            };
+            args.iter().find_map(|a| collected_borrow(a, adts, norm)).or_else(|| {
+                variants
+                    .iter()
+                    .flatten()
+                    .find_map(|f| collected_borrow(&norm(&subst(&f.ty, args)), adts, norm))
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether `ty` is generic: it holds a type parameter or a projection, so
@@ -229,6 +386,33 @@ pub fn name(ty: &Ty, p: &Program) -> String {
         }
         Ty::Var(_) => "_".into(),
         Ty::Never => "!".into(),
+        Ty::Closure(..) => "closure".into(),
+        Ty::FnItem(def, _) => fn_name(*def, p),
+    }
+}
+
+/// A function's or method's path as a program writes it: `double`,
+/// `Dev::twice`.
+pub fn fn_name(def: Def, p: &Program) -> String {
+    let own = |id: ItemId| {
+        let path = &p.items[id.0].0;
+        let path = if path[0] == PRELUDE { &path[1..] } else { &path[..] };
+        path.join("::")
+    };
+    match def {
+        Def::Method(imp, k) => match &p.items[imp.0].1 {
+            Item::Impl(i) => format!("{}::{}", own(imp), i.methods[k].name),
+            _ => unreachable!("a method's impl"),
+        },
+        Def::TraitMethod(tr, j) => match &p.items[tr.0].1 {
+            Item::Trait(t) => match &t.items[j as usize] {
+                TraitItem::Fn(f) => format!("{}::{}", own(tr), f.name),
+                TraitItem::Type { name, .. } => format!("{}::{name}", own(tr)),
+            },
+            _ => unreachable!("a trait"),
+        },
+        Def::Fn(id) => own(id),
+        other => unreachable!("a function, not {other:?}"),
     }
 }
 
@@ -251,6 +435,8 @@ pub struct Adts {
     pub structs: HashMap<ItemId, Vec<Field>>,
     /// Each variant's fields, in declaration order.
     pub enums: HashMap<ItemId, Vec<Vec<Field>>>,
+    /// Every closure, by `ClosureId`: an anonymous type, of its captures.
+    pub closures: Vec<ClosureInfo>,
 }
 
 /// How much room a value takes, and whether it is centred on a word.
@@ -318,6 +504,14 @@ impl Adts {
             // Laid out as a struct of the same fields (section 16).
             Ty::Tuple(ts) => place(&self.try_layouts(ts.iter(), norm)?).1,
             Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => return Err(NoLayout::Generic),
+            // A struct of what it keeps (abi.md 2.6).
+            Ty::Closure(c, args) => {
+                let fields = self.closures[c.0 as usize].fields(args, norm);
+                place(&self.try_layouts(fields.iter(), norm)?).1
+            }
+            // A function passed as a closure keeps nothing: its type says
+            // which function it is.
+            Ty::FnItem(..) => Layout { size: 0, word_aligned: false },
         };
         if l.size <= MEMORY_TRYTES { Ok(l) } else { Err(NoLayout::LargerThanMemory) }
     }
@@ -334,6 +528,13 @@ impl Adts {
     /// type arguments `args` (none for a struct that is not generic).
     pub fn struct_layout(&self, s: ItemId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
         self.try_struct_layout(s, args, norm).expect("a lowered type fits memory")
+    }
+
+    /// A closure's offsets of what it keeps, one per capture, and its
+    /// layout (abi.md 2.6).
+    pub fn closure_layout(&self, c: ClosureId, args: &[Ty], norm: Norm) -> (Vec<i64>, Layout) {
+        let fields = self.closures[c.0 as usize].fields(args, norm);
+        place(&self.try_layouts(fields.iter(), norm).expect("a lowered type fits memory"))
     }
 
     /// A tuple's element offsets from its address, and its layout: a

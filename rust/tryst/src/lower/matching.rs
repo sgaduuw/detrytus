@@ -481,7 +481,7 @@ impl Lower<'_, '_> {
     }
 
     /// The index of the variant named `name` of the enum `ty`.
-    fn variant_index(&self, ty: &Ty, name: &str) -> usize {
+    pub(super) fn variant_index(&self, ty: &Ty, name: &str) -> usize {
         let Ty::Adt(id, _) = ty else { unreachable!("an enum") };
         let Item::Enum(e) = &self.t.program.items[id.0].1 else { unreachable!("an enum") };
         e.variants.iter().position(|v| v.name == name).expect("the prelude's variant")
