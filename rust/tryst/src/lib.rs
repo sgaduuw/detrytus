@@ -19,6 +19,7 @@ mod lower;
 pub mod moves;
 pub mod parse;
 pub mod resolve;
+mod strip;
 pub mod syntax;
 pub mod types;
 pub(crate) mod walk;
@@ -65,13 +66,18 @@ impl From<Error> for Failure {
 /// through keep their frames small (tests/deep.rs). Public for that test.
 pub const STACK: usize = 8 << 20;
 
-/// How to compile: a test image or a program, and (for a server's code,
-/// docs/tryst.md section 28) the section's prefix.
+/// How to compile: a test image or a program, with or without its debug
+/// asserts, and (for a server's code, docs/tryst.md section 28) the
+/// section's prefix.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
     /// The test image (section 11): its start runs each `#[test]`
-    /// function in source order and `main` is not needed.
+    /// function in source order and `main` is not needed. It runs the
+    /// debug asserts too, whatever `checks` says.
     pub tests: bool,
+    /// `--checks`: run `debug_assert` and `debug_assert_eq` (section 9).
+    /// Without it they are checked, then left out of the output.
+    pub checks: bool,
     /// `--section PREFIX`: the assembly as a section of a host program
     /// (section 28): no start code, no test runner, every symbol the
     /// program defines under the prefix and `$`.
@@ -87,7 +93,7 @@ pub fn compile(path: &Path) -> Result<Output, Failure> {
 
 /// The same program as a test image (section 11).
 pub fn compile_tests(path: &Path) -> Result<Output, Failure> {
-    compile_with(path, &[], &Options { tests: true, section: None })
+    compile_with(path, &[], &Options { tests: true, ..Options::default() })
 }
 
 /// Compiles the program at `path` with the crates `crates` names (each
@@ -104,10 +110,12 @@ pub fn compile_with(
     let owned = path.to_path_buf();
     let crates = crates.to_vec();
     let tests = opts.tests;
+    // A test image runs the debug asserts (section 11).
+    let checks = opts.checks || opts.tests;
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, &crates, tests, section))
+        .spawn(move || pipeline(&owned, &crates, tests, checks, section))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))
@@ -145,16 +153,22 @@ fn pipeline(
     path: &Path,
     crates: &[(String, PathBuf)],
     tests: bool,
+    checks: bool,
     section: Option<String>,
 ) -> Result<Output, Failure> {
     let mut typed = check::check(load::load_with(path, crates)?)?;
     typed.section = section;
     let warnings = exhaust::check_matches(&typed)?;
-    let rest = || {
+    let mut rest = || {
         // Stages 1 and 2 have no drops, so lowering needs nothing from the
         // move check but its verdict.
         moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
+        // Every check has seen the debug asserts; a build that does not
+        // run them lowers a program without them.
+        if !checks {
+            strip::debug_asserts(&mut typed);
+        }
         emit::module(&typed, tests)
     };
     match rest() {

@@ -1252,7 +1252,9 @@ impl Checker<'_> {
         Ok(to)
     }
 
-    /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9).
+    /// `panic`, `assert`, `assert_eq`, their debug forms and
+    /// `builtin::NAME` (section 9). A debug assert is checked as its
+    /// `assert` is in every build, whether it runs or not.
     fn builtin(&mut self, b: &str, shown: &str, args: &[Arg], line: usize) -> R<Ty> {
         if let Some(a) = args.iter().find(|a| a.inout) {
             return self.err(a.expr.line, format!("`{shown}` takes no `inout` argument"));
@@ -1270,12 +1272,12 @@ impl Checker<'_> {
                 self.expect(&args[0].expr, &Ty::Slice(Box::new(Ty::Tryte)))?;
                 return Ok(Ty::Never);
             }
-            "assert" => {
+            "assert" | "debug_assert" => {
                 count(self, 1)?;
                 self.expect(&args[0].expr, &Ty::Bool)?;
                 return Ok(Ty::Unit);
             }
-            "assert_eq" => {
+            "assert_eq" | "debug_assert_eq" => {
                 count(self, 2)?;
                 let (l, r) = self.operands(&args[0].expr, &args[1].expr, None)?;
                 self.coerce(&r, &l, args[1].expr.line)?;
@@ -1283,7 +1285,7 @@ impl Checker<'_> {
                     return self.err(
                         line,
                         format!(
-                            "`assert_eq` compares two values of one primitive type, not `{}`",
+                            "`{shown}` compares two values of one primitive type, not `{}`",
                             self.show(&l)
                         ),
                     );

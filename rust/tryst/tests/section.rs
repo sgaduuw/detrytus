@@ -11,7 +11,7 @@ use detrytus_tryst::{Failure, Options, compile_with};
 use std::path::PathBuf;
 
 fn section_options(prefix: &str) -> Options {
-    Options { tests: false, section: Some(prefix.into()) }
+    Options { tests: false, checks: false, section: Some(prefix.into()) }
 }
 
 fn build(files: &[(&str, &str)], crates: &[(&str, &str)], prefix: &str) -> Result<String, Failure> {
@@ -218,7 +218,7 @@ fn a_section_assembles_inside_a_host_program() {
 
 #[test]
 fn a_section_is_not_a_test_image() {
-    let opts = Options { tests: true, section: Some("fs".into()) };
+    let opts = Options { tests: true, checks: false, section: Some("fs".into()) };
     let got = with_file("pub fn f() {}", |root| compile_with(root, &[], &opts));
     let e = got.expect_err("compiled").error.to_string();
     assert!(e.contains("--section") && e.contains("--test"), "{e}");
@@ -227,7 +227,7 @@ fn a_section_is_not_a_test_image() {
 #[test]
 fn a_generic_root_pub_fn_is_refused_not_dropped_from_a_section() {
     let src = "pub fn ident[T: Copy](x: T) -> T { x }\npub fn serve() -> Word { 2 }";
-    let opts = Options { tests: false, section: Some("fs".into()) };
+    let opts = Options { tests: false, checks: false, section: Some("fs".into()) };
     let got = with_file(src, |root| compile_with(root, &[], &opts));
     match got {
         Ok(out) => panic!(

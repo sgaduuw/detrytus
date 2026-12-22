@@ -41,7 +41,7 @@ pub(crate) fn cmd_tryst(args: impl Iterator<Item = String>) -> Result<u8, Fail> 
     if assembly && output.as_deref().is_some_and(|out| out.ends_with(".dti")) {
         return Err(usage("-S writes assembly: an image (.dti) needs start code, so drop -S"));
     }
-    let opts = Options { tests, section };
+    let opts = Options { tests, checks: false, section };
     // Warnings never change the exit status, and come out even when a
     // later check fails.
     let compiled = detrytus_tryst::compile_with(Path::new(&file), &crates, &opts).map_err(|e| {

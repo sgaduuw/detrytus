@@ -241,7 +241,9 @@ impl Lower<'_, '_> {
         self.call_panic(vec![addr, len]);
     }
 
-    /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9).
+    /// `panic`, `assert`, `assert_eq` and `builtin::NAME` (section 9),
+    /// and the debug asserts, which reach here only in a build that runs
+    /// them (`strip` takes them out of every other).
     fn builtin(&mut self, b: &str, args: &[Arg]) -> R<Vec<Reg>> {
         match b {
             "panic" => {
@@ -249,14 +251,14 @@ impl Lower<'_, '_> {
                 self.call_panic(msg);
                 return Ok(Vec::new());
             }
-            "assert" => {
+            "assert" | "debug_assert" => {
                 let ok = self.new_label();
                 self.branch(&args[0].expr, &ok, true)?;
                 self.panic_with("assert failed");
                 self.label(&ok);
                 return Ok(Vec::new());
             }
-            "assert_eq" => {
+            "assert_eq" | "debug_assert_eq" => {
                 let (l, r) = (&args[0].expr, &args[1].expr);
                 let ty = match self.ty(l) {
                     Ty::Never => self.ty(r),
