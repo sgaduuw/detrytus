@@ -49,9 +49,13 @@ fn says(files: &[(&str, &str)], crates: &[(&str, &str)], want: &str) {
     assert!(got.contains(want), "want: {want}\ngot:  {got}");
 }
 
-/// A label the assembly defines.
+/// A label the assembly defines, or the symbol of a function it notes as
+/// copied into every caller.
 fn defines(assembly: &str, symbol: &str) -> bool {
-    assembly.lines().any(|l| l.split_whitespace().next() == Some(&format!("{symbol}:")))
+    let copied = format!(": copied into every caller, as {symbol}");
+    assembly
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some(&format!("{symbol}:")) || l.ends_with(&copied))
 }
 
 #[test]
@@ -308,7 +312,7 @@ fn a_section_is_built_with_its_crates() {
         compile_with(root, &[("c".to_string(), lib)], &opts)
     });
     let asm = got.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly;
-    assert!(asm.contains("fs$serve:") && asm.contains("fs$c$one:"), "{asm}");
+    assert!(defines(&asm, "fs$serve") && defines(&asm, "fs$c$one"), "{asm}");
     assert!(!asm.contains("_start"), "{asm}");
 }
 

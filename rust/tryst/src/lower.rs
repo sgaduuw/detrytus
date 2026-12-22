@@ -146,6 +146,9 @@ pub(crate) struct Module<'a> {
     /// symbol, and the copies made, which number their labels.
     pub inlinable: BTreeMap<String, alloc::Inline>,
     pub inlined: usize,
+    /// How many calls of each function the code makes, by symbol, a
+    /// root's counted as more than one (`emit::call_sites`).
+    pub sites: HashMap<String, usize>,
     /// The helper functions the code calls (`dword::DIV`, `dword::REM`).
     pub helpers: BTreeSet<&'static str>,
     /// The statics whose address emitted code takes (`place`), inlined
@@ -157,9 +160,13 @@ pub(crate) struct Module<'a> {
     pub trap_overflow: bool,
 }
 
-/// The most instructions, copies aside, of a function copied into its
-/// callers: tc's limit, where a call's own cost is about the same.
-const INLINE_MAX: usize = 4;
+/// The most instructions, copies aside, on the paths that return of a
+/// function copied into every caller (`alloc::inline_candidate`); one
+/// with a single call is copied whatever its size, as tc does, and left
+/// out once copied (`emit`). Chosen by measuring trylobite's file server
+/// (CONTEXT.md): below it the chains of small reads stay calls, above
+/// it code grows faster than steps fall.
+const INLINE_MAX: usize = 24;
 
 pub(crate) struct Lower<'a, 'm> {
     t: &'a Typed,
@@ -326,10 +333,11 @@ impl<'a, 'm> Lower<'a, 'm> {
             alloc::vreg(*vregs)
         });
         if !main
-            && let Some(cost) = alloc::inline_cost(&body, slots, stack_params)
-            && cost <= INLINE_MAX
+            && let Some((copy, cost)) =
+                alloc::inline_candidate(&sym, &body, results, slots, stack_params)
+            && (cost <= INLINE_MAX || m.sites.get(&sym) == Some(&1))
         {
-            m.inlinable.insert(sym.clone(), alloc::Inline { body: body.clone() });
+            m.inlinable.insert(sym.clone(), alloc::Inline { body: copy });
         }
         let done = alloc::finish(alloc::Func { name: &sym, results, slots, stack_params, body })
             .map_err(|e| Error::new(&file, line, e))?;

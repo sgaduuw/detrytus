@@ -1,0 +1,134 @@
+//! Which calls the compiler copies the callee into: small functions, a
+//! bounds check and its panic included, a chain of them from the bottom
+//! up, and not a function that calls itself or one too large.
+
+mod common;
+use common::*;
+
+/// The code of the function `sym` in `assembly`: its label to the blank
+/// line that ends it, its panics after its return included.
+fn code_of<'a>(assembly: &'a str, sym: &str) -> Vec<&'a str> {
+    let label = format!("{sym}:");
+    let mut lines = assembly.lines().skip_while(|l| *l != label);
+    assert!(lines.next().is_some(), "no {label} in\n{assembly}");
+    lines.take_while(|l| !l.is_empty()).collect()
+}
+
+/// Whether `code` calls `sym`.
+fn calls(code: &[&str], sym: &str) -> bool {
+    code.iter().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["call", sym])
+}
+
+/// An accessor whose only call is the panic of its bounds check: its
+/// code is a load and the check, so every caller gets a copy, the panic
+/// out of the way after the caller's return. Out of bounds, the copy
+/// still panics.
+#[test]
+fn a_bounds_checked_accessor_is_copied_in() {
+    let src = "
+        struct S { w: [Word; 8] }
+        fn at(s: S, i: Word) -> Word { s.w[i] }
+        fn sum(s: S, i: Word, j: Word) -> Word { at(s, i) + at(s, j) }
+        fn main() -> Word {
+            let s = S { w: [1, 2, 3, 4, 5, 6, 7, 8] };
+            sum(s, 2, 5)
+        }";
+    let assembly = compiled(src).assembly;
+    // The precondition: `at` has a check whose panic it calls.
+    assert!(calls(&code_of(&assembly, "at"), "tryst_panic"), "{assembly}");
+    let sum = code_of(&assembly, "sum");
+    assert!(!calls(&sum, "at"), "{}", sum.join("\n"));
+    // Both copies' checks reach one panic, past `sum`'s return.
+    let ret = sum.iter().position(|l| l.trim() == "ret").expect("a return");
+    let panics: Vec<usize> = (0..sum.len()).filter(|&i| sum[i].contains("tryst_panic")).collect();
+    assert_eq!(panics.len(), 1, "{}", sum.join("\n"));
+    assert!(panics[0] > ret, "{}", sum.join("\n"));
+    assert_eq!(exit(src), 3 + 6);
+    let (status, out) = run(&src.replace("sum(s, 2, 5)", "sum(s, 2, 8)"));
+    assert_eq!((status, out.as_str()), (1, "panicked: index out of bounds\n"));
+}
+
+/// Three such functions calling down a chain, as a tree's node reads
+/// its words through a store and a window: each is copied into the one
+/// above, so the top one calls none of them.
+#[test]
+fn a_chain_of_checked_reads_is_copied_in_whole() {
+    let src = "
+        struct Win { w: [Word; 9] }
+        fn word(win: Win, i: Word) -> Word { win.w[i] }
+        fn field(win: Win, at: Word) -> Word { word(win, at + 1) }
+        fn klen(win: Win, pos: Word) -> Word { field(win, pos + 2) }
+        fn size(win: Win, pos: Word) -> Word { 1 + klen(win, pos) + klen(win, pos + 3) }
+        fn main() -> Word {
+            let win = Win { w: [10, 20, 30, 40, 50, 60, 70, 80, 90] };
+            size(win, 0) + size(win, 1)
+        }";
+    let assembly = compiled(src).assembly;
+    let size = code_of(&assembly, "size");
+    for f in ["word", "field", "klen"] {
+        assert!(!calls(&size, f), "{f} is called: {}", size.join("\n"));
+    }
+    assert_eq!(exit(src), (1 + 40 + 70) + (1 + 50 + 80));
+    let (status, out) = run(&src.replace("size(win, 1)", "size(win, 3)"));
+    assert_eq!((status, out.as_str()), (1, "panicked: index out of bounds\n"));
+}
+
+/// A function that calls itself is not copied in, nor one past the size
+/// a copy may be, called from two places.
+#[test]
+fn a_recursive_or_large_callee_is_called() {
+    let src = "
+        fn depth(n: Word) -> Word { if n <= 0 { 0 } else { 1 + depth(n - 1) } }
+        fn mix(a: Word, b: Word) -> Word {
+            let mut x = a * 7 + b;
+            x = x * 5 + a - b * 11;
+            x = x * 13 - a * 17 + b * 19;
+            x = x * 23 + a * 29 - b * 31;
+            x = x * 37 - a * 41 + b * 43;
+            x = x * 47 + a * 53 - b * 59;
+            x = x * 61 - a * 67 + b * 71;
+            x
+        }
+        fn main() -> Word { depth(4) + mix(1, 2) - mix(2, 1) }";
+    let assembly = compiled(src).assembly;
+    let main = code_of(&assembly, "main");
+    // The precondition: `depth` is a leaf but for its own call.
+    assert!(calls(&code_of(&assembly, "depth"), "depth"), "{assembly}");
+    assert!(calls(&main, "depth"), "{}", main.join("\n"));
+    assert!(calls(&main, "mix"), "{}", main.join("\n"));
+    // A copy of `depth` would bring its test of `n`, and a copy calls
+    // `depth` too: `main` itself has no branch.
+    let branch = |l: &&str| l.trim_start().starts_with("b") && !l.contains("bst");
+    assert!(!main.iter().any(branch), "{}", main.join("\n"));
+    let mix = |a: i64, b: i64| {
+        let mut x = a * 7 + b;
+        x = x * 5 + a - b * 11;
+        x = x * 13 - a * 17 + b * 19;
+        x = x * 23 + a * 29 - b * 31;
+        x = x * 37 - a * 41 + b * 43;
+        x = x * 47 + a * 53 - b * 59;
+        x * 61 - a * 67 + b * 71
+    };
+    assert_eq!(exit(src), 4 + mix(1, 2) - mix(2, 1));
+}
+
+/// A generic accessor's instance that every caller holds a copy of is
+/// not written out, since nothing calls it; a note stands where it would.
+#[test]
+fn an_instance_every_caller_copied_is_left_out() {
+    let src = "
+        fn at[T: Copy](s: [T], i: Word) -> T { s[i] }
+        fn main() -> Word {
+            let w = [4, 5, 6];
+            at(w[..], 0) + at(w[..], 2)
+        }";
+    let assembly = compiled(src).assembly;
+    assert!(!assembly.contains("call  at"), "{assembly}");
+    assert!(!assembly.lines().any(|l| l == "at$Word:"), "{assembly}");
+    let note = assembly.lines().find(|l| l.starts_with("# fn at$Word,"));
+    assert!(
+        note.is_some_and(|l| l.ends_with(": copied into every caller, as at$Word")),
+        "{assembly}"
+    );
+    assert_eq!(exit(src), 4 + 6);
+}

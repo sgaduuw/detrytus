@@ -61,9 +61,11 @@ fn trit_match_is_one_br3() {
     let (code, _) = run(src);
     assert_eq!(code, 10 + 2000 + 300_000);
     let asm = compiled(src).assembly;
-    let program = asm.split("# Tryst functions").nth(1).expect("the program's part");
-    let br3 = program.lines().filter(|l| l.trim_start().starts_with("br3 ")).count();
-    assert_eq!(br3, 1, "{program}");
+    // `main` holds copies of `sign` too; `sign`'s own code is one match.
+    let sign = asm.split("\nsign:\n").nth(1).expect("sign's code");
+    let sign = sign.split("\n\n").next().unwrap();
+    let br3 = sign.lines().filter(|l| l.trim_start().starts_with("br3 ")).count();
+    assert_eq!(br3, 1, "{sign}");
 }
 
 #[test]
@@ -951,9 +953,15 @@ fn projections_view_their_argument() {
 
 // --- stage 2: generic code on the machine --------------------------------------
 
-/// The symbols of the functions an image defines, in order.
+/// The symbols of the functions an image defines, in order, and of
+/// those copied into every caller, which are noted where they would be.
 fn labels(asm: &str) -> Vec<&str> {
-    asm.lines().filter_map(|l| l.strip_suffix(':')).filter(|l| !l.starts_with(' ')).collect()
+    asm.lines()
+        .filter_map(|l| match l.split_once(": copied into every caller, as ") {
+            Some((_, sym)) => Some(sym),
+            None => l.strip_suffix(':').filter(|l| !l.starts_with(' ')),
+        })
+        .collect()
 }
 
 #[test]

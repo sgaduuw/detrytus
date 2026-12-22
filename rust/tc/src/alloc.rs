@@ -21,7 +21,8 @@
 //!    allocation runs again.
 //! 4. Peepholes: branches over jumps, jumps to jumps, copies undone or
 //!    to themselves, unreachable code and unused labels; then the frame
-//!    is built around what was used.
+//!    is built around what was used, and the code that only ends in a
+//!    call that never returns (a panic) goes after the return.
 //!
 //! Small functions that call nothing are copied into their callers
 //! before all this ([`inline`]).
@@ -278,6 +279,15 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.uses.extend(reg(arg(0)));
                 e.defs = clobbered();
                 e.keep = true;
+            } else if op == "callnr" {
+                // `callnr SYM, n`: a call of a function that never returns
+                // (Tryst's `tryst_panic`): it reads its arguments, and
+                // control goes nowhere after it, so nothing is live across
+                // it and it needs no `ra` kept. It becomes `call SYM`.
+                let n: usize = args.last().and_then(|a| a.parse().ok()).unwrap_or(ARGS.len());
+                e.uses = ARGS[..n.min(ARGS.len())].to_vec();
+                e.falls = false;
+                e.keep = true;
             } else if op == "call" || op == "sys" {
                 let n: usize = args.last().and_then(|a| a.parse().ok()).unwrap_or(ARGS.len());
                 e.uses = ARGS[..n.min(ARGS.len())].to_vec();
@@ -339,10 +349,10 @@ fn render(line: &Line) -> String {
         }
         Line::Op { op, args } => {
             // A call's argument count was for the allocator only.
-            let args = if op == "call" || op == "sys" {
-                &args[..args.len().saturating_sub(1)]
-            } else {
-                &args[..]
+            let (op, args) = match op.as_str() {
+                "call" | "sys" => (op.as_str(), &args[..args.len().saturating_sub(1)]),
+                "callnr" => ("call", &args[..args.len().saturating_sub(1)]),
+                _ => (op.as_str(), &args[..]),
             };
             if args.is_empty() {
                 format!("        {op}")
@@ -350,6 +360,18 @@ fn render(line: &Line) -> String {
                 format!("        {op:<5} {}", args.join(", "))
             }
         }
+    }
+}
+
+/// `line` as code generation writes it, so that [`parse`] reads it back
+/// the same: the IR, not the assembly [`render`] makes of it.
+fn ir_line(line: &Line) -> String {
+    match line {
+        Line::Text(t) => t.clone(),
+        Line::Label(l) => format!("{l}:"),
+        Line::Raw(r) => format!("{RAW}{r}"),
+        Line::Op { op, args } if args.is_empty() => format!("        {op}"),
+        Line::Op { op, args } => format!("        {op:<5} {}", args.join(", ")),
     }
 }
 
@@ -427,6 +449,9 @@ impl Facts {
 struct Flow {
     /// Each block's first line, and the one after its last.
     blocks: Vec<(usize, usize)>,
+    /// The blocks control may go to from each; `blocks.len()` is the
+    /// function's end.
+    succs: Vec<Vec<usize>>,
     /// The registers live out of a block, in order.
     live_out: Vec<Vec<usize>>,
 }
@@ -540,7 +565,7 @@ impl Flow {
                 break;
             }
         }
-        Flow { blocks, live_out }
+        Flow { blocks, succs, live_out }
     }
 
     /// `live` set to the registers live out of block `b`.
@@ -1537,11 +1562,22 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
             rename(line, &r, colours[&r]);
         }
     }
+    let ret_label = format!("{}$ret", f.name);
+    let (mut lines, cold) = cold_blocks(lines);
+    // The return as a label at the end, so that tidying drops a jump or
+    // branch to it from the line before (one that jumped over the cold
+    // blocks, say); whether it is still there says whether anything
+    // jumps to it.
+    lines.push(Line::Label(ret_label.clone()));
     tidy(&mut lines);
+    let jumped = matches!(lines.last(), Some(Line::Label(l)) if *l == ret_label);
+    if jumped {
+        lines.pop();
+    }
 
     let saved: Vec<&str> =
         SAVED.iter().copied().filter(|s| colours.values().any(|c| c == s)).collect();
-    let calls = lines.iter().any(|l| match l {
+    let calls = lines.iter().chain(&cold).any(|l| match l {
         Line::Raw(_) => true,
         // A system call traps and comes back, leaving ra alone.
         Line::Op { op, .. } => {
@@ -1558,11 +1594,6 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     });
     let memory = f.slots + spills;
     let fp = memory > 0 || f.stack_params;
-    let ret_label = format!("{}$ret", f.name);
-    let jumped = lines.iter().any(|l| match l {
-        Line::Raw(r) => r.contains(&ret_label),
-        _ => effects(l).targets.contains(&ret_label.as_str()),
-    });
     let ret = format!("{ret_label}:");
     let mut out = Vec::new();
     let emit = |out: &mut Vec<String>, s: String| out.push(format!("        {s}"));
@@ -1623,7 +1654,97 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         emit(&mut out, "lw    s0, -6(sp)".into());
         emit(&mut out, "ret".into());
     }
+    // Past the return, in the frame the body made: none of them returns.
+    out.extend(cold.iter().map(render));
     Ok(out)
+}
+
+/// `lines` without their cold blocks, and those blocks. A cold block
+/// is a label (or a run of them) that control only jumps to, never
+/// falls into, then straight-line code ending in a call that never
+/// returns (`callnr`, a panic). Placed after the function's return
+/// ([`finish`]), the code that returns runs on without jumping over
+/// them. Blocks of the same code are kept once, the branches to the
+/// others sent to it, since each copy of a small function brings its
+/// own.
+fn cold_blocks(lines: Vec<Line>) -> (Vec<Line>, Vec<Line>) {
+    let mut hot: Vec<Line> = Vec::with_capacity(lines.len());
+    let mut cold: Vec<Line> = Vec::new();
+    let mut same: HashMap<String, String> = HashMap::new();
+    let mut to: HashMap<String, String> = HashMap::new();
+    let mut i = 0;
+    while i < lines.len() {
+        // Control falls in from the line before unless it is a jump or
+        // the like; the function's first line it enters.
+        let fallen = match hot.iter().rev().find(|l| !matches!(l, Line::Text(_))) {
+            Some(l @ Line::Op { .. }) => effects(l).falls,
+            _ => true,
+        };
+        let end =
+            if matches!(lines[i], Line::Label(_)) && !fallen { cold_end(&lines, i) } else { None };
+        let Some(end) = end else {
+            hot.push(lines[i].clone());
+            i += 1;
+            continue;
+        };
+        let block = &lines[i..=end];
+        let code: Vec<String> = block
+            .iter()
+            .filter(|l| matches!(l, Line::Op { .. }))
+            .filter(|l| !matches!(l, Line::Op { op, args } if op == "mv" && args[0] == args[1]))
+            .map(ir_line)
+            .collect();
+        let labels = block.iter().filter_map(|l| match l {
+            Line::Label(name) => Some(name.clone()),
+            _ => None,
+        });
+        match same.get(&code.join("\n")) {
+            Some(first) => to.extend(labels.map(|l| (l, first.clone()))),
+            None => {
+                let first = labels.clone().next().expect("a cold block starts with a label");
+                same.insert(code.join("\n"), first);
+                cold.extend(block.iter().filter(|l| {
+                    !matches!(l, Line::Op { op, args } if op == "mv" && args[0] == args[1])
+                }).cloned());
+            }
+        }
+        i = end + 1;
+    }
+    for line in hot.iter_mut() {
+        let targets: Vec<String> = effects(line).targets.iter().map(|t| t.to_string()).collect();
+        if let Line::Op { args, .. } = line {
+            for a in args.iter_mut().filter(|a| targets.contains(a)) {
+                if let Some(first) = to.get(a.as_str()) {
+                    *a = first.clone();
+                }
+            }
+        }
+    }
+    (hot, cold)
+}
+
+/// The last line of the cold block whose labels start at `lines[start]`
+/// ([`cold_blocks`]), if one does.
+fn cold_end(lines: &[Line], start: usize) -> Option<usize> {
+    let mut code = false;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        match line {
+            Line::Text(_) => {}
+            Line::Label(_) if !code => {}
+            Line::Label(_) | Line::Raw(_) => return None,
+            Line::Op { op, .. } => {
+                code = true;
+                if op == "callnr" {
+                    return Some(i);
+                }
+                let e = effects(line);
+                if !e.targets.is_empty() || !e.falls {
+                    return None;
+                }
+            }
+        }
+    }
+    None
 }
 
 /// A function small enough to copy into its callers, as code generation
@@ -1651,6 +1772,80 @@ pub fn inline_cost(body: &[String], slots: i128, stack_params: bool) -> Option<u
         }
     }
     Some(cost)
+}
+
+/// `body`, the code of function `name` leaving `results` words, if it
+/// can be copied into its callers as Tryst copies (docs/tryst.md does not
+/// say how): cleaned up as [`finish`] begins (values reused, dead code
+/// removed), so a copy carries none of that, and its cost, the
+/// instructions other than copies on the paths that return, laid out as
+/// [`finish`] would lay them out. A call that never returns (`callnr`,
+/// a panic) is on no such path, so a bounds check costs its compare and
+/// branch and not its panic. Refused, as by [`inline_cost`]: a body with
+/// a call that returns, memory in the frame, parameters on the stack or
+/// `asm`.
+pub fn inline_candidate(
+    name: &str,
+    body: &[String],
+    results: usize,
+    slots: i128,
+    stack_params: bool,
+) -> Option<(Vec<String>, usize)> {
+    if slots > 0 || stack_params {
+        return None;
+    }
+    let mut lines = parse(body.to_vec());
+    let refused = |l: &Line| match l {
+        Line::Raw(_) => true,
+        Line::Op { op, .. } => op == "call",
+        _ => false,
+    };
+    if lines.iter().any(refused) {
+        return None;
+    }
+    reuse(&mut lines);
+    dead_code(&mut lines, results);
+    let kept = lines.iter().map(ir_line).collect();
+    Some((kept, returning_cost(lines, name, results)))
+}
+
+/// The instructions other than copies in `lines` on a path from the
+/// entry to the return ([`inline_candidate`]), once the cold blocks are
+/// out of the way and jumps to the next line gone.
+fn returning_cost(lines: Vec<Line>, name: &str, results: usize) -> usize {
+    let (mut lines, _) = cold_blocks(lines);
+    lines.push(Line::Label(format!("{name}$ret")));
+    tidy(&mut lines);
+    let facts = Facts::new(&lines, results);
+    let flow = Flow::new(&lines, &facts, results);
+    let exit = flow.blocks.len();
+    let mut entered = vec![false; exit + 1];
+    let mut todo = vec![0];
+    while let Some(b) = todo.pop() {
+        if !std::mem::replace(&mut entered[b], true) && b < exit {
+            todo.extend(&flow.succs[b]);
+        }
+    }
+    // Backward from the end: a block returns if one it goes to does.
+    let mut returns = vec![false; exit + 1];
+    returns[exit] = true;
+    loop {
+        let mut changed = false;
+        for b in (0..exit).rev() {
+            if !returns[b] && flow.succs[b].iter().any(|&s| returns[s]) {
+                returns[b] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let hot = |b: usize| entered[b] && returns[b];
+    let ops = |&(s, e): &(usize, usize)| {
+        lines[s..e].iter().filter(|l| matches!(l, Line::Op { op, .. } if op != "mv")).count()
+    };
+    flow.blocks.iter().enumerate().filter(|&(b, _)| hot(b)).map(|(_, r)| ops(r)).sum()
 }
 
 /// `line` with each register or label name passed through `f`. A name
@@ -1742,10 +1937,24 @@ pub fn inline(
                     }
                 })
             });
-            if first == Some(true) {
+            // Where the value the call reads is set: the run's first
+            // line, if it writes `a` before anything reads it; else its
+            // last write of `a`, if that does not read `a` too. A
+            // function's first call takes the second way: its parameters'
+            // copies at its entry read the argument registers first.
+            let from = match first {
+                Some(true) => Some(run),
+                Some(false) => (run..out.len())
+                    .rev()
+                    .filter(|&i| !out[i].trim_start().starts_with('#'))
+                    .find(|&i| with_effects(&out[i], |e| e.defs.contains(a)))
+                    .filter(|&i| !with_effects(&out[i], |e| e.uses.contains(a))),
+                None => None,
+            };
+            if let Some(from) = from {
                 let v = fresh();
                 args.insert(a.to_string(), v);
-                for l in out[run..].iter_mut() {
+                for l in out[from..].iter_mut() {
                     if !l.trim_start().starts_with('#') {
                         *l = retoken(l, &mut |w| (w == *a).then(|| v.to_string()));
                     }
@@ -1823,6 +2032,42 @@ mod tests {
         assert_eq!(labels, ["num.abs$1_1:", "num.abs$ret_1:", "num.abs$1_2:", "num.abs$ret_2:"]);
         assert!(out.iter().any(|l| l.ends_with("num.abs$1_2")), "{out:#?}");
         assert!(!out.iter().any(|l| l.contains("call")), "{out:#?}");
+    }
+
+    /// A function's first call, whose arguments its own parameters'
+    /// copies read first at its entry, still gives the copy its
+    /// arguments in new virtual registers, which coalesce, not in the
+    /// argument registers, which do not.
+    #[test]
+    fn a_first_calls_arguments_go_through_new_registers() {
+        let callee = Inline {
+            body: vec![
+                format!("        mv    {}, a0", vreg(1)),
+                format!("        mv    {}, a1", vreg(2)),
+                format!("        add   {}, {}, {}", vreg(3), vreg(1), vreg(2)),
+                format!("        mv    a0, {}", vreg(3)),
+            ],
+        };
+        let callees = BTreeMap::from([("sum".to_string(), callee)]);
+        let body: Vec<String> = vec![
+            format!("        mv    {}, a0", vreg(10)),
+            format!("        mv    {}, a1", vreg(11)),
+            format!("        addi  {}, {}, 1", vreg(12), vreg(10)),
+            format!("        mv    a1, {}", vreg(11)),
+            format!("        mv    a0, {}", vreg(12)),
+            "        call  sum, 2".to_string(),
+        ];
+        let (mut count, mut n) = (0, 100);
+        let out = inline(body, &callees, &mut count, &mut || {
+            n += 1;
+            vreg(n)
+        });
+        // The precondition: the entry's copies read a0 and a1 first.
+        assert!(out[0].ends_with("a0") && out[1].ends_with("a1"), "{out:#?}");
+        // Past them, only the copy's result is in a0.
+        let named = |l: &&String| l.contains("a0") || l.contains("a1");
+        let rest: Vec<&String> = out[2..].iter().filter(named).collect();
+        assert_eq!(rest, [&format!("        mv    a0, {}", vreg(105))], "{out:#?}");
     }
 
     /// A callee that holds a copy of another function brings that copy's

@@ -10754,3 +10754,112 @@ server never touches; emitted whole, the section did not fit an address
 space. A crate's test model must not cost a server that links the crate.
 The rule applies to every output, so a normal build's reserved map shrinks
 as well. An `extern static` is the host's and was never data here.
+
+### 2026-12-22 · Tryst copies small functions by a better rule: panics are cold
+
+trylobite's file server in Tryst took 30 to 46% more steps than its Rust
+original on its benchmark, and most of the gap was calls: the chain that
+reads a word of a tree node (`node.size`, `klen`, `Store.word`, the
+window's `base`) stayed several calls deep, where LLVM inlines it. The
+old rule copied a function into its callers only if it called nothing
+and had at most 4 instructions besides copies, counted on the code as
+lowered: a bounds check calls `tryst_panic` on its failing side, so no
+function with one was ever copied, and folding nothing first left most
+helpers just over 4. Tryst has no inline attribute, and the owner chose
+not to add one: the compiler decides.
+
+The rule now (`lower.rs`, `alloc::inline_candidate`):
+
+1. **A panic is a call that never returns** (`callnr` in the back end's
+   IR, which it writes as `call`; docs/tryst.md section 9 says
+   `tryst_panic` never returns). Nothing is live after it, so it neither
+   keeps values in saved registers nor makes a function keep `ra`: a
+   function whose only calls are panics is a leaf with no frame, and may
+   be copied. Calls that return still refuse a copy.
+2. **Cost is counted on the paths that return, after the clean-up the
+   back end does first** (values reused, dead code gone; folding too,
+   once the back end folds): the instructions other than copies in
+   blocks reached from the entry that reach the return. A bounds check
+   costs its compare and branch, not its panic.
+3. **Cold blocks go after the return.** A block that control only jumps
+   to and that ends in a call that never returns is placed after the
+   epilogue (`alloc::finish`), so the code that returns falls through
+   instead of jumping over the panics, and blocks of the same code are
+   kept once: each copy of a checked function brings its own `$oob`
+   stub, which would otherwise repeat in the caller. Tidying now sees
+   the return as a label at the end, so a jump to it from the line
+   before goes, which also drops a `j f$ret` before `f$ret:` that
+   `detrytus ll` left (MEASURED: 7 in trylobite's kernel, 34 in its Rust
+   file server, nothing else changed in either).
+4. **The limit is 24, and a function with one call is copied whatever
+   its size**, as tc does (`emit::call_sites` counts the calls mono
+   records; a root, which the host, the start code or the test runner
+   may call, counts as more than one).
+5. **An instance that no written-out code names is left out**
+   (`emit::named`), so a function every caller copied costs no code, as
+   in Trice. A note stands where it would have been (`# fn NAME,
+   FILE:LINE: copied into every caller, as SYMBOL`), so a reader of the
+   assembly, or a test of a symbol's name, can still find it. A
+   program's own functions, entries and tests are roots and stay, as
+   before: docs/tryst.md says a program's functions are code whether
+   called or not.
+6. **A function's first call gives a copy its arguments in new virtual
+   registers** (`alloc::inline`, shared with tc). The copy reads its
+   parameters through registers of its own where the caller set the
+   argument registers in straight-line code before the call, since fixed
+   registers do not coalesce; but a function's first call found its own
+   parameters' copies at its entry reading `a0`.. first, and left the
+   copy moving values through the argument registers. Now the last write
+   before the call starts the new register, if it does not read the
+   same register. Where the old rule applied it still does: trylobite's
+   four Trice files compile byte for byte as before.
+
+Callees are lowered first (`emit::callees_first`), so a chain is copied
+from the bottom up: `base` into `Store.word`, that into `klen`, and so
+on, each counted after its own copies. A function that calls itself
+keeps a call and is never copied; a recursive pair can copy one into
+the other once, which ends there. Frames do not grow from a copy's own
+memory, since a function with frame slots or stack parameters is still
+refused; what a copy can add is register pressure in its caller. The
+stack check of trylobite's `tools/server.py` holds (below).
+
+MEASURED (trylobite 393160d, `FSD_IMPL=tryst make fsbench`, only
+`servers/fsd/fsd-tryst.s` rebuilt with each compiler, the kernel and the
+Rust servers as cf07c39 builds them; steps net of a boot; instructions
+counted in fsd-tryst.s; stack is server.py's deepest chain against its
+budget of 29,508 trytes):
+
+| limit | one call | boot | create | ls | lookups | instructions | stack |
+|---|---|---:|---:|---:|---:|---:|---:|
+| cf07c39 (4, panics refuse) | no | 2,621,322 | 204,319,735 | 219,750,815 | 41,322,757 | 23,903 | 5,877 |
+| 4 | no | 2,561,868 | 196,184,574 | 212,393,350 | 40,695,992 | 23,517 | 5,874 |
+| 16 | no | 2,057,002 | 162,848,660 | 171,327,799 | 33,524,064 | 24,917 | 5,856 |
+| 24 | no | 2,029,629 | 157,754,197 | 166,398,256 | 32,480,194 | 26,145 | 5,853 |
+| 40 | no | 2,000,171 | 156,101,579 | 163,932,010 | 31,935,472 | 27,041 | 5,844 |
+| 16 | yes | 2,035,429 | 161,960,863 | 170,553,300 | 33,344,514 | 24,811 | 5,856 |
+| 24 | yes | 2,027,780 | 157,322,954 | 166,009,041 | 32,402,329 | 26,034 | 5,853 |
+| 24, and 6 | yes | 1,946,931 | 151,762,412 | 158,365,746 | 30,901,294 | 25,504 | 5,853 |
+
+The rows but the last are before point 6, with 5. Without 5, limit 24
+and no single callers wrote 27,476 instructions. Rust: boot 1,903,415,
+create 157,497,468, ls 152,082,611, lookups 28,332,945.
+
+Above 24 the steps fall by under 2% while the code grows by 3%, and
+below it the chains of reads are not all copied (16 leaves about 1M
+steps of lookups on the table). Copying single callers saves a little
+and shrinks the code, since the original goes. Point 6 saves 4.6% of
+lookups on its own and 530 instructions.
+
+Tests that named a small function's symbol to check how symbols are
+spelled (crates, sections, generic and `Order` instances) read the note
+of point 5 too, and those that read an instance's code (the `Order`
+suffixes) read it wherever it was copied; `trit_match_is_one_br3` counts
+`sign`'s own code, since `main` now holds copies of it.
+
+Rejected: an `#[inline]` attribute (a language change the owner chose
+against); counting the cost on the code as lowered (constants and copies
+that clean-up removes pushed every helper over any small limit); keeping
+a panic stub where the copy put it (a jump over it on every call that
+returns, and one stub per copy); copying functions that make calls that
+return (the file server's reads need none once copies go bottom up, and a
+call kept in a copy makes the caller's values live across it).
