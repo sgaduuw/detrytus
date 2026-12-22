@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use detrytus_asm::assemble;
 
@@ -198,45 +198,83 @@ fn reader() -> Disk {
     disk
 }
 
-/// Boot `disk` with someone at the console, who types each of `lines` once
-/// the prompt has been shown again: a live console, from a pipe, that has a
-/// size as a terminal has. Its exit status and stdout.
-fn attended(disk: &Disk, name: &str, more: &[&str], lines: &[&str]) -> (i32, String) {
-    let path = disk.write(name);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
-        .args(["run", "--live", "--console-size", "24x80"])
-        .args(more)
-        .arg("--disk")
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let mut out = String::new();
-    let mut read = |out: &mut String| {
-        let mut buf = [0; 256];
-        let n = stdout.read(&mut buf).unwrap();
-        out.push_str(std::str::from_utf8(&buf[..n]).unwrap());
-        n
-    };
-    for (i, line) in lines.iter().enumerate() {
-        while out.matches("boot> ").count() <= i {
-            assert_ne!(read(&mut out), 0, "ended before prompt {i}: {out}");
-        }
-        stdin.write_all(line.as_bytes()).unwrap();
+/// A live run of a disk, its console a pipe this test holds open. Dropped,
+/// it stops the run and removes the disk, however the test ends.
+struct Live {
+    child: Child,
+    path: PathBuf,
+    out: String,
+}
+
+/// The console size that makes a pipe someone at the console.
+const SIZED: [&str; 2] = ["--console-size", "24x80"];
+
+impl Live {
+    fn start(disk: &Disk, name: &str, more: &[&str]) -> Live {
+        let path = disk.write(name);
+        let child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
+            .args(["run", "--live"])
+            .args(more)
+            .arg("--disk")
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Live { child, path, out: String::new() }
     }
-    while read(&mut out) != 0 {}
-    drop(stdin);
-    let status = child.wait().unwrap().code().unwrap();
-    fs::remove_file(&path).unwrap();
-    (status, out)
+
+    /// Read on until the prompt has been shown `n` times.
+    fn prompts(&mut self, n: usize) {
+        while self.out.matches("boot> ").count() < n {
+            let mut buf = [0; 256];
+            let got = self.child.stdout.as_mut().unwrap().read(&mut buf).unwrap();
+            assert_ne!(got, 0, "ended before prompt {n}: {}", self.out);
+            self.out.push_str(std::str::from_utf8(&buf[..got]).unwrap());
+        }
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.child.stdin.as_mut().unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    fn close(&mut self) {
+        drop(self.child.stdin.take());
+    }
+
+    /// The exit status and everything printed. The console stays as it is:
+    /// `Child::wait` would close it.
+    fn end(mut self) -> (i32, String) {
+        let held = self.child.stdin.take();
+        self.child.stdout.take().unwrap().read_to_string(&mut self.out).unwrap();
+        let status = self.child.wait().unwrap().code().unwrap();
+        drop(held);
+        (status, std::mem::take(&mut self.out))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Boot `disk` with someone at the console, who types each of `lines` once
+/// the prompt has been shown again: the exit status and stdout.
+fn attended(disk: &Disk, name: &str, more: &[&str], lines: &[&str]) -> (i32, String) {
+    let mut run = Live::start(disk, name, &[&SIZED, more].concat());
+    for (i, line) in lines.iter().enumerate() {
+        run.prompts(i + 1);
+        run.type_in(line);
+    }
+    run.end()
 }
 
 #[test]
 fn someone_at_the_console_is_asked_and_enter_boots() {
-    for (name, line, echo) in [("enter", "\n", ""), ("boot", "boot  \r", "boot  ")] {
+    for (name, line, echo) in [("enter", "\n", ""), ("boot", "boot  \r\n", "boot  ")] {
         let (status, out) = attended(&Disk::bootable(), name, &[], &[line]);
         let want = format!("{HELLO}{echo}\nbooting disk0: 2 blocks at 1\nbooted from the disk\n");
         assert_eq!((status, out), (7, want));
@@ -291,27 +329,19 @@ fn a_boot_that_fails_asks_again() {
 
 #[test]
 fn a_console_that_closes_at_the_prompt_boots_or_powers_off() {
-    // Closed by hand, not by `attended`, which holds it open.
-    for (disk, name, status, end) in [
-        (Disk::bootable(), "closed", 7, "booted from the disk\n"),
-        (Disk::new(2), "closed-blank", 1, "boot: no boot record in block 0\n"),
+    // What was typed without Enter is no command: `halt` would exit with 0.
+    for (disk, name, typed, status, end) in [
+        (Disk::bootable(), "closed", "", 7, "booted from the disk\n"),
+        (Disk::bootable(), "half", "halt", 7, "booted from the disk\n"),
+        (Disk::new(2), "closed-blank", "", 1, "boot: no boot record in block 0\n"),
     ] {
-        let path = disk.write(name);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
-            .args(["run", "--live", "--console-size", "24x80", "--disk"])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut seen = vec![0; HELLO.len()];
-        child.stdout.as_mut().unwrap().read_exact(&mut seen).unwrap();
-        assert_eq!(seen, HELLO.as_bytes());
-        drop(child.stdin.take());
-        let out = child.wait_with_output().unwrap();
-        fs::remove_file(&path).unwrap();
-        assert_eq!(out.status.code(), Some(status));
-        assert!(String::from_utf8(out.stdout).unwrap().ends_with(end));
+        let mut run = Live::start(&disk, name, &SIZED);
+        run.prompts(1);
+        run.type_in(typed);
+        run.close();
+        let (got, out) = run.end();
+        assert_eq!(got, status, "{name}: {out}");
+        assert!(out.ends_with(end), "{name}: {out}");
     }
 }
 
@@ -333,17 +363,5 @@ fn a_run_nobody_can_type_into_is_not_asked() {
     let (status, out, _) = boot(&Disk::bootable(), "sized", &["--console-size", "24x80"]);
     assert_eq!((status, out), booted);
     // A live pipe with no size, held open, as a container's console is.
-    let path = Disk::bootable().write("piped");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
-        .args(["run", "--live", "--disk"])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let held = child.stdin.take();
-    let out = child.wait_with_output().unwrap();
-    drop(held);
-    fs::remove_file(&path).unwrap();
-    assert_eq!((out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap()), booted);
+    assert_eq!(Live::start(&Disk::bootable(), "piped", &[]).end(), booted);
 }

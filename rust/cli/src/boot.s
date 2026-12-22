@@ -104,9 +104,7 @@ typed:
         lw    a1, 0(t0)
         bltz  a1, closed
         li    s2, LINE
-        li    t0, 10                     # Enter, as a terminal or a pipe
-        beq   a1, t0, entered            # sends it
-        li    t0, 13
+        li    t0, 10                     # Enter
         beq   a1, t0, entered
         li    t0, 8                      # Backspace, either way
         beq   a1, t0, rub
@@ -140,7 +138,8 @@ rub_all:
         j     rub_all
 
 closed:                                  # nobody can answer now: boot, and
-        li    s7, 0                      # power off if that fails
+        li    s7, 0                      # power off if that fails; a line
+        li    s6, LINE                   # without its Enter is no command
 entered:
         li    s8, 0
         la    a0, newline
@@ -319,7 +318,8 @@ fail:
 
 # now: a0 = milliseconds since the machine started. Not `time`, which a
 # live console never moves past a deadline waited for: each of the many
-# short waits would lose what the host overslept.
+# short waits would lose what the host overslept. (With --clock this is
+# `time` all the same, and a live wait runs long.)
 now:
         li    t0, MONOTONIC
         lw    a0, 0(t0)

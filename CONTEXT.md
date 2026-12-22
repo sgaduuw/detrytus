@@ -11002,7 +11002,8 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
 - **The five seconds are the monotonic clock's.** Counted in `time` they
   took 6.9 at a terminal (measured): a live console never moves `time`
   past the deadline waited for, so what the host overslept on each of
-  250 waits was lost.
+  250 waits was lost. With `--clock` the monotonic clock is `time`, so a
+  live run with it still takes the 6.9.
 - **A failed boot asks again** when it had asked before, as OpenBSD's
   does. Unattended it still powers off with status 1. A console that
   closes at the prompt counts as unattended from then on, since asking
@@ -11013,5 +11014,5 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
   protocol does not define. `a0` will not do: trylobite's firmware takes
   a nonzero `a0` for the address to enter the kernel at.
 
-MEASURED: the ROM takes 1,264 of the 9,842 trytes from address 0 to the
+MEASURED: the ROM takes 1,261 of the 9,842 trytes from address 0 to the
 end of the boot page (371 before).

@@ -966,7 +966,13 @@ first turn. Everything unattended boots at once and prints nothing of
 the ROM's: a run with `--input`, whose input the ROM never reads, a run
 with nothing to type into it, `--live` from a pipe without
 `--console-size`, and `debug`. If the console closes at the prompt, the
-ROM boots as if there had been none.
+ROM drops what was typed since the last Enter and boots as if there had
+been none.
+
+A pipe given a size (`--live --console-size`) counts as someone: what it
+sends before the ROM looks is the image's, and what comes after is typed
+at the prompt. A script that drives one should wait for `boot> `, or
+leave the size out.
 
 **What the ROM does to boot.** It reads block 0 into page 1, checks the
 record, reads the image's blocks into their pages with one command, and
