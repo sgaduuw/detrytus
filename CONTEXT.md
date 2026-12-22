@@ -10403,11 +10403,6 @@ have no entry of their own, and the calls that cross tasks.
   499 links take about 10 s in a debug build.
 - Compile time is roughly cubic in the depth of an instance chain,
   which the 64-level limit bounds.
-- Exhaustiveness (`exhaust.rs`, `usefulness.rs`) substitutes a generic
-  type's fields without normalising projections in them, so a match
-  that covers every variant of a field typed `T::K` is falsely refused
-  as not covering `W { .. }`. `exhaust.rs` holds the case, ignored
-  until it is fixed.
 - Trice's `long_call` and `detrytus ll`'s lowering store a call's stack
   arguments bottom up, so the boot page's guard against a stack
   overflow (Task 9) holds for Tryst only.

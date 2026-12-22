@@ -19,7 +19,7 @@ use crate::check::Typed;
 use crate::consts::TRUE;
 use crate::resolve::{Def, ItemId, PRELUDE};
 use crate::syntax::*;
-use crate::types::{Field, Ty, name, subst};
+use crate::types::{Field, Ty, name};
 use crate::walk::{inner_blocks, walk_body};
 
 /// Checks every `match` in the program. The first one that misses a case
@@ -252,7 +252,7 @@ impl Matches<'_> {
                     unreachable!("an enum")
                 };
                 let v = &def.variants[i];
-                let fields = at(&self.t.adts.enums[id][i], args);
+                let fields = at(self.t, &self.t.adts.enums[id][i], args);
                 let named = matches!(v.kind, VariantKind::Struct(_));
                 // The prelude's `Option` and `Result` have their variants
                 // in scope by their own names (section 17).
@@ -265,7 +265,7 @@ impl Matches<'_> {
                 let Item::Struct(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("a struct")
                 };
-                let fields = at(&self.t.adts.structs[id], args);
+                let fields = at(self.t, &self.t.adts.structs[id], args);
                 format!("{}{}", def.name, self.fields(subs, &fields, true))
             }
             Ty::Tuple(elems) => {
@@ -317,7 +317,9 @@ fn note_lets<'a>(b: &'a Block, lets: &mut HashMap<ExprId, (&'a Pattern, usize)>)
     }
 }
 
-/// A generic struct's or variant's fields at the type arguments `args`.
-fn at(fields: &[Field], args: &[Ty]) -> Vec<Field> {
-    fields.iter().map(|f| Field { ty: subst(&f.ty, args), ..f.clone() }).collect()
+/// A generic struct's or variant's fields at the type arguments `args`,
+/// typed as [`Space::fields`] types them.
+fn at(t: &Typed, fields: &[Field], args: &[Ty]) -> Vec<Field> {
+    let tys = t.field_types(fields, args);
+    fields.iter().zip(tys).map(|(f, ty)| Field { ty, ..f.clone() }).collect()
 }
