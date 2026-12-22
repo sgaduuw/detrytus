@@ -1,8 +1,9 @@
 # Trython: a Python-like scripting language for trylobite
 
 Status: proposed, 2026-12-22, for the owner's review. Settled by the
-owner: the name, and that Trython is its own language with Python's look
-rather than a subset of Python. Everything else here is a proposal.
+owner: the name, that Trython is its own language with Python's look
+rather than a subset of Python, and that v1 has `try`/`except`.
+Everything else here is a proposal.
 Builds on Tryst (`docs/tryst.md` 0.5.1) and on the stage 3 design
 (`2026-12-21-tryst-stage-3-design.md`), whose part 2 it waits for.
 
@@ -26,9 +27,9 @@ that keeps to what Trython shares with Python prints what CPython prints.
 ### What it takes from Python
 
 Indentation, `def`, `if`/`elif`/`else`, `while`, `for .. in`, `break`,
-`continue`, `return`, `pass`, `global`, `match`/`case`, assignment to
-several names (`a, b = b, a`), augmented assignment, chained comparisons
-(`0 <= i < n`), `x if c else y`, `in`, `is None`, slices `a[i:j]`,
+`continue`, `return`, `pass`, `global`, `match`/`case`, `try`/`except`,
+`raise`, assignment to several names (`a, b = b, a`), augmented
+assignment, chained comparisons (`0 <= i < n`), `x if c else y`, `in`, `is None`, slices `a[i:j]`,
 negative indices, and f-strings with plain `{expression}` parts.
 
 Scope is Python's: a name assigned anywhere in a function is local to
@@ -50,6 +51,7 @@ Files end in `.try`. Identifiers are ASCII, as in Tryst.
 | `str` | immutable text, indexed by code point |
 | `list`, `dict`, `tuple` | as Python's; a `dict` keeps insertion order |
 | `range`, `file`, functions | made by `range`, `open` and `def` |
+| an error | a kind and a message; made by `raise` or by the interpreter |
 
 `bool`, `trit` and `int` are three kinds, as in Tryst, and do not mix:
 `True + 1` is an error and `Pos == 1` is `False`. `int(t)` gives −1, 0
@@ -65,6 +67,7 @@ This table is the contract. A difference that is not in it is a bug.
 | `and`, `or`, `not` on two trits | Kleene: minimum, maximum, negation | no trits |
 | `if t:` with a trit | an error: use `match` | no trits |
 | `x << n`, `x >> n` | times 3ⁿ; divided by 3ⁿ, rounded to nearest | powers of 2 |
+| `except E as e` | `e` stays after the block | `e` is deleted |
 | `a & b`, `a \| b` | tritwise minimum and maximum | bitwise |
 | `^`, `~` | an error; `-x` flips every trit | bitwise |
 | `0t+0-` | a balanced-ternary literal | a syntax error |
@@ -76,6 +79,8 @@ This table is the contract. A difference that is not in it is a bug.
 | `sorted(xs, key)` | the key by position | by keyword only |
 | `type(x)` | the kind's name, a string | a type object |
 | `argv`, `exists`, `exit` | built in | in `sys` and `os.path` |
+| error kinds | a fixed set, not classes; a program cannot add one | classes |
+| `exit()` inside `try` | always ends the script | raises `SystemExit` |
 
 `//` floors and `%` takes the divisor's sign, as in Python, although the
 machine's `div` and `rem` truncate. `/` always gives a float. `**` gives
@@ -139,24 +144,47 @@ ends the line; it has no `sep` or `end` until keyword arguments exist.
 
 ### Errors
 
-A run-time error stops the script, prints where it happened and the
-calls that led there, and exits with 1:
+```python
+try:
+    f = open(path)
+except OSError as e:
+    print(f"skipping {path}: {e}")
+```
+
+Error kinds are a fixed set of names, Python's own, so shared scripts can
+use them: `OSError`, `ValueError`, `TypeError`, `KeyError`, `IndexError`,
+`NameError`, `ZeroDivisionError`, `OverflowError`, `RecursionError` and
+`RuntimeError`. They are not classes.
+
+- `except KIND:`, `except (KIND, KIND):` and either with `as name`.
+  `except Exception:` and a bare `except:` catch every kind. The first
+  that fits runs; with none, the error goes on outwards.
+- `raise KIND("message")` starts an error, and a bare `raise` in an
+  `except` block passes the caught one on. `str(e)` is its message and
+  `type(e)` its kind's name.
+- `name` in `as name` is an ordinary variable and keeps its value after
+  the block.
+- An error in an `except` block goes outwards, not to the same `try`.
+- `else` and `finally` on a `try` are refused by name in v1. Files are
+  closed when the script ends.
+- Running out of memory cannot be caught.
+
+An error nobody catches stops the script, prints the calls that led to
+it, and exits with 1:
 
 ```text
 count.try:12: in main
 count.try:5: in tally
-error: int and str cannot be added
+TypeError: int and str cannot be added
 ```
 
 A syntax error is one `file:line: message`, exit 2, before anything
-runs. There is no `try` in v1, so a file that cannot be opened ends the
-script; `exists` covers the common check. At the prompt an error returns
-to the prompt and keeps the globals.
+runs. At the prompt an error returns to the prompt and keeps the globals.
 
 ## The interpreter
 
 Source goes to tokens (with indent and dedent), to a tree, to bytecode,
-to a stack machine. The parts, one file each, in trylobite's
+to a register machine. The parts, one file each, in trylobite's
 `bin/trython/`:
 
 | Part | Job |
@@ -191,11 +219,26 @@ with that in mind, and `a.extend(a)` is a test.
 
 **Memory.** v1 never frees an object until the process ends. The ceiling
 is a long-running script or prompt that keeps making strings. The
-upgrade is mark and sweep over the object store, and the stack machine
-is chosen partly for it: every live `Value` is on the machine's stack,
+upgrade is mark and sweep over the object store, and the bytecode machine
+is chosen partly for it: every live `Value` is in a machine register,
 in a global or in a constant, never only in a Tryst local across an
 instruction that allocates. That rule holds from v1, though nothing
 collects yet.
+
+**Registers.** A function's locals and temporaries are its registers, a
+window on one array of `Value`s; a call's window starts at its arguments.
+An instruction is one `Word`: 9 trits of opcode and three operands of 6
+trits (±364), which allows 364 registers in a function. A jump, a constant
+and a global use two operands as one of 12 trits (±265,720). Going past a
+limit is a compile error that names it.
+
+**Errors** are carried as `Result`s inside the interpreter, never as a
+Tryst panic. `try` puts a handler on a `Vec` (where to go, and the frame
+it belongs to), leaving the block takes it off, and an error drops frames
+back to the innermost handler. `return`, `break` and `continue` out of a
+`try` must take its handler off too. A built-in that calls back into the
+machine (`sorted`'s key) stops the search at its own call and returns the
+error through itself.
 
 **Calls** push a frame on a `Vec`, so Trython recursion does not use the
 Tryst stack. Depth is limited (729 calls) and going past it is an error
@@ -252,6 +295,7 @@ definition that both use:
 | `str(n)` | `int(s)`, the lexer | one digit reader |
 | a key's hash | a key's equality | both in `value`: equal keys hash equal, which is why floats are refused as keys |
 | kind names in errors | `type(x)` | one function |
+| error kinds, by the interpreter and `raise` | `except` | one enum with its names |
 
 ## Testing
 
@@ -272,30 +316,54 @@ The dimensions the scripts must cross, as a matrix in the plan:
 - strings of one-tryte characters, two-tryte characters, and both, for
   every string operation;
 - where code runs: top level, in a function, at the prompt;
+- where an error starts (this function, a callee, a built-in, a key
+  function) with where it is caught (here, a caller, an outer `try`,
+  nowhere), and each way out of a `try`: its end, `return`, `break`,
+  `continue`, an error;
 - the edges of `int` (largest, smallest, one past each), and negative
   operands for `//`, `%` and `>>`;
 - the same object on both sides (`a.extend(a)`, `a == a`), and an object
   that holds itself.
 
-## Speed: measure first
+## Speed, measured
 
-Trython is an interpreter on an emulated machine, and nobody has measured
-what that costs. The run loop is the part that decides it, and it can be
-measured before part 2 exists: a loop over a fixed array of instructions
-needs no heap, and Tryst on the bare machine compiles it today.
+Measured 2026-12-22 on detrytus `4190fab` (Tryst 0.5.1), bare machine, one
+hart, with the JIT, on an Apple M3 Pro. Bytecode was written by hand for a
+run loop in Tryst with the real `Value`, kind checks, checked arithmetic,
+call frames and about 40 opcodes. Steps are exact; times are the middle of
+three runs and include start-up, under 0.01 s.
 
-So the first step is that measurement: a counting loop and a recursive
-`fib`, as hand-written bytecode, against the same two in Tryst, in guest
-steps and in seconds. The owner decides on the result whether v1 goes
-ahead as designed. No target is given here, because any number would be
-invented.
+| | loop, 300,000 rounds | `fib(22)`, 57,313 calls |
+|---|---|---|
+| stack machine | 270.3 M steps, 1.52 s | 50.3 M steps, 0.36 s |
+| **register machine** | **93.9 M steps, 0.52 s** | **23.5 M steps, 0.19 s** |
+| register machine, per round or call | 313 steps | 409 steps |
+| the same in Tryst, per round or call | 4 steps | 16 steps |
+| CPython 3.15 on the host itself | 0.007 s | 0.0012 s |
+
+- **The register machine takes a third to a half of the stack machine's
+  steps**, so it is the design. The first draft had a stack machine.
+- **Against Tryst** it is about 78 times slower on the loop and 25 on
+  calls. Against CPython on the host, about 75 and 160.
+- **In use** that is about half a million loop rounds, or 300,000 calls, a
+  second: fine for a script over a few thousand lines of text, wrong for
+  heavy computing, which is Tryst's work.
+- **There is room.** An instruction averages about 60 steps. In a traced
+  `ADDI` about 30 are fetch and dispatch and most of the rest build an
+  `Option` and a `Value` in memory and copy them. Keeping small enums in
+  registers would help all Tryst code, not only this. Replacing the
+  linear `match` by a tree did not lower the stack machine's steps.
+
+Not measured: the same under trylobite, where memory is translated; real
+strings, lists and dicts; and the cost of errors as `Result`s, which the
+measured loop does not have (it panics).
 
 ## Order of work
 
-1. The measurement above. It needs nothing that is not on `main`.
+1. The measurement above: done.
 2. Wait for stage 3 part 2, with the list above as input to its plan.
-3. `lex`, `parse`, `compile`, `value` and `vm` up to numbers, functions
-   and `print`; the test runner with both kinds of script.
+3. `lex`, `parse`, `compile`, `value` and `vm` up to numbers, functions,
+   `print` and `try`; the test runner with both kinds of script.
 4. Strings, lists, tuples, dicts and their methods.
 5. Files, `argv`, `#!` and the prompt.
 
@@ -305,14 +373,14 @@ Steps 3 to 5 are one trylobite pull request each.
 
 Each is refused by name, never approximated:
 
-- classes, exceptions, generators, `with`, `import`, decorators, `async`;
+- classes, `finally`, generators, `with`, `import`, decorators, `async`;
 - nested functions, `lambda`, comprehensions, keyword arguments, `*args`;
 - slices with a step, format specifiers in f-strings, sets, bytes;
 - integers larger than a word;
 - starting other programs (part 2's trystd core does not cover it).
 
-The likely first additions, in order: `try`/`except`, starting programs,
-comprehensions, keyword arguments.
+The likely first additions, in order: starting programs, comprehensions,
+keyword arguments, `finally`.
 
 ## Anti-goals
 
@@ -323,8 +391,9 @@ comprehensions, keyword arguments.
 
 ## Approaches
 
-**How it runs.** A stack machine over bytecode (proposed); walking the
-tree directly; or compiling to native code. Walking the tree is less
+**How it runs.** A register machine over bytecode (proposed); a stack
+machine, simpler to compile for but two to three times the steps; walking
+the tree directly; or compiling to native code. Walking the tree is less
 code, but it keeps live values in Tryst locals, where a collector cannot
 find them, and uses the Tryst stack for recursion. It is the quick
 option, and it would be rewritten when memory needs collecting. Native
@@ -339,15 +408,13 @@ benefit.
 is tempting, but every `if` would then have to say what `Zero` does.
 Tryst keeps `bool` and `Trit` apart for that reason, and so does this.
 
-## Open questions for the owner
+## Open question for the owner
 
-1. Is v1 without `try`/`except` acceptable? It is the omission scripts
-   will feel first.
-2. Should the measurement start now, or wait until part 2 is under way?
+Is the measured speed good enough to go ahead once part 2 lands?
 
 ## Left to the builder
 
-- The instruction set and its encoding, and how a call from inside a
+- The instruction set, and how a call from inside a
   built-in (`sorted`'s key) re-enters the run loop.
 - Whether the prompt can share the shell's line editor (`bin/sh/edit.rs`,
   which is Rust) or starts with plain lines.
