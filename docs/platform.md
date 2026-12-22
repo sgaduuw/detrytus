@@ -969,10 +969,10 @@ with nothing to type into it, `--live` from a pipe without
 ROM drops what was typed since the last Enter and boots as if there had
 been none.
 
-A pipe given a size (`--live --console-size`) counts as someone: what it
-sends before the ROM looks is the image's, and what comes after is typed
-at the prompt. A script that drives one should wait for `boot> `, or
-leave the size out.
+A pipe given a size (`--live --console-size`) counts as someone. If it
+has sent something by the time the ROM looks there is no prompt, and all
+it sends is the image's; if not, what it sends is typed at the prompt. A
+script that drives one should wait for `boot> `, or leave the size out.
 
 **What the ROM does to boot.** It reads block 0 into page 1, checks the
 record, reads the image's blocks into their pages with one command, and

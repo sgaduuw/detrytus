@@ -104,7 +104,9 @@ typed:
         lw    a1, 0(t0)
         bltz  a1, closed
         li    s2, LINE
-        li    t0, 10                     # Enter
+        li    t0, 10                     # Enter, as most terminals send it
+        beq   a1, t0, entered            # on, or as it is typed
+        li    t0, 13
         beq   a1, t0, entered
         li    t0, 8                      # Backspace, either way
         beq   a1, t0, rub

@@ -82,8 +82,9 @@ pub struct Live {
     /// Set on a terminal: the mode to put back, and Ctrl-D/Ctrl-] apply.
     raw: Option<RawMode>,
     ended: bool,
-    /// The size asked at the start, until the first look takes it.
-    first: Option<(i64, i64)>,
+    /// The size asked at the start, until the first look takes it, or
+    /// `threads::run` does, whose harts do not wait for a look.
+    pub first: Option<(i64, i64)>,
 }
 
 impl Live {

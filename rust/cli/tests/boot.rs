@@ -212,15 +212,32 @@ const SIZED: [&str; 2] = ["--console-size", "24x80"];
 impl Live {
     fn start(disk: &Disk, name: &str, more: &[&str]) -> Live {
         let path = disk.write(name);
-        let child = Command::new(env!("CARGO_BIN_EXE_detrytus"))
-            .args(["run", "--live"])
-            .args(more)
-            .arg("--disk")
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_detrytus"));
+        command.args(["run", "--live"]).args(more).arg("--disk").arg(&path);
+        Live::spawn(command, path)
+    }
+
+    /// As `start`, but at a terminal of its own, which script(1) makes: its
+    /// size is the terminal's, not told by an option.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn at_a_terminal(disk: &Disk, name: &str, more: &str) -> Live {
+        let path = disk.write(name);
+        let run = format!(
+            "stty rows 24 cols 80; exec '{}' run {more} --disk '{}'",
+            env!("CARGO_BIN_EXE_detrytus"),
+            path.display()
+        );
+        let mut command = Command::new("script");
+        if cfg!(target_os = "macos") {
+            command.args(["-q", "/dev/null", "sh", "-c", &run]);
+        } else {
+            command.args(["-qec", &run, "/dev/null"]);
+        }
+        Live::spawn(command, path)
+    }
+
+    fn spawn(mut command: Command, path: PathBuf) -> Live {
+        let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Live { child, path, out: String::new() }
     }
 
@@ -289,6 +306,18 @@ fn the_prompt_works_in_parallel_mode() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn a_terminal_is_asked_in_either_mode() {
+    for (name, mode) in [("rounds-tty", ""), ("threads-tty", "--threads")] {
+        let mut run = Live::at_a_terminal(&Disk::bootable(), name, mode);
+        run.prompts(1);
+        run.type_in("halt\n");
+        let (status, out) = run.end();
+        assert_eq!(status, 0, "{name}: {out}");
+    }
+}
+
+#[test]
 fn machine_says_what_there_is() {
     let more = ["--harts", "3", "--ram-pages", "243", "--net", "loop"];
     let (status, out) = attended(&Disk::bootable(), "machine", &more, &["machine\n", "halt\n"]);
@@ -333,6 +362,8 @@ fn a_console_that_closes_at_the_prompt_boots_or_powers_off() {
     for (disk, name, typed, status, end) in [
         (Disk::bootable(), "closed", "", 7, "booted from the disk\n"),
         (Disk::bootable(), "half", "halt", 7, "booted from the disk\n"),
+        // A terminal may send Enter as it is, a carriage return.
+        (Disk::bootable(), "return", "halt\r", 0, "boot> halt\n"),
         (Disk::new(2), "closed-blank", "", 1, "boot: no boot record in block 0\n"),
     ] {
         let mut run = Live::start(&disk, name, &SIZED);
