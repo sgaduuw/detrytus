@@ -178,7 +178,7 @@ impl Checker<'_> {
         self.p.items[tr.0].0.last().expect("a named trait").clone()
     }
 
-    /// Refuses a bound that names `Sync`, which stage 3 brings (tryst.md
+    /// Refuses a bound that names `Sync`, which has no stage (tryst.md
     /// section 12); one in a `where` clause on a projection is reported
     /// at `line`.
     pub(super) fn no_sync_bound(&self, item: ItemId, line: usize) -> R<()> {
@@ -190,7 +190,7 @@ impl Checker<'_> {
         });
         match at {
             Some(line) => {
-                self.err(line, crate::error::not_yet("a `Sync` bound", crate::error::STAGE_3))
+                self.err(line, crate::error::not_yet("a `Sync` bound", crate::error::NO_STAGE))
             }
             None => Ok(()),
         }

@@ -57,10 +57,11 @@ pub fn missing_name(name: &str) -> Option<String> {
         "BitOrAssign",
     ];
     Some(match name {
-        "Drop" | "Send" => not_yet(&format!("`{name}`"), STAGE_3),
+        "Drop" => not_yet("`Drop`", STAGE_3),
+        "Send" => not_yet("`Send`", NO_STAGE),
         "Vec" | "Box" | "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
         _ if OPERATOR_TRAITS.contains(&name) => {
-            not_yet(&format!("the operator trait `{name}`"), STAGE_3)
+            not_yet(&format!("the operator trait `{name}`"), NO_STAGE)
         }
         "std" | "core" | "alloc" => another_crate(name, "in scope"),
         "prelude" => PRELUDE_UNNAMED.to_string(),

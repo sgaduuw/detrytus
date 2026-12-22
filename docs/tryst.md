@@ -1,18 +1,21 @@
 # Tryst
 
-Version 0.5.2, **draft**. Sections 1 to 11 are stage 1 of the language,
+Version 0.6, **draft**. Sections 1 to 11 are stage 1 of the language,
 sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
 overflow traps in test builds, atomics and a thread-safety rule, and
 sections 24 to 28 are the first part of stage 3: closures and the `Fn`
-traits, iteration, borrow-holding types, crates and the server
-section. 0.5 changes 0.4 where it must: `for` takes slices and
-iterators, a struct may hold a slice (section 26), `use` reaches
-named crates (section 27), `extern static` is new (section 28), and a
-method may have a register's name (section 2).
-The compiler builds and checks all of them. Section 12 says what is
-still missing. Later stages add to the language and may change it as
-the compiler meets real programs.
+traits, iteration, borrow-holding types, crates and the server section.
+Sections 29 to 31 are its second part: destructors, the heap with
+`Vec`, `String` and `Box`, and formatted text. 0.5 changes 0.4 where it
+must: `for` takes slices and iterators, a struct may hold a slice
+(section 26), `use` reaches named crates (section 27), `extern static`
+is new (section 28), and a method may have a register's name (section
+2). 0.6 changes 0.5 where a place is used in one expression with
+something that changes it (section 7), and where a temporary ends
+(sections 7 and 29). The compiler builds and checks all of them.
+Section 12 says what is still missing. Later stages add to the language
+and may change it as the compiler meets real programs.
 
 Tryst is detrytus's own systems language: Rust's everyday features and
 safety, with balanced ternary as its ground. There is no binary in the
@@ -452,12 +455,12 @@ may also change it.
 
 An argument that is not a place, such as `Reading::Value(7)` or the
 result of a call, is put in a temporary, and a `let` parameter borrows
-that. The temporary lives until the outermost call of its statement
-returns, so a view of one passed straight to a call lasts as long as
-that call: `two(mk(1).words(), mk(50).words())` reads both (section
-19). Bound by `let`, `let w = mk(1).words();`, the view would outlive
-its temporary, and is an error that asks for the value in a local
-first.
+that. The temporary lives to the end of its statement (section 29 says
+exactly where), so a view of one passed straight to a call lasts as
+long as that call: `two(mk(1).words(), mk(50).words())` reads both
+(section 19). Bound by `let`, `let w = mk(1).words();`, the view would
+outlive its temporary, and is an error that asks for the value in a
+local first.
 
 **References cannot be stored.** There are no reference types. A
 borrow exists only as a parameter for the length of a call, or as a
@@ -511,6 +514,25 @@ h(v);
 g(inout a);                      // v is no longer used
 ```
 
+**A place stays borrowed until it is used.** The parts of an expression
+are worked out left to right, and some of them are kept as an address or
+a view while the later ones run: an argument, a receiver or an operand
+of a comparison that is not a primitive, a slice expression, and the
+part of a path before an index. Such a place is borrowed from there
+until the expression uses it, so a later part cannot change it:
+
+```rust
+see(s, change(inout s));         // s is a struct: borrowed for see
+W { rows: a[..], n: change(inout a) };   // the view is kept
+s.v[0][grow(inout s)];           // s.v[0] is kept while grow runs
+```
+
+are errors that name the place and the change. A primitive is read at
+once and is not kept, so `f(a[0], change(inout a))` on an array of
+`Word`s passes the old element; and a `Copy` struct put in a literal is
+copied at once. In an assignment the value is worked out before the
+place, so `a[i] = change(inout a)` is fine.
+
 Two places overlap when they start from the same binding and neither
 path leaves the other: different fields do not overlap, elements at
 different constant indices do not, and any other indices do. Because
@@ -530,16 +552,17 @@ an array of them, has one owner, and moves:
 - into a field or element of a literal (`Pair { left: a, right: b }`);
 - out of a function, by `return` or a block's last expression.
 
-After a move the binding is moved: reading it is an error that names
-the binding and the line of the move, until it is assigned again. The
-compiler tracks each local's state, initialised or moved, along every
-path, so a value moved in one branch of an `if` or one arm of a `match`
-cannot be used after it. A field of an owned local or `sink` parameter
-can be moved out on its own, by `let f = s.field;` or any of the moves
-above, leaving the other fields usable and `s` as a whole unusable
-until it is assigned again. Matching an owned local or `sink`
-parameter moves the parts its bindings name in the same way (section
-5).
+A value that is not moved away is dropped at the end of its scope
+(section 29). After a move the binding is moved: reading it is an error
+that names the binding and the line of the move, until it is assigned
+again. The compiler tracks each local's state, initialised or moved,
+along every path, so a value moved in one branch of an `if` or one arm
+of a `match` cannot be used after it. A field of an owned local or
+`sink` parameter can be moved out on its own, by `let f = s.field;` or
+any of the moves above, leaving the other fields usable and `s` as a
+whole unusable until it is assigned again. Matching an owned local or
+`sink` parameter moves the parts its bindings name in the same way
+(section 5).
 
 Nothing can be moved out of a borrow: not a `let` or `inout`
 parameter, or a part of one, and not a projection. `let f = p.field;`
@@ -552,7 +575,11 @@ Nothing that is not `Copy` can be moved out of an element of an array
 or slice either, `a[i]` or a field of one, as in Rust: the index is
 known only at run time, so the compiler could not track which element
 is gone. Match on the element, whose bindings are then projections, or
-pass it to a `let` parameter.
+pass it to a `let` parameter. To take one out of a `Vec`, `remove` it,
+`pop` it, or `replace` it with another (section 30).
+
+Nothing can be moved out of a value whose type implements `Drop`: its
+`drop` needs all of it (section 29).
 
 ## 9. `unsafe`, builtins and panics
 
@@ -565,7 +592,9 @@ is needed for:
 - builtins that reach memory, CSRs or the system (`builtin::sys`);
 - calling an `extern fn`;
 - taking the address of a place, `builtin::addr` and `addr_mut`, and the
-  atomic builtins (section 22).
+  atomic builtins (section 22);
+- the builtins that move values through raw pointers, `take`, `put`,
+  `copy`, `size` and `slice` (section 30).
 
 Each `unsafe` block should carry a `// SAFETY:` comment saying why it is
 sound, as trylobite's code does; the compiler does not check that.
@@ -614,7 +643,8 @@ differ. A failed bounds check panics with `index out of bounds`. A
 panic calls `tryst_panic(msg: [Tryte])`, which the start code provides
 and which never returns: the bare-machine start code prints
 `panicked: ` and the message and ends the line with a newline, then
-stops the machine with exit status 1. Nothing is unwound.
+stops the machine with exit status 1. Nothing is unwound, and nothing
+is dropped (section 29).
 
 **Debug asserts.** `debug_assert(c)` and `debug_assert_eq(a, b)` take
 the operands `assert` and `assert_eq` take and panic with the same
@@ -726,10 +756,10 @@ length is the slice's. Each Unicode code point `c` is one tryte or two:
 A negative tryte is always a lead and the tryte after a lead is never
 negative, so tryte `i` of a string `s` starts a character exactly when
 `i == 0` or `s[i - 1] >= 0`. A string is indexed and sliced by tryte
-position, like any slice; stage 1 does not check that a slice of a
-string starts or ends on a character, which comes with the string
-type (stage 3). Text crossing to a byte-based world (UTF-8 on a
-network, in a file format) is converted at that edge.
+position, like any slice; a slice of a slice is not checked to start
+or end on a character, and one of a `String` is (section 30). Text
+crossing to a byte-based world (UTF-8 on a network, in a file format)
+is converted at that edge.
 
 A string literal is a slice like any other (section 3): it may be
 passed to a `[Tryte]` parameter or bound by `let`, and is block-local
@@ -767,37 +797,33 @@ test num::wraps ... panicked: assert_eq failed
 A program that uses one of these is refused, never approximated. The
 error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN` is
 the stage that brings it or, where the design names no stage, what it
-waits on: `Drop is not supported yet (stage 3)`. A match guard, `Drop`,
-`Send`, a `Sync` bound, `Vec`, `Box`, `String`, an operator trait, a
-macro, a type alias and a function pointer type are refused in that
-form; the rest, a `for` over something that is not a range, slice or
-`Iterator`, a crate that is not named, a call of something that is not a
-function, a pointer to a slice and a tuple in a `static`, are refused in
-words of their own, as each item says. A name is refused only when the
-program leaves it unknown: a program's own `Vec` or `Add` is its own, as
-with the prelude's names (section 17).
+waits on: `a match guard is not supported yet (no stage planned)`. A
+match guard, `Send`, a `Sync` bound, an operator trait, a macro, a type
+alias and a function pointer type are refused in that form; the rest, a
+`for` over something that is not a range, slice or `Iterator`, a crate
+that is not named, a call of something that is not a function, a
+pointer to a slice and a tuple in a `static`, are refused in words of
+their own, as each item says. A name is refused only when the program
+leaves it unknown: a program's own `Send` or `Add` is its own, as with
+the prelude's names (section 17).
 
 - a closure's type, which cannot be written (section 24): a function
   cannot return a closure, and there is no `dyn` or function pointer
   type (below). A `for` over something that is neither a range, a
   slice nor an `Iterator` (section 25) is a plain error naming its type;
-- destructors, `Drop` (stage 3, with the heap), which will read the
-  moved states section 8 tracks;
-- the heap: `Vec`, `String` and `Box` (stage 3), each refused as
-  needing the heap, and with the string type, checked character
-  boundaries (stage 3);
-- `Send`, and with it moving a value into another thread (stage 3, with
-  closures and `spawn`), and a bound that names `Sync`, `T: Sync`
-  (stage 3); stage 2's thread-safety rule is `Sync` for statics alone
-  (section 23);
-- operator traits (stage 3): `+` and the other operators stay on
-  primitives, and a library type gets methods (`add`, `band`). `Add`,
-  `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, `Shl`, `Shr`, `BitAnd`,
-  `BitOr`, `Index`, `IndexMut` and the `Assign` forms of the binary
-  ones are refused naming the trait. A hand-written `Eq`, `Ord`, `Copy`
-  or `Clone` is refused for the same reason, with an error that points
-  to `#[derive]` (section 15);
-- `match` guards, `x if c => ..` (stage 3);
+- `Send`, and with it moving a value into another thread, and a bound
+  that names `Sync`, `T: Sync`, with no stage planned: the
+  thread-safety rule is `Sync` for statics alone (section 23);
+- operator traits, with no stage planned: `+` and the other operators
+  stay on primitives, and a library type gets methods (`add`, `band`).
+  `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, `Shl`, `Shr`,
+  `BitAnd`, `BitOr`, `Index`, `IndexMut` and the `Assign` forms of the
+  binary ones are refused naming the trait. A hand-written `Eq`, `Ord`,
+  `Copy` or `Clone` is refused for the same reason, with an error that
+  points to `#[derive]` (section 15);
+- `match` guards, `x if c => ..`, with no stage planned;
+- text to `Float`: `parse_word` reads a whole number (section 30), and
+  nothing yet reads a fraction with correct rounding;
 - macros, a call `m!(..)` or `macro_rules!`: whether they come at all
   is a later decision, and the error says so;
 - crates not named to the compiler: `use` reaches the program's own
@@ -832,8 +858,9 @@ closures and the `Fn` traits (section 24); `for` over slices and
 iterators, the slice, `Option` and `Result` methods that take closures
 (section 25); borrow-holding types (section 26); crates named to the
 compiler (section 27); and the server section with `extern static`
-(section 28). Still to come in stage 3: `Drop`, the heap and its types,
-`Send`, operator traits and match guards.
+(section 28). Its second part brings `Drop` (section 29), the heap and
+its types (section 30), and `Show`, `format` and the print forms
+(section 31).
 
 What stage 1 listed as missing and stage 2 brings: generics, traits,
 `where` and `type` (sections 13 and 14); `Option`, `Result` and `?`
@@ -963,6 +990,13 @@ instance, and each is a limit of this compiler, not of the language:
 - an instance with a value larger than memory, an error naming the
   type.
 
+A struct or enum may hold itself behind a raw pointer, a `Box` or a
+`Vec`, directly or through other types. One that does so at larger
+arguments each time, `struct S[T] { p: Vec[S[(T, T)]] }`, is made of
+types that never end, and is refused where it is declared, as holding
+types that grow without end. (When only an associated type makes it
+grow, the error is at the instance.)
+
 ## 14. Traits
 
 A trait names methods, with or without a default body, and associated
@@ -1090,7 +1124,9 @@ The primitives are `Clone`, and `Copy` as section 8 says. `Eq` is on
 `Ord`: its `==` has a NaN, so a `Float` field refuses those two derives,
 and floats are compared as section 4 says. An array is `Copy`, `Clone`,
 `Eq` and `Ord` as its element is; a tuple likewise (section 16); a
-slice is none of them.
+slice is none of them, and nor are `Vec`, `String` and `Box`: section 30
+has `same` and `compare_text`. A type with `Drop` is neither `Copy` nor
+`Clone` (section 29).
 
 ## 16. Tuples
 
@@ -1180,6 +1216,12 @@ What it holds:
   `Copy`, `Clone` and `Eq`.
 - **`UnsafeCell[T]`** and **`AtomicWord`** (section 22). Their `new`s
   are `const fn`s, so a `static` can be made with them.
+- **`Drop`** and `drop(x)` (section 29).
+- **`Vec[T]`, `String` and `Box[T]`**, and with them `replace`, `swap`,
+  `compare_text`, `parse_word` and more methods on slices and `Option`
+  (section 30).
+- **`Show`, `Writer`**, and the forms `format`, `write`, `print`,
+  `println`, `eprint` and `eprintln` (section 31).
 - **The compiler-known traits** `Copy`, `Clone`, `Eq`, `Ord` and
   `Sync`, empty, so that a program can name them: the first four in
   bounds (section 14), `Sync` in its marker (section 23); and `Fn`,
@@ -1512,8 +1554,8 @@ declares `T` (section 14), and says nothing else. Since stage 2 has no
 stored references, and no `spawn` to carry a closure into a thread,
 statics are the only way threads share data, and this rule keeps data
 races out of safe code. The rule is applied to statics only: a bound
-cannot name `Sync` yet, and `T: Sync` is refused (section 12). `Send`,
-moving a value into another thread, comes with `spawn` (section 12).
+cannot name `Sync` yet, and `T: Sync` is refused, as is `Send`, which
+would mark what may move into another thread (section 12).
 
 ## 24. Closures and the `Fn` traits
 
@@ -1935,17 +1977,17 @@ the compiler infers it, as it infers `Sync` (section 23).
 - A generic type is borrow-holding when a type argument is, so
   `Option[Copied[Word]]` is.
 
-A borrow-holding value lives in a local until the end of its block,
-as a projection does (section 7). It may be passed to a call as a
-`let`, `inout` or `sink` argument, and stored in a field of a type that
-is itself borrow-holding, which makes that value borrow-holding. It is
+A borrow-holding value lives in a local until the end of its block, as
+a projection does (section 7). It may be passed to a call as a `let`,
+`inout` or `sink` argument, and stored in a field of a type that is
+itself borrow-holding, which makes that value borrow-holding. It is
 never put in a field of a type that is not borrow-holding, in a
-collection, returned (but see below), or assigned to a binding
-declared outside its block. Of these, the first needs no case of its
-own: a type with such a field is borrow-holding, and so the rule is
-about where that type may go. Its borrows are live from the value's
-making to its last use, so the places it borrows follow section 7's
-exclusivity, and `inout` ones stay out of reach.
+collection (an array, a `Vec` or a `Box`), returned (but see below), or
+assigned to a binding declared outside its block. Of these, the first
+needs no case of its own: a type with such a field is borrow-holding,
+and so the rule is about where that type may go. Its borrows are live
+from the value's making to its last use, so the places it borrows
+follow section 7's exclusivity, and `inout` ones stay out of reach.
 
 ```rust
 struct Window { rows: [Word], at: Word }  // holds a slice
@@ -2129,3 +2171,311 @@ name, as `extern fn` declares code (section 6). It is read and written
 only in `unsafe`, as a `static mut` is (section 9), and has no
 initialiser. Its type is an array or a primitive, whose layout abi.md
 gives.
+
+## 29. Dropping
+
+A value whose owner goes out of scope is **dropped**: its destructor
+runs, then its parts are dropped. A type gives itself a destructor by
+implementing `Drop`, in the module that declares the type:
+
+```text
+trait Drop { fn drop(inout self); }
+```
+
+```rust
+static mut LOG: Word = 0;
+
+struct Noisy { id: Word }
+
+impl Drop for Noisy {
+    fn drop(inout self) {
+        // SAFETY: one hart, and nothing else holds LOG here.
+        unsafe { LOG = LOG * 10 + self.id; }
+    }
+}
+
+fn keep(sink n: Noisy, yes: bool) -> Option[Noisy] {
+    if yes { return Some(n); }
+    None                             // n is dropped
+}
+
+fn work() {
+    let a = Noisy { id: 1 };
+    let mut b = Noisy { id: 2 };
+    b = Noisy { id: 3 };             // drops 2
+    keep(a, false);                  // a moves in, and keep drops 1
+    let c = Noisy { id: 4 };
+    drop(c);                         // drops 4 now
+}                                    // drops 3
+
+fn main() -> Word {
+    work();
+    // SAFETY: work has returned.
+    unsafe { LOG }                   // 2143
+}
+```
+
+**What owns a value.** A local, a `sink` parameter, a binding of a
+pattern or a `for` that took its value over, a closure for what was
+moved into it, and a temporary. A `let` or `inout` parameter, a
+projection and what a raw pointer points at own nothing, and a `static`
+is never dropped, since a program never leaves its scope.
+
+**When.** At the end of the scope, on every way out of it: its end,
+`return`, `?`, `break` and `continue`. Never on a panic, which aborts
+(section 9).
+
+**In what order.** Locals are dropped last declared first, then
+parameters last first. In one value its own `drop` runs first, then its
+fields, its elements or its live variant's payload are dropped, in the
+order they are declared.
+
+**What was moved away is not dropped.** A value moved on some paths and
+not on others is dropped where it was not moved: the compiler keeps a
+flag, which costs a tryte and a test, and only for such a value. A
+value with a part moved out drops the parts that are left.
+
+**Assignment.** `x = e`, `s.f = e`, `v[i] = e` and `*p = e` work out
+`e`, drop the old value, then store the new one. A place that holds no
+value, not yet assigned or moved out of, has none to drop. A `static
+mut` always holds one. An `extern static` may not, so one whose type
+needs dropping is refused.
+
+**Temporaries** are dropped at the end of their statement, last made
+first. In the condition of an `if` or a `while`, that is before the
+branch; in the subject of a `match`, `if let` or `while let`, after the
+arm; in the last expression of a block, before the block's locals. One
+that a statement leaves behind when it returns early is dropped then:
+in `f(make(), other()?)` the first argument is dropped when the `?`
+returns, and so are the fields already made of a half-made literal.
+`let _ = e;` and `e;` drop the value at once.
+
+**Dropping early** is `drop(x)`, a function of the prelude with an
+empty body and a `sink` parameter. `drop` as a method is not called:
+`x.drop()` and `Drop::drop(inout x)` are refused, since the value would
+be dropped again at the end of its scope. `Drop` is no bound either:
+every type can be dropped, so `T: Drop` would say nothing.
+
+**A `Box` of a `Box`** and so on is dropped by recursion, which uses
+stack for each level. A list of boxes a million long is better dropped
+by a loop that takes one off at a time.
+
+These are refused:
+
+- moving a part out of a value whose type implements `Drop`;
+- `Drop` on a `Copy` type, or `#[derive(Copy)]` or `#[derive(Clone)]`
+  on a type with one: a copy would be dropped too;
+- an `impl` for some instances of a type only, `impl Drop for
+  Pair[Word]`: write `impl[T] Drop for Pair[T]`;
+- `Drop` on a type that holds a borrow, or on an instance that does:
+  its `drop` would read the borrow at the end of the block, after the
+  last use the exclusivity check goes by (section 26);
+- a value that needs dropping as a `sink` argument of an `extern fn`,
+  which could not drop it.
+
+A generic function drops what it owns at each instance: nothing where
+the type needs none, and there it has no flag and no code for it.
+
+## 30. The heap
+
+`Vec[T]` is a row of values that grows, `String` is text that grows,
+and `Box[T]` is one value behind a pointer, which lets a type hold
+itself. Each owns its memory and frees it when dropped. They are in the
+prelude, written in Tryst.
+
+```rust
+struct Item { name: String, n: Word }
+
+fn main() -> Word {
+    let mut items: Vec[Item] = Vec::new();
+    items.push(Item { name: String::of("ax"), n: 3 });
+    items.push(Item { name: String::of("awl"), n: 1 });
+    items.push(Item { name: String::of("saw"), n: 2 });
+    items[0].n += 4;                     // in place: 7
+    items[0].name.append("es");          // axes
+    items[..].sort_by(fn(a, b) a.n <=> b.n);   // awl, saw, axes
+    items.retain(fn(i) i.n != 2);        // awl, axes
+    let mut t = 0;
+    for i in items[..] { t = t * 100 + i.n * 10 + i.name.len(); }
+    t                                    // 13, then 74
+}
+```
+
+**Elements are places.** On a `Vec`, `v[i]`, `v[a..b]` and `v[..]` are
+places in the `Vec`, checked as an array's are: `v[i].f = e`, `inout
+v[i]` and `match v[i]` work, and while a view of `v` is live nothing
+changes `v`, so nothing moves its elements. On a `Box`, `*b` is its
+contents, a place like a field of `b`, with no `unsafe`. This is for
+these types alone: a program's own type does not index (section 12).
+As with an array, nothing that is not `Copy` is moved out by `v[i]`,
+nor out of `*b`: `Box::into_inner` gives up the box.
+
+**A `Vec` is not a slice** until it is viewed: `f(v[..])`,
+`v[..].position(..)`, `for x in v[..]`. The compiler does not do it
+unasked, and its error says to write `v[..]`.
+
+**A collection holds no borrow** (section 26): a `Vec` or a `Box` of a
+slice, or of a type that holds one, is refused.
+
+**A `String` stays text.** `s[i]` is a tryte to read and `s[a..b]` a
+`[Tryte]` to read; neither can be changed through. A cut inside a
+character of two trytes (section 10) panics with `not a character
+boundary`.
+
+**Out of memory** panics with `out of memory`, and so does asking for
+more than an address reaches.
+
+| `Vec[T]` | Does |
+|----------|------|
+| `Vec::new()` | an empty one, with no memory |
+| `Vec::of(s: [T])` | a copy of a slice, `T: Copy` |
+| `len(self)`, `is_empty(self)` | how many it holds |
+| `last(self) -> Option[T]` | a copy of the last, `T: Copy` |
+| `push(inout self, sink x: T)` | adds one at the end |
+| `pop(inout self) -> Option[T]` | takes the last |
+| `insert(inout self, i: Word, sink x: T)` | puts one at `i`, moving the rest up |
+| `remove(inout self, i: Word) -> T` | takes out `i`, moving the rest down |
+| `truncate(inout self, n: Word)` | drops all past the first `n` |
+| `append(inout self, s: [T])` | adds a copy of a slice, `T: Copy` |
+| `retain(inout self, inout f)` | keeps those `f` holds for, drops the others |
+
+| `[T]`, so a view of a `Vec` too | Does |
+|-----|------|
+| `sort_by(inout self, inout f)` | sorts by `f(a, b)`, a `Trit` as `<=>` gives; equal ones keep their order |
+| `swap(inout self, i: Word, j: Word)` | exchanges two |
+| `reverse(inout self)` | the last first |
+| `same(self, other: [T]) -> bool` | equal length and elements, `T: Eq` |
+
+| `String` | Does |
+|----------|------|
+| `String::new()`, `String::of(s: [Tryte])` | an empty one; a copy of a text |
+| `len(self)`, `is_empty(self)` | in trytes |
+| `clear(inout self)` | makes it empty |
+| `push(inout self, c: Word)` | adds the character of code point `c` |
+| `append(inout self, s: [Tryte])` | adds a text |
+| `as_str(self) -> [Tryte] from self` | all of it, as `s[..]` |
+
+| `Box[T]` | Does |
+|----------|------|
+| `Box::new(sink x: T)` | puts a value on the heap |
+| `into_inner(sink self) -> T` | takes it back |
+
+| Function | Does |
+|----------|------|
+| `compare_text(a: [Tryte], b: [Tryte]) -> Trit` | orders two texts by code point |
+| `parse_word(s: [Tryte]) -> Option[Word]` | a whole decimal number, with `-` or not; `None` for anything else, or past a `Word` |
+| `replace(inout at: T, sink x: T) -> T` | stores `x`, gives what was there |
+| `swap(inout a: T, inout b: T)` | exchanges two values |
+| `take(inout self) -> Option[T]`, on `Option[T]` | gives what was there, leaves `None` |
+
+The comparisons of section 15 are not for these types: `==` on a slice,
+a `Vec` or a `String` is refused, and so is `#[derive(Eq)]` on a type
+with one, naming the field. Compare elements with `same` and text with
+`compare_text`. By tryte a character past 9,841 would come before `A`,
+since its first tryte is negative; `compare_text` puts it after, in the
+order its UTF-8 bytes have. None of the three is `Clone`:
+`Vec::of(v[..])` and `String::of(s[..])` say that a copy is made.
+
+**The builtins underneath**, for a library that keeps values in memory
+of its own. All are `unsafe`, and `T` is what the pointer points at:
+
+| Builtin | Does |
+|---------|------|
+| `take(p: *const T) -> T` | moves the value out; the memory then holds none |
+| `put(p: *mut T, sink v: T)` | stores without dropping what was there |
+| `copy(to: *mut T, from: *const T, n: Word)` | moves `n` values, overlapping or not (`tmove`) |
+| `size(p: *const T) -> Word` | the trytes from one `T` to the next, a constant |
+| `slice(p: *const T, n: Word) -> [T]` | a view of `n` values, only as the result of a function with `from` |
+
+`take`, `put` and `copy` are refused where `T` holds a borrow, at the
+program's own call when a library's code is what moves it: they put a
+value where the exclusivity check does not follow its borrows. So
+`replace`, `swap` and `Option::take` do not take such a value either.
+Other `unsafe` code that copies a `T` through a pointer has the same
+duty, and there nothing checks it.
+
+**The allocator** is part of the library: free blocks in a list by
+address, joined to their neighbours, over memory that only grows. It is
+code only in a program that uses the heap. It asks its target for one
+thing, a function
+
+```text
+tryst_brk(end: Word) -> Word
+```
+
+that makes memory reach the address `end` and gives where memory now
+ends, or a negative number when it cannot; 0 only asks. On the bare
+machine memory runs from the end of the program to the end of RAM. In
+a section (section 28) the host defines `tryst_brk`.
+
+## 31. Text
+
+```rust
+struct Point { x: Word, y: Word }
+
+impl Show for Point {
+    fn show[W: Writer](self, inout w: W) {
+        write(inout w, "({}, {})", self.x, self.y);
+    }
+}
+
+fn main() -> Word {
+    let p = Point { x: 3, y: -4 };
+    println("{:>4}|{:03}|{}", 42, -7, p);   //   42|-07|(3, -4)
+    let s = format("{}{}", p, "!");
+    s.len()                                 // 8
+}
+```
+
+**The forms** take a format, a string literal, and a value for each
+`{}` in it:
+
+| Form | Gives |
+|------|-------|
+| `format(lit, ..)` | a `String` |
+| `write(inout w, lit, ..)` | writes to `w`, a `Writer` |
+| `print(lit, ..)`, `println(lit, ..)` | writes to the output, `println` with a newline after |
+| `eprint(lit, ..)`, `eprintln(lit, ..)` | the same to the errors |
+
+They are built into the compiler, which checks the format against the
+values. A module's own item of one of these names hides the form, as
+with any name of the prelude.
+
+| In a format | Writes |
+|-------------|--------|
+| `{}` | the next value |
+| `{:>N}` | the next value, a `Word` or a `Tryte`, with spaces before it to a width of `N` |
+| `{:0N}` | the same with zeros, after the sign |
+| `{{`, `}}` | a brace |
+
+There are no others. A number longer than its width is written whole.
+Each value is worked out once, left to right, before anything is
+written, and is borrowed as a `let` parameter would.
+
+**What can be written** implements `Show`: `bool` (`true`, `false`),
+`Trit`, `Tryte` (as a number), `Word`, `DWord`, `Float`, `[Tryte]` and
+`String` (as text), and `Box[T]` and `Vec[T]` (`[1, 2]`) of what can.
+Numbers are in decimal. A `Float` is written with the fewest digits
+that read back as itself.
+
+```text
+trait Writer { fn write(inout self, s: [Tryte]); }
+trait Show   { fn show[W: Writer](self, inout w: W); }
+```
+
+A program implements `Show` for its own types, as above, and `Writer`
+for a place of its own to write to. `write` gives no error, so that
+`show` has none to pass on: a writer that can fail keeps its first
+error, and gives it when it is asked. `String` is a `Writer`.
+
+**Printing** gathers one form's text in a buffer of 243 trytes and
+writes it when that is full and at the end, so a short line is one
+write. An error is dropped: a program that must know uses a writer of
+its own. It asks its target for a function
+
+```text
+tryst_write(stream: Word, p: *const Tryte, n: Word)
+```
+
+that writes all `n` trytes at `p` to stream 1, the output, or 2, the
+errors. On the bare machine both are the console.

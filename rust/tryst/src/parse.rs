@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
+use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -1201,7 +1201,7 @@ impl<'a> Parser<'a> {
                 let line = p.line();
                 let pat = p.pattern()?;
                 if p.is_kw("if") {
-                    return p.err(not_yet("a match guard", STAGE_3));
+                    return p.err(not_yet("a match guard", NO_STAGE));
                 }
                 p.expect_punct("=>")?;
                 // As a statement ends at its closing brace, so does a

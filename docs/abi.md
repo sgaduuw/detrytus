@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.4, **draft**. How compiled code lays out data and calls
+Version 0.5, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -221,6 +221,15 @@ function. A function or method passed where a closure is taken is a
 value of size 0, whose type names the function, and a call through it
 is a call of that function.
 
+### 2.7 Dropping
+
+Where a type needs dropping (tryst.md section 29), Tryst makes one
+function that drops a value of it: the value's address in `a0`, no
+result. It calls the type's own `drop`, then drops the value's parts.
+A `sink` argument is the callee's to drop, whether it is passed in
+registers or by address. An `extern fn` drops nothing, so Tryst does
+not give one such a value.
+
 ## 3. Symbols
 
 A program assembled from one source shares one symbol table among all
@@ -235,3 +244,12 @@ the closure's number (`main.$c0`).
 A name another object uses is made `.global`. The object format and
 the linker are in [`linker.md`](linker.md); a Rust backend will use
 them as well.
+
+Two functions are named by Tryst's library and defined by the target,
+and only a program that uses the heap or prints needs them (tryst.md
+sections 30 and 31). Both follow section 2:
+
+| Symbol | Takes | Gives |
+|--------|-------|-------|
+| `tryst_brk` | `a0`, an address memory should reach, or 0 to ask | `a0`, where memory ends now, or a negative number |
+| `tryst_write` | `a0`, 1 for output or 2 for errors; `a1`, an address; `a2`, a count of trytes | nothing |
