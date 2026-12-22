@@ -586,3 +586,73 @@ fn a_block_does_not_give_out_its_own_binding_through_a_view_of_either() {
     );
     assert_eq!(exit(&ok), 6);
 }
+
+/// A borrow-holding value keeps its borrow from where it takes it: a
+/// write to the source before then is no conflict, though the holder is
+/// used before and after (#215). One after it, while the holder is used
+/// later, is still refused.
+#[test]
+fn a_write_before_a_holder_takes_its_view_stands() {
+    const W: &str = "struct W { v: [Word], n: Word }\n";
+    // Through a generic call, which treats `w` as assigned the `sink` value.
+    let put = "fn put[T](inout h: T, sink x: T) { h = x; }\n";
+    let ok = format!(
+        "{W}{put}fn main() -> Word {{
+    let a = [1, 2, 3];
+    let mut v = [1, 2, 3];
+    v[0] = 5;
+    let mut w = W {{ v: a[..], n: 0 }};
+    put(inout w, W {{ v: v[..], n: 1 }});
+    w.v[0]
+}}
+"
+    );
+    assert_eq!(exit(&ok), 5);
+    // Through an assignment, `w` read before it takes the view of `v`.
+    let ok = format!(
+        "{W}fn main() -> Word {{
+    let a = [1, 2, 3];
+    let mut v = [1, 2, 3];
+    let mut w = W {{ v: a[..], n: 0 }};
+    v[0] = 5;
+    let r = w.v[0];
+    w = W {{ v: v[..], n: 1 }};
+    w.v[0] + r
+}}
+"
+    );
+    assert_eq!(exit(&ok), 6);
+    let msg = "cannot assign to `v[0]`: `w` (line 8) borrows `v[..]` and is used later";
+    // The write moved after the view is taken.
+    refused_at(
+        &format!(
+            "{W}fn main() -> Word {{
+    let a = [1, 2, 3];
+    let mut v = [1, 2, 3];
+    let mut w = W {{ v: a[..], n: 0 }};
+    let r = w.v[0];
+    w = W {{ v: v[..], n: 1 }};
+    v[0] = 5;
+    w.v[0] + r
+}}
+"
+        ),
+        8,
+        "cannot assign to `v[0]`: `w` (line 7) borrows `v[..]` and is used later",
+    );
+    refused_at(
+        &format!(
+            "{W}{put}fn main() -> Word {{
+    let a = [1, 2, 3];
+    let mut v = [1, 2, 3];
+    let mut w = W {{ v: a[..], n: 0 }};
+    put(inout w, W {{ v: v[..], n: 1 }});
+    v[0] = 5;
+    w.v[0]
+}}
+"
+        ),
+        8,
+        msg.replace("line 8", "line 7").as_str(),
+    );
+}

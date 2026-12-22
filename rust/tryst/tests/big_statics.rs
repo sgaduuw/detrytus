@@ -81,3 +81,22 @@ fn zero_statics_of_every_shape_are_reserved() {
         assert!(image.labels.contains_key(name), "{name} is not stored");
     }
 }
+
+/// The largest immediate of a load, a store or `addi` (isa.md 6: 16
+/// trits).
+const IMM_MAX: i64 = (43_046_721 - 1) / 2;
+
+/// A constant index whose offset is past the immediate's range is built
+/// in a register, as a runtime index is, and so is a field past a big
+/// array (#213).
+#[test]
+fn a_constant_offset_past_the_immediate_is_built_in_a_register() {
+    const { assert!(7_200_000 * 3 > IMM_MAX && 8_000_000 * 3 > IMM_MAX) };
+    let src = "static mut A: [Word; 8000000] = [0; 8000000];
+        fn main() -> Word { unsafe { A[7200000] = 1; A[7200000] } }";
+    assert_eq!(within(120, move || exit(src)), Ok(1));
+    let src = "struct B { a: [Word; 8000000], b: Word }
+        static mut S: B = B { a: [0; 8000000], b: 0 };
+        fn main() -> Word { unsafe { S.a[7999999] = 2; S.b = 3; S.b * 10 + S.a[7999999] } }";
+    assert_eq!(within(120, move || exit(src)), Ok(32));
+}

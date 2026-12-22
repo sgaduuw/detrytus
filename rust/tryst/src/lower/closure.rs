@@ -48,7 +48,7 @@ impl Lower<'_, '_> {
         &mut self,
         callee: &Expr,
         args: &[Arg],
-        dest: Option<Reg>,
+        dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         let ty = self.ty(callee);
         let Some(inst) = mono::value_callee(self.t, &ty) else {
@@ -59,7 +59,6 @@ impl Lower<'_, '_> {
         let sym = mono::symbol(self.t, &inst);
         let sig = mono::sig(self.t, &inst);
         let mut words = Vec::with_capacity(args.len() + 2);
-        words.extend(dest.map(|d| vec![d]));
         if let Ty::Closure(..) = ty {
             // Its place, or a temporary: the code only reads its words.
             let (b, o) = self.memory(callee)?;
@@ -73,6 +72,7 @@ impl Lower<'_, '_> {
         for ((mode, ty), a) in params.collect::<Vec<_>>().iter().zip(args) {
             words.push(self.arg(*mode, ty, &a.expr, false)?);
         }
+        let dest = self.result_address(dest, &mut words);
         Ok(self.finish_call(&sym, &sig.ret, &words, dest))
     }
 }

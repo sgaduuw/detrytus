@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use crate::check::Typed;
 use crate::consts::pow3;
-use crate::types::{Ty, subst};
+use crate::types::Ty;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ctor {
@@ -58,14 +58,16 @@ impl Space<'_> {
         }
     }
 
-    /// The types of a constructor's fields.
+    /// The types of a constructor's fields, each projection made the
+    /// type its `impl` gives, so a field typed `T::K` has `K`'s values;
+    /// one of a parameter has no fixed few, and needs a wildcard.
     pub fn fields(&self, ty: &Ty, c: Ctor) -> Vec<Ty> {
         match (ty, c) {
             (Ty::Adt(id, args), Ctor::Variant(i)) if self.t.adts.enums.contains_key(id) => {
-                self.t.adts.enums[id][i].iter().map(|f| subst(&f.ty, args)).collect()
+                self.t.field_types(&self.t.adts.enums[id][i], args)
             }
             (Ty::Adt(id, args), Ctor::Variant(_)) => {
-                self.t.adts.structs[id].iter().map(|f| subst(&f.ty, args)).collect()
+                self.t.field_types(&self.t.adts.structs[id], args)
             }
             (Ty::Tuple(elems), Ctor::Variant(_)) => elems.clone(),
             _ => Vec::new(),

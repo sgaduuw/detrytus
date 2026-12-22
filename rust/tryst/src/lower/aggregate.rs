@@ -95,10 +95,9 @@ impl Lower<'_, '_> {
         if !call {
             return self.init_other_at(loc, ty, e);
         }
-        let dest = self.address_of(loc);
         match &e.kind {
-            ExprKind::Call { callee, args } => self.call(e, callee, args, Some(dest)),
-            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, Some(dest)),
+            ExprKind::Call { callee, args } => self.call(e, callee, args, Some(loc)),
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, Some(loc)),
             _ => unreachable!("a call, above"),
         }
         .map(|_| ())

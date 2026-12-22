@@ -404,9 +404,8 @@ fn a_trait_default_body_is_checked_generically() {
 }
 
 /// A match that covers every variant reached through an associated
-/// type is exhaustive, as the same match on the type itself is.
+/// type is exhaustive, as the same match on the type itself is (#212).
 #[test]
-#[ignore = "deferred: exhaustiveness does not normalise projections (CONTEXT, Tryst stage 2)"]
 fn a_match_through_an_associated_type_field_covers_its_variants() {
     let src = "
         enum E { A, B, C }
@@ -423,4 +422,35 @@ fn a_match_through_an_associated_type_field_covers_its_variants() {
         }
         fn main() -> Word { f(W { k: E::C, n: 0 }) }";
     assert_eq!(exit(src), 3);
+}
+
+/// One that leaves a value of the associated type out is still refused,
+/// and the value left out is named as the type its own `impl` gives, not
+/// another's.
+#[test]
+fn a_match_through_an_associated_type_field_still_names_what_it_misses() {
+    let head = "
+        enum E { A, B, C }
+        trait Tr { type K; }
+        struct S {}
+        struct U {}
+        impl Tr for S { type K = E; }
+        impl Tr for U { type K = bool; }
+        struct W[T: Tr] { k: T::K, n: Word }
+";
+    refused(
+        &format!(
+            "{head}fn f(w: W[S]) -> Word {{
+                match w {{ W {{ k: E::A, n: _ }} => 1, W {{ k: E::B, n: _ }} => 2 }}
+            }}"
+        ),
+        "W { k: E::C, .. } not covered",
+    );
+    refused(
+        &format!("{head}fn f(w: W[U]) -> Word {{ match w {{ W {{ k: true, n: _ }} => 1 }} }}"),
+        "W { k: false, .. } not covered",
+    );
+    ok(&format!(
+        "{head}fn f(w: W[U]) -> Word {{ match w {{ W {{ k: true, n: _ }} => 1, W {{ k: false, n: _ }} => 0 }} }}"
+    ));
 }
