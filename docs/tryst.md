@@ -635,7 +635,8 @@ image. Only an initialiser written as zeros counts: `false` is −1
 (abi.md 1.1), so a static of `false` is stored, and so are zeros behind
 a `const fn` (`UnsafeCell::new([0; N])`), in full. A reserved static
 has no label, so the debugger's `where` shows its addresses unnamed;
-its name still works in the debugger's expressions.
+its name still works in the debugger's expressions. (A crate's or the
+prelude's static that nothing uses has no symbol at all.)
 
 A static of the prelude or of a crate (section 27) is part of the output
 only where emitted code uses it, as its functions are code only where
@@ -2023,7 +2024,7 @@ link, and each call reaches its own. An `extern fn` is the assembly
 symbol it names whichever crate says it, so two crates declaring one
 `extern fn` declare one function. A crate's functions, as the
 prelude's (section 17), are code only where something calls them, its
-statics are data only where emitted code names them (section 6), and
+statics are data only where emitted code names them (section 9), and
 its tests run only when it is itself the program compiled.
 
 **What stays refused.** `extern crate foo;`, a path from `std`, `core`
@@ -2065,7 +2066,7 @@ differs from a program's assembly in four ways:
 Statics go in the section's data, as they do in a program, except that
 a static of zeros is stored in the section too (a `.zero` of its size),
 since the host owns the memory map and has no room set aside for it.
-Only the statics that are part of the output count (section 6): a
+Only the statics that are part of the output count (section 9): a
 crate's static that no emitted code names is not in the section, so a
 server that links a crate with a large test model does not carry it.
 The compiler's own labels are under the prefix as well: a `DWord`

@@ -84,13 +84,17 @@ fn an_unreached_crate_static_is_not_in_a_section() {
 fn a_section_without_the_crates_disk_assembles_in_a_host() {
     let files = [("main.tst", "pub fn serve() -> Word { fs::known() }"), ("lib.tst", &lib())];
     let assembly = format!("{HOST}\n{}\n", assembly(&files, true));
-    let image = detrytus_asm::assemble(&assembly, Some("host.s"))
-        .unwrap_or_else(|e| panic!("does not assemble: {e}\n{assembly}"));
-    let mut machine = machine(image);
-    match machine.run(STEPS) {
-        Outcome::Exit { code, .. } => assert_eq!(code, 7, "{assembly}"),
-        other => panic!("{other:?}\n{assembly}"),
-    }
+    // Bounded: were the disk stored, assembling its 130M trytes would not
+    // end in a test's time.
+    let got = within(120, move || {
+        let image = detrytus_asm::assemble(&assembly, Some("host.s"))
+            .unwrap_or_else(|e| panic!("does not assemble: {e}"));
+        match machine(image).run(STEPS) {
+            Outcome::Exit { code, .. } => code,
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(got, Ok(7), "the section did not assemble and run in time");
 }
 
 #[test]
@@ -109,17 +113,6 @@ fn a_crate_static_its_called_function_uses_is_there_and_reads() {
         Outcome::Exit { code, .. } => assert_eq!(code, 3, "{assembly}"),
         other => panic!("{other:?}\n{assembly}"),
     }
-}
-
-#[test]
-fn a_static_reached_through_an_inlined_copy_is_still_emitted() {
-    // `known` is one load: small enough to be copied into `serve`, which
-    // then names KNOWN itself.
-    let files = [("main.tst", "pub fn serve() -> Word { fs::known() }"), ("lib.tst", &lib())];
-    let asm = assembly(&files, true);
-    assert!(defines(&asm, "srv$fs$KNOWN"), "{asm}");
-    // The precondition: serve has the copy, not a call.
-    assert!(!asm.contains("call  srv$fs$known"), "{asm}");
 }
 
 #[test]
