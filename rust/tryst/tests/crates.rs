@@ -16,7 +16,7 @@ fn build(files: &[(&str, &str)], crates: &[(&str, &str)], tests: bool) -> Result
         let dir = root.parent().unwrap();
         let crates: Vec<(String, PathBuf)> =
             crates.iter().map(|(name, file)| (name.to_string(), dir.join(file))).collect();
-        compile_with(root, &crates, &Options { tests, section: None })
+        compile_with(root, &crates, &Options { tests, checks: false, section: None })
     })
 }
 
@@ -306,7 +306,7 @@ fn a_section_is_built_with_its_crates() {
         ("main.tst", "use c::one;\npub fn serve() -> Word { one() }"),
         ("c/lib.tst", "pub fn one() -> Word { 1 }"),
     ];
-    let opts = Options { tests: false, section: Some("fs".into()) };
+    let opts = Options { tests: false, checks: false, section: Some("fs".into()) };
     let got = with_files(&files, |root| {
         let lib = root.parent().unwrap().join("c/lib.tst");
         compile_with(root, &[("c".to_string(), lib)], &opts)

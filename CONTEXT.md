@@ -10978,3 +10978,66 @@ Rust: boot 1,903,415, create 157,497,468, ls 152,082,611, lookups
 Almost all of it is the loops; from 3 adds a little and shortens the
 code. At 2 a `tfill` and two stores cost the same, and
 the file server has none that matter.
+
+### 2026-12-22 · Tryst: debug asserts, run with `--checks` and in tests
+
+`docs/tryst.md` goes to 0.5.2. `debug_assert(c)` and
+`debug_assert_eq(a, b)` are `assert` and `assert_eq`, operands and
+messages alike, run only in a build with `--checks` and in every test
+image. Every other build holds nothing of them: no code, no data, no
+steps.
+
+Why: some checks cost too much to make on every call of a guest that
+ships. A file system's count invariants, checked after each call that
+changed the counts, cost about 11,000 steps a call in trylobite's file
+server and had to be deleted. Such checks must still run in its tests
+and in a build of the server with its checks on, which CI can run;
+`--checks` goes with `--section`, which is how that server is built.
+
+Decisions:
+
+1. **Built in, as `assert` is.** The two names are built-in values
+   (`resolve::built_in`), checked by the checker's `builtin` as `assert`
+   and `assert_eq` are, and lowered by the same code. A prelude function
+   could not leave its argument unevaluated. Like every built-in name,
+   neither may be declared as an item; a local of the name hides it.
+2. **Checked in every build.** Names, types, moves and exclusivity see
+   them in every build, so an error in one is refused with checks off,
+   and a check cannot rot in the builds that skip it.
+3. **Taken out after the checks, before lowering** (`strip.rs`): each
+   call becomes `()`, its type already. Lowering reads the body in
+   several passes, each of which an assert would reach: which instances
+   exist and how many calls each has (which picks the ones copied into
+   their callers), which locals need a home in the frame (an `inout` in
+   a condition), which closures have code, which statics are reached.
+   One rewrite keeps all of them from seeing the asserts; a skip in
+   lowering would have to be repeated in each, and one forgotten would
+   leave a trace. A call is matched by what it resolves to, not by its
+   name, so a local closure named `debug_assert` is still called.
+4. **`checks` in `Options`**, beside `tests` and `section`, so the
+   library and the command share one switch; a test image sets it
+   itself. `--checks` with `--test` is allowed and changes nothing.
+5. **Nothing else.** `--checks` does not trap overflow, which only a
+   test image does (section 21): that would change what arithmetic
+   computes in a build that ships its checks, a separate choice.
+6. **Operands that may not run.** The move check reads a debug assert as
+   a branch that may be skipped (`flow/lower.rs`), in every build. Read
+   as code that always runs, an assignment inside one counted as made
+   after it, so a build without checks read memory the stripped code
+   would have written: `let p: H; debug_assert({ p = H { .. }; true });
+   p.s[n]` read past a slice no one had made, in safe code. Now that read
+   is refused, a move inside one is a maybe-move, and a panic inside one
+   does not end the path. The exclusivity check reads the same graph.
+
+A closure written in a debug assert keeps its number when stripped, so
+the closures after it have the same symbols with checks and without.
+
+Tests: `rust/tryst/tests/debug_assert.rs` (a failing one panics with
+checks and in a test image, and is run past without; the assembly
+without checks is the same text as the program without the lines,
+including an assert in every place an expression goes; an error inside
+one is refused without checks; a side effect in the condition happens
+only with checks; a section runs them with `--checks`), and three
+cases in `rust/cli/tests/golden/tryst.toml`. Each was seen to fail with
+the strip turned off, made unconditional, matched by name, moved before
+the move check, or with a part of the walk skipped.
