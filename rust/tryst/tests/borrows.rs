@@ -976,3 +976,183 @@ fn a_comparison_reads_under_an_inout_borrow() {
         "cannot read `p`: `p` is already passed `inout` to this call",
     );
 }
+
+// --- a place stays borrowed until it is used -----------------------------------
+
+/// `P` is `Copy` and passed by its address; `change` writes the array.
+const KEPT: &str = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+                    struct W { v: [P], n: Word }\nstruct Q { p: P, n: Word }\n\
+                    struct G { v: [[P; 2]; 2] }\n\
+                    impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
+                    fn see(p: P, n: Word) -> Word { p.v + n }\n\
+                    fn change(inout a: [P; 2]) -> Word { a[0].v = 9; 1 }\n\
+                    fn grow(inout g: G) -> Word { 0 }\n\
+                    fn other(inout a: [P; 2]) -> P { a[0] }\n";
+
+/// `body`, in a function with `a`, `g` and `i`, is refused on its line,
+/// naming the place kept and the change.
+fn kept(body: &str, change: &str, place: &str) {
+    let src = format!("{KEPT}fn f(inout a: [P; 2], inout g: G, i: Word) {{\n {body}\n}}");
+    let msg = format!("cannot pass `{change}` `inout`: `{place}` is borrowed by this");
+    refused(&src, 12, &msg);
+}
+
+#[test]
+fn an_argument_is_kept_while_later_ones_run() {
+    kept("see(a[i], change(inout a));", "a", "a[_]");
+    kept("see(a[0], change(inout a));", "a", "a[0]");
+}
+
+#[test]
+fn a_receiver_is_kept_while_its_arguments_run() {
+    kept("a[0].see(change(inout a));", "a", "a[0]");
+}
+
+#[test]
+fn a_closures_argument_is_kept_too() {
+    kept("let c = fn(p: P, n: Word) p.v + n; c(a[0], change(inout a));", "a", "a[0]");
+}
+
+#[test]
+fn an_operand_of_a_comparison_is_kept() {
+    kept("let b = a[0] == other(inout a);", "a", "a[0]");
+}
+
+#[test]
+fn a_view_in_a_literal_is_kept() {
+    kept("let w = W { v: a[..], n: change(inout a) };", "a", "a[..]");
+    kept("W { v: a[..], n: change(inout a) };", "a", "a[..]");
+}
+
+/// A borrow-holding value put in a literal, or passed `sink`, keeps what
+/// it holds borrowed though its own local is done.
+#[test]
+fn a_moved_holder_keeps_its_borrows() {
+    let x = "struct X { w: W, n: Word }\nfn eat(sink w: W, n: Word) {}\n";
+    for body in [
+        "let x = X { w: w, n: change(inout a) };",
+        "let t = (w, change(inout a));",
+        "eat(w, change(inout a));",
+    ] {
+        refused(
+            &format!(
+                "{KEPT}{x}fn f(inout a: [P; 2]) {{\n let w = W {{ v: a[..], n: 1 }};\n {body}\n}}"
+            ),
+            15,
+            "cannot pass `a` `inout`: `a[..]` is borrowed by this",
+        );
+    }
+}
+
+/// A view that comes out of an `if` is a view all the same.
+#[test]
+fn a_view_from_a_branch_is_kept_by_the_call() {
+    let h = "fn h(v: [P], n: Word) {}\n";
+    refused(
+        &format!(
+            "{KEPT}{h}fn f(inout a: [P; 2], b: bool) {{\n h(if b {{ a[..1] }} else {{ a[1..] }}, change(inout a));\n}}"
+        ),
+        13,
+        "cannot pass `a` `inout`: `a[..]` is borrowed by this call",
+    );
+}
+
+#[test]
+fn a_path_is_kept_while_its_index_runs() {
+    kept("let p = g.v[0][grow(inout g)];", "g", "g.v[0]");
+    kept("see(g.v[0][grow(inout g)], 1);", "g", "g.v[0]");
+    kept("let v = g.v[0][..grow(inout g)];", "g", "g.v[0]");
+    kept("let v = g.v[0][grow(inout g)..];", "g", "g.v[0]");
+    kept("g.v[0][grow(inout g)] = P { v: 1 };", "g", "g.v[0]");
+}
+
+/// In generic code a `Copy` parameter may be an aggregate at an instance.
+#[test]
+fn a_generic_operand_is_kept() {
+    refused(
+        "fn see[T](t: T, n: Word) {}\nfn put[T: Copy](inout t: T, u: T) -> Word { t = u; 1 }\n\
+         fn f[T: Copy](inout t: T, u: T) {\n see(t, put(inout t, u));\n}",
+        4,
+        "cannot pass `t` `inout`: `t` is borrowed by this call",
+    );
+}
+
+/// The code of an `FnOnce` value runs from the value's own place, so it
+/// is there until the call.
+#[test]
+fn a_value_called_once_is_kept_until_the_call() {
+    let g = "fn g[F: FnOnce(Word) -> Word](sink mut f: F, sink h: F) -> Word {\n";
+    refused(
+        &format!("{g} f({{ f = h; 1 }})\n}}"),
+        2,
+        "cannot assign to `f`: `f` is borrowed by this call",
+    );
+    ok(&format!("{g} f(1) + h(2)\n}}"));
+    refused(&format!("{g} f(1);\n f(2)\n}}"), 3, "a call uses it up");
+}
+
+#[test]
+fn a_scalar_operand_is_read_at_once() {
+    ok("fn see(x: Word, n: Word) {}\nfn change(inout a: [Word; 2]) -> Word { a[0] = 9; 1 }\n\
+        fn f(inout a: [Word; 2]) { see(a[0], change(inout a)); let b = a[0] == change(inout a); }");
+}
+
+#[test]
+fn a_struct_copied_into_a_literal_is_not_kept() {
+    ok(&format!(
+        "{KEPT}fn f(inout a: [P; 2]) {{ let q = Q {{ p: a[0], n: change(inout a) }}; \
+         let t = (a[0], change(inout a)); }}"
+    ));
+}
+
+/// The value of an assignment is worked out before its place.
+#[test]
+fn an_assigned_value_may_change_the_place() {
+    ok("fn change(inout a: [Word; 2]) -> Word { a[0] = 9; 1 }\n\
+        fn f(inout a: [Word; 2], i: Word) { a[i] = change(inout a); a[i] += change(inout a); }");
+}
+
+/// An index that only reads leaves the path alone.
+#[test]
+fn an_index_may_read_the_path() {
+    ok("fn at(a: [Word; 2]) -> Word { a[0] }\n\
+        fn f(inout a: [Word; 2]) { let x = a[a[a[0]]]; a[at(a)] = a[at(a)]; }");
+}
+
+const HOLDER: &str = "struct W { rows: [Word], own: [Word; 2], n: Word }\n\
+                      struct M { rows: [Word] }\nfn eat(sink w: W) -> Word { 1 }\n";
+
+/// A borrow of a borrow-holding parameter is not one of what it holds,
+/// which is the caller's.
+#[test]
+fn a_borrow_of_a_holding_parameter_is_kept() {
+    for made in ["let c = fn() w.n;", "let c = M { rows: w.own[..] };"] {
+        let used = if made.contains("fn()") { "c()" } else { "c.rows[0]" };
+        refused(
+            &format!("{HOLDER}fn f(sink w: W) -> Word {{\n {made}\n eat(w);\n {used}\n}}"),
+            6,
+            "cannot move `w`: `c` (line 5) borrows `w",
+        );
+    }
+    ok(&format!(
+        "{HOLDER}fn f(sink w: W) -> Word {{ let c = M {{ rows: w.rows[1..] }}; eat(w); c.rows[0] }}"
+    ));
+    ok("struct A { v: [Word; 2] }\nstruct W { rows: [A] }\nstruct M { rows: [Word] }\n\
+        fn eat(sink w: W) {}\n\
+        fn f(sink w: W) -> Word { let c = M { rows: w.rows[0].v[..] }; eat(w); c.rows[0] }");
+}
+
+#[test]
+fn a_holding_parameter_moves_into_an_argument() {
+    ok(&format!(
+        "{HOLDER}struct X {{ w: W, k: Word }}\nfn eatx(sink x: X, k: Word) {{}}\n\
+         fn f(sink w: W) {{ eatx(X {{ w: w, k: 1 }}, 2); }}"
+    ));
+}
+
+#[test]
+fn a_returned_holder_borrows_its_argument_once() {
+    ok("struct M { rows: [Word] }\nstruct A { v: [Word; 3] }\n\
+        impl A { fn all(inout self) -> M from self { M { rows: self.v[..] } } }\n\
+        fn see(m: M, n: Word) {}\nfn f(inout a: A) { see(a.all(), 1); }");
+}

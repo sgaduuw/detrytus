@@ -2,7 +2,8 @@
 //! else may reach its place in a way the borrow forbids. A borrow is a
 //! projection held in a local, live from where it is made to its last
 //! use on any path (a backward liveness over the graph, so a use in a
-//! loop's next round counts), a call's argument, live until the call, or
+//! loop's next round counts), a part of an expression that is kept while
+//! later ones run, a call's argument most of all, live until it is used, or
 //! one a borrow-holding value keeps (section 26), live while the value
 //! is.
 //! An exclusive borrow forbids any other access to its place; a shared
@@ -15,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
-use crate::flow::{Cfg, Event, Place, ProjKind, Set, Step, Use, graphs};
+use crate::flow::{Cfg, Ends, Event, Place, ProjKind, Set, Step, Use, graphs};
 use crate::resolve::LocalId;
 
 pub fn check_exclusive(t: &Typed) -> Result<(), Error> {
@@ -313,13 +314,13 @@ impl<'a> Exclusive<'a> {
         let proj = &self.g.projs[p];
         let held = proj.place.show(self.t);
         let why = match (proj.local, proj.kind) {
-            _ if proj.looped && proj.local.is_none() => {
+            _ if proj.ends == Ends::Loop && proj.local.is_none() => {
                 format!(
                     "`{held}` is borrowed by the iterator of the `for` loop on line {}",
                     proj.line
                 )
             }
-            _ if proj.looped => {
+            _ if proj.ends == Ends::Loop => {
                 let lp = if proj.kind == ProjKind::Exclusive { "for inout" } else { "for" };
                 format!("`{held}` is borrowed by the `{lp}` loop on line {}", proj.line)
             }
@@ -327,6 +328,9 @@ impl<'a> Exclusive<'a> {
                 "`{}` (line {}) borrows `{held}` and is used later",
                 self.t.program.locals[l.0 as usize].name, proj.line
             ),
+            _ if proj.ends == Ends::Expr => {
+                format!("`{held}` is borrowed by this expression, which uses it after")
+            }
             (None, ProjKind::Exclusive) => {
                 format!("`{held}` is already passed `inout` to this call")
             }

@@ -148,15 +148,29 @@ pub enum ProjKind {
     Reserved,
 }
 
+/// What a borrow lasts for, which its errors name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// The last use of the local that holds it.
+    Use,
+    /// The call it is an argument of.
+    Call,
+    /// The rest of the expression that keeps it (section 7).
+    Expr,
+    /// The whole of the `for` loop that runs over it (section 25).
+    Loop,
+}
+
 /// A borrow that outlasts the event that makes it: a projection held in
 /// a local (`let v = a[0..3]`, a binding made by matching a borrowed
-/// place), or a call's argument, borrowed until the call.
+/// place), or a part of an expression, a call's argument most of all,
+/// borrowed until the expression uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proj {
     /// As written; a projection made from a projection names that one.
     pub place: Place,
     pub kind: ProjKind,
-    /// The local that holds it; `None` for a call's argument.
+    /// The local that holds it; `None` for a part of an expression.
     pub local: Option<LocalId>,
     /// Its place is only a part that holds it, not the part itself: a
     /// name an or-pattern binds in several parts gets their common part.
@@ -166,9 +180,7 @@ pub struct Proj {
     /// local holds the place borrowed while it is used, but a place
     /// reached through that local is the local's own.
     pub held: bool,
-    /// A `for` loop's borrow of the slice it runs over, held by the
-    /// loop's variable and kept for the whole loop (section 25).
-    pub looped: bool,
+    pub ends: Ends,
     pub line: usize,
 }
 
@@ -186,7 +198,8 @@ pub enum Event {
         how: Use,
         line: usize,
     },
-    /// A call: the borrows of its arguments end.
+    /// A call, or another expression, has used what it kept: the borrows
+    /// of its arguments or parts end.
     Call {
         borrows: Vec<usize>,
         line: usize,

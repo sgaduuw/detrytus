@@ -99,6 +99,14 @@ pub(crate) fn by_address(mode: Mode, ty: &Ty) -> bool {
     }
 }
 
+/// Whether an operand of type `ty` that is a place is kept as an address
+/// or a view while later operands run (docs/tryst.md section 7), rather
+/// than read into registers at once. A type parameter may be either, so
+/// generic code is held to the first.
+pub(crate) fn kept(ty: &Ty) -> bool {
+    matches!(ty, Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..)) || by_address(Mode::Let, ty)
+}
+
 /// Where each word of an argument goes (abi.md 2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArgSlot {
