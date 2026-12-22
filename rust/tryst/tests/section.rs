@@ -140,7 +140,10 @@ fn a_section_needs_no_main() {
 #[test]
 fn a_crates_symbols_are_under_the_prefix_too() {
     let files = [
-        ("main.tst", "use tryfs::fs::twice;\npub fn serve(x: Word) -> Word { twice(x) }"),
+        (
+            "main.tst",
+            "use tryfs::fs::twice;\npub fn serve(x: Word) -> Word { twice(x) + tryfs::fs::K }",
+        ),
         ("lib.tst", "pub mod fs;"),
         ("fs.tst", "pub fn twice(x: Word) -> Word { x + x }\npub static K: Word = 3;"),
     ];

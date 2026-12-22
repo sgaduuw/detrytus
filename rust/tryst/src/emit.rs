@@ -126,8 +126,8 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     ]);
     // The program's functions that are not generic, which are code as
     // they stand, and the statics. The prelude's and the crates' are code
-    // only where the program calls them, so a program pays for none it
-    // does not use.
+    // only where the program calls them, and data only where code names
+    // them, so a program pays for none it does not use.
     let mut roots = Vec::new();
     let mut statics = Vec::new();
     let mut entries = 0;
@@ -162,7 +162,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
                 roots.extend(defs.filter(|&d| as_written(t, d)).map(Instance::plain));
             }
             // An `extern static` is the host's: no data here.
-            Item::Static(s) if s.init.is_some() => statics.push((id, s)),
+            Item::Static(s) if s.init.is_some() => statics.push((id, s, own)),
             _ => {}
         }
     }
@@ -181,6 +181,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         inlinable: BTreeMap::new(),
         inlined: 0,
         helpers: BTreeSet::new(),
+        reached: BTreeSet::new(),
         trap_overflow: tests,
     };
     let mut lowered: Vec<Vec<String>> = vec![Vec::new(); nodes.len()];
@@ -217,7 +218,14 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     }
     // A static of zeros is reserved by the memory map, the rest stored.
     let mut reserved = Vec::new();
-    for (id, s) in statics {
+    for (id, s, own) in statics {
+        // As a function is code only where called, a static of the
+        // prelude or of a crate is data only where code names it: a
+        // section's zeros are its own, so a crate's test disk that the
+        // server never touches must not cost it.
+        if !own && !m.reached.contains(&id) {
+            continue;
+        }
         if statics::is_zero(t, id, s) && section {
             // The host owns the memory map, so the zeros are the
             // section's own data.

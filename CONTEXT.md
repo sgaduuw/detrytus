@@ -10737,3 +10737,20 @@ and the section's refusals in the section entry).
    it is called on, so a temporary has nowhere to keep the change. The
    call is refused saying to bind the value with `let mut` first,
    instead of changing a copy that is then dropped.
+
+### 2026-12-22 · Tryst: a crate's statics only where code uses them
+
+`docs/tryst.md` goes to 0.5.1. The rule for functions (code only where
+called) now holds for the statics of the prelude and of crates too: one is
+data, or a reserved address in a normal build, only if emitted code takes
+its address (`lower/place.rs` records it in the module, inlined copies
+included, so the set comes from lowering and not from reading assembly
+text). A program's own statics are emitted as before.
+
+Why: a section holds a static of zeros as its own `.zero` data, because the
+host owns the memory map. trylobite's file server links the tryfs crate,
+whose in-memory model holds test disks of about 130M trytes, which the
+server never touches; emitted whole, the section did not fit an address
+space. A crate's test model must not cost a server that links the crate.
+The rule applies to every output, so a normal build's reserved map shrinks
+as well. An `extern static` is the host's and was never data here.
