@@ -262,7 +262,7 @@ impl RawMode {
             return None;
         }
         let saved = String::from_utf8(saved.stdout).ok()?.trim().to_string();
-        // icrnl: Enter is a newline to a program, whatever the terminal did.
+        // icrnl: Enter, a carriage return, is a newline to a program.
         let set = Command::new("stty")
             .args([
                 "icrnl", "-icanon", "-echo", "-isig", "-iexten", "-ixon", "min", "1", "time", "0",

@@ -11004,6 +11004,10 @@ OpenBoot's `ok`, boots by itself after five seconds, and knows `boot`,
   past the deadline waited for, so what the host overslept on each of
   250 waits was lost. With `--clock` the monotonic clock is `time`, so a
   live run with it still takes about seven.
+- **Enter is a newline, and the host sees to it.** A live console now sets
+  `icrnl` on its terminal along with the other flags, which it had relied
+  on without asking. The ROM taking a carriage return as Enter too was
+  tried: a line ending in CR LF was then two, so `help` also booted.
 - **A failed boot asks again** when it had asked before, as OpenBSD's
   does. Unattended it still powers off with status 1. A console that
   closes at the prompt counts as unattended from then on, since asking
