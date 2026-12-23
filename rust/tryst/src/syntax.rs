@@ -325,6 +325,8 @@ pub enum TypeKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
+    /// Names the block's scope, whose end drops its locals.
+    pub id: ExprId,
     pub stmts: Vec<Stmt>,
     /// The last expression when it has no `;`: the block's value.
     pub tail: Option<Box<Expr>>,

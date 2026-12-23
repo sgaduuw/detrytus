@@ -586,6 +586,9 @@ fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
             None => Ok(()),
         },
     };
+    let line = body(t, inst.def).map_or(0, |b| b.line);
+    let dropped = drop::dropped(t, inst).into_iter();
+    out.extend(dropped.map(|ty| (Call::Value(Instance::drops(t, ty)), line)));
     out
 }
 
@@ -632,7 +635,16 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
 /// of an expression. A closure's code is part of the body it is written
 /// in, whose instance at the same types has looked.
 fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
-    if inst.closure.is_some() || inst.drops {
+    if inst.drops {
+        // The `impl` is for every instance of the type, and this one may
+        // hold a borrow that the type as declared does not.
+        let ty = &inst.types[0];
+        return (t.drop_impl(ty).is_some() && t.holds_borrow(ty)).then(|| {
+            let n = types::name(ty, &t.program);
+            (format!("`{n}` holds a borrow, so it cannot implement `Drop`"), 0)
+        });
+    }
+    if inst.closure.is_some() {
         return None;
     }
     let b = body(t, inst.def)?;

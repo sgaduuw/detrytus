@@ -163,9 +163,11 @@ impl<'a> Exclusive<'a> {
                 }
                 (used, None)
             }
-            Event::Set { how: Set::Bind, .. } | Event::Declare(_) | Event::End(_) => {
-                (Vec::new(), None)
-            }
+            Event::Set { how: Set::Bind, .. }
+            | Event::Declare(..)
+            | Event::Open(..)
+            | Event::Old(..)
+            | Event::End(..) => (Vec::new(), None),
         }
     }
 
@@ -276,7 +278,7 @@ impl<'a> Exclusive<'a> {
             Event::Use { place, how, line } => {
                 let (access, made) = match how {
                     Use::Read => (Access::Read, None),
-                    Use::Move(_) => (Access::Move, None),
+                    Use::Move(..) => (Access::Move, None),
                     Use::Borrow(q) => {
                         let p = &self.g.projs[*q];
                         let access = match (p.kind, p.local) {
@@ -291,7 +293,7 @@ impl<'a> Exclusive<'a> {
                 skip.extend(made);
                 self.conflict(place, &self.resolve(place), access, *line, live, &skip)
             }
-            Event::Set { place, how: Set::Assign | Set::Compound, line } => self.conflict(
+            Event::Set { place, how: Set::Assign | Set::Compound, line, .. } => self.conflict(
                 place,
                 &self.resolve(place),
                 Access::Write,

@@ -280,9 +280,12 @@ fn a_generic_function_at_a_copy_type_has_no_trace_of_dropping() {
         "struct Noisy {{ id: Word }} impl Drop for Noisy {{ fn drop(inout self) {{}} }}\n{f}"
     ));
     let without = compiled(&format!("struct Noisy {{ id: Word }}\n{f}"));
-    // The program's own functions, as lines of code: all but the one
-    // `Drop` method, whose text comes first.
-    let from = |s: &str| s[s.find("\n# fn f").expect("f is there")..].to_string();
+    // The program's own functions, as lines of code, without the comments,
+    // which name the file: all but the one `Drop` method, which is first.
+    let from = |s: &str| {
+        let ours = &s[s.find("\n# fn f").expect("f is there")..];
+        ours.lines().map(|l| l.split('#').next().unwrap().to_string()).collect::<Vec<_>>()
+    };
     assert_eq!(from(&with.assembly), from(&without.assembly));
 }
 
@@ -291,7 +294,7 @@ fn a_pattern_takes_its_parts_and_the_rest_is_dropped() {
     let src = "
         fn f(sink o: Option[Noisy]) { match o { Some(_) => note(1), None => note(2) } note(3); }
         fn g(sink o: Option[Noisy]) { match o { Some(x) => note(1), None => note(2) } note(3); }
-        fn h(sink p: Pair) { let Pair { left: a, right: _ } = p; note(3); }
+        fn h(sink p: Pair) { match p { Pair { left: a, right: _ } => note(3) } }
         fn work() { f(Some(n(4))); f(None); g(Some(n(5))); g(None); h(pair(6, 7)); }";
     assert_eq!(logged(src), 1_342_315_323_367);
 }
@@ -301,9 +304,10 @@ fn a_part_moved_from_one_variant_leaves_the_others() {
     let src = "
         enum E { A(Noisy, Noisy), B(Noisy) }
         fn f(sink e: E) { match e { E::A(x, _) => note(1), E::B(_) => note(2) } note(3); }
-        fn g(sink e: E) { match e { E::A(x, _) | E::B(x) => note(id(x)) } note(3); }
-        fn work() { f(E::A(n(4), n(5))); f(E::B(n(6))); g(E::A(n(7), n(8))); g(E::B(n(9))); }";
-    assert_eq!(logged(src), 14_352_367_738_993);
+        fn g(sink e: E) { match e { E::A(x, _) | E::B(x) => note(id(x)) } note(3); }";
+    let run = |work: &str| logged(&format!("{src} fn work() {{ {work} }}"));
+    assert_eq!(run("f(E::A(n(4), n(5))); f(E::B(n(6)));"), 1_435_236);
+    assert_eq!(run("g(E::A(n(7), n(8))); g(E::B(n(9)));"), 7_738_993);
 }
 
 // --- assignment -----------------------------------------------------------------
@@ -336,7 +340,7 @@ fn assignments_through_fields_elements_pointers_and_inout() {
             let i = 1;
             a[i] = n(6);
             set(inout a[0]);
-            let q = builtin::addr_mut(p);
+            let q = unsafe { builtin::addr_mut(p) };
             unsafe { (*q).right = n(8); }
             note(9);
         }";
@@ -522,8 +526,8 @@ fn a_for_loop_drops_its_items_and_its_iterator() {
             }
         }
         fn work() {
-            for x in Count { at: 0, own: n(8) } { note(5); }
-            for x in Count { at: 0, own: n(9) } { if x.id == 2 { break; } }
+            for x in (Count { at: 0, own: n(8) }) { note(5); }
+            for x in (Count { at: 0, own: n(9) }) { if x.id == 2 { break; } }
         }";
     assert_eq!(logged(src), 5_152_538_129);
 }

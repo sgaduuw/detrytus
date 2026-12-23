@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use crate::Error;
 use crate::check::Typed;
 use crate::resolve::{Def, ItemId, LocalId};
-use crate::syntax::{Block, ExprKind, Item, TraitItem};
-use crate::types::Ty;
+use crate::syntax::{Block, ExprId, ExprKind, Item, TraitItem};
+use crate::types::{ClosureId, Ty};
 use crate::walk::walk_body;
 
 /// One step from a value into a part of it.
@@ -88,6 +88,14 @@ pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
     true
 }
 
+/// Whether `a` and `b` first part at different variants of one enum. A
+/// value has only one of them, so what was moved out of the one is never
+/// missed by the other.
+pub fn other_variants(a: &[Step], b: &[Step]) -> bool {
+    let first = a.iter().zip(b).find(|(x, y)| x != y);
+    matches!(first, Some((Step::Variant(i, _), Step::Variant(j, _))) if i != j)
+}
+
 /// Where a moved value goes (section 8). It words the error when what
 /// moves is a borrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +129,9 @@ impl Site {
 pub enum Use {
     /// A copy, or a look at the value in place.
     Read,
-    Move(Site),
+    /// Moved, at the point given; `None` for a temporary its expression
+    /// has used up, which nothing asks about again.
+    Move(Site, Option<DropPoint>),
     /// The place is borrowed by projection `projs[n]`, which this makes.
     Borrow(usize),
 }
@@ -184,15 +194,59 @@ pub struct Proj {
     pub line: usize,
 }
 
+/// A point in a body where values may be dropped or a drop flag changed
+/// (docs/tryst.md section 29), named by the syntax it belongs to: what the
+/// move check finds for it is what lowering does there.
+pub type DropPoint = (ExprId, When);
+
+/// Which point of the syntax an id names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum When {
+    /// A body starts, with its parameters: the body's id.
+    Enter,
+    /// A body ends: its parameters go.
+    Leave,
+    /// An expression that has temporaries of its own starts: a
+    /// statement's, a block's last, an arm's, a condition, a subject.
+    Open,
+    /// It has ended, and its temporaries go.
+    Temps,
+    /// A subject the pattern did not match: its temporaries go.
+    Fail,
+    /// An arm has ended: the subject's temporaries go. The pattern's id.
+    Subject,
+    /// A block, an arm (its pattern's id) or a round of a loop (its
+    /// variable's or pattern's) has ended: its locals go.
+    Scope,
+    /// `return`, `break`, `continue` or a `?` that returns leaves.
+    Exit,
+    /// A `let`, a pattern or a loop's variable has its value.
+    Bound,
+    /// An expression's value is made, a temporary.
+    Made,
+    /// A place's value has moved out of it.
+    Moved,
+    /// An assignment has worked out its value and its place, and is about
+    /// to store it.
+    Old,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A local comes into scope with no value yet.
-    Declare(LocalId),
+    Declare(LocalId, DropPoint),
+    /// An expression with temporaries of its own starts; those it may
+    /// make, none made yet.
+    Open(DropPoint, Vec<LocalId>),
     Set {
         place: Place,
         how: Set,
         line: usize,
+        at: DropPoint,
     },
+    /// An assignment to a place that is not tracked, a static or a raw
+    /// pointer's target, whose old value, of this type, is dropped.
+    Old(DropPoint, Ty),
     Use {
         place: Place,
         how: Use,
@@ -204,8 +258,9 @@ pub enum Event {
         borrows: Vec<usize>,
         line: usize,
     },
-    /// Locals go out of scope.
-    End(Vec<LocalId>),
+    /// Locals and temporaries go out of scope, in the order they are
+    /// dropped.
+    End(DropPoint, Vec<LocalId>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -219,9 +274,15 @@ pub struct Node {
 pub struct Cfg {
     /// The function or method whose body it is.
     pub def: Def,
+    /// The closure whose body it is, written in `def`.
+    pub closure: Option<ClosureId>,
     pub file: String,
     pub nodes: Vec<Node>,
     pub projs: Vec<Proj>,
+    /// The temporaries that own a value which needs dropping, by the
+    /// expression that makes each, with its type. The `n`th is a local
+    /// like any other here, numbered `n` past the program's own.
+    pub temps: Vec<(ExprId, Ty)>,
 }
 
 impl Cfg {
@@ -293,7 +354,7 @@ fn closures(t: &Typed, file: &str, body: &Block, out: &mut Vec<Cfg>) -> Result<(
                 unreachable!("the checker gives a closure its type")
             };
             let info = &t.adts.closures[c.0 as usize];
-            out.push(lower::lower_closure(t, info, file, params, body)?);
+            out.push(lower::lower_closure(t, *c, info, file, params, body)?);
         }
         Ok(())
     })

@@ -160,9 +160,7 @@ fn pipeline(
     typed.section = section;
     let warnings = exhaust::check_matches(&typed)?;
     let mut rest = || {
-        // Stages 1 and 2 have no drops, so lowering needs nothing from the
-        // move check but its verdict.
-        moves::check_moves(&typed)?;
+        typed.moves = moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
         // Every check has seen the debug asserts; a build that does not
         // run them lowers a program without them.

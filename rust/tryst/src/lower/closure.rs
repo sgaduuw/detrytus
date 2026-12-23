@@ -5,6 +5,7 @@
 //! is called through a pointer: a value's type says what its call runs.
 
 use super::{Loc, Lower, R, Reg, mono, width};
+use crate::flow::When;
 use crate::syntax::*;
 use crate::types::{Capture, CaptureMode, ClosureId, Ty};
 
@@ -73,6 +74,9 @@ impl Lower<'_, '_> {
             words.push(self.arg(*mode, ty, &a.expr, false)?);
         }
         let dest = self.result_address(dest, &mut words);
-        Ok(self.finish_call(&sym, &sig.ret, &words, dest))
+        let v = self.finish_call(&sym, &sig.ret, &words, dest);
+        // A call of an `FnOnce` value has used it up.
+        self.drops(callee.id, When::Moved);
+        Ok(v)
     }
 }

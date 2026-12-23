@@ -50,12 +50,23 @@ impl Lower<'_, '_> {
                 let loc = self.place(e)?;
                 Ok(self.read(&loc, &ty))
             }
-            ExprKind::Try(x) => match self.try_payload(x)? {
+            ExprKind::Try(x) => match self.try_payload(e, x)? {
                 Some(part) => Ok(self.read(&part, &ty)),
                 None => Ok(Vec::new()),
             },
+            _ if width(&ty).is_none() => self.branch_value(e, &ty),
             _ => self.other_value(e, &ty),
         }
+    }
+
+    /// The aggregate a branch or a block gives, where it made it.
+    #[inline(never)]
+    fn branch_value(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
+        let v = self.other_value(e, ty)?;
+        if let Some(&at) = v.first() {
+            self.made(e, &Loc::Mem(at, 0));
+        }
+        Ok(v)
     }
 
     #[inline(never)]
@@ -97,7 +108,7 @@ impl Lower<'_, '_> {
             }
             ExprKind::Unary { op: UnOp::Deref, .. } => unreachable!("a place"),
             ExprKind::Assign { op, target, value } => {
-                self.assign(*op, target, value)?;
+                self.assign(e, *op, target, value)?;
                 Vec::new()
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
@@ -132,15 +143,15 @@ impl Lower<'_, '_> {
             ExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms)?,
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b)?,
             ExprKind::Return(v) => {
-                self.return_expr(v.as_deref())?;
+                self.return_expr(e, v.as_deref())?;
                 Vec::new()
             }
             ExprKind::Break => {
-                self.break_or_continue(true);
+                self.break_or_continue(e, true);
                 Vec::new()
             }
             ExprKind::Continue => {
-                self.break_or_continue(false);
+                self.break_or_continue(e, false);
                 Vec::new()
             }
             ExprKind::Binary { .. }
@@ -447,13 +458,14 @@ impl Lower<'_, '_> {
         })
     }
 
-    fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
+    fn assign(&mut self, e: &Expr, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
         let ty = self.ty(target);
         if width(&ty).is_none() {
             // The whole value first, in a temporary, since it may read
             // the target (R37 M6).
             let v = self.value(value)?;
             let loc = self.place(target)?;
+            self.drop_old(e.id, &loc, &ty);
             if let Some(&addr) = v.first() {
                 self.copy(&loc, &Loc::Mem(addr, 0), &ty);
             }

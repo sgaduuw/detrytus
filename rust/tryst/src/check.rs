@@ -233,6 +233,9 @@ pub struct Typed {
     /// `--section PREFIX` (section 28): the prefix every symbol the
     /// program defines carries. Set after the checks, by the driver.
     pub section: Option<String>,
+    /// What each body drops, and where (section 29). Set by the driver,
+    /// from the move check.
+    pub moves: crate::moves::MoveInfo,
 }
 
 impl Typed {
@@ -534,6 +537,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         fn_bounds,
         value_calls,
         section: None,
+        moves: Default::default(),
     })
 }
 

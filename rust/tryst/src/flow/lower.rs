@@ -10,16 +10,17 @@
 //! recurses, and it is capped (R30, detrytus #164).
 
 mod keep;
+mod temps;
 
 use std::collections::{BTreeSet, HashMap};
 
-use super::{Cfg, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use};
+use super::{Cfg, DropPoint, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use, When};
 use crate::Error;
 use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_place};
 use crate::lower::kept;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
-use crate::types::{CaptureMode, ClosureInfo, Ty};
+use crate::types::{CaptureMode, ClosureId, ClosureInfo, Ty};
 
 type R<T> = Result<T, Error>;
 
@@ -58,12 +59,12 @@ pub(super) fn lower(
     let locals: Vec<(LocalId, usize)> =
         ids.map(|(id, line)| (t.program.bindings[&id], line)).collect();
     let mut l = Lower::new(t, def, file);
-    l.enter(&locals);
+    l.enter(&locals, body.id);
     // Counted receiver first, as the parameters are listed here.
     l.from = t.sigs[&def].lends().map(|(n, _)| locals[n].0);
     l.block(body, Site::Return)?;
-    l.end_scopes(0);
-    Ok(Cfg { def, file: l.file, nodes: l.nodes, projs: l.projs })
+    l.leave((body.id, When::Leave), 0, 0);
+    Ok(l.done(None))
 }
 
 /// A closure's body as a graph of its own (section 24): its captures and
@@ -71,6 +72,7 @@ pub(super) fn lower(
 /// and its value is returned. It returns no view (it has no `from`).
 pub(super) fn lower_closure(
     t: &Typed,
+    closure: ClosureId,
     info: &ClosureInfo,
     file: &str,
     params: &[ClosureParam],
@@ -81,10 +83,12 @@ pub(super) fn lower_closure(
     let locals: Vec<(LocalId, usize)> = captured.chain(own).collect();
     let mut l = Lower::new(t, info.within, file);
     l.captured = info.captures.iter().map(|c| c.place).collect();
-    l.enter(&locals);
+    l.enter(&locals, body.id);
+    l.open(body.id);
     l.value(body, Site::Return)?;
-    l.end_scopes(0);
-    Ok(Cfg { def: info.within, file: l.file, nodes: l.nodes, projs: l.projs })
+    l.close(body.id);
+    l.leave((body.id, When::Leave), 0, 0);
+    Ok(l.done(Some(closure)))
 }
 
 /// How an operand is used when it is a place.
@@ -117,9 +121,9 @@ enum Head<'e> {
     Loop,
     /// `while c`.
     Cond(&'e Expr),
-    /// `for v in ..`: the variable and its line; the range is worked out
-    /// once, before.
-    For(LocalId, usize),
+    /// `for v in ..`: the variable, its id and its line; the range is
+    /// worked out once, before.
+    For(LocalId, ExprId, usize),
     /// `while let P = e`.
     Let(&'e Pattern, &'e Expr),
 }
@@ -127,8 +131,10 @@ enum Head<'e> {
 struct Loop {
     head: usize,
     exit: usize,
-    /// Scopes open outside the loop: `break` and `continue` end the rest.
+    /// Scopes open outside the loop, and expressions with temporaries:
+    /// `break` and `continue` end the rest.
     depth: usize,
+    temps: usize,
 }
 
 struct Lower<'t> {
@@ -145,6 +151,12 @@ struct Lower<'t> {
     loops: Vec<Loop>,
     /// The argument borrows of each call being lowered, innermost last.
     calls: Vec<Vec<usize>>,
+    /// The arguments each of those calls takes over, made so far.
+    passed: Vec<Vec<LocalId>>,
+    /// The open expressions that have temporaries of their own, outermost
+    /// first, and every temporary of the body (`Cfg::temps`).
+    open: Vec<temps::Open>,
+    temps: Vec<(ExprId, Ty)>,
     /// While an assignment's value is lowered: the scope depth of the
     /// binding it assigns, to tell a borrow moved out of its block.
     assign_into: usize,
@@ -171,6 +183,9 @@ impl<'t> Lower<'t> {
             scopes: Vec::new(),
             loops: Vec::new(),
             calls: Vec::new(),
+            passed: Vec::new(),
+            open: Vec::new(),
+            temps: Vec::new(),
             assign_into: 0,
             from: None,
             held: HashMap::new(),
@@ -180,10 +195,11 @@ impl<'t> Lower<'t> {
 
     /// The locals a body starts with, each given its value: a function's
     /// parameters, a closure's captures and parameters.
-    fn enter(&mut self, locals: &[(LocalId, usize)]) {
+    fn enter(&mut self, locals: &[(LocalId, usize)], body: ExprId) {
+        let at = (body, When::Enter);
         for &(local, line) in locals {
-            self.emit(Event::Declare(local));
-            self.emit(Event::Set { place: Place::local(local), how: Set::Bind, line });
+            self.emit(Event::Declare(local, at));
+            self.bind(local, line, at);
             // What a borrow-holding parameter holds is the caller's: named
             // by the parameter, and borrowed by nothing here.
             if self.holder(&self.t.locals[local.0 as usize].ty) {
@@ -192,6 +208,11 @@ impl<'t> Lower<'t> {
             }
         }
         self.scopes.push(locals.iter().map(|(l, _)| *l).collect());
+    }
+
+    fn done(self, closure: Option<ClosureId>) -> Cfg {
+        let Lower { def, file, nodes, projs, temps, .. } = self;
+        Cfg { def, closure, file, nodes, projs, temps }
     }
 }
 
@@ -245,29 +266,19 @@ impl Lower<'_> {
         self.cur = None;
     }
 
-    /// Ends every scope from `depth` in, innermost first.
-    fn end_scopes(&mut self, depth: usize) {
-        if self.cur.is_none() {
-            return;
-        }
-        let locals: Vec<LocalId> = self.scopes[depth..].iter().rev().flatten().copied().collect();
-        if !locals.is_empty() {
-            self.emit(Event::End(locals));
-        }
+    /// Closes the innermost scope, `id`'s.
+    fn close_scope(&mut self, id: ExprId) {
+        let locals = self.scopes.pop().expect("a scope is open");
+        self.end((id, When::Scope), locals.into_iter().rev().collect());
     }
 
-    fn close_scope(&mut self) {
-        self.end_scopes(self.scopes.len() - 1);
-        self.scopes.pop();
-    }
-
-    fn declare(&mut self, l: LocalId) {
+    fn declare(&mut self, l: LocalId, at: DropPoint) {
         self.scopes.last_mut().expect("a scope is open").push(l);
-        self.emit(Event::Declare(l));
+        self.emit(Event::Declare(l, at));
     }
 
-    fn bind(&mut self, l: LocalId, line: usize) {
-        self.emit(Event::Set { place: Place::local(l), how: Set::Bind, line });
+    fn bind(&mut self, l: LocalId, line: usize, at: DropPoint) {
+        self.emit(Event::Set { place: Place::local(l), how: Set::Bind, line, at });
     }
 
     fn project(
@@ -619,19 +630,47 @@ impl Lower<'_> {
         self.scopes.push(Vec::new());
         for s in &b.stmts {
             match s {
-                Stmt::Let { id, init, line, .. } => self.let_stmt(*id, init.as_ref(), *line)?,
-                Stmt::Expr { expr, .. } => self.value(expr, Site::Temp)?,
+                Stmt::Let { id, init: None, line, .. } => self.let_stmt(*id, None, *line)?,
+                Stmt::Let { id, init: Some(e), line, .. } => {
+                    self.open(e.id);
+                    self.let_stmt(*id, Some(e), *line)?;
+                    self.discard(*id);
+                    self.close(e.id);
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.open(expr.id);
+                    self.value(expr, Site::Temp)?;
+                    self.own(expr);
+                    self.close(expr.id);
+                }
                 Stmt::LetPat { pat, init, .. } => {
+                    self.open(init.id);
                     let m = self.matched(init)?;
                     self.bind_pattern(&m, pat)?;
+                    self.close(init.id);
                 }
             }
         }
         if let Some(tail) = &b.tail {
+            self.open(tail.id);
             self.value(tail, site)?;
+            self.close(tail.id);
         }
-        self.close_scope();
+        self.close_scope(b.id);
         Ok(())
+    }
+
+    /// `let _ = e;` names nothing: what needs dropping goes at once, and
+    /// `_` has no value after.
+    fn discard(&mut self, id: ExprId) {
+        let l = self.t.program.bindings[&id];
+        let i = l.0 as usize;
+        if self.t.program.locals[i].name == "_" && self.needs_drop(&self.t.locals[i].ty) {
+            let at = (id, When::Scope);
+            self.scopes.last_mut().expect("a scope is open").retain(|x| *x != l);
+            self.end(at, vec![l]);
+            self.emit(Event::Declare(l, at));
+        }
     }
 
     fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>, line: usize) -> R<()> {
@@ -692,9 +731,9 @@ impl Lower<'_> {
         if let Some((place, kind, cut)) = view {
             self.project(place, kind, Some(local), cut, line);
         }
-        self.declare(local);
+        self.declare(local, (id, When::Bound));
         if init.is_some() {
-            self.bind(local, line);
+            self.bind(local, line, (id, When::Bound));
         }
         Ok(())
     }
@@ -724,7 +763,7 @@ impl Lower<'_> {
         // this small frame, not every kind's locals, which a debug build
         // does not share (detrytus #164).
         match &e.kind {
-            ExprKind::Try(x) => self.try_expr(x),
+            ExprKind::Try(x) => self.try_expr(e.id, x),
             ExprKind::Cast { expr, .. } => self.value(expr, Site::Temp),
             ExprKind::Binary { op: BinOp::LogAnd | BinOp::LogOr, lhs, rhs } => {
                 self.value(lhs, Site::Temp)?;
@@ -746,7 +785,9 @@ impl Lower<'_> {
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args),
             // Not places here: their base is a temporary.
             ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
-                self.root(e).map(|_| ())
+                self.root(e)?;
+                self.part_taken(e, site);
+                Ok(())
             }
             _ => self.other_value(e, site),
         }
@@ -768,7 +809,7 @@ impl Lower<'_> {
             }
             ExprKind::Unary { expr, .. } => self.value(expr, Site::Temp)?,
             ExprKind::Assign { op, target, value } => {
-                self.assign(op.is_some(), target, value, e.line)?
+                self.assign(op.is_some(), target, value, e)?
             }
             ExprKind::Closure { .. } => self.closure(e),
             ExprKind::Range { lo, hi } => {
@@ -805,7 +846,7 @@ impl Lower<'_> {
             ExprKind::For { mode, var_id, iter, body, .. } => {
                 let var = self.t.program.bindings[var_id];
                 let borrows = self.for_borrow(*mode, var, iter, e.line)?;
-                self.loop_body(Head::For(var, e.line), body)?;
+                self.loop_body(Head::For(var, *var_id, e.line), body)?;
                 // The borrows end when the loop does, as a call's
                 // arguments' end at the call: they are live in every
                 // round, whether or not the round uses the variable.
@@ -819,17 +860,14 @@ impl Lower<'_> {
                 if let Some(v) = v {
                     self.value(v, Site::Return)?;
                 }
-                self.end_scopes(0);
+                self.leave((e.id, When::Exit), 0, 0);
                 self.cur = None;
             }
             ExprKind::Break | ExprKind::Continue => {
                 let lp = self.loops.last().expect("the checker keeps these in loops");
-                let (to, depth) = if matches!(e.kind, ExprKind::Break) {
-                    (lp.exit, lp.depth)
-                } else {
-                    (lp.head, lp.depth)
-                };
-                self.end_scopes(depth);
+                let to = if matches!(e.kind, ExprKind::Break) { lp.exit } else { lp.head };
+                let (depth, temps) = (lp.depth, lp.temps);
+                self.leave((e.id, When::Exit), depth, temps);
                 self.jump(to);
             }
             ExprKind::Try(_)
@@ -853,6 +891,7 @@ impl Lower<'_> {
     fn for_borrow(&mut self, mode: Mode, var: LocalId, iter: &Expr, line: usize) -> R<Vec<usize>> {
         if !matches!(self.t.types.get(&iter.id), Some(Ty::Slice(_))) {
             self.value(iter, Site::Temp)?;
+            self.own(iter);
             if !self.holds(iter) {
                 return Ok(Vec::new());
             }
@@ -876,11 +915,11 @@ impl Lower<'_> {
 
     /// `x?`: takes `x`'s value. A `None` or an `Err` returns from the
     /// function, ending every scope (section 18).
-    fn try_expr(&mut self, x: &Expr) -> R<()> {
+    fn try_expr(&mut self, id: ExprId, x: &Expr) -> R<()> {
         self.value(x, Site::Temp)?;
         let from = self.cur;
         self.cur = self.fork(from);
-        self.end_scopes(0);
+        self.leave((id, When::Exit), 0, 0);
         self.cur = self.fork(from);
         Ok(())
     }
@@ -1020,11 +1059,17 @@ impl Lower<'_> {
             }
             return Ok(());
         }
-        let site = match usage {
-            Usage::Value(site) => site,
-            _ => Site::Temp,
-        };
-        self.value(e, site)
+        match usage {
+            // Who takes the value owns it.
+            Usage::Value(site) => self.value(e, site),
+            // A part of a temporary is looked at where it is.
+            Usage::Borrow if is_part(e) => self.root(e).map(|_| ()),
+            _ => {
+                self.value(e, Site::Temp)?;
+                self.own(e);
+                Ok(())
+            }
+        }
     }
 
     #[inline(never)]
@@ -1042,7 +1087,8 @@ impl Lower<'_> {
                     Site::Assign if self.depth_of(place.root) > self.assign_into => Site::AssignOut,
                     s => s,
                 };
-                self.emit(Event::Use { place, how: Use::Move(site), line: e.line });
+                let how = Use::Move(site, Some((e.id, When::Moved)));
+                self.emit(Event::Use { place, how, line: e.line });
             }
             (Usage::Value(_), Root::Static(name)) if !copy => {
                 return self.err(e.line, format!("the static `{name}` cannot be moved out of: a static lives for the whole program"));
@@ -1102,6 +1148,7 @@ impl Lower<'_> {
             return self.inside(e);
         }
         self.value(e, Site::Temp)?;
+        self.own(e);
         self.temp_outlived(e)
     }
 
@@ -1140,17 +1187,22 @@ impl Lower<'_> {
         }
     }
 
-    fn assign(&mut self, compound: bool, target: &Expr, value: &Expr, line: usize) -> R<()> {
+    fn assign(&mut self, compound: bool, target: &Expr, value: &Expr, e: &Expr) -> R<()> {
+        let (line, at) = (e.line, (e.id, When::Old));
         let saved = self.assign_into;
         self.assign_into = self.target_depth(target);
         let r = self.value(value, if compound { Site::Temp } else { Site::Assign });
         self.assign_into = saved;
         r?;
+        let made = self.own(value);
         let root = self.root(target)?;
         if let Root::Local(place) = &root {
             let how = if compound { Set::Compound } else { Set::Assign };
-            self.emit(Event::Set { place: place.clone(), how, line });
+            self.emit(Event::Set { place: place.clone(), how, line, at });
+        } else if self.needs_drop(self.ty(target)) {
+            self.emit(Event::Old(at, self.ty(target).clone()));
         }
+        self.take(made, line);
         if self.holds(value) {
             self.assign_holder(&root, target, value, line, None)?;
         }
@@ -1262,6 +1314,7 @@ impl Lower<'_> {
             _ => args.iter().map(|_| (Mode::Let, Site::Temp)).collect(),
         };
         self.calls.push(Vec::new());
+        self.passed.push(Vec::new());
         for (a, (m, site)) in args.iter().zip(&modes) {
             self.arg(&a.expr, *m, *site)?;
         }
@@ -1282,6 +1335,7 @@ impl Lower<'_> {
         sig: &crate::check::FnSig,
     ) -> R<()> {
         self.calls.push(Vec::new());
+        self.passed.push(Vec::new());
         let mut taken = None;
         match sig.kind {
             FnKind::Fn => self.operand(callee, Usage::Borrow)?,
@@ -1294,7 +1348,7 @@ impl Lower<'_> {
             self.arg(&a.expr, *m, Site::Sink)?;
         }
         if let Some(place) = taken {
-            self.take_called(place, callee.line);
+            self.take_called(place, callee.id, callee.line);
         }
         self.finish_call(e)?;
         // A closure written outside generic code has its body checked at
@@ -1310,6 +1364,7 @@ impl Lower<'_> {
 
     fn method_call(&mut self, e: &Expr, recv: &Expr, args: &[Arg]) -> R<()> {
         self.calls.push(Vec::new());
+        self.passed.push(Vec::new());
         let def = self.t.methods.get(&e.id).copied();
         let params = match &def {
             Some(def) => {
@@ -1318,7 +1373,10 @@ impl Lower<'_> {
                 match mode {
                     Mode::Let => self.operand(recv, Usage::Borrow)?,
                     Mode::Inout => self.operand(recv, Usage::Exclusive(ProjKind::Reserved))?,
-                    Mode::Sink => self.operand(recv, Usage::Value(Site::Sink))?,
+                    Mode::Sink => {
+                        self.operand(recv, Usage::Value(Site::Sink))?;
+                        self.pass(recv);
+                    }
                 }
                 self.temp_outlived(recv)?;
                 self.argument_holds(recv, mode == Mode::Sink);
@@ -1397,7 +1455,10 @@ impl Lower<'_> {
         match m {
             Mode::Let => self.operand(e, Usage::Borrow)?,
             Mode::Inout => self.operand(e, Usage::Exclusive(ProjKind::Exclusive))?,
-            Mode::Sink => self.value(e, site)?,
+            Mode::Sink => {
+                self.value(e, site)?;
+                self.pass(e);
+            }
         }
         self.temp_outlived(e)?;
         self.argument_holds(e, m == Mode::Sink);
@@ -1411,7 +1472,7 @@ impl Lower<'_> {
         let Ty::Closure(c, _) = self.ty(e) else { unreachable!("a closure's type") };
         for k in &self.t.adts.closures[c.0 as usize].captures {
             let how = match k.mode {
-                CaptureMode::Move => Use::Move(Site::Literal),
+                CaptureMode::Move => Use::Move(Site::Literal, Some((e.id, When::Moved))),
                 CaptureMode::Let | CaptureMode::Copy | CaptureMode::Inout => Use::Read,
             };
             self.emit(Event::Use { place: Place::local(k.place), how, line: e.line });
@@ -1419,6 +1480,8 @@ impl Lower<'_> {
     }
 
     fn finish_call(&mut self, e: &Expr) -> R<()> {
+        let passed = self.passed.pop().expect("pushed by the call");
+        self.take(passed, e.line);
         let borrows = self.calls.pop().expect("pushed by the call");
         self.emit(Event::Call { borrows, line: e.line });
         // A generic function's array of its parameter, at a type that
@@ -1441,7 +1504,9 @@ impl Lower<'_> {
     fn if_chain(&mut self, links: &[IfLink], otherwise: Option<&Block>, site: Site) -> R<()> {
         let mut ends = Vec::new();
         for link in links {
+            self.open(link.cond.id);
             self.value(&link.cond, Site::Temp)?;
+            self.close(link.cond.id);
             let from = self.cur;
             self.cur = self.fork(from);
             self.block(&link.then, site)?;
@@ -1465,18 +1530,22 @@ impl Lower<'_> {
         otherwise: Option<&Block>,
         site: Site,
     ) -> R<()> {
+        self.open(scrutinee.id);
         let m = self.matched(scrutinee)?;
         let from = self.cur;
         self.cur = self.fork(from);
         self.scopes.push(Vec::new());
         self.bind_pattern(&m, pat)?;
         self.block(then, site)?;
-        self.close_scope();
+        self.close_scope(pat.id);
+        self.end_temps((pat.id, When::Subject));
         let matched = self.cur;
         self.cur = self.fork(from);
         if let Some(b) = otherwise {
             self.block(b, site)?;
         }
+        self.end_temps((scrutinee.id, When::Fail));
+        self.shut();
         let other = self.cur;
         self.join(&[matched, other]);
         Ok(())
@@ -1489,31 +1558,53 @@ impl Lower<'_> {
         let head = self.node();
         self.jump(head);
         self.cur = Some(head);
+        let temps = self.open.len();
         let matched = match start {
             Head::Cond(c) => {
+                self.open(c.id);
                 self.value(c, Site::Temp)?;
+                self.close(c.id);
                 None
             }
-            Head::Let(pat, scrutinee) => Some((pat, self.matched(scrutinee)?)),
+            Head::Let(pat, scrutinee) => {
+                self.open(scrutinee.id);
+                Some((pat, self.matched(scrutinee)?))
+            }
             Head::Loop | Head::For(..) => None,
         };
         let exit = self.node();
         let test = self.cur;
-        if !matches!(start, Head::Loop) {
-            self.edge(test, exit);
+        match start {
+            Head::Loop => {}
+            Head::Let(_, scrutinee) => {
+                self.cur = self.fork(test);
+                self.end_temps((scrutinee.id, When::Fail));
+                self.jump(exit);
+            }
+            Head::Cond(_) | Head::For(..) => self.edge(test, exit),
         }
         self.cur = self.fork(test);
-        self.loops.push(Loop { head, exit, depth: self.scopes.len() });
+        self.loops.push(Loop { head, exit, depth: self.scopes.len(), temps });
         self.scopes.push(Vec::new());
-        if let Head::For(v, line) = start {
-            self.declare(v);
-            self.bind(v, line);
+        if let Head::For(v, id, line) = start {
+            self.declare(v, (id, When::Bound));
+            self.bind(v, line, (id, When::Bound));
         }
-        if let Some((pat, m)) = matched {
-            self.bind_pattern(&m, pat)?;
+        if let Some((pat, m)) = &matched {
+            self.bind_pattern(m, pat)?;
         }
         self.block(body, Site::Temp)?;
-        self.close_scope();
+        // `while` and `loop` have no names of their own.
+        let scope = match start {
+            Head::For(_, id, _) => id,
+            Head::Let(pat, _) => pat.id,
+            Head::Cond(_) | Head::Loop => body.id,
+        };
+        self.close_scope(scope);
+        if let Some((pat, _)) = matched {
+            self.end_temps((pat.id, When::Subject));
+            self.shut();
+        }
         self.loops.pop();
         self.jump(head);
         self.cur = Some(exit);
@@ -1521,6 +1612,7 @@ impl Lower<'_> {
     }
 
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], site: Site) -> R<()> {
+        self.open(scrutinee.id);
         let m = self.matched(scrutinee)?;
         let from = self.cur;
         let mut ends = Vec::new();
@@ -1528,37 +1620,47 @@ impl Lower<'_> {
             self.cur = self.fork(from);
             self.scopes.push(Vec::new());
             self.bind_pattern(&m, &arm.pat)?;
+            self.open(arm.body.id);
             self.value(&arm.body, site)?;
-            self.close_scope();
+            self.close(arm.body.id);
+            self.close_scope(arm.pat.id);
+            self.end_temps((arm.pat.id, When::Subject));
             ends.push(self.cur);
         }
+        self.shut();
         self.join(&ends);
         Ok(())
     }
 
     /// What a `match`, `if let`, `while let` or `let` pattern takes apart:
-    /// a place, read where it is, or a temporary.
-    fn scrutinee(&mut self, e: &Expr) -> R<Root> {
+    /// a place, read where it is, or a temporary, with where it is if it
+    /// owns its value.
+    fn scrutinee(&mut self, e: &Expr) -> R<(Root, Option<Place>)> {
         if !is_place(self.t, e) {
-            self.value(e, Site::Temp)?;
-            return Ok(Root::Temp);
+            if is_part(e) {
+                self.root(e)?;
+            } else {
+                self.value(e, Site::Temp)?;
+                self.own(e);
+            }
+            return Ok((Root::Temp, self.temp_place(e)));
         }
         let root = self.root(e)?;
         if let Root::Local(p) = &root {
             self.emit(Event::Use { place: p.clone(), how: Use::Read, line: e.line });
         }
-        Ok(root)
+        Ok((root, None))
     }
 
     /// `scrutinee`, with what a temporary that holds a borrow holds: its
     /// bindings hold it in turn (section 26).
     fn matched(&mut self, e: &Expr) -> R<Matched> {
-        let root = self.scrutinee(e)?;
+        let (root, temp) = self.scrutinee(e)?;
         let held = match root {
             Root::Temp if self.holds(e) => self.sources_for(e, &self.who(e))?,
             _ => Vec::new(),
         };
-        Ok(Matched { root, held })
+        Ok(Matched { root, temp, held })
     }
 
     /// Declares the names `pat` binds in the open scope, each given its
@@ -1567,18 +1669,18 @@ impl Lower<'_> {
         let mut found = Vec::new();
         bindings(self.t, pat, Vec::new(), &mut found);
         for b in &found {
-            self.take_part(m, b)?;
+            self.take_part(m, b, pat.id)?;
         }
         for b in found {
-            self.declare(b.local);
-            self.bind(b.local, b.line);
+            self.declare(b.local, (pat.id, When::Bound));
+            self.bind(b.local, b.line, (pat.id, When::Bound));
         }
         Ok(())
     }
 
     /// What binding `l` gets of the matched place (section 5): an owned
     /// part moves or copies into it; a borrowed one is projected.
-    fn take_part(&mut self, m: &Matched, b: &Bound) -> R<()> {
+    fn take_part(&mut self, m: &Matched, b: &Bound, pat: ExprId) -> R<()> {
         let (l, line) = (b.local, b.line);
         // An owned part that holds a borrow holds what the whole held.
         let owned = self.t.locals[l.0 as usize].kind == LocalKind::Pattern(Hold::Owned);
@@ -1589,18 +1691,29 @@ impl Lower<'_> {
             };
             self.hold(l, srcs, line)?;
         }
-        let Root::Local(p) = &m.root else { return Ok(()) };
-        let mut place = p.clone();
-        place.steps.extend(b.steps.iter().cloned());
         let local = &self.t.locals[l.0 as usize];
         let copy = self.t.is_copy(&local.ty, self.def);
+        let from = match (&m.root, &m.temp) {
+            (Root::Local(p), _) => p,
+            (_, Some(p)) if owned && !copy => p,
+            _ => return Ok(()),
+        };
+        // Alternatives that find it in different variants each move their
+        // own part, and the value has only one of them.
+        if owned && b.cut && self.needs_drop(&local.ty) {
+            return self.take_alternatives(from, b, pat);
+        }
+        let p = from;
+        let mut place = p.clone();
+        place.steps.extend(b.steps.iter().cloned());
         let hold = match local.kind {
             LocalKind::Pattern(h) => h,
             _ => unreachable!("a pattern binds a pattern local"),
         };
         match hold {
             Hold::Owned => {
-                let how = if copy { Use::Read } else { Use::Move(Site::Bind) };
+                let at = Some((pat, When::Bound));
+                let how = if copy { Use::Read } else { Use::Move(Site::Bind, at) };
                 self.emit(Event::Use { place, how, line });
             }
             Hold::Exclusive => {
@@ -1619,6 +1732,8 @@ impl Lower<'_> {
 /// borrows it holds.
 struct Matched {
     root: Root,
+    /// A temporary that owns its value, or the part of one matched.
+    temp: Option<Place>,
     held: Vec<Held>,
 }
 
@@ -1627,6 +1742,8 @@ struct Bound {
     local: LocalId,
     /// The path from the matched value to its part.
     steps: Vec<Step>,
+    /// The path in each alternative, each once.
+    paths: Vec<Vec<Step>>,
     /// Bound in alternatives at different parts: `steps` is their common
     /// part, which holds the binding's part without being it.
     cut: bool,
@@ -1651,13 +1768,19 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
             let Some(&l) = t.program.bindings.get(&p.id) else { return };
             match out.iter_mut().find(|b| b.local == l) {
                 Some(b) => {
+                    if !b.paths.contains(&path) {
+                        b.paths.push(path.clone());
+                    }
                     if b.steps != path {
                         let common = b.steps.iter().zip(&path).take_while(|(x, y)| x == y).count();
                         b.steps.truncate(common);
                         b.cut = true;
                     }
                 }
-                None => out.push(Bound { local: l, steps: path, cut: false, line: p.line }),
+                None => {
+                    let paths = vec![path.clone()];
+                    out.push(Bound { local: l, steps: path, paths, cut: false, line: p.line });
+                }
             }
         }
         PatKind::Tuple { pats, .. } => {
@@ -1693,6 +1816,11 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
         | PatKind::Range { .. }
         | PatKind::Path(_) => {}
     }
+}
+
+/// Whether `e` is a field or an element, of a place or of a temporary.
+fn is_part(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. })
 }
 
 /// How a view holds what it views: as the `from` parameter's mode does.

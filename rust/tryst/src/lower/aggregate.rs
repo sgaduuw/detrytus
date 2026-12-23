@@ -1,7 +1,7 @@
 //! Structs, enums, tuples and arrays in memory (docs/tryst.md sections 3
 //! and 16, abi.md 1.2 and 1.3): built where they are wanted, field by
-//! field, and copied byte for byte, which is what a move is in stage 1
-//! and 2 (they have no drops). A generic struct's or enum's fields are
+//! field, and copied byte for byte, which is what a move is: what it was
+//! moved from is not dropped (`drop`). A generic struct's or enum's fields are
 //! laid out at its type arguments.
 
 use super::{Loc, Lower, R, Reg, width};
@@ -78,11 +78,6 @@ impl Lower<'_, '_> {
             self.write(loc, ty, &v);
             return Ok(());
         }
-        if is_place(self.t, e) {
-            let src = self.place(e)?;
-            self.copy(loc, &src, ty);
-            return Ok(());
-        }
         // A call's result, which a chain of calls builds at each level, is
         // here, and the rest in `init_other_at`, for this frame's size
         // (detrytus #164).
@@ -92,20 +87,23 @@ impl Lower<'_, '_> {
             }
             kind => matches!(kind, ExprKind::MethodCall { .. }),
         };
-        if !call {
-            return self.init_other_at(loc, ty, e);
-        }
         match &e.kind {
-            ExprKind::Call { callee, args } => self.call(e, callee, args, Some(loc)),
+            ExprKind::Call { callee, args } if call => self.call(e, callee, args, Some(loc)),
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, Some(loc)),
-            _ => unreachable!("a call, above"),
-        }
-        .map(|_| ())
+            _ => self.init_other_at(loc, ty, e).map(|()| Vec::new()),
+        }?;
+        self.made(e, loc);
+        Ok(())
     }
 
     #[inline(never)]
     fn init_other_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
         let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
+        if is_place(self.t, e) {
+            let src = self.place(e)?;
+            self.copy(loc, &src, ty);
+            return Ok(());
+        }
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
                 let size = i128::from(self.t.layout(et).size);
@@ -174,7 +172,7 @@ impl Lower<'_, '_> {
                 }
             }
             (ExprKind::Try(x), _) => {
-                if let Some(part) = self.try_payload(x)? {
+                if let Some(part) = self.try_payload(e, x)? {
                     self.copy(loc, &part, ty);
                 }
             }

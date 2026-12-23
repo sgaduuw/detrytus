@@ -5,7 +5,7 @@
 
 use super::{Held, Lower, R, Root, Usage};
 use crate::check::{constant_index, is_place};
-use crate::flow::{Ends, Event, Place, Site, Use};
+use crate::flow::{Ends, Event, Place, Site, Use, When};
 use crate::lower::kept;
 use crate::syntax::*;
 use crate::types::Ty;
@@ -43,11 +43,13 @@ impl Lower<'_> {
         parts: impl Iterator<Item = &'e Expr>,
         line: usize,
     ) -> R<()> {
-        let mut borrows = Vec::new();
+        let (mut borrows, mut taken) = (Vec::new(), Vec::new());
         for x in parts {
             self.value(x, Site::Literal)?;
+            taken.extend(self.own(x));
             borrows.extend(self.keep(self.lasting_sources(x), Ends::Expr, x.line));
         }
+        self.take(taken, line);
         self.used(borrows, line);
         Ok(())
     }
@@ -55,7 +57,7 @@ impl Lower<'_> {
     /// The operands of a comparison, read where they are (sections 8 and
     /// 15): an aggregate on the left is kept while the right one runs.
     pub(super) fn compared(&mut self, lhs: &Expr, rhs: &Expr) -> R<()> {
-        let root = self.scrutinee(lhs)?;
+        let (root, _) = self.scrutinee(lhs)?;
         let mut borrows = Vec::new();
         if let Root::Local(place) = root
             && kept(self.ty(lhs))
@@ -121,14 +123,16 @@ impl Lower<'_> {
             return Ok(Some(place));
         }
         self.operand(callee, Usage::Value(Site::Call))?;
+        self.pass(callee);
         Ok(None)
     }
 
     /// Moves the called value `place` into its call, whose first borrow it
     /// was.
-    pub(super) fn take_called(&mut self, place: Place, line: usize) {
+    pub(super) fn take_called(&mut self, place: Place, callee: ExprId, line: usize) {
         let own = self.calls.last_mut().expect("the call is open").remove(0);
         self.used(vec![own], line);
-        self.emit(Event::Use { place, how: Use::Move(Site::Call), line });
+        let how = Use::Move(Site::Call, Some((callee, When::Moved)));
+        self.emit(Event::Use { place, how, line });
     }
 }

@@ -9,6 +9,7 @@ use detrytus_tryst::check::{Typed, check};
 use detrytus_tryst::exclusive::check_exclusive;
 use detrytus_tryst::load;
 use detrytus_tryst::moves::check_moves;
+use detrytus_tryst::resolve::Def;
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -27,13 +28,21 @@ fn typed(src: &str) -> Result<Typed, String> {
     check(p).map_err(|e| e.to_string())
 }
 
-/// Both checks' verdict: the names of the locals that may be moved, or
-/// the first error as printed (the type check's included).
+/// Both checks' verdict: the names of the locals with a drop flag, or the
+/// first error as printed (the type check's included).
 fn run(src: &str) -> Result<HashSet<String>, String> {
     let t = typed(src)?;
     let info = check_moves(&t).map_err(|e| e.to_string())?;
     check_exclusive(&t).map_err(|e| e.to_string())?;
-    Ok(info.maybe_moved.iter().map(|l| t.program.locals[l.0 as usize].name.clone()).collect())
+    // The prelude's own are not the test's.
+    let ours = |def: &Def| match def {
+        Def::Fn(i) | Def::Method(i, _) | Def::TraitMethod(i, _) => {
+            t.program.meta[i.0].file.ends_with("main.tst")
+        }
+        _ => unreachable!("a body is a function's"),
+    };
+    let flagged = info.flagged().filter(|(def, _)| ours(def));
+    Ok(flagged.map(|(_, l)| t.program.locals[l.0 as usize].name.clone()).collect())
 }
 
 fn ok(src: &str) -> HashSet<String> {
@@ -51,7 +60,7 @@ fn refused(src: &str, line: usize, msg: &str) {
     }
 }
 
-const S: &str = "struct S { x: Word, inner: In }\nstruct In { v: Word }\n\
+const S: &str = "struct S { x: Word, inner: In }\nstruct In { v: Word } impl Drop for In { fn drop(inout self) {} }\n\
                  fn eat(sink s: S) {}\nfn eat_in(sink i: In) {}\nfn read(s: S) {}\n\
                  fn make() -> S { S { x: 1, inner: In { v: 2 } } }\n";
 
@@ -567,20 +576,20 @@ fn a_borrow_assigned_within_its_block() {
 }
 
 #[test]
-fn a_generic_body_is_checked_and_its_drop_flags_left_to_its_instances() {
+fn a_generic_body_is_checked_and_listed_as_written() {
     // Moving a `T` twice is refused in the body as written.
     refused(
         "fn f[T](sink x: T) {\n let a = x;\n let b = x;\n}",
         3,
         "`x` is used after it was moved",
     );
-    // Moved on one path: a flag for the non-generic body, none for the
-    // generic one, whose instance at a Copy type needs none.
-    let src = "struct S { a: Word }\nfn eat(sink s: S) {}\nfn take[T](sink t: T) {}\n";
+    // Moved on one path: a flag, which an instance at a type that needs no
+    // dropping leaves out (tests/drops_run.rs).
+    let src = "struct S { a: Word } impl Drop for S { fn drop(inout self) {} }\nfn eat(sink s: S) {}\nfn take[T](sink t: T) {}\n";
     let moved = ok(&format!("{src}fn f(c: bool, sink s: S) {{ if c {{ eat(s); }} }}"));
     assert!(moved.contains("s"), "{moved:?}");
     let moved = ok(&format!("{src}fn g[T](c: bool, sink t: T) {{ if c {{ take(t); }} }}"));
-    assert!(moved.is_empty(), "{moved:?}");
+    assert!(moved.contains("t"), "{moved:?}");
 }
 
 // --- stage 2: projections, tuples, generics, `?`, `if let`, `while let` --------
@@ -923,9 +932,9 @@ fn trait_default_bodies_are_checked() {
         4,
         "cannot pass `self` `inout`",
     );
-    // Generic, so its drop flags are its instances'.
+    // Listed as written: an instance leaves out what needs no dropping.
     let moved = ok("trait Tr {\n fn g(sink self, c: bool) { if c { let a = self; } }\n}");
-    assert!(moved.is_empty(), "{moved:?}");
+    assert!(moved.contains("self"), "{moved:?}");
 }
 
 #[test]
