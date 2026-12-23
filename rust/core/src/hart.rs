@@ -112,7 +112,8 @@ struct Window {
 /// Decoded code: per physical page, for each tryte a fetch may start
 /// at, its index in `fetched` plus one (0 for none yet). The bus counts stores
 /// to any word cached here, and the whole cache is dropped when that
-/// count moves, so it never runs code that has since changed.
+/// count moves (unless strict, `Memory::strict_fence_i`), so it never
+/// runs code that has since changed.
 #[derive(Default)]
 struct CodeCache {
     window: Option<Window>,
@@ -712,7 +713,8 @@ impl Hart {
     /// (`Memory::fence_i`: parallel mode's). Compiled code from this
     /// hart's code is stale with it, so an accelerator drops its own
     /// when this moves (isa.md 7.12). It never moves on rounds mode's
-    /// bus, where every hart sees a code write at once.
+    /// bus, where every hart sees a code write at once, unless strict
+    /// (`Memory::strict_fence_i`).
     pub fn code_drops(&self) -> u64 {
         self.code_drops
     }
@@ -1422,7 +1424,8 @@ impl Hart {
             // caches, so these hold already: nothing is reordered, and
             // decoded code, kept by physical page and offset, is dropped by
             // every hart once a store hits a decoded word (`code_writes`),
-            // so `fence.i` finds nothing stale.
+            // so `fence.i` finds nothing stale, unless strict
+            // (`Memory::strict_fence_i`).
             Kind::Fence => {
                 let (pred, succ) = fence_sets(d);
                 bus.fence(pred, succ);
@@ -1476,4 +1479,37 @@ impl Hart {
 #[inline]
 fn fence_sets(d: &Decoded) -> (i64, i64) {
     (low(d.imm, 4), field(d.imm, 4, 4))
+}
+
+#[cfg(test)]
+mod strict_fence_i_tests {
+    use super::*;
+    use crate::bus::{Bus, PAGE};
+    use crate::memory::Context;
+
+    fn addi(imm: i64) -> i64 {
+        let a0 = isa::reg_number("a0").unwrap();
+        isa::encode(isa::by_name("addi").unwrap(), &[("rd", a0), ("rs1", a0), ("imm", imm)])
+            .unwrap()
+    }
+
+    /// Under strict the miss that sees the count moved keeps the decoded
+    /// code and adopts the count, so the next fetch of the kept word is a
+    /// hit (`fetch`), not another trip through `fetch_miss`.
+    #[test]
+    fn a_strict_miss_adopts_the_code_write_count() {
+        let at = 2 * PAGE;
+        let mut bus = Bus::new(5);
+        bus.strict_fence_i = true;
+        bus.write(&mut Context::new(0), at, 3, addi(1)).unwrap();
+        let mut hart = Hart::new(0);
+        hart.pc = at;
+        hart.step(&mut bus).unwrap();
+        bus.write(&mut Context::new(0), at, 3, addi(100)).unwrap();
+        assert_eq!(bus.code_writes(), 1);
+        hart.pc = at;
+        hart.step(&mut bus).unwrap();
+        assert_eq!(hart.reg("a0").unwrap(), 2, "the old word");
+        assert_eq!(hart.code.writes, bus.code_writes(), "the count adopted: later fetches hit");
+    }
 }

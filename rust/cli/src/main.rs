@@ -308,7 +308,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
 /// counts rounds or reads one order of every instruction, which parallel
 /// mode has not, the RAM layout it does not run on, and the JIT, refused
 /// rather than turned off quietly, so a run without it is never taken for
-/// one with it.
+/// one with it, and `--strict-fence-i`, which needs a schedule it can repeat.
 fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
     let refused = if run.max_steps.is_some() {
         "--threads takes no --max-steps: parallel mode has no rounds to count"

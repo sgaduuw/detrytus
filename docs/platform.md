@@ -325,7 +325,7 @@ parts below say what to rely on instead.
 | `fence`, `aq`, `rl` | nothing to order | host barriers |
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
 | `sc` after its address moved to another physical word | stores to the new word | fails |
-| Code another hart wrote | seen at once (under `--strict-fence-i`, only after `fence.i`, for any writer) | seen after `fence.i`; sooner only as a best effort |
+| Code another hart wrote | seen at once (under `--strict-fence-i`, a word a hart decoded is seen only after its `fence.i`) | seen after `fence.i`; sooner only as a best effort |
 | `time` | the round count | microseconds of the host's monotonic clock |
 | Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after parallel mode's own figures, in microseconds of host time (by default; Time and devices) |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
@@ -583,7 +583,7 @@ is kept. The machine has one store of compiled code, by physical page
 hart a lookaside onto it: code one hart compiled the others run, a
 page's compiled code is dropped for all of them, and its memory is
 freed once the last hart running it lets go. In rounds mode every hart
-therefore sees new code at once, `fence.i` or not. Parallel mode keeps
+therefore by default sees new code at once, `fence.i` or not. Parallel mode keeps
 that invalidation as a best effort only. The store counts a code write,
 and another hart drops its decoded code at the first fetch that sees
 the new count, and its compiled code from the page before the first
