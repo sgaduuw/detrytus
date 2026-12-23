@@ -583,13 +583,13 @@ is kept. The machine has one store of compiled code, by physical page
 hart a lookaside onto it: code one hart compiled the others run, a
 page's compiled code is dropped for all of them, and its memory is
 freed once the last hart running it lets go. In rounds mode every hart
-therefore by default sees new code at once, `fence.i` or not. Parallel mode keeps
-that invalidation as a best effort only. The store counts a code write,
-and another hart drops its decoded code at the first fetch that sees
-the new count, and its compiled code from the page before the first
-block it runs after, which is as soon as the count reaches its core: no
-barrier makes that prompt, but nothing holds it back either. Code a
-hart compiles from its decoded code while the count is on its way is
+therefore sees new code at once by default, `fence.i` or not. Parallel
+mode keeps that invalidation as a best effort only. The store counts a
+code write, and another hart drops its decoded code at the first fetch
+that sees the new count, and its compiled code from the page before the
+first block it runs after, which is as soon as the count reaches its
+core: no barrier makes that prompt, but nothing holds it back either.
+Code a hart compiles from its decoded code while the count is on its way is
 dropped with it, and a hart that sees the new count reads the code
 after it, so it decodes the stored word. A hart that was decoding the
 word as the store landed may decode the old instruction; it runs it,

@@ -419,8 +419,9 @@ impl TryteRam {
 
     /// A store hit decoded code on `page`: count a code write there and
     /// forget the page's words. Every hart drops all its decoded code on
-    /// seeing the RAM's count move (unless strict, `Memory::strict_fence_i`), and its compiled code built from
-    /// this page; other pages' words stay decoded (#203).
+    /// seeing the RAM's count move (unless strict,
+    /// `Memory::strict_fence_i`), and its compiled code built from this
+    /// page; other pages' words stay decoded (#203).
     fn hit_code(&mut self, page: i64) {
         self.code_writes += 1;
         *self.page_writes.entry(page).or_insert(0) += 1;
