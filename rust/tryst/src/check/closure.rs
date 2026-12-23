@@ -840,9 +840,11 @@ impl<'p> Checker<'p> {
     /// How expression `e`, used as `how` says, uses the captured names.
     fn uses(&self, e: &Expr, how: How, caps: &mut Caps) {
         // A part of a place used as a whole: moving a field that is not
-        // Copy moves out of the root, changing one changes the root.
-        let part = |c: &Self| match how {
-            How::Move if c.types.get(&e.id).is_some_and(|t| c.copy(t)) => How::Read,
+        // Copy moves out of the root, but for a slice, a view that stays
+        // where it is; changing one changes the root.
+        let stays = |t: &Ty| matches!(t, Ty::Slice(_)) || self.copy(t);
+        let part = || match how {
+            How::Move if self.types.get(&e.id).is_some_and(stays) => How::Read,
             h => h,
         };
         match &e.kind {
@@ -862,7 +864,7 @@ impl<'p> Checker<'p> {
                 }
             }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
-                self.uses(expr, part(self), caps)
+                self.uses(expr, part(), caps)
             }
             // Nothing moves out of an element (section 8).
             ExprKind::Index { expr, index } => {

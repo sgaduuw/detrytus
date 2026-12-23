@@ -117,3 +117,36 @@ fn an_inout_self_method_on_a_scalar_local_compiles() {
         fn main() -> Word { let mut k = 4; k.bump(); k }";
     assert_eq!(exit(src), 5);
 }
+
+const HELD: &str = "struct W { rows: [Word], at: Word }
+fn ofw(s: [Word]) -> W from s { W { rows: s, at: 0 } }
+fn see(s: [Word]) -> Word { let mut t = 0; for x in s { t = t * 10 + x; } t }
+";
+
+/// A slice held in a field is a view: as a block's value it moves nothing,
+/// in a closure or out of one.
+#[test]
+fn a_blocks_value_of_a_held_slice_does_not_move_its_holder() {
+    let src = "fn main() -> Word { let a = [1, 2]; let w = ofw(a[..]); see({ w.rows }) + see({ w.rows }) }";
+    assert_eq!(exit(&format!("{HELD}{src}")), 24);
+}
+
+#[test]
+fn a_closure_that_gives_a_held_slice_as_a_blocks_value_is_called_twice() {
+    let src = "fn main() -> Word { let a = [1, 2]; let w = ofw(a[..]);
+        let f = fn(k: Word) see(if k == 1 { w.rows } else { w.rows[1..] }); f(1) + f(2) }";
+    assert_eq!(exit(&format!("{HELD}{src}")), 14);
+}
+
+#[test]
+fn a_closure_in_a_method_gives_a_slice_of_self_as_a_blocks_value() {
+    let src = "impl W { fn go(self) -> Word { Some(1).map(fn(k) see(match k { 1 => self.rows, _ => self.rows[1..] })).unwrap_or(0) } }
+        fn main() -> Word { let a = [1, 2]; ofw(a[..]).go() }";
+    assert_eq!(exit(&format!("{HELD}{src}")), 12);
+}
+
+#[test]
+fn a_holder_is_used_after_a_closure_gives_its_slice_as_a_blocks_value() {
+    let src = "fn main() -> Word { let a = [1, 2]; let w = ofw(a[..]); let f = fn() see({ w.rows }); f() + w.at }";
+    assert_eq!(exit(&format!("{HELD}{src}")), 12);
+}
