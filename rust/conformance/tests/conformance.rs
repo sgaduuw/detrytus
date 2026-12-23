@@ -61,6 +61,7 @@ struct Case {
     disk_blocks: Option<i64>,
     net_loopback: bool,
     device_latency: DeviceLatency,
+    strict_fence_i: bool,
     harts: i64,
     hotplug: Vec<(i64, Hotplug)>,
     expect: Table,
@@ -75,7 +76,7 @@ fn text_of(raw: &Table, defaults: &Table, key: &str) -> String {
     setting(raw, defaults, key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-const CASE_KEYS: [&str; 16] = [
+const CASE_KEYS: [&str; 17] = [
     "name",
     "program",
     "objects",
@@ -90,6 +91,7 @@ const CASE_KEYS: [&str; 16] = [
     "disk_blocks",
     "net_loopback",
     "device_latency",
+    "strict_fence_i",
     "harts",
     "hotplug",
 ];
@@ -153,6 +155,9 @@ fn check_format(path: &str, data: &Table) -> Result<(), String> {
         }
         if let Some(word) = setting(raw, defaults, "device_latency") {
             device_latency(word).map_err(|e| format!("{where_}: {e}"))?;
+        }
+        if setting(raw, defaults, "strict_fence_i").is_some_and(|v| !v.is_bool()) {
+            return Err(format!("{where_}: strict_fence_i is true or false"));
         }
         if let Some(plugs) = setting(raw, defaults, "hotplug") {
             hotplug(plugs).map_err(|e| format!("{where_}: {e}"))?;
@@ -246,6 +251,7 @@ fn load(file: &Path) -> Vec<Case> {
                 net_loopback: setting("net_loopback").is_some_and(|v| v.as_bool().unwrap()),
                 device_latency: setting("device_latency")
                     .map_or(DeviceLatency::default(), |v| device_latency(v).unwrap()),
+                strict_fence_i: setting("strict_fence_i").is_some_and(|v| v.as_bool().unwrap()),
                 harts: setting("harts").map_or(1, |v| v.as_integer().unwrap()),
                 hotplug: setting("hotplug").map_or_else(Vec::new, |v| hotplug(v).unwrap()),
                 expect: raw.get("expect").and_then(Value::as_table).cloned().unwrap_or_default(),
@@ -426,6 +432,7 @@ fn run_on<R: Ram>(
         machine.bus.poke(addr, tryte);
     }
     machine.bus.latency = case.device_latency;
+    machine.bus.strict_fence_i = case.strict_fence_i;
     machine.bus.console.feed(&case.input);
     machine.bus.console.closed = !case.console_open;
     if let Some(blocks) = case.disk_blocks.filter(|&b| b > 0) {
@@ -535,6 +542,10 @@ fn malformed_case_files_are_refused() {
         (
             format!("{GOOD}expect.exit_code = 0\ndevice_latency = 0\n"),
             "device_latency is realistic or none",
+        ),
+        (
+            format!("{GOOD}expect.exit_code = 0\nstrict_fence_i = \"yes\"\n"),
+            "strict_fence_i is true or false",
         ),
     ];
     for (text, message) in cases {

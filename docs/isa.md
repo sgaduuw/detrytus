@@ -1008,7 +1008,8 @@ writer's code stores before that load or AMO in global memory order
 (5.5, rules 2 and 4, and the load value axiom; for a message, 5.6). An
 implementation may show new code sooner, without `fence.i`, as detrytus
 does (platform.md, Rounds and parallel mode); software must not rely on
-that.
+that. `run --strict-fence-i` shows a missing one: a hart then keeps
+the code it decoded until its own `fence.i`.
 
 ### 7.13 Pseudo-instructions
 

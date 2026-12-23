@@ -11228,3 +11228,29 @@ changes. A program that uses none of this compiles to the same assembly.
     dropped by the closure and by its maker, and an element by the block
     and by its array. So the check that nothing moves out of an element
     is made where a block, a branch or an arm ends, not at each use.
+
+### 2026-12-23 · `run --strict-fence-i`: a stale word stays stale until the fence
+
+For trylobite#278: the default rounds run shows every store to code at
+once, so a kernel that forgets `fence.i` passes. Under the flag a hart
+keeps each word it decoded until its own `fence.i` (or the decode
+cache's cap), whatever wrote over it. A word it never decoded is read
+from RAM, so the rule shows only what a hart really cached.
+
+- **The JIT is refused** (`--no-jit` is required, not implied). The
+  rounds JIT has one lookaside shared by all harts and ignores a hart's
+  `fence.i`, so a compiled run would show the new word to a hart that
+  has not fenced. Turning it off quietly would let a run without the JIT
+  be taken for one with it.
+- **`--threads` is refused.** The host's schedule decides when a stale
+  word shows, so there is no deterministic test to make.
+- **Deferred: one JIT per hart.** It would let a strict run compile, at
+  the price of a store of compiled code for each hart. Not built until a
+  run is too slow without it.
+- `debug` does not take the flag.
+- **Measured: the default path costs nothing measurable.** trylobite's
+  `make benchmark` (0bcf694), rounds mode, laptop, detrytus 183b8ea
+  (base) against 7a67246: both 145,047,183 steps. Host instructions
+  (`/usr/bin/time -l`), six runs each, alternated on one disk: medians
+  594.4M base, 595.1M branch (+0.1%, inside the runs' spread of
+  590M to 598M, one base run at 637M).

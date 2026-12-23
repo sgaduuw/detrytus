@@ -43,7 +43,7 @@ const USAGE: &str = "usage: detrytus asm [-c] FILE [-o FILE] [--listing] [--mix]
        detrytus link [-o FILE] [--map] FILE...
        detrytus run [--ram-pages N] [--max-steps N] [--stats] [--trace] [--mix] [--input FILE]
                     [--profile FILE [--symbols ROOT=FILE]...]
-                    [--live] [--no-jit] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
+                    [--live] [--no-jit] [--strict-fence-i] [--harts N] [--plug TIME:HART]... [--unplug TIME:HART]...
                     [--disk FILE [--disk-blocks N]] [--net loop|user|udp:LOCAL,PEER [--mac MAC]]
                     [--forward HOST:GUEST]...
                     [--clock SECONDS] [--seed N] [--console-size ROWSxCOLUMNS]
@@ -96,6 +96,9 @@ struct RunArgs {
     forwards: Vec<(u16, u16)>,
     /// `--no-jit`: interpret every instruction.
     no_jit: bool,
+    /// `--strict-fence-i`: a hart keeps the words it decoded until its own
+    /// `fence.i`, whoever wrote over them (platform.md, Options).
+    strict_fence_i: bool,
     /// `--ram packed` (true) or `--ram tryte` (false): parallel mode's RAM
     /// layout, in rounds mode, as a diagnostic (platform.md,
     /// Reservations), or the default named.
@@ -208,6 +211,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
         mac: None,
         forwards: Vec::new(),
         no_jit: false,
+        strict_fence_i: false,
         packed: None,
         threads: false,
         clock: Source::Host,
@@ -223,6 +227,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
             "--max-steps" => run.max_steps = Some(number(&arg, args.next())?),
             "--live" => run.live = true,
             "--no-jit" => run.no_jit = true,
+            "--strict-fence-i" => run.strict_fence_i = true,
             "--ram" => run.packed = Some(packed(&arg, args.next())?),
             "--threads" => run.threads = true,
             "--stats" => run.stats = true,
@@ -267,6 +272,11 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
     if run.threads {
         threads_refusals(&run)?;
     }
+    if run.strict_fence_i && !run.no_jit {
+        return Err(usage(
+            "pass --no-jit with --strict-fence-i: the JIT's lookaside is shared by all harts",
+        ));
+    }
     if run.mac.is_some() && run.net.is_none() {
         return Err(usage("--mac needs --net"));
     }
@@ -298,7 +308,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunArgs, Fail> {
 /// counts rounds or reads one order of every instruction, which parallel
 /// mode has not, the RAM layout it does not run on, and the JIT, refused
 /// rather than turned off quietly, so a run without it is never taken for
-/// one with it.
+/// one with it, and `--strict-fence-i`, which needs a schedule it can repeat.
 fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
     let refused = if run.max_steps.is_some() {
         "--threads takes no --max-steps: parallel mode has no rounds to count"
@@ -310,6 +320,8 @@ fn threads_refusals(run: &RunArgs) -> Result<(), Fail> {
         "--threads takes no --profile: parallel mode has no one order of instructions"
     } else if run.packed == Some(false) {
         "--threads runs on packed RAM, not --ram tryte"
+    } else if run.strict_fence_i {
+        "--threads takes no --strict-fence-i: the host's schedule decides when a stale word shows"
     } else {
         return Ok(());
     };
@@ -520,6 +532,7 @@ fn run_on<R: Ram>(
     }
     machine.bus.clock.source = args.clock;
     machine.bus.latency = args.device_latency;
+    machine.bus.strict_fence_i = args.strict_fence_i;
     for &(time, change) in &args.hotplug {
         machine.schedule(time, change).expect("checked when parsed");
     }

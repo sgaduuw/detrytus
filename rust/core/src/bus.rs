@@ -185,6 +185,10 @@ pub struct Bus<R: Ram = TryteRam> {
     /// What `now` counts, rounds or host microseconds, and so whose
     /// figures `latency` means: rounds unless the machine says otherwise.
     pub time_base: TimeBase,
+    /// Whether a hart keeps the code it decoded until its own `fence.i`,
+    /// whoever wrote over it (`run --strict-fence-i`). Off, a store over
+    /// decoded code is seen by the next fetch.
+    pub strict_fence_i: bool,
 }
 
 /// The round before a device's command finishes at `done_at`, if one is
@@ -337,6 +341,7 @@ impl<R: Ram> Bus<R> {
             now: 0,
             latency: DeviceLatency::default(),
             time_base: TimeBase::default(),
+            strict_fence_i: false,
         }
     }
 
@@ -799,9 +804,17 @@ impl<R: Ram> Memory for Bus<R> {
     #[inline]
     fn fence(&mut self, _pred: i64, _succ: i64) {}
 
+    /// False unless strict (`strict_fence_i`): a store over decoded code
+    /// is seen at once, so nothing is stale; under strict the hart has
+    /// kept what it decoded, and its `fence.i` is when it drops it.
     #[inline]
     fn fence_i(&mut self) -> bool {
-        false
+        self.strict_fence_i
+    }
+
+    #[inline]
+    fn strict_fence_i(&self) -> bool {
+        self.strict_fence_i
     }
 
     #[inline]
@@ -1090,6 +1103,52 @@ mod tests {
         bus.advance();
         assert!(bus.block.done_at().is_none(), "the second read finished");
         assert_eq!(bus.code_writes(), 1, "two decoded words, one code write");
+    }
+
+    /// Under strict `fence.i` a block read over decoded code is still a
+    /// code write, and the hart keeps the old word until its own
+    /// `fence.i`.
+    #[test]
+    fn a_strict_hart_keeps_decoded_code_across_a_block_read() {
+        use crate::block::{Disk, MemoryDisk};
+        use crate::hart::Hart;
+        use crate::isa;
+        let a0 = isa::reg_number("a0").unwrap();
+        let addi = |imm| {
+            let op = isa::by_name("addi").unwrap();
+            isa::encode(op, &[("rd", a0), ("rs1", a0), ("imm", imm)]).unwrap()
+        };
+        let at = 3 * PAGE + 9;
+        let fence_at = 2 * PAGE; // off the page the read overwrites
+        // Block 0: a page holding `addi a0, a0, 100` at `at`.
+        let mut page = Vec::new();
+        let mut scratch = TryteRam::default();
+        scratch.store(&mut Context::new(0), at, 3, addi(100));
+        scratch.dma_page_out(3, &mut page);
+        let mut disk = MemoryDisk::new(2);
+        disk.write(0, &page);
+        let mut bus = Bus::new(5);
+        bus.strict_fence_i = true;
+        let ctx = &mut Context::new(0);
+        bus.write(ctx, at, 3, addi(1)).unwrap();
+        bus.write(ctx, fence_at, 3, isa::encode(isa::by_name("fence.i").unwrap(), &[]).unwrap())
+            .unwrap();
+        let mut hart = Hart::new(0);
+        let mut run = |bus: &mut Bus, pc| {
+            hart.pc = pc;
+            hart.step(bus).unwrap();
+            hart.reg("a0").unwrap()
+        };
+        assert_eq!(run(&mut bus, at), 1);
+        start_read(&mut bus, 0);
+        bus.block.disk = Some(Box::new(disk)); // start_read attached a blank one
+        bus.now = 1100;
+        bus.advance();
+        assert!(bus.block.finished && bus.block.done_at().is_none(), "the read finished");
+        assert_eq!(bus.code_writes(), 1, "still a code write");
+        assert_eq!(run(&mut bus, at), 2, "the old word");
+        run(&mut bus, fence_at);
+        assert_eq!(run(&mut bus, at), 102, "the new word after fence.i");
     }
 
     /// A received frame is a device's store: its octets land one a
