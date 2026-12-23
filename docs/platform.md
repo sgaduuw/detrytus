@@ -738,17 +738,6 @@ still waits for STATUS or the interrupt, so a correct driver works
 under both. Both modes have it (`debug` takes it too, and `restart`
 keeps it, as for `--clock`).
 
-`run --strict-fence-i`, in rounds mode only and with `--no-jit`, makes a
-hart keep every word it decoded until its own `fence.i` or the decode
-cache's cap, whoever wrote over it: itself, another hart or a device. A
-word it never decoded is read from RAM. The staleness survives remapping
-and `fence.vm`, as a physically indexed cache's would. It is for testing
-a kernel's `fence.i` (trylobite#278), where the default run shows every
-store at once and so hides a missing one. The JIT is refused, since its
-lookaside is shared by all harts and ignores a hart's `fence.i`;
-`--threads` is refused, since the host's schedule decides when a stale
-word shows. `debug` does not take it.
-
 - **No BUSY under `none`, in rounds mode.** A command stored in a
   round finishes at the start of the next, before the issuing hart's
   next instruction, so that hart never reads BUSY: its first STATUS
@@ -775,6 +764,17 @@ word shows. `debug` does not take it.
   so a loopback round trip waits for no look, and when the link
   announces a frame the outside world sent on its own (`--net user`,
   `udp:`), so those wait for no look either.
+
+`run --strict-fence-i`, in rounds mode only and with `--no-jit`, makes a
+hart keep every word it decoded until its own `fence.i` or the decode
+cache's cap, whoever wrote over it: itself, another hart or a device. A
+word it never decoded is read from RAM. The staleness survives remapping
+and `fence.vm`, as a physically indexed cache's would. It is for testing
+a kernel's `fence.i` (trylobite#278), where the default run shows every
+store at once and so hides a missing one. The JIT is refused, since its
+lookaside is shared by all harts and ignores a hart's `fence.i`;
+`--threads` is refused, since the host's schedule decides when a stale
+word shows. `debug` does not take it.
 
 ## Device interrupts and a block device
 
