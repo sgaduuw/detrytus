@@ -111,9 +111,10 @@ struct Window {
 
 /// Decoded code: per physical page, for each tryte a fetch may start
 /// at, its index in `fetched` plus one (0 for none yet). The bus counts stores
-/// to any word cached here, and the whole cache is dropped when that
-/// count moves (unless strict, `Memory::strict_fence_i`), so it never
-/// runs code that has since changed.
+/// to any word cached here, and by default the whole cache is dropped
+/// when that count moves, so it never runs code that has since changed;
+/// under strict (`Memory::strict_fence_i`) it is kept until the hart's
+/// `fence.i` or the cap.
 #[derive(Default)]
 struct CodeCache {
     window: Option<Window>,
