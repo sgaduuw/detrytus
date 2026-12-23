@@ -99,14 +99,29 @@ fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The names the prelude declares, which a crate may not take.
+/// The names the prelude gives programs, which a crate may not take.
 fn prelude_names() -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
     for (file, source) in LIBRARY {
         let ast = parse_from(&tokens(source, file)?, file, 0)?;
-        names.extend(ast.items.iter().filter_map(item_name).map(|(n, _)| n.clone()));
+        let public = ast.items.iter().filter(|i| is_public(i));
+        names.extend(public.filter_map(item_name).map(|(n, _)| n.clone()));
     }
     Ok(names)
+}
+
+fn is_public(item: &Item) -> bool {
+    match item {
+        Item::Trait(t) => t.public,
+        Item::Fn(f) => f.public,
+        Item::Extern(f) => f.public,
+        Item::Struct(s) => s.public,
+        Item::Enum(e) => e.public,
+        Item::Const(c) => c.public,
+        Item::Static(s) => s.public,
+        Item::Mod { public, .. } => *public,
+        Item::Use { .. } | Item::Impl(_) => false,
+    }
 }
 
 /// An item's name and line; `None` for an `impl`, which has none. A

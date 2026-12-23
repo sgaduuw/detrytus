@@ -11187,3 +11187,8 @@ changes. A program that uses none of this compiles to the same assembly.
    `Show`, since a slice cannot be a type argument.
 10. **A print's buffer is never cut inside a character** of two trytes:
     the bare machine's console takes each write as text.
+11. **A program's trait hides the library's by a method's name too.**
+    `n.show()` finds the program's own trait first, whatever it is
+    called, and the library's calls find the library's. Otherwise every
+    trait the library gains could make a call in a working program
+    ambiguous.

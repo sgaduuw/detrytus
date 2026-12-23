@@ -198,6 +198,15 @@ impl Checker<'_> {
                     );
                 }
                 (Ty::Slice(of), None) if **of == Ty::Tryte => (Step::Slice(i), write.clone()),
+                (Ty::Slice(_), None) => {
+                    return self.err(
+                        e.line,
+                        format!(
+                            "`Show::show` needs `{}` to be `Show`, and it is not (the value at character {at} of the format): of slices, only text can be written",
+                            self.show(&ty)
+                        ),
+                    );
+                }
                 (_, None) => {
                     let show = self.trait_call("Show", "show", &[&writer, &ty], e.line);
                     let show = show.map_err(|mut e| {

@@ -230,6 +230,13 @@ fn out_of_memory_panics() {
     for (body, panics) in [
         ("heap_alloc(50000);", false),
         ("heap_alloc(80000);", true),
+        // What is free at the top is part of a larger block; what is free
+        // below a block in use is not.
+        ("let a = heap_alloc(40000); heap_free(a, 40000); heap_alloc(50000);", false),
+        (
+            "let a = heap_alloc(10000); heap_alloc(10); heap_free(a, 10000); heap_alloc(20000);",
+            false,
+        ),
         ("loop { heap_alloc(1000); }", true),
         ("let a = heap_alloc(10); let b = heap_alloc(10); heap_grow(a, 10, 80000);", true),
         // Past what an address reaches, and what a size worked out past

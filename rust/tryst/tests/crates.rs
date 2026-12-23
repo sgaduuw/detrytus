@@ -333,3 +333,13 @@ fn a_crate_named_self_means_one_thing() {
     let (u, p) = (outcome(by_use), outcome(by_path));
     assert_eq!(u, p, "a crate named `Self` by `use` and by path");
 }
+
+#[test]
+fn a_crate_may_have_the_name_of_what_the_library_keeps_to_itself() {
+    // `pad` is what the format calls.
+    for name in ["pad", "repeat", "scale", "Big"] {
+        let main = format!("fn main() -> Word {{ print(\"{{:>3}}\", 1); {name}::two() }}");
+        let files = [("main.tst", main.as_str()), ("c/lib.tst", "pub fn two() -> Word { 2 }")];
+        assert_eq!(runs(&files, &[(name, "c/lib.tst")]).0, 2, "{name}");
+    }
+}

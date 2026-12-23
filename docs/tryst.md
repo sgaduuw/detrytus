@@ -422,13 +422,14 @@ name of a crate given to the compiler reaches that crate (section 27).
 and associated functions under their type's path (`num.Big.add`); an
 item of the root module has its name alone (`main`, `Point.norm`). An
 `extern fn` is the assembly symbol it names, and the start code
-provides `_start`, `putc` and `tryst_panic` (section 9). Those three
-names are taken: a root item named `_start`, `putc` or `tryst_panic`
-is an error, unless it is an `extern fn` declaring the start code's
-own. Two items that would have the same symbol, such as two root items
-of one name, are an error naming both. A crate's symbols begin with its
-name and `$` (section 27). An `extern static`'s symbol is its name,
-as an `extern fn`'s is.
+provides `_start`, `putc` and `tryst_panic` (section 9), and
+`tryst_brk` and `tryst_write` where a program needs them (sections 30
+and 31). Those names are taken: a root item with one of them is an
+error, unless it is an `extern fn` declaring the start code's own. Two
+items that would have the same symbol, such as two root items of one
+name, are an error naming both. A crate's symbols begin with its name
+and `$` (section 27). An `extern static`'s symbol is its name, as an
+`extern fn`'s is.
 
 ## 7. Parameters and borrows
 
@@ -2323,7 +2324,8 @@ slice, or of a type that holds one, is refused.
 `[Tryte]` to read; neither can be changed through. A cut inside a
 character of two trytes (section 10) panics with `not a character
 boundary`, and `push` of a number that is no character (below 0, past
-U+10FFFF, or U+D800 to U+DFFF) with `not a character`.
+U+10FFFF, or U+D800 to U+DFFF) with `not a character`. What `of` and
+`append` are given is taken to be text, as any `[Tryte]` is.
 
 **Out of memory** panics with `out of memory`, and so does asking for
 more than an address reaches.
@@ -2456,10 +2458,11 @@ Each value is worked out once, left to right, before anything is
 written, and is borrowed as a `let` parameter would.
 
 **What can be written** implements `Show`: `bool` (`true`, `false`),
-`Trit`, `Tryte` (as a number), `Word`, `DWord`, `Float`, `[Tryte]` and
-`String` (as text), and `Box[T]` and `Vec[T]` (`[1, 2]`) of what can.
-Numbers are in decimal. A `Float` is written with the fewest digits
-that read back as itself.
+`Trit`, `Tryte` (as a number), `Word`, `DWord`, `Float`, `String`, and
+`Box[T]` and `Vec[T]` (`[1, 2]`) of what does. A form also takes a
+`[Tryte]`, as text, though no slice implements a trait. Numbers are in
+decimal. A `Float` is written with the fewest digits that read back as
+itself.
 
 ```text
 trait Writer { fn write(inout self, s: [Tryte]); }
@@ -2481,4 +2484,5 @@ tryst_write(stream: Word, p: *const Tryte, n: Word)
 ```
 
 that writes all `n` trytes at `p` to stream 1, the output, or 2, the
-errors. On the bare machine both are the console.
+errors. On the bare machine both are the console; in a section (section
+28) the host defines `tryst_write`.

@@ -368,3 +368,16 @@ fn the_memory_is_used_again() {
         assert_eq!(run_on(&src, 1, STEPS), (7, String::new()), "{round}");
     }
 }
+
+#[test]
+fn a_slices_method_on_a_vec_or_a_string_says_to_view_it() {
+    says(
+        "fn main() { let mut v = Vec::of([2, 1][..]); v.sort_by(fn(a, b) a <=> b); }",
+        "`Vec[Word]` has no method `sort_by`, but a slice of it, `x[..]`, has",
+    );
+    says(
+        "fn main() { let s = String::of(\"ab\"); s.position(fn(c) c == 'b'); }",
+        "`String` has no method `position`, but a slice of it, `x[..]`, has",
+    );
+    says("fn main() { let v = Vec::of([2, 1][..]); v.sorted(); }", "has no method `sorted`");
+}

@@ -129,9 +129,22 @@ fn heap_give(at: Word, size: Word) {
 // `size` trytes from the free list, or from more memory.
 fn heap_new(size: Word) -> Word {
     let mut at = heap_take(size);
-    if at == 0 && heap_more(size) { at = heap_take(size); }
+    if at == 0 && heap_more(size - heap_spare()) { at = heap_take(size); }
     if at == 0 { panic("out of memory"); }
     at
+}
+
+// How much is free at the top of the heap, of a settled list: what is
+// asked for joins it.
+fn heap_spare() -> Word {
+    // SAFETY: the lock is held.
+    let top = unsafe { HEAP_TOP };
+    let mut at = unsafe { HEAP_FREE };
+    while at != 0 {
+        if at + heap_block_size(at) == top { return heap_block_size(at); }
+        at = heap_next(at);
+    }
+    0
 }
 
 // The first free block of `size` or more, its tail left free, or 0.

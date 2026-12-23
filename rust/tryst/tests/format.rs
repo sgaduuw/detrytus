@@ -344,3 +344,32 @@ fn a_closure_that_writes_changes_its_capture() {
         "cannot be called as `FnMut`",
     );
 }
+
+#[test]
+fn a_view_of_words_has_no_show() {
+    says(
+        "fn main() { let v = Vec::of([1, 2][..]); println(\"{}\", v[..]); }",
+        "needs `[Word]` to be `Show`, and it is not (the value at character 1 of the format)",
+    );
+}
+
+#[test]
+fn a_programs_own_show_is_the_one_its_calls_find() {
+    // The library's own `show` calls still find the library's.
+    let src = "trait Show { fn show(self) -> Word; }
+        impl Show for Word { fn show(self) -> Word { self + 1 } }
+        impl Show for Tryte { fn show(self) -> Word { 0 } }
+        trait Draw { fn show(self) -> Word; }
+        impl Draw for bool { fn show(self) -> Word { 7 } }
+        fn main() -> Word {
+            let n = 4;
+            let t: Tryte = 8;
+            print(\"{} {} {}\", t, Vec::of([1, 2][..]), true);
+            n.show() * 10 + true.show()
+        }";
+    assert_eq!(run(src), (57, "8 [1, 2] true".to_string()));
+    let two = "trait A { fn f(self); } trait B { fn f(self); }
+        impl A for Word { fn f(self) {} } impl B for Word { fn f(self) {} }
+        fn main() { let n = 4; n.f(); }";
+    says(two, "is a method of more than one trait");
+}

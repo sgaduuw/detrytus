@@ -239,7 +239,8 @@ emits a function or global under its source name, so listings and the
 debugger show it, and names the labels it invents with a `$`, which
 assembly names may contain but source identifiers may not. Tryst names
 a closure's code after the function it is written in, then `.$c` and
-the closure's number (`main.$c0`).
+the closure's number (`main.$c0`), and a type's drop function (2.7) as
+its `Drop` method would be named, then `.$all`.
 
 A name another object uses is made `.global`. The object format and
 the linker are in [`linker.md`](linker.md); a Rust backend will use
