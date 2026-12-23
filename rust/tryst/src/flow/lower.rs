@@ -1147,8 +1147,13 @@ impl Lower<'_> {
         if is_place(self.t, e) {
             return self.inside(e);
         }
-        self.value(e, Site::Temp)?;
-        self.own(e);
+        if is_part(e) {
+            // A part of a temporary, looked through where it is.
+            self.inside(e)?;
+        } else {
+            self.value(e, Site::Temp)?;
+            self.own(e);
+        }
         self.temp_outlived(e)
     }
 

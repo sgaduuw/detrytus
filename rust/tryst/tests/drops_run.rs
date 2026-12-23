@@ -456,11 +456,15 @@ fn a_return_inside_a_literal_does_not_spoil_the_parts_made() {
 #[test]
 fn a_value_not_used_is_dropped_at_once() {
     assert_eq!(body("n(1); note(2); let _ = n(3); note(4); let a = n(5); a; note(6);"), 123_456);
+    // A place too: it is moved from.
+    assert_eq!(body("let a = n(1); let _ = a; note(2);"), 12);
 }
 
 #[test]
 fn a_part_read_or_moved_from_a_temporary() {
     assert_eq!(body("note(pair(1, 2).left.id); let a = pair(3, 4).left; note(5);"), 112_453);
+    // A part of a part, which leaves the rest of both.
+    assert_eq!(body("eat((n(1), pair(2, 3)).1.left); note(4);"), 2134);
 }
 
 #[test]
