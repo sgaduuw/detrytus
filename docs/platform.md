@@ -616,7 +616,8 @@ until its lookaside, or the store at its miss, reaches the JIT's cap on
 compiled blocks (`BLOCKS_MAX`). Software must not rely on the
 invalidation. A kernel that writes code on one hart and runs it on
 another has the running hart run `fence.i` after the hand-over (isa.md
-5.6, Remote flushes). trylobite does not do so yet (trylobite#278).
+5.6, Remote flushes). trylobite does, when a hart first sees a slot's
+new epoch (trylobite#278, trylobite#359).
 
 ### Waiting
 
