@@ -211,6 +211,8 @@ pub struct Proj {
     /// was read where it was made: here it may be moved, or not yet set,
     /// on the path of another arm.
     pub again: bool,
+    /// Reached through a slice held in a field: nothing writes through it.
+    pub fixed: bool,
     pub ends: Ends,
     pub line: usize,
 }

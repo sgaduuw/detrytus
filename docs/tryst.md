@@ -1345,9 +1345,10 @@ type is a slice, the one borrow type, and `p` is `self` or a parameter
 whose mode is `let` or `inout`; naming a `sink` parameter, one not in
 the list, or a result that is not a slice is an error. The result is a
 block-local borrow of the argument for `p` (section 7): read only when
-`p` is `let`, exclusive and writable when it is `inout`. The call's
-caller sees the argument as borrowed, as for any projection, for as long
-as the result lives, to its last use in the block, so `clear` above may
+`p` is `let`, exclusive and writable when it is `inout`. So a function
+does not return a slice held in a field, which is read-only (section 3),
+from an `inout` parameter. The call's caller sees the argument as
+borrowed, as for any projection, for as long as the result lives, to its last use in the block, so `clear` above may
 not touch `r` between `words_mut()` and the last use of `w`. The body
 must return a slice of `p`, `p` itself if `p` is a slice, or one of its
 arrays or slices, or a call of another function that returns a

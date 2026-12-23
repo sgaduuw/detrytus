@@ -344,20 +344,18 @@ fn a_view_through_a_slice_a_sink_parameter_holds_is_passed_on() {
         let src = format!("{PRE}{X}\n{f}\nfn main() -> Word {{ let a = [1, 2, 3]; {body} }}");
         assert_eq!(exit(&src), want, "{f}");
     }
-    // One with no elements of its own can only give what it holds.
-    let all = |ty: &str, of: &str| {
+    // What a method gives of the whole may be the parameter's own.
+    let own = |of: &str| {
         format!(
-            "{PRE}{ty}\nimpl V {{ fn all(self) -> [Word] from self {{ {of} }} }}
-fn f(sink v: V) -> W {{ W {{ rows: v.all(), at: 0 }} }}
+            "{PRE}struct V {{ s: [Word], own: [Word; 2] }}
+impl V {{ fn all(self) -> [Word] from self {{ self.own[..] }} }}
+fn f(sink v: V) -> W {{ W {{ rows: {of}, at: 0 }} }}
 fn main() -> Word {{ let a = [1, 2, 3]; see(f(V {{ s: a[..], own: [4, 5] }}).rows) }}"
         )
     };
-    let own = all("struct V { s: [Word], own: [Word; 2] }", "self.own[..]");
-    assert!(refused(&own).contains("cannot be returned"));
-    let part = own.replace("rows: v.all()", "rows: first(v.own[..])");
-    assert!(refused(&part).contains("cannot be returned"));
-    let held = all("struct V { s: [Word] }", "self.s").replace(", own: [4, 5]", "");
-    assert_eq!(exit(&held), 6);
+    assert!(refused(&own("v.all()")).contains("cannot be returned"));
+    assert!(refused(&own("first(v.own[..])")).contains("cannot be returned"));
+    assert_eq!(exit(&own("first(v.s)")), 5);
 }
 
 /// A pattern's `let` drops its temporaries at the end of its statement,
@@ -395,4 +393,67 @@ fn a_blocks_view_of_a_static_leaves_it() {
     assert_eq!(exit(&format!("{PRE}{src}")), 6);
     let text = "fn show(s: [Tryte]) { print(\"{}\", s); }\nfn main() -> Word { show({ let z = \"abc\"; z[1..] }); 0 }";
     assert_eq!(run(text), (0, "bc".to_string()));
+}
+
+/// A view from `inout` may be written, and a slice in a field may not: its
+/// type does not say whether what it views may.
+#[test]
+fn a_read_only_field_is_not_returned_from_inout() {
+    let src = |f: &str| {
+        let main = main_of(
+            "let a = [1, 2, 3]; let mut w = W { rows: a[..], at: 0 }; let z = f(inout w); z[0] = 9; a[0]",
+        );
+        format!("{main}\n{f}")
+    };
+    for of in [
+        "w.rows",
+        "w.rows[1..]",
+        "first(w.rows)",
+        "w.all()",
+        "{ let z = w.rows[..]; z }",
+        "first({ let z = w.rows[..]; z })",
+        "let z = first(w.rows); z",
+        "let z = w.rows[..]; let y = z[1..]; y",
+        "if true { w.rows } else { w.rows }",
+        "match w { x => x.rows }",
+        "return w.rows;",
+    ] {
+        let e = refused(&src(&format!("fn f(inout w: W) -> [Word] from w {{ {of} }}")));
+        assert!(e.contains("read-only"), "{of}: {e}");
+    }
+    for of in [
+        "q.v[0].d[..]",
+        "match q.v[0] { x => x.d[..] }",
+        "for x in q.v { return x.d[..]; } q.own[..]",
+    ] {
+        let part = "struct Q { v: [N3], own: [Word; 2] } struct N3 { d: [Word; 2] }";
+        let f = format!("fn f(inout q: Q) -> [Word] from q {{ {of} }}");
+        let e = refused(&format!("{}\n{part}\n{f}", main_of("0")));
+        assert!(e.contains("read-only"), "{of}: {e}");
+    }
+    // What the parameter owns may be, by any of these ways.
+    for (want, of) in [
+        (9, "v[..]"),
+        (9, "{ let z = v[..]; z }"),
+        (1, "firstm(inout v[..])"),
+        (9, "wholev(inout v)"),
+    ] {
+        let main = main_of("let mut a = vec(3); let z = f(inout a); z[0] = 9; a[0]");
+        let f = format!(
+            "fn wholev(inout v: Vec[Word]) -> [Word] from v {{ v[..] }}\nfn f(inout v: Vec[Word]) -> [Word] from v {{ {of} }}"
+        );
+        assert_eq!(exit(&format!("{main}\n{f}")), want, "{of}");
+    }
+}
+
+/// The view a call gives of a value that holds one is kept for the call.
+#[test]
+fn a_view_of_a_holder_is_kept_while_the_call_changes_it() {
+    let src = main_of("let r = [vec(3)]; let mut x = H { s: r[..], n: 0 }; h(inout x)")
+        + "\nstruct H { s: [Vec[Word]], n: Word }
+impl H { fn al(self) -> [Vec[Word]] from self { self.s } }
+fn kv(inout x: H) -> Word { x.n = 1; 0 }
+fn h(inout x: H) -> Word { plus(x.al()[0][..], kv(inout x)) }";
+    let e = refused(&src);
+    assert!(e.contains("cannot pass `x`"), "{e}");
 }

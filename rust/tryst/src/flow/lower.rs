@@ -38,11 +38,14 @@ struct Held {
     /// Found from a value already worked out, which read `place` then
     /// (`Proj::again`).
     again: bool,
+    /// Reached through a slice held in a field, which nothing writes
+    /// through (section 26).
+    fixed: bool,
 }
 
 impl Held {
     fn new(place: Place, kind: ProjKind) -> Held {
-        Held { place, kind, callers: false, again: false }
+        Held { place, kind, callers: false, again: false, fixed: false }
     }
 
     fn shared(place: Place) -> Held {
@@ -290,9 +293,10 @@ impl Lower<'_> {
     }
 
     fn project(&mut self, h: Held, local: Option<LocalId>, cut: bool, line: usize) -> usize {
-        let Held { place, kind, again, .. } = h;
+        let Held { place, kind, again, fixed, .. } = h;
         let ends = if local.is_some() { Ends::Use } else { Ends::Call };
-        let p = Proj { place: place.clone(), kind, local, cut, held: false, again, ends, line };
+        let p =
+            Proj { place: place.clone(), kind, local, cut, held: false, again, fixed, ends, line };
         self.projs.push(p);
         let n = self.projs.len() - 1;
         self.emit(Event::Use { place, how: Use::Borrow(n), line });
@@ -395,8 +399,9 @@ impl Lower<'_> {
             let view = self.projs.iter().find(|p| p.local == Some(l) && !p.held);
             let own = view.is_none() || self.of_temps.contains(&l);
             // A slice that is a view of no place views static data.
-            let fixed = view.is_none() && matches!(self.t.locals[l.0 as usize].ty, Ty::Slice(_));
-            if self.in_scope(l) || (own && !fixed) {
+            let of_static =
+                view.is_none() && matches!(self.t.locals[l.0 as usize].ty, Ty::Slice(_));
+            if self.in_scope(l) || (own && !of_static) {
                 out.push(h.clone());
             }
             if let Some(p) = view.filter(|_| !self.in_scope(l)) {
@@ -405,7 +410,7 @@ impl Lower<'_> {
                 if !p.cut {
                     place.steps.extend(h.place.steps.iter().cloned());
                 }
-                work.push(Held { place, ..h });
+                work.push(Held { place, fixed: h.fixed || p.fixed, ..h });
             }
         }
         out
@@ -445,7 +450,11 @@ impl Lower<'_> {
         if is_place(self.t, e) {
             if let Root::Local(p) = self.place_of(e) {
                 if matches!(ty, Ty::Slice(_)) {
-                    out.push(Held { callers: self.callers_view(e, &p), ..Held::shared(p) });
+                    out.push(Held {
+                        callers: self.callers_view(e, &p),
+                        fixed: self.through_field(e),
+                        ..Held::shared(p)
+                    });
                 } else {
                     out.extend(self.held_by(p.root));
                 }
@@ -456,7 +465,14 @@ impl Lower<'_> {
             let kind = view_kind(mode);
             if is_place(self.t, arg) {
                 if let Root::Local(p) = self.place_of(arg) {
-                    out.push(Held { callers: self.callers_view(arg, &p), ..Held::new(p, kind) });
+                    // A call that only reads a value gives what a field of it
+                    // views, for all that is known here.
+                    let read = mode != Mode::Inout && self.holds(arg);
+                    out.push(Held {
+                        callers: self.callers_view(arg, &p),
+                        fixed: read || self.through_field(arg),
+                        ..Held::new(p, kind)
+                    });
                 }
             } else {
                 let mut of = Vec::new();
@@ -606,16 +622,34 @@ impl Lower<'_> {
         }
     }
 
+    /// Whether place `e` is or goes through a slice held in a field.
+    fn through_field(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
+                matches!(self.ty(e), Ty::Slice(_)) || self.through_field(expr)
+            }
+            ExprKind::Index { expr, .. } | ExprKind::Unary { op: UnOp::Deref, expr } => {
+                self.through_field(expr)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `h`, or a view it was reached through, is `fixed`.
+    fn read_only(&self, h: &Held) -> bool {
+        let (mut l, mut fixed) = (h.place.root, h.fixed);
+        while let Some(p) = self.projs.iter().find(|p| p.local == Some(l) && !p.held && !fixed) {
+            (l, fixed) = (p.place.root, p.fixed);
+        }
+        fixed
+    }
+
     /// Whether place `e`, at `p`, is or goes through a view that a
-    /// parameter's value holds, rather than its own storage; or is a value
-    /// that can give no other view.
+    /// parameter's value holds, rather than its own storage.
     fn callers_view(&self, mut e: &Expr, p: &Place) -> bool {
         let root = &self.t.locals[p.root.0 as usize];
         if !matches!(root.kind, LocalKind::Param(_)) || !self.holder(&root.ty) {
             return false;
-        }
-        if !matches!(self.ty(e), Ty::Slice(_)) && !self.t.has_elements(self.ty(e)) {
-            return true;
         }
         loop {
             if matches!(self.ty(e), Ty::Slice(_)) && !is_range_index(e) {
@@ -785,7 +819,9 @@ impl Lower<'_> {
             // `let v = a[i..j];` is a projection of `a` (section 7); a
             // string literal is static data and borrows nothing.
             Some(e) if slice && is_place(self.t, e) => match self.root(e)? {
-                Root::Local(p) => Some((Held::shared(p), false)),
+                Root::Local(p) => {
+                    Some((Held { fixed: self.through_field(e), ..Held::shared(p) }, false))
+                }
                 _ => None,
             },
             // `make()[..]` would outlive the value it views; `"abc"[1..]`
@@ -994,7 +1030,9 @@ impl Lower<'_> {
         let kind = if mode == Mode::Inout { ProjKind::Exclusive } else { ProjKind::Shared };
         let mut srcs = if is_place(self.t, iter) {
             match self.root(iter)? {
-                Root::Local(place) => vec![Held::new(place, kind)],
+                Root::Local(place) => {
+                    vec![Held { fixed: self.through_field(iter), ..Held::new(place, kind) }]
+                }
                 _ => Vec::new(),
             }
         } else {
@@ -1076,11 +1114,21 @@ impl Lower<'_> {
         }
         let views = self.sources(e).unwrap_or_default();
         let from = self.from.expect("the checker lets only a function with `from` return a slice");
+        let n = &self.t.program.locals[from.0 as usize].name;
         let mut roots = views.iter().flat_map(|h| self.roots(h.place.root));
         if !views.is_empty() && roots.all(|r| r == from) {
+            // The caller writes through a view of an `inout` parameter.
+            let writes = self.t.locals[from.0 as usize].kind == LocalKind::Param(Mode::Inout);
+            if writes && views.iter().any(|h| self.read_only(h)) {
+                return self.err(
+                    e.line,
+                    format!(
+                        "a slice held in a field is read-only, and a view returned from `inout {n}` may be written: take `{n}` without `inout`"
+                    ),
+                );
+            }
             return Ok(());
         }
-        let n = &self.t.program.locals[from.0 as usize].name;
         self.err(
             e.line,
             format!(
@@ -1810,7 +1858,8 @@ impl Lower<'_> {
             _ => Vec::new(),
         };
         let of_temp = self.of_temp(e, Temps::End);
-        Ok(Matched { root, temp, held, within, of_temp })
+        let fixed = self.through_field(e);
+        Ok(Matched { root, temp, held, within, of_temp, fixed })
     }
 
     /// Declares the names `pat` binds in the open scope, each given its
@@ -1874,11 +1923,16 @@ impl Lower<'_> {
                 self.emit(Event::Use { place, how, line });
             }
             Hold::Exclusive => {
-                self.project(Held::new(place, ProjKind::Exclusive), Some(l), b.cut, line);
+                self.project(
+                    Held { fixed: m.fixed, ..Held::new(place, ProjKind::Exclusive) },
+                    Some(l),
+                    b.cut,
+                    line,
+                );
             }
             Hold::Shared if copy => self.emit(Event::Use { place, how: Use::Read, line }),
             Hold::Shared => {
-                self.project(Held::shared(place), Some(l), b.cut, line);
+                self.project(Held { fixed: m.fixed, ..Held::shared(place) }, Some(l), b.cut, line);
             }
         }
         Ok(())
@@ -1896,6 +1950,8 @@ struct Matched {
     within: Vec<Held>,
     /// A part of it may be one of a temporary.
     of_temp: bool,
+    /// It is reached through a slice held in a field.
+    fixed: bool,
 }
 
 /// A name a pattern binds.

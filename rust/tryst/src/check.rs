@@ -304,13 +304,6 @@ impl Typed {
         !self.is_copy(ty, def) && self.needs_drop(ty)
     }
 
-    /// Whether a value of `ty` may have elements of its own
-    /// (`types::has_elements`).
-    pub(crate) fn has_elements(&self, ty: &Ty) -> bool {
-        let i = self.impls();
-        crate::types::has_elements(ty, &self.adts, &|x| i.normalize(x))
-    }
-
     /// Whether the parts of `ty` never end (`types::endless`).
     pub(crate) fn endless(&self, ty: &Ty) -> bool {
         let i = self.impls();

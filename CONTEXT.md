@@ -11207,3 +11207,8 @@ changes. A program that uses none of this compiles to the same assembly.
 13. **A build without checks asks what is dropped twice**, before and
     after its debug asserts are taken out: what one would have moved is
     still there. Refusing moves in a debug assert was the other choice.
+14. **A view returned from `inout` is not of a slice held in a field.** The
+    caller may write through it, and the field's type does not say that
+    what it views may be written: a method could change an immutable
+    `let`. Making such a result read-only for the caller would need the
+    signature to say so.
