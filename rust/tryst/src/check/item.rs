@@ -481,7 +481,6 @@ impl Checker<'_> {
         let got = self.block(body, Some(&sig.ret))?;
         let line = body.tail.as_ref().map_or(line, |t| t.line);
         self.coerce(&got, &sig.ret, line)?;
-        self.no_move_by_index_tail(body)?;
         // A closure no bound has met by now meets none: its parameters
         // are as written.
         self.settle_pending()

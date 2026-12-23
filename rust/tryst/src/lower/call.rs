@@ -31,7 +31,7 @@ impl Lower<'_, '_> {
         dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         if self.t.value_calls.contains_key(&e.id) {
-            return self.value_call(callee, args, dest);
+            return self.value_call(e, callee, args, dest);
         }
         match self.t.program.uses[&callee.id] {
             Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {

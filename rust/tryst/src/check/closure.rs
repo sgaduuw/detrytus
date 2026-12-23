@@ -931,27 +931,27 @@ impl<'p> Checker<'p> {
             ExprKind::If { links, otherwise } => {
                 for l in links {
                     self.uses(&l.cond, How::Read, caps);
-                    self.block_uses(&l.then, how, caps);
+                    self.block_uses(&l.then, caps);
                 }
-                otherwise.iter().for_each(|b| self.block_uses(b, how, caps));
+                otherwise.iter().for_each(|b| self.block_uses(b, caps));
             }
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
                 self.scrutinee_uses(pat, scrutinee, caps);
-                self.block_uses(then, how, caps);
-                otherwise.iter().for_each(|b| self.block_uses(b, how, caps));
+                self.block_uses(then, caps);
+                otherwise.iter().for_each(|b| self.block_uses(b, caps));
             }
             ExprKind::WhileLet { pat, scrutinee, body } => {
                 self.scrutinee_uses(pat, scrutinee, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
             ExprKind::Match { scrutinee, arms } => {
                 let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pat).collect();
                 self.matched_uses(&pats, scrutinee, caps);
-                arms.iter().for_each(|a| self.uses(&a.body, how, caps));
+                arms.iter().for_each(|a| self.uses(&a.body, How::Move, caps));
             }
             ExprKind::While { cond, body } => {
                 self.uses(cond, How::Read, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
             // A slice is borrowed for the loop, `inout` by `for inout`; an
             // iterator is used up.
@@ -962,10 +962,10 @@ impl<'p> Checker<'p> {
                     _ => How::Move,
                 };
                 self.uses(iter, how, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
-            ExprKind::Loop { body } => self.block_uses(body, How::Move, caps),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_uses(b, how, caps),
+            ExprKind::Loop { body } => self.block_uses(body, caps),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_uses(b, caps),
             // A closure inside takes what it captures from outside this
             // one through this one, as it holds it.
             ExprKind::Closure { .. } => {
@@ -987,7 +987,9 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn block_uses(&self, b: &Block, how: How, caps: &mut Caps) {
+    /// A block moves its value out, whatever then uses it, and so do the
+    /// blocks of an `if` and the arms of a `match`.
+    fn block_uses(&self, b: &Block, caps: &mut Caps) {
         for s in &b.stmts {
             match s {
                 Stmt::Let { init: Some(x), .. } | Stmt::Expr { expr: x, .. } => {
@@ -998,7 +1000,7 @@ impl<'p> Checker<'p> {
             }
         }
         if let Some(t) = &b.tail {
-            self.uses(t, how, caps);
+            self.uses(t, How::Move, caps);
         }
     }
 

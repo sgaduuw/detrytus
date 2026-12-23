@@ -11223,3 +11223,8 @@ changes. A program that uses none of this compiles to the same assembly.
     aggregate is its address too, so it borrows the part: before, a
     changed value was read through it. It is still the function's own
     value, so a view of it is not returned.
+16. **A block moves its value out whatever uses it.** That a use only
+    reads the value says nothing of where it came from: a capture was
+    dropped by the closure and by its maker, and an element by the block
+    and by its array. So the check that nothing moves out of an element
+    is made where a block, a branch or an arm ends, not at each use.

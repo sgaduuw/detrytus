@@ -47,6 +47,7 @@ impl Lower<'_, '_> {
     /// aggregate result goes (abi.md 2.3).
     pub(super) fn value_call(
         &mut self,
+        e: &Expr,
         callee: &Expr,
         args: &[Arg],
         dest: Option<&Loc>,
@@ -70,8 +71,12 @@ impl Lower<'_, '_> {
         }
         let recv = sig.receiver.zip(mono::receiver(self.t, &inst)).map(|((m, _), t)| (m, t));
         let params = recv.into_iter().chain(sig.params.iter().map(|p| (p.mode, p.ty.clone())));
-        for ((mode, ty), a) in params.collect::<Vec<_>>().iter().zip(args) {
-            words.push(self.arg(*mode, ty, &a.expr, false)?);
+        // A function's `let` parameter may stand for a bound's `sink` one of
+        // a `Copy` type: the call copies the argument, as the bound says.
+        let said: Vec<Mode> = self.t.value_calls[&e.id].params.iter().map(|(m, _)| *m).collect();
+        for (((mode, ty), said), a) in params.collect::<Vec<_>>().iter().zip(said).zip(args) {
+            let mode = if said == Mode::Sink { said } else { *mode };
+            words.push(self.arg(mode, ty, &a.expr, false)?);
         }
         let dest = self.result_address(dest, &mut words);
         let v = self.finish_call(&sym, &sig.ret, &words, dest);

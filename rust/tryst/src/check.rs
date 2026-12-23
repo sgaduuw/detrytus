@@ -816,34 +816,14 @@ impl Checker<'_> {
 
     /// Refuses moving a non-Copy value out of an array or slice element,
     /// which a move check cannot follow at a run-time index (Rust's
-    /// E0508, R33). `e` is in a place that moves its value; a block,
-    /// `if` or `match` moves its result in turn.
+    /// E0508, R33). `e` is in a place that moves its value, as the end of a
+    /// block or a `match` arm is, whatever then uses the block.
     fn no_move_by_index(&self, e: &Expr) -> R<()> {
-        match &e.kind {
-            ExprKind::Index { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::TupleField { .. }
-            | ExprKind::Unary { op: UnOp::Deref, .. } => match self.stays_in(e) {
-                Some(place) if !self.copy(&self.types[&e.id]) => self.err(
-                    e.line,
-                    format!("a `{}` cannot be moved out of {place}", self.show(&self.types[&e.id])),
-                ),
-                _ => Ok(()),
-            },
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.no_move_by_index_tail(b),
-            ExprKind::If { links, otherwise } => {
-                for link in links {
-                    self.no_move_by_index_tail(&link.then)?;
-                }
-                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
-            }
-            ExprKind::IfLet { then, otherwise, .. } => {
-                self.no_move_by_index_tail(then)?;
-                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
-            }
-            ExprKind::Match { arms, .. } => {
-                arms.iter().try_for_each(|a| self.no_move_by_index(&a.body))
-            }
+        match self.stays_in(e) {
+            Some(place) if !self.copy(&self.types[&e.id]) => self.err(
+                e.line,
+                format!("a `{}` cannot be moved out of {place}", self.show(&self.types[&e.id])),
+            ),
             _ => Ok(()),
         }
     }
@@ -866,10 +846,6 @@ impl Checker<'_> {
             }
             _ => None,
         }
-    }
-
-    fn no_move_by_index_tail(&self, b: &Block) -> R<()> {
-        b.tail.as_ref().map_or(Ok(()), |t| self.no_move_by_index(t))
     }
 }
 
@@ -1678,6 +1654,7 @@ impl Checker<'_> {
         for arm in arms {
             self.pattern(&arm.pat, &st, hold)?;
             let t = self.expr(&arm.body, acc.as_ref().or(want))?;
+            self.no_move_by_index(&arm.body)?;
             self.join(&mut acc, t, arm.body.line)?;
         }
         Ok(acc.unwrap_or(Ty::Never))
@@ -1717,7 +1694,11 @@ impl Checker<'_> {
             diverges |= t == Ty::Never;
         }
         match &b.tail {
-            Some(e) => self.expr(e, want),
+            Some(e) => {
+                let t = self.expr(e, want)?;
+                self.no_move_by_index(e)?;
+                Ok(t)
+            }
             None if diverges => Ok(Ty::Never),
             None => Ok(Ty::Unit),
         }

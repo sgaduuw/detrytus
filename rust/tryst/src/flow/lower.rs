@@ -1075,6 +1075,14 @@ impl Lower<'_> {
     /// function, ending every scope (section 18).
     fn try_expr(&mut self, id: ExprId, x: &Expr) -> R<()> {
         self.value(x, Site::Temp)?;
+        // An `Err` that holds a borrow takes it out of the function.
+        let err = match self.ty(x) {
+            Ty::Adt(id, args) if Some(*id) == self.t.result => args.get(1),
+            _ => None,
+        };
+        if err.is_some_and(|e| self.t.holds_borrow(e)) {
+            self.held_outside(x)?;
+        }
         let from = self.cur;
         self.cur = self.fork(from);
         self.leave((id, When::Exit), 0, 0);
@@ -1082,14 +1090,19 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// A borrow-holding value the function returns (section 26): each
-    /// borrow it holds must be of the parameter its `from` names, or come
-    /// in through a `sink` parameter, passed through.
+    /// A borrow-holding value the function returns.
     #[inline(never)]
     fn returned_holder(&mut self, e: &Expr) -> R<()> {
         // A literal's part escapes as a return does, which is all the
         // move check asks of the site.
         self.value(e, Site::Literal)?;
+        self.held_outside(e)
+    }
+
+    /// `e` leaves the function (section 26): each borrow it holds must be of
+    /// the parameter the function's `from` names, or come in through a
+    /// `sink` parameter, passed through.
+    fn held_outside(&mut self, e: &Expr) -> R<()> {
         let x = self.who(e);
         let srcs = self.sources_for(e, &x)?;
         // A `sink` parameter's own storage is the callee's (section 7):

@@ -416,7 +416,7 @@ enum Code<'a> {
 }
 
 /// The locals of `code` that need an address: those passed `inout` by
-/// name, those a place given to `builtin::addr` or `addr_mut` starts from
+/// name, as an argument or a receiver, those a place given to `builtin::addr` or `addr_mut` starts from
 /// (section 22), and those a closure borrows other than a slice, which it
 /// holds by address (abi.md 2.6).
 fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
@@ -430,6 +430,15 @@ fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
             });
             out.extend(borrowed.map(|k| k.place));
             return Ok(());
+        }
+        if let ExprKind::MethodCall { recv, .. } = &e.kind
+            && let ExprKind::Path(_) = recv.kind
+            && let Some(Def::Local(l)) = t.program.uses.get(&recv.id)
+            && !matches!(t.types[&recv.id], Ty::Slice(_))
+            && let Some(sig) = t.methods.get(&e.id).and_then(|d| t.sigs.get(d))
+            && sig.receiver.is_some_and(|(m, _)| m == Mode::Inout)
+        {
+            out.insert(*l);
         }
         let (args, taken) = match &e.kind {
             ExprKind::Call { callee, args } => {

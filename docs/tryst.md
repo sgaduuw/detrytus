@@ -555,7 +555,10 @@ an array of them, has one owner, and moves:
 - to a `sink` parameter;
 - into a binding: `let b = a;`, or `b = a;`;
 - into a field or element of a literal (`Pair { left: a, right: b }`);
-- out of a function, by `return` or a block's last expression.
+- out of a function, by `return`;
+- out of a block, a branch of an `if` or an arm of a `match`, as its last
+  expression, whatever then uses the value: `len({ s })` moves `s`, and
+  `len(s)` does not.
 
 A value that is not moved away is dropped at the end of its scope
 (section 29). After a move the binding is moved: reading it is an error
@@ -1672,9 +1675,10 @@ like any other value that holds one. It may be passed to any
 parameter, `let`, `inout` or `sink`, and may be stored in a field of a
 type that is itself borrow-holding, which a generic struct holding it
 is. It is refused where section 26 refuses a borrow-holding value: it
-cannot be returned (except by a `from` projection or by passing it
-through a `sink` parameter, as an adapter does), put in a collection or
-a field of a type that is not borrow-holding, or kept past its block.
+cannot be returned, by `?` either (except by a `from` projection or by
+passing it through a `sink` parameter, as an adapter does), put in a
+collection or a field of a type that is not borrow-holding, or kept past
+its block.
 Those places are what "escapes" means: `a closure that escapes cannot
 capture `v`, a borrow`. A closure that captures only by move or by
 copy holds no borrow and may go anywhere. A function cannot return a

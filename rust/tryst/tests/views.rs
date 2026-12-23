@@ -706,6 +706,7 @@ fn main() -> Word {{ 0 }}"
         (1, "match v[0] { Y { d, .. } => { let q = d; set(inout v[..]); q[0] } }"),
         (1, "let d = wy(v[..])[0].d; set(inout v[..]); d[0]"),
         (20, "eq([y(2)][0], 0)"),
+        (2, "let q = y(1); match q { Y { d, .. } => d[0] + q.d[0] }"),
     ] {
         assert_eq!(exit(&src(ys, e)), want, "{e}");
     }
