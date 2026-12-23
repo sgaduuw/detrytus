@@ -193,10 +193,10 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.defs.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(0)));
                 e.uses.extend(reg(arg(1)));
-            } else if op == "tmove" || op == "tfill" {
-                // A block operation (isa.md 7.14) moves its addresses on
-                // and counts its count down: it reads and writes all
-                // three, but for the tryte `tfill` only reads.
+            } else if ["tmove", "tfill", "bsum"].contains(&op) {
+                // A block operation (isa.md 7.14) moves its addresses on,
+                // counts its count down and adds to its sum: it reads and
+                // writes all three, but for the tryte `tfill` only reads.
                 for (i, a) in args.iter().enumerate() {
                     e.uses.extend(reg(a));
                     if !(op == "tfill" && i == 1) {
@@ -908,10 +908,11 @@ fn graph(lines: &[Line], returns: usize) -> Graph {
         });
     }
     // A block operation's three registers must differ (isa.md 7.14),
-    // though its tryte or count may hold the value another does: none of
+    // though its tryte, sum or count may hold the value another does: none of
     // them may share a register, by a copy merged or a colour.
     for (i, line) in lines.iter().enumerate() {
-        if matches!(line, Line::Op { op, .. } if op == "tmove" || op == "tfill") {
+        if matches!(line, Line::Op { op, .. } if ["tmove", "tfill", "bsum"].contains(&op.as_str()))
+        {
             let f = &facts.fx[i];
             let regs: BTreeSet<usize> = f.uses.iter().chain(&f.defs).copied().collect();
             for &a in &regs {
@@ -2536,6 +2537,32 @@ mod tests {
         assert!(out.iter().any(|l| l.contains("li")), "the count is gone: {out:#?}");
     }
 
+    /// `bsum` reads and writes all three as `tmove` does, its sum too
+    /// (isa.md 7.14).
+    #[test]
+    fn a_byte_sum_changes_its_registers() {
+        with_effects("bsum %1, %2, %3", |e| {
+            assert_eq!(e.uses, ["%1", "%2", "%3"]);
+            assert_eq!(e.defs, ["%1", "%2", "%3"]);
+            assert!(e.keep);
+        });
+    }
+
+    /// Its registers are three, though the sum holds what the count does
+    /// and nothing reads the result.
+    #[test]
+    fn a_byte_sums_registers_differ_when_its_sum_is_its_count() {
+        let body = ["li    %s, 5", "mv    %p, a0", "li    %n, 5", "bsum  %s, %p, %n"]
+            .map(|l| format!("        {l}"))
+            .to_vec();
+        let out =
+            finish(Func { name: "f", results: 0, slots: 0, stack_params: false, body }).unwrap();
+        let bsum = out.iter().find(|l| l.contains("bsum")).expect("the bsum stays");
+        let regs: BTreeSet<&str> =
+            bsum.trim().trim_start_matches("bsum").split(',').map(str::trim).collect();
+        assert_eq!(regs.len(), 3, "{out:#?}");
+    }
+
     /// `tfill` moves its address on and counts its count down, but only
     /// reads its tryte (isa.md 7.14): an address read after it gets a
     /// register of its own, while a copy of the tryte may share the
@@ -2670,6 +2697,7 @@ mod tests {
             assert_eq!(third(load.0, changes, load.1), "lw    %6, G", "{changes}");
         }
         assert_eq!(third("sw %7, H", "sw %5, G", load.1), "mv    %6, %5");
+        assert_eq!(third(load.0, "bsum %7, %8, %9", load.1), "mv    %6, %5");
     }
 
     /// The atomics (isa.md 7.9) write `rd` and read their operands and

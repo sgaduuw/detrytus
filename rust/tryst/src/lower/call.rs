@@ -298,6 +298,19 @@ impl Lower<'_, '_> {
                 return Ok(Vec::new());
             }
             _ if signature(b).is_some() => return self.atomic(b, args),
+            "bsum" => {
+                let sum = self.value_as(&args[0].expr, &Ty::Word)?[0];
+                let octets = self.value_as(&args[1].expr, &Ty::Slice(Box::new(Ty::Tryte)))?;
+                // `bsum` changes all three of its registers, so it gets
+                // copies of the sum, the address and the count.
+                let [r, p, n] = [sum, octets[0], octets[1]].map(|from| {
+                    let to = self.vreg();
+                    self.emit(format!("mv    {to}, {from}"));
+                    to
+                });
+                self.emit(format!("bsum  {r}, {p}, {n}"));
+                return Ok(vec![r]);
+            }
             // The checker has made sure it is a place; `addressed` gave a
             // local at its root a home in memory.
             "addr" | "addr_mut" => return Ok(vec![self.address(&args[0].expr)?]),
