@@ -252,6 +252,7 @@ likely to want:
 | `--clock SECONDS`, `--seed N` | fix the clock and random numbers, so every run is the same |
 | `--console-size 24x80` | tell the program the terminal's size |
 | `--no-jit` | interpret every instruction instead of compiling hot code |
+| `--strict-fence-i` | a core keeps the code it decoded until its own `fence.i`, to test a kernel's `fence.i` (needs `--no-jit`; not with `--threads`) |
 | `--threads` | run each core on a thread of its own, for speed with several cores; runs then differ from one to the next (see [`docs/platform.md`](docs/platform.md), Rounds and parallel mode) |
 | `--ram packed` | run on the RAM layout `--threads` uses, one step at a time, to check it gives the same result, with the JIT or without |
 | `--mix` | count the instructions executed, by kind |
