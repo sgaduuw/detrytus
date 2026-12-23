@@ -213,3 +213,26 @@ fn main() -> Word {{ f(Trit::Pos) - 2 }}"
     );
     assert_eq!(exit(&src), 0);
 }
+
+/// A panic before a call that is copied in keeps its message. The copy's
+/// arguments go through new registers, renamed from the start of the
+/// straight-line code before the call, which must not reach back past
+/// the panic: its own arguments are in the same registers.
+#[test]
+fn a_panic_before_an_inlined_call_keeps_its_message() {
+    let g = "fn g(a: Word, b: Word) -> Word { a + b }\n";
+    // The precondition: `g` is copied in. Asked of a call that is
+    // reached, as one after a panic is left out either way.
+    let asm = compiled(&format!("{g}fn main() -> Word {{ g(1, 2) }}")).assembly;
+    assert!(!calls(&code_of(&asm, "main"), "g"), "{asm}");
+    for main in [
+        "g(1, panic(\"stop\"))",
+        "g(panic(\"stop\"), 2)",
+        "g(panic(\"stop\"), panic(\"not this\"))",
+        "panic(\"stop\"); g(1, 2)",
+        "g(1, g(2, panic(\"stop\")))",
+    ] {
+        let src = format!("{g}fn main() -> Word {{ {main} }}");
+        assert_eq!(run(&src), (1, "panicked: stop\n".to_string()), "{main}");
+    }
+}
