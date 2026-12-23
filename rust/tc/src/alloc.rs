@@ -2045,14 +2045,18 @@ pub fn inline(
         *count += 1;
         let k = *count;
 
-        // The straight-line run before the call.
+        // The straight-line run before the call. A call that never
+        // returns ends it too: it reads the argument registers, which
+        // its line does not name, so what sets them must keep its names.
         let run = out
             .iter()
             .rposition(|l| {
                 !l.trim_start().starts_with('#') && {
                     l.ends_with(':')
                         || l.starts_with(RAW)
-                        || with_effects(l, |e| !e.targets.is_empty() || e.defs.len() > 1)
+                        || with_effects(l, |e| {
+                            !e.targets.is_empty() || !e.falls || e.defs.len() > 1
+                        })
                 }
             })
             .map_or(0, |i| i + 1);
