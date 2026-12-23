@@ -640,6 +640,21 @@ which converts the value: `1.0 as Word` is 1, `builtin::trits(1.0)` is
 3^20, the word that encodes 1.0. Likewise `x as Word` truncates toward
 zero, where `builtin::fround(x)` rounds to nearest.
 
+The checksum builtin works on a buffer:
+
+| Builtin | Gives |
+|---------|-------|
+| `bsum(sum: Word, octets: [Tryte]) -> Word` | `bsum`: the Internet checksum's sum of the octets, going on from `sum` modulo 2³² (7.14) |
+
+The octets are taken as network-order pairs, the high one first, a last
+odd octet as the high one of its pair, and each tryte counts modulo 256.
+With any octets the result is from 0 to 65,535, and the checksum a
+header carries is `65535 - result`; an empty slice gives `sum`
+unchanged, folded to 16 bits or not. A buffer may be summed in pieces,
+each going on from the last one's result, when every piece but the last
+has an even length. A slice carries its length, so `bsum` reads nothing
+past it and needs no `unsafe`.
+
 The binary operations are builtins, never operators: binary data is a
 library's business, and when the ISA drops an instruction a library
 changes, not the language.

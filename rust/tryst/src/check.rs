@@ -1356,6 +1356,12 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        if b == "bsum" {
+            count(self, 2)?;
+            self.expect(&args[0].expr, &Ty::Word)?;
+            self.expect(&args[1].expr, &Ty::Slice(Box::new(Ty::Tryte)))?;
+            return Ok(Ty::Word);
+        }
         if let "addr" | "addr_mut" = b {
             return self.address_of(shown, b == "addr_mut", args, line);
         }
