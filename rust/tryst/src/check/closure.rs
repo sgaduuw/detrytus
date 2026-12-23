@@ -1041,6 +1041,9 @@ impl<'p> Checker<'p> {
             }
             Some(Def::Variant(..)) => vec![How::Move; n],
             Some(Def::Builtin("addr_mut")) => vec![How::Change; n],
+            Some(Def::Builtin("write")) => {
+                (0..n).map(|i| if i == 0 { How::Change } else { How::Read }).collect()
+            }
             Some(Def::Builtin("put")) => vec![How::Read, How::Move],
             _ => vec![How::Read; n],
         }

@@ -6,8 +6,9 @@
 
 use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, width, words};
 use crate::check::atomic::signature;
+use crate::check::format::form;
 use crate::check::memory::parameters;
-use crate::check::{Sig, is_place};
+use crate::check::{Callee, Sig, is_place};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
@@ -46,6 +47,7 @@ impl Lower<'_, '_> {
                 let dest = self.result_address(dest, &mut words);
                 Ok(self.finish_call(&sym, &sig.ret, &words, dest))
             }
+            Def::Builtin(b) if form(b).is_some() => self.format(e, args, dest),
             Def::Builtin(b) if parameters(b).is_some() => self.memory_builtin(callee, args, dest),
             Def::Builtin(b) => self.builtin(b, args),
             other => unreachable!("the checker calls functions, not {other:?}"),
@@ -55,7 +57,11 @@ impl Lower<'_, '_> {
     /// The symbol and signature of what the call `e` calls, at the
     /// instance its type arguments make here.
     pub(super) fn callee(&self, e: &Expr) -> R<(String, Sig)> {
-        let c = &self.t.calls[&e.id];
+        self.instance(&self.t.calls[&e.id])
+    }
+
+    /// The same of a callee, for the calls of a form.
+    pub(super) fn instance(&self, c: &Callee) -> R<(String, Sig)> {
         let here = self.inst.as_ref().expect("only the program's functions make calls");
         Ok(match mono::resolve(self.t, here, c)? {
             Some(inst) => (mono::symbol(self.t, &inst), mono::sig(self.t, &inst)),

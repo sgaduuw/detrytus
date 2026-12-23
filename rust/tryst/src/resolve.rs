@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use detrytus_asm::operands::Operands;
 
 use crate::Error;
+use crate::check::format::form;
 use crate::syntax::*;
 
 /// An item's full path: its module's path, then its name (`["num", "add"]`).
@@ -272,6 +273,7 @@ fn built_in(name: &str, ns: Ns) -> Option<Def> {
         (Ns::Value, "assert_eq") => Def::Builtin("assert_eq"),
         (Ns::Value, "debug_assert") => Def::Builtin("debug_assert"),
         (Ns::Value, "debug_assert_eq") => Def::Builtin("debug_assert_eq"),
+        (Ns::Value, _) => Def::Builtin(form(name)?),
         _ => return None,
     })
 }
@@ -526,8 +528,9 @@ impl Resolver {
                 .err(line, "`builtin` names the builtins and may not name an item or a module");
         }
         // A primitive type's name may not name a type, nor a builtin
-        // function's a function.
-        let is_fn = matches!(target, Target::Def(Def::Fn(_)));
+        // function's a function; `print` and the other forms may be hidden,
+        // as a name of the prelude is.
+        let is_fn = matches!(target, Target::Def(Def::Fn(_))) && form(name).is_none();
         let ns = ns_of(target);
         if built_in(name, ns).is_some() && (ns == Ns::Type || is_fn) {
             return self

@@ -1336,7 +1336,11 @@ impl Lower<'_> {
             // A variant's values are moved into it, as a literal's.
             Def::Variant(..) => args.iter().map(|_| (Mode::Sink, Site::Literal)).collect(),
             Def::Builtin("put") => vec![(Mode::Let, Site::Temp), (Mode::Sink, Site::Sink)],
-            _ => args.iter().map(|_| (Mode::Let, Site::Temp)).collect(),
+            // Only the writer `write` takes is `inout`.
+            _ => args
+                .iter()
+                .map(|a| (if a.inout { Mode::Inout } else { Mode::Let }, Site::Temp))
+                .collect(),
         };
         self.memory_builtin(callee, args, e.line)?;
         self.calls.push(Vec::new());

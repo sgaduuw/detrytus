@@ -169,7 +169,9 @@ impl Resolver {
         }
         let trait_mod = self.item_mod[tr.0];
         let type_mod = adt.map(|t| self.item_mod[t.0]);
-        if self.cur_mod != trait_mod && Some(self.cur_mod) != type_mod {
+        // The library is one module in several files.
+        let here = |m| m == self.cur_mod || in_prelude(m) && in_prelude(self.cur_mod);
+        if !here(trait_mod) && !type_mod.is_some_and(here) {
             let of_type = type_mod
                 .map(|m| format!(", `{label}` in {}", self.module_name(m)))
                 .unwrap_or_default();

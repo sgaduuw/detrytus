@@ -29,6 +29,7 @@ mod call;
 mod closure;
 mod derive;
 mod drop;
+pub(crate) mod format;
 pub(crate) mod heap_place;
 mod infer;
 mod item;
@@ -207,6 +208,8 @@ pub struct Typed {
     /// Every call of a function, method or trait method, by the call's
     /// id, with its type arguments.
     pub calls: HashMap<ExprId, Callee>,
+    /// Every use of `format`, `write` or a print form, by its call's id.
+    pub forms: HashMap<ExprId, format::Form>,
     /// What each struct and enum derives, in the order written.
     pub derives: HashMap<ItemId, Vec<Derived>>,
     /// The prelude's compiler-known traits, by item.
@@ -418,6 +421,7 @@ struct Checker<'p> {
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
     to_collect: Vec<(Ty, String, usize)>,
+    forms: HashMap<ExprId, format::Form>,
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
@@ -473,6 +477,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         to_size: Vec::new(),
         to_collect: Vec::new(),
         calls: HashMap::new(),
+        forms: HashMap::new(),
         derives: HashMap::new(),
         known: HashMap::new(),
         sync: None,
@@ -503,6 +508,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         statics,
         methods,
         calls,
+        forms,
         derives,
         known,
         bounds,
@@ -527,6 +533,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         statics,
         methods,
         calls,
+        forms,
         derives,
         known,
         bounds,

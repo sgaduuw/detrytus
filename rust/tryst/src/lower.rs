@@ -28,6 +28,7 @@ mod compare;
 pub(crate) mod drop;
 mod dword;
 mod expr;
+mod format;
 mod matching;
 mod memory;
 pub(crate) mod mono;

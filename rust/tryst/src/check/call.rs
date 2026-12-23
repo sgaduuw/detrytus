@@ -160,6 +160,9 @@ impl Checker<'_> {
                 if !given.is_empty() {
                     return self.err(line, format!("`{shown}` takes no type arguments"));
                 }
+                if format::form(b).is_some() {
+                    return self.format(id, b, args, line);
+                }
                 self.builtin(b, &shown, args, line)
             }
             _ => self.err(

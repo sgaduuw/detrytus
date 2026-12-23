@@ -623,6 +623,10 @@ fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
     let mut f = |e: &Expr| -> Result<(), ()> {
         if let Some(c) = t.calls.get(&e.id) {
             out.push((Call::Named(c), e.line));
+        } else if let Some(form) = t.forms.get(&e.id) {
+            let steps = form.steps.iter().map(|(_, c)| c);
+            let all = form.start.iter().chain(steps).chain(&form.end);
+            out.extend(all.map(|c| (Call::Named(c), e.line)));
         } else if let ExprKind::Call { callee, .. } = &e.kind
             && t.value_calls.contains_key(&e.id)
             && let Some(v) = value_callee(t, &concrete(t, inst, &t.types[&callee.id]))
