@@ -176,8 +176,14 @@ impl Lower<'_, '_> {
                     self.copy(loc, &part, ty);
                 }
             }
-            // A field or element of a temporary.
-            (ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. }, _) => {
+            // A field or element of a temporary, or a box's contents.
+            (
+                ExprKind::Field { .. }
+                | ExprKind::TupleField { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary { op: UnOp::Deref, .. },
+                _,
+            ) => {
                 let src = self.place(e)?;
                 self.copy(loc, &src, ty);
             }

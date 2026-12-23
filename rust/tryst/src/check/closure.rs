@@ -479,6 +479,7 @@ impl<'p> Checker<'p> {
                 | ExprKind::Field { .. }
                 | ExprKind::TupleField { .. }
                 | ExprKind::Index { .. }
+                | ExprKind::Unary { op: UnOp::Deref, .. }
         );
         match sig.kind {
             FnKind::FnMut if place => self.mutable_place(callee, "called as `FnMut`")?,
@@ -868,6 +869,12 @@ impl<'p> Checker<'p> {
                 self.uses(index, How::Read, caps);
                 self.uses(expr, if how == How::Change { How::Change } else { How::Read }, caps);
             }
+            // Nor out of a box, whose contents are part of it.
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if how == How::Change && self.adts.boxed(&self.types[&expr.id]).is_some() =>
+            {
+                self.uses(expr, How::Change, caps)
+            }
             ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
                 self.uses(expr, How::Read, caps)
             }
@@ -1003,7 +1010,7 @@ impl<'p> Checker<'p> {
     /// owned part that is not Copy, changed where one binds an exclusive
     /// part, else read. A value that is not a place is moved.
     fn matched_uses(&self, pats: &[&Pattern], e: &Expr, caps: &mut Caps) {
-        if !super::place::is_place_in(&self.p.uses, e) {
+        if !self.is_place(e) {
             return self.uses(e, How::Move, caps);
         }
         let mut how = How::Read;

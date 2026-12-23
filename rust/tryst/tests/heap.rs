@@ -6,7 +6,6 @@
 mod common;
 
 use common::*;
-use detrytus_core::Outcome;
 
 const HEAP: &str = include_str!("../src/library/heap.tst");
 
@@ -26,17 +25,6 @@ fn free_list() -> Word {
     t
 }
 ";
-
-/// The exit status and output of `src` on a machine with `spare` pages
-/// of RAM past the ones the program is in.
-fn run_on(src: &str, spare: i64, steps: u64) -> (i64, String) {
-    let image = image(src);
-    let mut machine = machine_of(pages_needed(&image) + spare, image);
-    match machine.run(steps) {
-        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
-        other => panic!("{other:?}"),
-    }
-}
 
 /// What a `main` with this body gives, the heap's file beside it.
 fn heap(body: &str) -> i64 {

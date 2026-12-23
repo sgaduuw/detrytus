@@ -29,6 +29,7 @@ mod call;
 mod closure;
 mod derive;
 mod drop;
+pub(crate) mod heap_place;
 mod infer;
 mod item;
 pub(crate) mod memory;
@@ -600,7 +601,11 @@ impl Checker<'_> {
                     tys.push(self.ty(a)?);
                 }
                 self.type_args(id, &path.join("::"), &tys, t.line)?;
-                Ty::Adt(id, tys)
+                let ty = Ty::Adt(id, tys);
+                if let Some(held) = self.adts.on_heap(&ty).cloned() {
+                    self.no_collected_borrow(&held, t.line)?;
+                }
+                ty
             }
             TypeKind::Tuple(elems) => {
                 let mut tys = Vec::new();
@@ -692,6 +697,9 @@ impl Checker<'_> {
         let hint = match (got, want) {
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => {
                 ": write `x[..]` to pass an array as a slice"
+            }
+            (_, Ty::Slice(b)) if self.adts.row(got) == Some(&**b) => {
+                ": write `x[..]` to pass its elements as a slice"
             }
             // Two closures, or two types alike but for the closures in
             // them, are told apart by why (section 24).
@@ -794,18 +802,16 @@ impl Checker<'_> {
     /// `if` or `match` moves its result in turn.
     fn no_move_by_index(&self, e: &Expr) -> R<()> {
         match &e.kind {
-            ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::TupleField { .. } => {
-                if through_index(e) && !self.copy(&self.types[&e.id]) {
-                    return self.err(
-                        e.line,
-                        format!(
-                            "a `{}` cannot be moved out of an array or slice by index: match on it, or pass it to a `let` parameter",
-                            self.show(&self.types[&e.id])
-                        ),
-                    );
-                }
-                Ok(())
-            }
+            ExprKind::Index { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. } => match self.stays_in(e) {
+                Some(place) if !self.copy(&self.types[&e.id]) => self.err(
+                    e.line,
+                    format!("a `{}` cannot be moved out of {place}", self.show(&self.types[&e.id])),
+                ),
+                _ => Ok(()),
+            },
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.no_move_by_index_tail(b),
             ExprKind::If { links, otherwise } => {
                 for link in links {
@@ -821,6 +827,28 @@ impl Checker<'_> {
                 arms.iter().try_for_each(|a| self.no_move_by_index(&a.body))
             }
             _ => Ok(()),
+        }
+    }
+
+    /// What part `e` is reached through that nothing moves out of, and
+    /// what to do instead: an element, `a[i]` or `a[i].f`, or a box's
+    /// contents. A slice expression `a[i..j]` is a projection, neither.
+    fn stays_in(&self, e: &Expr) -> Option<&'static str> {
+        match &e.kind {
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.stays_in(expr),
+            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => None,
+            ExprKind::Index { expr, .. } if self.adts.row(&self.types[&expr.id]).is_some() => Some(
+                "a `Vec` by index: match on it, pass it to a `let` parameter, or take it out with `remove`",
+            ),
+            ExprKind::Index { .. } => {
+                Some("an array or slice by index: match on it, or pass it to a `let` parameter")
+            }
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
+            {
+                Some("a `Box` through `*`: `into_inner()` gives up the box for what it holds")
+            }
+            _ => None,
         }
     }
 
@@ -1051,8 +1079,12 @@ impl Checker<'_> {
                 }
             }
             UnOp::Deref => {
+                let t = self.expr(x, None)?;
+                if let Some(held) = self.adts.boxed(&t) {
+                    return Ok(held.clone());
+                }
                 self.need_unsafe(line, "dereferencing a raw pointer")?;
-                match self.expr(x, None)? {
+                match t {
                     Ty::Ptr(_, to) => Ok(*to),
                     t => self.err(
                         line,
@@ -1432,6 +1464,7 @@ impl Checker<'_> {
         let base = self.expr(x, None)?;
         let elem = match &base {
             Ty::Array(t, _) | Ty::Slice(t) => (**t).clone(),
+            _ if self.adts.row(&base).is_some() => self.adts.row(&base).expect("asked").clone(),
             _ => {
                 return self.err(
                     x.line,
@@ -1557,6 +1590,10 @@ impl Checker<'_> {
             (_, Ty::Array(..)) => {
                 self.err(iter.line, "a `for` runs over a slice, not an array: write `a[..]`")
             }
+            (_, ty) if self.adts.row(&ty).is_some() => self.err(
+                iter.line,
+                format!("a `for` runs over a slice, not a `{}`: write `v[..]`", self.show(&ty)),
+            ),
             (_, ty) if self.lacking(&ty, iterator).is_none() => {
                 let item = self.for_next(id, &ty, iter.line)?;
                 Ok(owned(item))
@@ -1790,15 +1827,5 @@ fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::LogAnd => "&&",
         BinOp::LogOr => "||",
-    }
-}
-
-/// A place reached through an element of an array or slice: `a[i]`,
-/// `a[i].f`. A slice expression `a[i..j]` is a projection, not an element.
-fn through_index(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => through_index(expr),
-        ExprKind::Index { index, .. } => !matches!(index.kind, ExprKind::Range { .. }),
-        _ => false,
     }
 }

@@ -29,6 +29,8 @@ pub enum Step {
     /// at this level (`v[k]` on `v = a[i..j]` is an element of `a`), so
     /// the exclusivity check folds that index into this step.
     Slice,
+    /// What a `Box` holds, `*b`: a part of the box, as a field is.
+    Deref,
 }
 
 /// A place rooted at a local: `s`, `s.inner.v`, `a[3]`. Places rooted
@@ -52,10 +54,11 @@ impl Place {
         self.root == other.root && steps_overlap(&self.steps, &other.steps)
     }
 
-    /// As the programmer would write it: `s.inner`, `a[0]`, `a[..]`.
+    /// As the programmer would write it: `s.inner`, `a[0]`, `a[..]`,
+    /// `*b`, `(*b).left`.
     pub fn show(&self, t: &Typed) -> String {
         let mut s = t.program.locals[self.root.0 as usize].name.clone();
-        for step in &self.steps {
+        for (i, step) in self.steps.iter().enumerate() {
             match step {
                 Step::Field(f) => {
                     s.push('.');
@@ -67,6 +70,8 @@ impl Place {
                 Step::Index(Some(i)) => s.push_str(&format!("[{i}]")),
                 Step::Index(None) => s.push_str("[_]"),
                 Step::Slice => s.push_str("[..]"),
+                Step::Deref if i + 1 == self.steps.len() => s.insert(0, '*'),
+                Step::Deref => s = format!("(*{s})"),
             }
         }
         s

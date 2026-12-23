@@ -1075,6 +1075,56 @@ fn a_path_is_kept_while_its_index_runs() {
     kept("g.v[0][grow(inout g)] = P { v: 1 };", "g", "g.v[0]");
 }
 
+/// The same of a `Vec`'s elements: here the change can also move them.
+#[test]
+fn every_kept_place_is_refused_on_a_vec_too() {
+    let v = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+             struct W { v: [P], n: Word }\nstruct G { v: Vec[Vec[P]] }\n\
+             impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
+             fn see(p: P, n: Word) -> Word { p.v + n }\n\
+             fn change(inout a: Vec[P]) -> Word { a.push(P { v: 1 }); 1 }\n\
+             fn grow(inout g: G) -> Word { 0 }\n\
+             fn other(inout a: Vec[P]) -> P { a[0] }\n";
+    for (body, change, place) in [
+        ("see(a[i], change(inout a));", "a", "a[_]"),
+        ("see(a[0], change(inout a));", "a", "a[0]"),
+        ("a[0].see(change(inout a));", "a", "a[0]"),
+        ("a[0].see(a.len() + a.pop().unwrap().v);", "a", "a[0]"),
+        ("let b = a[0] == other(inout a);", "a", "a[0]"),
+        ("let w = W { v: a[..], n: change(inout a) };", "a", "a[..]"),
+        ("see(g.v[0][grow(inout g)], 1);", "g", "g.v[0]"),
+        ("let v = g.v[0][..grow(inout g)];", "g", "g.v[0]"),
+        ("g.v[0][grow(inout g)] = P { v: 1 };", "g", "g.v[0]"),
+    ] {
+        let src = format!("{v}fn f(inout a: Vec[P], inout g: G, i: Word) {{\n {body}\n}}");
+        let msg = format!("cannot pass `{change}` `inout`: `{place}` is borrowed by this");
+        refused(&src, 11, &msg);
+    }
+}
+
+/// And of what a `Box` holds: here the change can free it.
+#[test]
+fn and_on_a_box() {
+    let b = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+             struct W { v: [Word], n: Word }\n\
+             impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
+             fn see(p: P, n: Word) -> Word { p.v + n }\n\
+             fn change(inout b: Box[P]) -> Word { b = Box::new(P { v: 1 }); 1 }\n\
+             fn other(inout b: Box[P]) -> P { *b }\n\
+             fn grow(inout r: Box[[Word; 2]]) -> Word { r = Box::new([1, 2]); 1 }\n";
+    for (body, change, place) in [
+        ("see(*b, change(inout b));", "b", "*b"),
+        ("(*b).see(change(inout b));", "b", "*b"),
+        ("let c = *b == other(inout b);", "b", "*b"),
+        ("let w = W { v: (*r)[..], n: grow(inout r) };", "r", "(*r)[..]"),
+        ("let x = (*r)[grow(inout r)];", "r", "*r"),
+    ] {
+        let src = format!("{b}fn f(inout b: Box[P], inout r: Box[[Word; 2]]) {{\n {body}\n}}");
+        let msg = format!("cannot pass `{change}` `inout`: `{place}` is borrowed by this");
+        refused(&src, 10, &msg);
+    }
+}
+
 /// In generic code a `Copy` parameter may be an aggregate at an instance.
 #[test]
 fn a_generic_operand_is_kept() {

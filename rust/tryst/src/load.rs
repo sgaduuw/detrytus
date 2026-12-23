@@ -20,6 +20,8 @@ use crate::{Error, resolve::LoadedModule};
 const LIBRARY: &[(&str, &str)] = &[
     ("prelude.tst", include_str!("prelude.tst")),
     ("library/heap.tst", include_str!("library/heap.tst")),
+    ("library/vec.tst", include_str!("library/vec.tst")),
+    ("library/boxed.tst", include_str!("library/boxed.tst")),
 ];
 
 /// Reads the root file and every file it reaches with `mod name;`, then

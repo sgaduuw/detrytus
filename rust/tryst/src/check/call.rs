@@ -513,7 +513,7 @@ impl Checker<'_> {
         };
         if mode == Mode::Inout {
             // A temporary, such as an adapter's result, can be made a place.
-            if !super::place::is_place_in(&self.p.uses, recv) {
+            if !self.is_place(recv) {
                 return self.err(
                     recv.line,
                     format!(

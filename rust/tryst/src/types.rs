@@ -429,12 +429,16 @@ pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
     matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
-/// The element of an array within `ty` (through its elements, fields and
-/// type arguments) that holds a borrow: a collection never holds one
+/// The element of an array, a `Vec` or a `Box` within `ty` (through its
+/// elements, fields and type arguments) that holds a borrow: a collection
+/// never holds one
 /// (section 26). `None` when there is none.
 pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
     let at = |t: &Ty| match t {
         Ty::Array(e, _) if holds_borrow(e, adts, norm) => At::Found((**e).clone()),
+        Ty::Adt(..) if adts.on_heap(t).is_some_and(|e| holds_borrow(e, adts, norm)) => {
+            At::Found(adts.on_heap(t).expect("asked above").clone())
+        }
         Ty::Slice(_) | Ty::Closure(..) => At::Past,
         _ => At::Into,
     };
@@ -551,6 +555,8 @@ pub struct Adts {
     pub enums: HashMap<ItemId, Vec<Vec<Field>>>,
     /// Every closure, by `ClosureId`: an anonymous type, of its captures.
     pub closures: Vec<ClosureInfo>,
+    /// The library's types whose values are on the heap (section 30).
+    pub heap: crate::check::heap_place::HeapTypes,
 }
 
 /// How much room a value takes, and whether it is centred on a word.

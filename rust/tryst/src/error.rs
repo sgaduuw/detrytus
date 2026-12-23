@@ -58,7 +58,7 @@ pub fn missing_name(name: &str) -> Option<String> {
     ];
     Some(match name {
         "Send" => not_yet("`Send`", NO_STAGE),
-        "Vec" | "Box" | "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
+        "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
         _ if OPERATOR_TRAITS.contains(&name) => {
             not_yet(&format!("the operator trait `{name}`"), NO_STAGE)
         }

@@ -27,11 +27,7 @@ fn send_in_a_bound_or_an_impl() {
 
 #[test]
 fn the_heap_s_types() {
-    let cases = [
-        ("fn main() { let v: Vec[Word] = Vec::new(); }", "Vec"),
-        ("fn main() -> Word { let b = Box::new(1); 0 }", "Box"),
-        ("fn f(s: String) {} fn main() {}", "String"),
-    ];
+    let cases = [("fn f(s: String) {} fn main() {}", "String")];
     for (src, name) in cases {
         says(src, &format!("`{name}`, which needs the heap, {STAGE_3}"));
     }

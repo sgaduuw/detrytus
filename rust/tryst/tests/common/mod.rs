@@ -123,6 +123,17 @@ pub fn stop(src: &str) -> Outcome {
     load(src).0.run(STEPS)
 }
 
+/// The exit status and output of `src` on a machine with `spare` pages
+/// of RAM past the ones the program is in.
+pub fn run_on(src: &str, spare: i64, steps: u64) -> (i64, String) {
+    let image = image(src);
+    let mut machine = machine_of(pages_needed(&image) + spare, image);
+    match machine.run(steps) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}"),
+    }
+}
+
 pub fn exit(src: &str) -> i64 {
     run(src).0
 }

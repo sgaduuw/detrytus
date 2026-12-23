@@ -182,10 +182,10 @@ fn f(t: Tryte) -> Option[Word] { let a = wrap(t)?; wrap(t)?; Some(a as Word) }",
 #[test]
 fn if_let_binds_the_pattern_names_in_its_block() {
     let t = checked(
-        "fn f(o: Option[Word]) -> Word { if let Some(x) = o { x + 1 } else { 0 } }
+        "fn f(o: Option[Word]) -> Word { if let Some(inner_word) = o { inner_word + 1 } else { 0 } }
 fn g(o: Option[Tryte]) { if let Some(y) = o { let z = y; } }",
     );
-    assert_eq!(local_ty(&t, "x"), Ty::Word);
+    assert_eq!(local_ty(&t, "inner_word"), Ty::Word);
     assert_eq!(local_ty(&t, "y"), Ty::Tryte);
     let f = func(&t, "f");
     assert_eq!(t.types[&f.body.tail.as_ref().unwrap().id], Ty::Word);

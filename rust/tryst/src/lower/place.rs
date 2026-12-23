@@ -25,6 +25,13 @@ impl Lower<'_, '_> {
                 }
                 other => unreachable!("a place, not {other:?}"),
             },
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if self.t.adts.boxed(&self.ty(expr)).is_some() =>
+            {
+                let header = self.memory(expr)?;
+                let p = self.header(header, &self.ty(expr), "at");
+                Ok(Loc::Mem(p, 0))
+            }
             ExprKind::Unary { op: UnOp::Deref, expr } => {
                 let p = self.value_as(expr, &self.ty(expr))?[0];
                 Ok(Loc::Mem(p, 0))
@@ -120,24 +127,28 @@ impl Lower<'_, '_> {
     /// `base[index]`, an element; or `base[lo..hi]`, a slice, as its two
     /// registers.
     fn index(&mut self, base: &Expr, index: &Expr) -> R<Loc> {
-        let (elem, (b, o), len) = match self.ty(base) {
-            Ty::Array(elem, n) => (*elem, self.memory(base)?, Len::Const(i128::from(n))),
+        let (elem, row) = match self.ty(base) {
+            Ty::Array(elem, n) => (*elem, Row::At(self.memory(base)?, Len::Const(i128::from(n)))),
             Ty::Slice(elem) => {
                 let s = self.value(base)?;
-                (*elem, (s[0], 0), Len::Reg(s[1]))
+                (*elem, Row::At((s[0], 0), Len::Reg(s[1])))
             }
-            other => unreachable!("only arrays and slices are indexed, not {other:?}"),
+            ty => {
+                let elem = self.t.adts.row(&ty).expect("the checker's array, slice or `Vec`");
+                (elem.clone(), Row::Header(self.memory(base)?, ty.clone()))
+            }
         };
         let size = i128::from(self.t.layout(&elem).size);
         if let ExprKind::Range { lo, hi } = &index.kind {
-            return self.slice((b, o), len, size, lo.as_deref(), hi.as_deref());
+            return self.slice(row, size, lo.as_deref(), hi.as_deref());
         }
-        if let (Some(k), Len::Const(n)) = (constant_index(self.t, index), &len)
+        if let (Some(k), Row::At((b, o), Len::Const(n))) = (constant_index(self.t, index), &row)
             && (0..*n).contains(&k)
         {
             return Ok(Loc::Mem(b, o + k * size));
         }
         let i = self.value_as(index, &Ty::Word)?[0];
+        let ((b, o), len) = self.row(row);
         let oob = self.oob();
         self.emit(format!("bltz  {i}, {oob}"));
         let n = self.len_reg(&len);
@@ -146,21 +157,42 @@ impl Lower<'_, '_> {
         Ok(Loc::Mem(at, o))
     }
 
-    /// `[lo..hi]` of `len` elements of `size` trytes from `b + o`.
-    fn slice(
-        &mut self,
-        (b, o): (Reg, i128),
-        len: Len,
-        size: i128,
-        lo: Option<&Expr>,
-        hi: Option<&Expr>,
-    ) -> R<Loc> {
+    /// Where a row is and how long. A `Vec`'s is read here, once the
+    /// index is known: working it out may have grown the `Vec`.
+    fn row(&mut self, row: Row) -> ((Reg, i128), Len) {
+        match row {
+            Row::At(at, len) => (at, len),
+            Row::Header(header, ty) => {
+                let at = self.header(header, &ty, "at");
+                let len = self.header(header, &ty, "len");
+                ((at, 0), Len::Reg(len))
+            }
+        }
+    }
+
+    /// Field `name`, one word, of the `Vec` or `Box` of type `ty` at
+    /// `base + off`.
+    fn header(&mut self, (base, off): (Reg, i128), ty: &Ty, name: &str) -> Reg {
+        let (fields, offsets) = self.struct_fields(ty);
+        let i = fields.iter().position(|f| f.name == name).expect("the library's field");
+        let r = self.vreg();
+        self.emit(format!("lw    {r}, {}({base})", off + i128::from(offsets[i])));
+        r
+    }
+
+    /// `[lo..hi]` of the elements of `row`, `size` trytes each.
+    fn slice(&mut self, row: Row, size: i128, lo: Option<&Expr>, hi: Option<&Expr>) -> R<Loc> {
         let lo = match lo {
             Some(x) => self.value_as(x, &Ty::Word)?[0],
             None => self.int(0),
         };
         let hi = match hi {
-            Some(x) => self.value_as(x, &Ty::Word)?[0],
+            Some(x) => Some(self.value_as(x, &Ty::Word)?[0]),
+            None => None,
+        };
+        let ((b, o), len) = self.row(row);
+        let hi = match hi {
+            Some(r) => r,
             None => self.len_reg(&len),
         };
         let oob = self.oob();
@@ -208,6 +240,13 @@ impl Lower<'_, '_> {
 /// Held in one tryte (abi.md 1.1): loaded with `lt`, stored with `st`.
 fn tryte_sized(ty: &Ty) -> bool {
     matches!(ty, Ty::Bool | Ty::Trit | Ty::Tryte)
+}
+
+/// The elements indexed: where they are and how many, or the `Vec`, by
+/// its address and type, that tells.
+enum Row {
+    At((Reg, i128), Len),
+    Header((Reg, i128), Ty),
 }
 
 /// How many elements: an array's, known, or a slice's, in a register.

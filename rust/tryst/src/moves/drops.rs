@@ -91,7 +91,7 @@ fn parts(t: &Typed, ty: &Ty) -> Vec<(Step, Ty)> {
 }
 
 /// The type of the part `step` leads to. Nothing is moved out of an
-/// element, so no path to a moved part has one.
+/// element or a box, so no path to a moved part has one.
 fn part(t: &Typed, ty: &Ty, step: &Step) -> Option<Ty> {
     parts(t, ty).into_iter().find(|(s, _)| s == step).map(|(_, ty)| ty)
 }
@@ -183,6 +183,9 @@ impl Moves<'_> {
             let next = match (&ty, step) {
                 (Ty::Array(e, _) | Ty::Slice(e), Step::Index(_)) => Some((**e).clone()),
                 (Ty::Array(e, _) | Ty::Slice(e), Step::Slice) => Some(Ty::Slice(e.clone())),
+                (_, Step::Index(_)) => self.t.adts.row(&ty).cloned(),
+                (_, Step::Slice) => self.t.adts.row(&ty).map(|e| Ty::Slice(Box::new(e.clone()))),
+                (_, Step::Deref) => self.t.adts.boxed(&ty).cloned(),
                 _ => part(self.t, &ty, step),
             };
             ty = next.expect("the checker gave the place its type");

@@ -232,8 +232,8 @@ impl<'a> Lower<'a, '_> {
                     let i = fields.iter().position(|f| f.name == *name).expect("a checked field");
                     (fields[i].ty.clone(), offsets[i])
                 }
-                (Step::Index(_) | Step::Slice, _) => {
-                    unreachable!("nothing is moved out of an element")
+                (Step::Index(_) | Step::Slice | Step::Deref, _) => {
+                    unreachable!("nothing is moved out of an element or a box")
                 }
             };
             off += i128::from(at);

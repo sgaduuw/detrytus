@@ -9,22 +9,24 @@ use crate::syntax::*;
 use crate::types::Ty;
 
 /// A place expression: a local or static, a field or element of a place
-/// or temporary, or `*p`. The one definition the move and exclusivity
-/// checks (crate::flow) and lowering share, so they agree on what has an
-/// address.
+/// or temporary, `*p`, or what a box that is a place holds. The one
+/// definition the move and exclusivity checks (crate::flow) and lowering
+/// share, so they agree on what has an address.
 pub(crate) fn is_place(t: &Typed, e: &Expr) -> bool {
-    is_place_in(&t.program.uses, e)
+    place_by(&t.program.uses, &|b| t.adts.boxed(&t.types[&b.id]).is_some(), e)
 }
 
-/// `is_place`, by what each name stands for: the checker's view, before
-/// there is a `Typed`.
-pub(super) fn is_place_in(uses: &HashMap<ExprId, Def>, e: &Expr) -> bool {
+/// `is_place`, given what each name stands for and which expressions are
+/// boxes.
+fn place_by(uses: &HashMap<ExprId, Def>, boxed: &dyn Fn(&Expr) -> bool, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path(_) => matches!(uses.get(&e.id), Some(Def::Local(_) | Def::Static(_))),
         ExprKind::Field { expr, .. }
         | ExprKind::TupleField { expr, .. }
-        | ExprKind::Index { expr, .. } => is_place_in(uses, expr),
-        ExprKind::Unary { op: UnOp::Deref, .. } => true,
+        | ExprKind::Index { expr, .. } => place_by(uses, boxed, expr),
+        // A pointer's target is there whatever gave the pointer; a box's
+        // contents end with the box.
+        ExprKind::Unary { op: UnOp::Deref, expr } => !boxed(expr) || place_by(uses, boxed, expr),
         _ => false,
     }
 }
@@ -46,6 +48,11 @@ pub(crate) fn constant_index(t: &Typed, e: &Expr) -> Option<i128> {
 }
 
 impl Checker<'_> {
+    /// `is_place`, before there is a `Typed`.
+    pub(super) fn is_place(&self, e: &Expr) -> bool {
+        place_by(&self.p.uses, &|b| self.adts.boxed(&self.types[&b.id]).is_some(), e)
+    }
+
     /// `builtin::addr(place)`, or `addr_mut` (`mutable`): a raw pointer to
     /// the place, in `unsafe`, and for `addr_mut` a mutable place (section
     /// 22). A slice is a view of many places, so it has no one address.
@@ -63,7 +70,7 @@ impl Checker<'_> {
         }
         let e = &args[0].expr;
         let ty = self.expr(e, None)?;
-        if !is_place_in(&self.p.uses, e) {
+        if !self.is_place(e) {
             return self.err(
                 e.line,
                 format!("`{shown}` takes a place: a local, a static, a field, an element or `*p`"),
@@ -148,6 +155,12 @@ impl Checker<'_> {
             // A slice of a mutable place is one too: `f(inout a[1..3])`
             // (section 7). Assigning a whole slice is refused by `assign`.
             ExprKind::Index { expr, .. } => self.mutable_place(expr, what),
+            // A box's contents are part of it.
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
+            {
+                self.mutable_place(expr, what)
+            }
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
                 Ty::Ptr(true, _) => Ok(()),
                 _ => self.err(
@@ -195,11 +208,19 @@ impl Checker<'_> {
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.hold(expr),
             // Nothing moves out of an element (R33), so an element of an
             // owned array is held shared: Copy parts copy, the rest are
-            // read-only projections.
+            // read-only projections. Nor does anything out of a box.
             ExprKind::Index { expr, .. } => match self.hold(expr) {
                 Hold::Owned => Hold::Shared,
                 h => h,
             },
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
+            {
+                match self.hold(expr) {
+                    Hold::Owned => Hold::Shared,
+                    h => h,
+                }
+            }
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
                 Ty::Ptr(true, _) => Hold::Exclusive,
                 _ => Hold::Shared,

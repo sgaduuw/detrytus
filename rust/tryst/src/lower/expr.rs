@@ -44,9 +44,12 @@ impl Lower<'_, '_> {
             ExprKind::Cast { expr, .. } => self.cast(expr, &ty),
             ExprKind::Call { callee, args } => self.call(e, callee, args, None),
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None),
-            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
+            ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. } => {
                 // Their base is a temporary: a field or element of an
-                // aggregate value.
+                // aggregate value, or what a box holds.
                 let loc = self.place(e)?;
                 Ok(self.read(&loc, &ty))
             }

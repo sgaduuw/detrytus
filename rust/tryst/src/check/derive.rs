@@ -7,7 +7,7 @@ use crate::types::{Derived, missing};
 
 impl Checker<'_> {
     /// Finds the prelude's compiler-known traits, `Drop`, `UnsafeCell`,
-    /// `Option`, `Result` and `Order`.
+    /// `Option`, `Result`, `Order`, `Vec` and `Box`.
     pub(super) fn known_items(&mut self) {
         for (i, (path, item)) in self.p.items.iter().enumerate() {
             if path.len() != 2 || path[0] != PRELUDE {
@@ -23,6 +23,8 @@ impl Checker<'_> {
                         self.known.insert(ItemId(i), d);
                     }
                 }
+                Item::Struct(_) if path[1] == "Vec" => self.adts.heap.vec = Some(ItemId(i)),
+                Item::Struct(_) if path[1] == "Box" => self.adts.heap.boxed = Some(ItemId(i)),
                 Item::Struct(_) if path[1] == "UnsafeCell" => self.unsafe_cell = Some(ItemId(i)),
                 Item::Enum(_) if path[1] == "Option" => self.option = Some(ItemId(i)),
                 Item::Enum(_) if path[1] == "Result" => self.result = Some(ItemId(i)),

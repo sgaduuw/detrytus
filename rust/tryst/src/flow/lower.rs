@@ -785,7 +785,10 @@ impl Lower<'_> {
             ExprKind::Call { callee, args } => self.call(e, callee, args),
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args),
             // Not places here: their base is a temporary.
-            ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. } => {
+            ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. } => {
                 self.root(e)?;
                 self.part_taken(e, site);
                 Ok(())
@@ -1144,6 +1147,7 @@ impl Lower<'_> {
                 self.base(expr)?;
                 self.indexed(expr, index)
             }
+            ExprKind::Unary { op: UnOp::Deref, expr } if self.is_box(expr) => self.base(expr),
             ExprKind::Unary { op: UnOp::Deref, expr } => self.value(expr, Site::Temp),
             _ => self.value(e, Site::Temp),
         }
@@ -1185,9 +1189,16 @@ impl Lower<'_> {
                 };
                 self.extend(base(expr), step)
             }
+            ExprKind::Unary { op: UnOp::Deref, expr } if self.is_box(expr) => {
+                self.extend(base(expr), Step::Deref)
+            }
             ExprKind::Unary { op: UnOp::Deref, .. } => Root::Deref,
             _ => Root::Temp,
         }
+    }
+
+    fn is_box(&self, e: &Expr) -> bool {
+        self.t.adts.boxed(self.ty(e)).is_some()
     }
 
     fn extend(&self, base: Root, step: Step) -> Root {
@@ -1849,9 +1860,16 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
     }
 }
 
-/// Whether `e` is a field or an element, of a place or of a temporary.
+/// Whether `e` is a field, an element or a box's contents, of a place or
+/// of a temporary.
 fn is_part(e: &Expr) -> bool {
-    matches!(e.kind, ExprKind::Field { .. } | ExprKind::TupleField { .. } | ExprKind::Index { .. })
+    matches!(
+        e.kind,
+        ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. }
+    )
 }
 
 /// How a view holds what it views: as the `from` parameter's mode does.
