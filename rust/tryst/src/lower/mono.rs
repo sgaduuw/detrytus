@@ -14,10 +14,10 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
+use crate::check::{Callee, OrderArg, Sig, Typed, atomic, memory, order_arg, traits};
 use crate::emit;
 use crate::lower::drop;
-use crate::resolve::{Def, ItemId, LocalId};
+use crate::resolve::{Def, ItemId, LocalId, PRELUDE};
 use crate::syntax::*;
 use crate::types::{
     self, ClosureId, DEPTH, MEMORY_TRYTES, NoLayout, PARTS, Ty, any_part, map_params, parts,
@@ -474,6 +474,53 @@ pub(crate) struct Node<'t> {
     /// The instance whose call first made it, and that call: none for a
     /// call of a value (section 24), whose callee its type gives.
     parent: Option<(usize, Option<&'t Callee>)>,
+    /// The line of that call.
+    line: usize,
+}
+
+/// Where to report that the call at `line` of `nodes[here]` makes an
+/// instance of `callee` that is refused: there, or where it is in the
+/// library, at the nearest call outside it that led there. Gives the
+/// file and the line, and the function that call names.
+fn outside(
+    t: &Typed,
+    nodes: &[Node],
+    mut here: usize,
+    mut line: usize,
+    mut callee: Def,
+) -> (String, usize, Def) {
+    loop {
+        let node = &nodes[here];
+        let meta = &t.program.meta[item_of(node.inst.def).0];
+        match node.parent {
+            Some((parent, _)) if meta.module == [PRELUDE] => {
+                callee = node.inst.def;
+                line = node.line;
+                here = parent;
+            }
+            _ => return (meta.file.clone(), line, callee),
+        }
+    }
+}
+
+/// The value `inst` moves through a pointer though it holds a borrow, as
+/// `memory::refused_move` says it of `who`. The checker has asked it of
+/// what is not generic, and the body a closure is in asks it of the
+/// closure's code.
+fn moved_borrow(t: &Typed, inst: &Instance, who: &str) -> Option<String> {
+    if inst.closure.is_some() || inst.drops {
+        return None;
+    }
+    let mut found = None;
+    let _ = walk_body(body(t, inst.def)?.block, &mut |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some((b, of)) = memory::called(t, callee, args)
+        {
+            found = memory::refused_move(t, who, b, &concrete(t, inst, of));
+        }
+        if found.is_some() { Err(()) } else { Ok(()) }
+    });
+    found
 }
 
 /// Every instance the program needs: `roots`, the functions that are not
@@ -489,7 +536,7 @@ pub(crate) struct Node<'t> {
 pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<Node<'t>>, Error> {
     let mut nodes: Vec<Node> = roots
         .into_iter()
-        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None })
+        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None, line: 0 })
         .collect();
     for n in &nodes {
         // The checker sizes what is not generic, but not a type with a
@@ -530,16 +577,21 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
                 Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
             } else if let Some((message, _)) = no_size(t, &inst) {
                 Some(message)
+            } else if let Some(message) = {
+                let named = outside(t, &nodes, here, line, inst.def).2;
+                moved_borrow(t, &inst, &format!("`{}`", self::name(t, named)))
+            } {
+                Some(message)
             } else {
                 refused_order(t, &inst)?
             };
             if let Some(message) = refused {
-                let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
-                return Err(Error::new(file, line, message));
+                let (file, line, _) = outside(t, &nodes, here, line, inst.def);
+                return Err(Error::new(&file, line, message));
             }
             index.insert(inst.clone(), nodes.len());
             calls.push(nodes.len());
-            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, via)) });
+            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, via)), line });
         }
         nodes[here].calls = calls;
     }
@@ -671,7 +723,12 @@ fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     let mut found = None;
     let _ = walk_with_lets(
         b.block,
-        &mut |e: &Expr| match t.types.get(&e.id).and_then(refused) {
+        // What a pointer points at has a size only where a builtin
+        // moves it, or asks for its size.
+        &mut |e: &Expr| match t.types.get(&e.id).and_then(refused).or_else(|| match &e.kind {
+            ExprKind::Call { callee, args } => refused(memory::called(t, callee, args)?.1),
+            _ => None,
+        }) {
             Some(message) => {
                 found = Some((message, e.line));
                 Err(())

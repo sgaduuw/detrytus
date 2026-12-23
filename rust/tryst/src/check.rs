@@ -31,6 +31,7 @@ mod derive;
 mod drop;
 mod infer;
 mod item;
+pub(crate) mod memory;
 mod method;
 mod pattern;
 mod place;
@@ -1340,6 +1341,9 @@ impl Checker<'_> {
         }
         if let Some(sig) = atomic::signature(b) {
             return self.atomic((b, shown), sig, args, line);
+        }
+        if let Some(params) = memory::parameters(b) {
+            return self.memory((b, shown), params, args, line);
         }
         // Positions that must be constants: tlut's table, tex's and
         // tins's position and length.

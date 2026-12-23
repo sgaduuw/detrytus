@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::{Cfg, DropPoint, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use, When};
 use crate::Error;
+use crate::check::memory;
 use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_place};
 use crate::lower::kept;
 use crate::resolve::{Def, LocalId};
@@ -958,6 +959,13 @@ impl Lower<'_> {
     /// parameter its `from` names: reached from it through places, views
     /// held in locals, and calls that return views.
     fn returned_view(&mut self, e: &Expr) -> R<()> {
+        // A view of memory the `from` parameter owns, which `unsafe` code
+        // answers for: to the caller it is a view of that parameter.
+        if let ExprKind::Call { callee, args } = &e.kind
+            && matches!(memory::called(self.t, callee, args), Some(("slice", _)))
+        {
+            return args.iter().try_for_each(|a| self.value(&a.expr, Site::Temp));
+        }
         let root = if is_place(self.t, e) {
             let root = self.root(e)?;
             if let Root::Local(p) = &root {
@@ -1316,8 +1324,10 @@ impl Lower<'_> {
             }
             // A variant's values are moved into it, as a literal's.
             Def::Variant(..) => args.iter().map(|_| (Mode::Sink, Site::Literal)).collect(),
+            Def::Builtin("put") => vec![(Mode::Let, Site::Temp), (Mode::Sink, Site::Sink)],
             _ => args.iter().map(|_| (Mode::Let, Site::Temp)).collect(),
         };
+        self.memory_builtin(callee, args, e.line)?;
         self.calls.push(Vec::new());
         self.passed.push(Vec::new());
         for (a, (m, site)) in args.iter().zip(&modes) {
@@ -1328,6 +1338,22 @@ impl Lower<'_> {
         let unseen = self.unseen(def);
         let args: Vec<_> = args.iter().map(|a| &a.expr).zip(modes.iter().map(|m| m.0)).collect();
         self.unseen_writes(&args, &unseen, &self.callee_name(def), e.line)
+    }
+
+    /// What a memory builtin called here may not do (section 30).
+    #[inline(never)]
+    fn memory_builtin(&self, callee: &Expr, args: &[Arg], line: usize) -> R<()> {
+        let Some((b, ty)) = memory::called(self.t, callee, args) else { return Ok(()) };
+        if b == "slice" {
+            return self.err(
+                line,
+                "`builtin::slice` is only the result of a function with `from`, whose view it is (section 30)".into(),
+            );
+        }
+        match memory::refused_move(self.t, &format!("`builtin::{b}`"), b, ty) {
+            Some(why) => self.err(line, why),
+            None => Ok(()),
+        }
     }
 
     /// A call of a value (section 24): `Fn` borrows it for the call,

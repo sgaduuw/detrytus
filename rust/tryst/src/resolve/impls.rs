@@ -70,7 +70,7 @@ impl Resolver {
     /// The compiler-known trait `tr` is, if it is one: they are in the
     /// prelude and have no items (section 14).
     pub(super) fn known_trait(&self, tr: ItemId) -> Option<&'static str> {
-        if Some(self.item_mod[tr.0]) != self.prelude {
+        if !self.prelude.contains(&self.item_mod[tr.0]) {
             return None;
         }
         ["Copy", "Clone", "Eq", "Ord", "Sync"].into_iter().find(|n| self.item_names[tr.0] == *n)
@@ -85,7 +85,7 @@ impl Resolver {
     ) -> R<()> {
         let line = imp.line;
         let label = impl_label(&imp.self_ty);
-        let in_prelude = |m: usize| Some(m) == self.prelude;
+        let in_prelude = |m: usize| self.prelude.contains(&m);
         let Some(tr) = trait_ else {
             if imp.unsafe_ {
                 return self.err(line, ONLY_SYNC);

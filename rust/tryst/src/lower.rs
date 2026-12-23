@@ -29,6 +29,7 @@ pub(crate) mod drop;
 mod dword;
 mod expr;
 mod matching;
+mod memory;
 pub(crate) mod mono;
 mod place;
 mod primitive;

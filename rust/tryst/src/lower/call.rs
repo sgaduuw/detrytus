@@ -6,6 +6,7 @@
 
 use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, width, words};
 use crate::check::atomic::signature;
+use crate::check::memory::parameters;
 use crate::check::{Sig, is_place};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
@@ -45,6 +46,7 @@ impl Lower<'_, '_> {
                 let dest = self.result_address(dest, &mut words);
                 Ok(self.finish_call(&sym, &sig.ret, &words, dest))
             }
+            Def::Builtin(b) if parameters(b).is_some() => self.memory_builtin(callee, args, dest),
             Def::Builtin(b) => self.builtin(b, args),
             other => unreachable!("the checker calls functions, not {other:?}"),
         }
