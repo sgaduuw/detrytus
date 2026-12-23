@@ -461,6 +461,20 @@ pub fn needs_drop(ty: &Ty, adts: &Adts, norm: Norm, drops: &dyn Fn(&Ty) -> bool)
     matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
+/// Whether a value of `ty` may have elements of its own to give a slice of:
+/// an array, or memory behind a raw pointer. One that has none can only give
+/// a view of what its slices view. A type parameter may have some.
+pub fn has_elements(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
+    let at = |t: &Ty| match t {
+        Ty::Slice(_) => At::Past,
+        Ty::Array(..) | Ty::Ptr(..) | Ty::Param(..) | Ty::Assoc(..) | Ty::Closure(..) => {
+            At::Found(())
+        }
+        _ => At::Held,
+    };
+    !matches!(search(ty, adts, norm, &at), Ok(None))
+}
+
 /// Whether `ty` is generic: it holds a type parameter or a projection, so
 /// its layout is known only once instantiated.
 pub fn is_generic(ty: &Ty) -> bool {

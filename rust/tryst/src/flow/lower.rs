@@ -12,7 +12,7 @@
 mod keep;
 mod temps;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{Cfg, DropPoint, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use, When};
 use crate::Error;
@@ -170,6 +170,9 @@ struct Lower<'t> {
     /// made, moved or assigned: every value it has had, since one
     /// assigned in a branch may be the one used after.
     held: HashMap<LocalId, Vec<Held>>,
+    /// The names that may view a temporary, which no projection says: each
+    /// counts as a value of its own, and so its view stays in its scope.
+    of_temps: HashSet<LocalId>,
     /// A closure's captures: its maker's places, which the maker cannot
     /// see written here, so they count as parameters do.
     captured: Vec<LocalId>,
@@ -193,6 +196,7 @@ impl<'t> Lower<'t> {
             assign_into: 0,
             from: None,
             held: HashMap::new(),
+            of_temps: HashSet::new(),
             captured: Vec::new(),
         }
     }
@@ -388,18 +392,20 @@ impl Lower<'_> {
             }
             seen.push(h.clone());
             let l = h.place.root;
-            let views = |p: &&Proj| p.local == Some(l) && !p.held;
-            if self.in_scope(l) || !self.projs.iter().any(|p| views(&p)) {
-                out.push(h);
-                continue;
+            let view = self.projs.iter().find(|p| p.local == Some(l) && !p.held);
+            let own = view.is_none() || self.of_temps.contains(&l);
+            // A slice that is a view of no place views static data.
+            let fixed = view.is_none() && matches!(self.t.locals[l.0 as usize].ty, Ty::Slice(_));
+            if self.in_scope(l) || (own && !fixed) {
+                out.push(h.clone());
             }
-            work.extend(self.held.get(&l).into_iter().flatten().rev().cloned());
-            for p in self.projs.iter().filter(views) {
+            if let Some(p) = view.filter(|_| !self.in_scope(l)) {
+                work.extend(self.held.get(&l).into_iter().flatten().rev().cloned());
                 let mut place = p.place.clone();
                 if !p.cut {
                     place.steps.extend(h.place.steps.iter().cloned());
                 }
-                work.push(Held { place, ..h.clone() });
+                work.push(Held { place, ..h });
             }
         }
         out
@@ -450,7 +456,7 @@ impl Lower<'_> {
             let kind = view_kind(mode);
             if is_place(self.t, arg) {
                 if let Root::Local(p) = self.place_of(arg) {
-                    out.push(Held::new(p, kind));
+                    out.push(Held { callers: self.callers_view(arg, &p), ..Held::new(p, kind) });
                 }
             } else {
                 let mut of = Vec::new();
@@ -568,6 +574,12 @@ impl Lower<'_> {
         self.sources_into(x, out, temps)
     }
 
+    /// Whether a view of `e`, or of a part of it, may be one of a temporary
+    /// that has ended by `temps`.
+    fn of_temp(&self, e: &Expr, temps: Temps) -> bool {
+        !is_place(self.t, e) && self.viewed(e, &mut Vec::new(), temps, e.line).is_err()
+    }
+
     /// A view of the temporary that `made` gives, at `line`: `Err` where
     /// the temporary has ended.
     fn ends(&self, made: &Expr, temps: Temps, line: usize) -> Result<(), usize> {
@@ -594,12 +606,16 @@ impl Lower<'_> {
         }
     }
 
-    /// Whether slice place `e`, at `p`, is or goes through a view that a
-    /// parameter's value holds, rather than its own storage.
+    /// Whether place `e`, at `p`, is or goes through a view that a
+    /// parameter's value holds, rather than its own storage; or is a value
+    /// that can give no other view.
     fn callers_view(&self, mut e: &Expr, p: &Place) -> bool {
         let root = &self.t.locals[p.root.0 as usize];
         if !matches!(root.kind, LocalKind::Param(_)) || !self.holder(&root.ty) {
             return false;
+        }
+        if !matches!(self.ty(e), Ty::Slice(_)) && !self.t.has_elements(self.ty(e)) {
+            return true;
         }
         loop {
             if matches!(self.ty(e), Ty::Slice(_)) && !is_range_index(e) {
@@ -716,6 +732,7 @@ impl Lower<'_> {
                     self.open(init.id);
                     let m = self.matched(init)?;
                     self.bind_pattern(&m, pat)?;
+                    self.not_of_temp(init, pat)?;
                     self.close(init.id);
                 }
             }
@@ -727,6 +744,25 @@ impl Lower<'_> {
         }
         self.close_scope(b.id);
         Ok(())
+    }
+
+    /// Refuses `let pat = init;` where a name would be a part of a temporary
+    /// that is dropped at the statement's end.
+    fn not_of_temp(&self, init: &Expr, pat: &Pattern) -> R<()> {
+        let mut found = Vec::new();
+        bindings(self.t, pat, Vec::new(), &mut found);
+        match found.iter().find(|b| self.of_temps.contains(&b.local)) {
+            Some(b) if self.of_temp(init, Temps::Tail) => {
+                let x = &self.t.program.locals[b.local.0 as usize].name;
+                self.err(
+                    b.line,
+                    format!(
+                        "`{x}` would view a temporary, which ends with its statement: bind the value to a local first"
+                    ),
+                )
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `let _ = e;` names nothing: what needs dropping goes at once, and
@@ -964,6 +1000,9 @@ impl Lower<'_> {
         } else {
             self.value(iter, Site::Temp)?;
             self.temp_outlived(iter)?;
+            if self.of_temp(iter, Temps::End) {
+                self.of_temps.insert(var);
+            }
             self.reaches(iter)?
         }
         .into_iter();
@@ -1063,20 +1102,16 @@ impl Lower<'_> {
     /// Every local whose own storage a borrow rooted at `l` may reach:
     /// followed back through the projection each local is a view by and,
     /// at every hop, the borrows it holds (section 26), as the exclusivity
-    /// check keeps them live. A local that is no view is one of them, its
-    /// own storage, whatever it also holds.
+    /// check keeps them live. A local that is no view, or may be one of a
+    /// temporary, is one of them, whatever it also holds.
     fn roots(&self, l: LocalId) -> BTreeSet<LocalId> {
         let mut out = BTreeSet::new();
         let mut seen = BTreeSet::from([l]);
         let mut work = vec![l];
         while let Some(at) = work.pop() {
-            let viewed: Vec<LocalId> = self
-                .projs
-                .iter()
-                .filter(|p| p.local == Some(at) && !p.held)
-                .map(|p| p.place.root)
-                .collect();
-            if viewed.is_empty() {
+            let viewed = self.projs.iter().find(|p| p.local == Some(at) && !p.held);
+            let viewed = viewed.map(|p| p.place.root);
+            if viewed.is_none() || self.of_temps.contains(&at) {
                 out.insert(at);
             }
             let held = self.held.get(&at).into_iter().flatten().map(|h| h.place.root);
@@ -1774,7 +1809,8 @@ impl Lower<'_> {
             Root::Temp if matches!(storage(self.t, e), Storage::View(_)) => self.reaches(e)?,
             _ => Vec::new(),
         };
-        Ok(Matched { root, temp, held, within })
+        let of_temp = self.of_temp(e, Temps::End);
+        Ok(Matched { root, temp, held, within, of_temp })
     }
 
     /// Declares the names `pat` binds in the open scope, each given its
@@ -1807,6 +1843,9 @@ impl Lower<'_> {
         }
         let local = &self.t.locals[l.0 as usize];
         let copy = self.t.is_copy(&local.ty, self.def);
+        if m.of_temp && !owned && !copy {
+            self.of_temps.insert(l);
+        }
         if let (Some((first, rest)), false) = (m.within.split_first(), copy) {
             self.project(first.clone(), Some(l), true, line);
             return self.hold(l, rest.to_vec(), line);
@@ -1855,6 +1894,8 @@ struct Matched {
     held: Vec<Held>,
     /// For a part reached through a view, what the view reaches.
     within: Vec<Held>,
+    /// A part of it may be one of a temporary.
+    of_temp: bool,
 }
 
 /// A name a pattern binds.

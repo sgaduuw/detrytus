@@ -2259,6 +2259,8 @@ returns, and so are the fields already made of a half-made literal.
 A view of a temporary that needs dropping is no value for a block or an
 arm to give, since the temporary is dropped at its end:
 `see({ make()[..] })` is an error, and `see(make()[..])` is not.
+Nor may a `let` name a part of one: `let (x, n) = make()[0];` is an
+error, and `match make()[0] { (x, n) => .. }` is not.
 
 **Dropping early** is `drop(x)`, a function of the prelude with an
 empty body and a `sink` parameter. `drop` as a method is not called:

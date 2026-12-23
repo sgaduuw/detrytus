@@ -30,6 +30,9 @@ fn firstm(inout s: [Word]) -> [Word] from s { s[1..] }
 fn set(inout s: [Word], k: Word) -> Word { s[0] = k; s[0] }
 ";
 
+/// Views of two things at once, one of which may be a temporary.
+const X: &str = "struct X { s: [Vec[Word]], q: [Vec[Word]] }";
+
 fn main_of(b: &str) -> String {
     format!("{PRE}fn main() -> Word {{ {b} }}")
 }
@@ -271,4 +274,125 @@ fn a_view_is_free_once_it_is_used() {
     ] {
         assert_eq!(exit(&main_of(b)), want, "{b}");
     }
+}
+
+/// `x` is a part of either `rows()`, a temporary that ends with the
+/// `match`, or of `r`. The first is forgotten, so `x` counts as a view of
+/// `r` alone and its view leaves the `match`.
+#[test]
+fn a_binding_that_may_view_a_temporary_does_not_leave_its_match() {
+    let arm = "(X { s: rows()[..], q: r[..] }).s[0]";
+    for body in [
+        format!(
+            "let r = rows(); let w = match {arm} {{ x => W {{ rows: x[..], at: 0 }} }}; let j = vec(1); see(w.rows)"
+        ),
+        format!(
+            "let r = rows(); let f = match {arm} {{ x => fn() see(x[..]) }}; let j = vec(1); f()"
+        ),
+        format!(
+            "let r = rows(); let s = first(match {arm} {{ x => x[..] }}); let j = vec(1); see(s)"
+        ),
+    ] {
+        let e = refused(&format!("{PRE}{X}\nfn main() -> Word {{ {body} }}"));
+        assert!(e.contains("temporary") || e.contains("cannot"), "{body}: {e}");
+    }
+}
+
+/// The same out of a function: the caller is given a view of memory that
+/// was freed, or of the callee's frame.
+#[test]
+fn a_view_that_may_be_of_a_temporary_is_not_returned() {
+    for f in [
+        "fn f(r: [Vec[Word]]) -> [Word] from r { match (X { s: rows()[..], q: r }).s[0] { x => x[..] } }",
+        "fn f(r: [Vec[Word]]) -> [Word] from r { for x in (X { s: rows()[..], q: r }).s { return x[..]; } r[0][..] }",
+    ] {
+        let e = refused(&format!(
+            "{PRE}{X}\n{f}\nfn main() -> Word {{ let r = rows(); see(f(r[..])) }}"
+        ));
+        assert!(e.contains("returns a view of `r`"), "{f}: {e}");
+    }
+    let frame = "struct N { v: [Word; 3] }
+struct A { s: [N], q: [N] }
+fn mk() -> [N; 1] { [N { v: [1, 2, 3] }] }
+fn f(r: [N]) -> [Word] from r { match (A { s: mk()[..], q: r }).s[0] { x => x.v[..] } }
+fn main() -> Word { let r = [N { v: [4, 5, 6] }]; see(f(r[..])) }";
+    let e = refused(&format!("{PRE}{frame}"));
+    assert!(e.contains("returns a view of `r`"), "{e}");
+}
+
+/// What a call views of a slice a `sink` parameter holds is the caller's,
+/// as the slice is: `first({ w.rows })` is accepted.
+#[test]
+fn a_view_through_a_slice_a_sink_parameter_holds_is_passed_on() {
+    for (want, f, body) in [
+        (
+            5,
+            "fn f(sink w: W) -> W { W { rows: first(w.rows), at: 1 } }",
+            "see(f(W { rows: a[..], at: 0 }).rows)",
+        ),
+        (
+            6,
+            "fn f(sink w: W) -> Copied[Word] { w.rows.copied() }",
+            "let mut t = 0; for x in f(W { rows: a[..], at: 0 }) { t += x; } t",
+        ),
+        (
+            5,
+            "struct S { rows: [Word] } impl S { fn skip(sink self) -> S { S { rows: first(self.rows) } } }",
+            "see(S { rows: a[..] }.skip().rows)",
+        ),
+    ] {
+        let src = format!("{PRE}{X}\n{f}\nfn main() -> Word {{ let a = [1, 2, 3]; {body} }}");
+        assert_eq!(exit(&src), want, "{f}");
+    }
+    // One with no elements of its own can only give what it holds.
+    let all = |ty: &str, of: &str| {
+        format!(
+            "{PRE}{ty}\nimpl V {{ fn all(self) -> [Word] from self {{ {of} }} }}
+fn f(sink v: V) -> W {{ W {{ rows: v.all(), at: 0 }} }}
+fn main() -> Word {{ let a = [1, 2, 3]; see(f(V {{ s: a[..], own: [4, 5] }}).rows) }}"
+        )
+    };
+    let own = all("struct V { s: [Word], own: [Word; 2] }", "self.own[..]");
+    assert!(refused(&own).contains("cannot be returned"));
+    let part = own.replace("rows: v.all()", "rows: first(v.own[..])");
+    assert!(refused(&part).contains("cannot be returned"));
+    let held = all("struct V { s: [Word] }", "self.s").replace(", own: [4, 5]", "");
+    assert_eq!(exit(&held), 6);
+}
+
+/// A pattern's `let` drops its temporaries at the end of its statement,
+/// and what it bound inside one is used after.
+#[test]
+fn a_let_pattern_does_not_bind_a_part_of_a_temporary() {
+    let pairs = "fn prs() -> Vec[(Vec[Word], Word)] { let mut r: Vec[(Vec[Word], Word)] = Vec::new(); r.push((vec(3), 0)); r }
+fn all(v: [(Vec[Word], Word)]) -> [(Vec[Word], Word)] from v { v }
+struct N { v: [Word; 2] }
+fn boxed() -> Box[(Vec[Word], Word)] { Box::new((vec(3), 0)) }";
+    for init in ["prs()[0]", "prs()[..][0]", "all(prs()[..])[0]", "*boxed()"] {
+        let body = format!("let (x, n) = {init}; let j = vec(1); see(x[..])");
+        let e = refused(&format!("{PRE}{pairs}\nfn main() -> Word {{ {body} }}"));
+        assert!(e.contains("`x` would view a temporary"), "{init}: {e}");
+    }
+    for (want, body) in [
+        (6, "match prs()[0] { (x, n) => see(x[..]) }"),
+        (6, "match *boxed() { (x, n) => see(x[..]) }"),
+        (6, "let p = prs(); let (x, n) = all(p[..])[0]; see(x[..])"),
+        (0, "let (_, n) = prs()[0]; n"),
+        (6, "let (x, n) = (prs(), 1); see(x[0].0[..])"),
+        (3, "let (x, n) = [([1, 2], 1)][0]; let k = [7, 7]; see(x[..])"),
+        // Nothing is dropped, so it has the function's frame (as `{ [1, 2][..] }`).
+        (3, "let (x, n) = [(N { v: [1, 2] }, 1)][0]; let k = [7, 7]; see(x.v[..])"),
+    ] {
+        assert_eq!(exit(&format!("{PRE}{pairs}\nfn main() -> Word {{ {body} }}")), want, "{body}");
+    }
+}
+
+/// A block's own view of static data views nothing that ends.
+#[test]
+fn a_blocks_view_of_a_static_leaves_it() {
+    let src =
+        "static TAB: [Word; 3] = [1, 2, 3];\nfn main() -> Word { see({ let z = TAB[..]; z }) }";
+    assert_eq!(exit(&format!("{PRE}{src}")), 6);
+    let text = "fn show(s: [Tryte]) { print(\"{}\", s); }\nfn main() -> Word { show({ let z = \"abc\"; z[1..] }); 0 }";
+    assert_eq!(run(text), (0, "bc".to_string()));
 }
