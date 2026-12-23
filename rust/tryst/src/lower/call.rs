@@ -8,7 +8,7 @@ use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, widt
 use crate::check::atomic::signature;
 use crate::check::format::form;
 use crate::check::memory::parameters;
-use crate::check::{Callee, Sig, is_place};
+use crate::check::{Callee, Sig, is_place, is_there};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
@@ -191,7 +191,7 @@ impl Lower<'_, '_> {
             self.init_at(&loc, ty, e)?;
             return Ok(vec![self.address_of(&loc)]);
         }
-        if is_place(self.t, e) && !(external || mode == Mode::Sink) {
+        if is_there(self.t, e) && !(external || mode == Mode::Sink) {
             return Ok(vec![self.address(e)?]);
         }
         self.value_as(e, ty)

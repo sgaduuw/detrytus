@@ -43,6 +43,36 @@ pub(crate) fn is_part(e: &Expr) -> bool {
     )
 }
 
+/// Where a value that is no place is.
+pub(crate) enum Storage<'e> {
+    /// In what this slice views, the last one on the way to it.
+    View(&'e Expr),
+    /// In the temporary this makes.
+    Temp(&'e Expr),
+}
+
+/// Shared as `is_place` is: flow has a view of a part of what a slice views
+/// last as long as that does, so lowering must not copy the part.
+pub(crate) fn storage<'e>(t: &Typed, mut e: &'e Expr) -> Storage<'e> {
+    while let ExprKind::Field { expr, .. }
+    | ExprKind::TupleField { expr, .. }
+    | ExprKind::Index { expr, .. }
+    | ExprKind::Unary { op: UnOp::Deref, expr } = &e.kind
+    {
+        if matches!(t.types[&expr.id], Ty::Slice(_)) {
+            return Storage::View(expr);
+        }
+        e = expr;
+    }
+    Storage::Temp(e)
+}
+
+/// Whether `e` is in memory that outlasts it: it is a place, or a part of
+/// what a slice views.
+pub(crate) fn is_there(t: &Typed, e: &Expr) -> bool {
+    is_place(t, e) || matches!(storage(t, e), Storage::View(_))
+}
+
 /// An index known at compile time: a literal, a `const`, or the negation
 /// of one. Shared as `is_place` is: flow tells elements apart by it, and
 /// lowering skips the bounds check for it.

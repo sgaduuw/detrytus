@@ -4,7 +4,7 @@
 //! `index out of bounds`.
 
 use super::{Loc, Lower, R, Reg, width};
-use crate::check::{constant_index, is_place};
+use crate::check::{constant_index, is_there};
 use crate::emit::symbol;
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -107,10 +107,10 @@ impl Lower<'_, '_> {
         self.panic_label("oob", "index out of bounds")
     }
 
-    /// The memory of `e`, an aggregate: its place, or a temporary
+    /// The memory of `e`, an aggregate: where it is, or a temporary
     /// filled from it.
     pub(super) fn memory(&mut self, e: &Expr) -> R<(Reg, i128)> {
-        let loc = if is_place(self.t, e) {
+        let loc = if is_there(self.t, e) {
             self.place(e)?
         } else {
             let ty = self.ty(e);

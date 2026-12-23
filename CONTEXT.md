@@ -11207,8 +11207,19 @@ changes. A program that uses none of this compiles to the same assembly.
 13. **A build without checks asks what is dropped twice**, before and
     after its debug asserts are taken out: what one would have moved is
     still there. Refusing moves in a debug assert was the other choice.
-14. **A view returned from `inout` is not of a slice held in a field.** The
+14. **A view returned from `inout` is of nothing read-only.** The
     caller may write through it, and the field's type does not say that
     what it views may be written: a method could change an immutable
     `let`. Making such a result read-only for the caller would need the
     signature to say so.
+    One walk answers whose a view is and whether it is read-only, since a
+    second one that followed fewer ways let some through. A type parameter
+    counts as holding a slice; a `Vec[T]` does not, since a collection
+    holds no borrow.
+15. **A part of what a slice views is used where it is**, by the borrow
+    check and by lowering alike, which share the rule (`storage`). When
+    lowering copied it, a view the check took to be of the caller's data
+    was of the function's own frame. A name a pattern gives a `Copy`
+    aggregate is its address too, so it borrows the part: before, a
+    changed value was read through it. It is still the function's own
+    value, so a view of it is not returned.

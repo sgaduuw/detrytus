@@ -18,7 +18,7 @@ use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
     Adts, ClosureId, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty,
-    WORD_TRITS, holds_borrow, is_generic, name, subst,
+    WORD_TRITS, holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -41,7 +41,7 @@ pub(crate) mod traits;
 mod try_let;
 
 pub use closure::{FnBoundTy, FnSig};
-pub(crate) use place::{constant_index, is_part, is_place};
+pub(crate) use place::{Storage, constant_index, is_part, is_place, is_there, storage};
 
 /// How a callee or a binding holds its value (sections 5 and 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +283,11 @@ impl Typed {
     pub fn holds_borrow(&self, ty: &Ty) -> bool {
         let i = self.impls();
         holds_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn may_give_read_only(&self, ty: &Ty, given: &Ty) -> bool {
+        let i = self.impls();
+        may_give_read_only(ty, given, &self.adts, &|x| i.normalize(x))
     }
 
     /// The `impl` of `Drop` for `ty` itself, and its arguments there.

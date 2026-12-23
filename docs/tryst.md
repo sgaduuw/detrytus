@@ -335,8 +335,9 @@ slice) cannot move out of it, and its bindings are projections
   projection of the part it names, and writing to it writes that part,
   so no write is lost;
 - from a `let` place, a binding to a non-`Copy` part is a read-only
-  projection, and a binding to a `Copy` part is a copy (which, being
-  read-only too, behaves the same).
+  projection, and a binding to a `Copy` part is a copy. An array or a
+  struct is not copied until it has to be, so the place it is a part of
+  does not change while such a binding is used.
 
 ```rust
 fn bump(inout s: Point) {
@@ -1346,9 +1347,12 @@ whose mode is `let` or `inout`; naming a `sink` parameter, one not in
 the list, or a result that is not a slice is an error. The result is a
 block-local borrow of the argument for `p` (section 7): read only when
 `p` is `let`, exclusive and writable when it is `inout`. So a function
-does not return a slice held in a field, which is read-only (section 3),
-from an `inout` parameter. The call's caller sees the argument as
-borrowed, as for any projection, for as long as the result lives, to its last use in the block, so `clear` above may
+does not return from an `inout` parameter what may be a view of
+something read-only: a slice held in a field (section 3), a static, or
+a part of a `String`. What a call gives counts as one when the call only
+reads a value that holds a slice, or one of a generic type, which may. A
+function that has to change `p` and give such a view returns a struct
+that holds it. The call's caller sees the argument as borrowed, as for any projection, for as long as the result lives, to its last use in the block, so `clear` above may
 not touch `r` between `words_mut()` and the last use of `w`. The body
 must return a slice of `p`, `p` itself if `p` is a slice, or one of its
 arrays or slices, or a call of another function that returns a

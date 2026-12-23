@@ -457,3 +457,256 @@ fn h(inout x: H) -> Word { plus(x.al()[0][..], kv(inout x)) }";
     let e = refused(&src);
     assert!(e.contains("cannot pass `x`"), "{e}");
 }
+
+/// What `inout` may give of several things is read-only if one of them is,
+/// by whatever name, and what may be one in some instance is one.
+#[test]
+fn a_view_from_inout_is_of_nothing_read_only() {
+    let pre = r#"fn first(s: [Word]) -> [Word] from s { s[1..] }
+fn whole(v: [N]) -> [N] from v { v }
+struct N { d: [Word; 3] }
+struct W { rows: [Word] }
+impl W { fn all(self) -> [Word] from self { self.rows } }
+struct L { s: [Word], own: [Word; 3] }
+impl L { fn o(self) -> [Word] from self { self.own[..] } }
+static T: [Word; 3] = [1, 2, 3];
+static X: [N; 1] = [N { d: [1, 2, 3] }];
+fn wrap(v: N) -> W from v { W { rows: T[..] } }"#;
+    let src = |f: &str, main: &str| format!("{pre}\n{f}\nfn main() -> Word {{ {main} }}");
+    let refusals = [
+        (
+            "fn f(inout v: N) -> [Word] from v { let z = first(if v.d[0] == 5 { v.d[..] } else { first(T[..]) }); z }",
+            "0",
+        ),
+        (
+            "fn ft(s: [Tryte]) -> [Tryte] from s { s[1..] }
+fn f(inout v: [Tryte]) -> [Tryte] from v { let z = ft(if v[0] == 1 { v } else { \"abc\" }); z }",
+            "0",
+        ),
+        (
+            "struct P { n: String } fn wp(v: [P]) -> [P] from v { v }
+fn f(inout v: [P]) -> [Tryte] from v { wp(v)[0].n[..] }",
+            "0",
+        ),
+        (
+            "fn ws(v: [String]) -> [String] from v { v } fn tx(s: String) -> [Tryte] from s { s[..] }
+fn f(inout v: [String]) -> [Tryte] from v { tx(ws(v)[0]) }",
+            "0",
+        ),
+        (
+            "fn f(inout v: N) -> [Word] from v { let z = first(if v.d[0] == 5 { v.d[..] } else { T[..] }); z }",
+            "let mut v = N { d: [4, 5, 6] }; let z = f(inout v); z[0] = 9; T[1]",
+        ),
+        (
+            "fn f(inout v: [N]) -> [Word] from v { for x in whole(if v[0].d[0] == 5 { v } else { X[..] }) { return x.d[..]; } v[0].d[..] }",
+            "let mut v = [N { d: [4, 5, 6] }]; let z = f(inout v[..]); z[0] = 9; X[0].d[0]",
+        ),
+        (
+            "fn f(inout v: [N]) -> [Word] from v { match whole(if v[0].d[0] == 5 { v } else { X[..] })[0] { x => x.d[..] } }",
+            "let mut v = [N { d: [4, 5, 6] }]; let z = f(inout v[..]); z[0] = 9; X[0].d[0]",
+        ),
+        (
+            "fn t(v: [String]) -> [Tryte] from v { v[0][..] } fn f(inout v: Vec[String]) -> [Tryte] from v { t(v[..]) }",
+            "let mut v: Vec[String] = Vec::new(); v.push(String::of(\"x\")); let z = f(inout v); z[0] = 5; v.len()",
+        ),
+        (
+            "trait Tr { fn view(self) -> [Word] from self; } impl Tr for W { fn view(self) -> [Word] from self { self.rows } } struct G[A] { t: A } fn f[A: Tr](inout g: G[A]) -> [Word] from g { g.t.view() }",
+            "let a = [1, 2, 3]; let mut g = G { t: W { rows: a[..] } }; let z = f(inout g); z[0] = 9; a[0]",
+        ),
+        (
+            "fn f(inout v: String) -> [Tryte] from v { v[..] }",
+            "let mut v = String::of(\"x\"); let z = f(inout v); z[0] = 5; v.len()",
+        ),
+        (
+            "struct S { n: String } impl S { fn t(self) -> [Tryte] from self { self.n[..] } } fn f(inout v: S) -> [Tryte] from v { v.t() }",
+            "let mut v = S { n: String::of(\"x\") }; let z = f(inout v); z[0] = 5; v.n.len()",
+        ),
+        (
+            "fn f(inout v: N) -> [Word] from v { wrap(v).rows }",
+            "let mut v = N { d: [4, 5, 6] }; let z = f(inout v); z[0] = 9; T[0]",
+        ),
+        (
+            "fn f(inout w: L) -> [Word] from w { let z = first(if w.own[0] == 5 { w.own[..] } else { w.s }); z }",
+            "let a = [1, 2, 3]; let mut w = L { s: a[..], own: [4, 5, 6] }; let z = f(inout w); z[0] = 9; a[1]",
+        ),
+        (
+            "struct Q { v: [N], own: [N; 1] } fn f(inout w: Q) -> [Word] from w { match whole(if w.own[0].d[0] == 5 { w.own[..] } else { w.v })[0] { y => y.d[..] } }",
+            "0",
+        ),
+        (
+            "struct Q { v: [N], own: [N; 1] } fn f(inout w: Q) -> [Word] from w { for y in whole(if w.own[0].d[0] == 5 { w.own[..] } else { w.v }) { return y.d[..]; } w.own[0].d[..] }",
+            "0",
+        ),
+        (
+            "trait Tr { fn view(self) -> [Word] from self; fn mm(inout self) -> [Word] from self { self.view() } }",
+            "0",
+        ),
+        (
+            "fn f(inout v: [N]) -> [Word] from v { match whole({ let z = X[..]; if v[0].d[0] == 5 { v } else { z } })[0] { x => x.d[..] } }",
+            "0",
+        ),
+    ];
+    for (f, main) in refusals {
+        let e = refused(&src(f, main));
+        assert!(e.contains("read-only"), "{f}: {e}");
+    }
+    // What the parameter owns is written through the view.
+    let owned = [
+        (
+            9,
+            "fn id[A](s: [A]) -> [A] from s { s } fn f[A](inout v: [A]) -> [A] from v { id(v) }",
+            "let mut v = [1, 2]; let z = f(inout v[..]); z[0] = 9; v[0]",
+        ),
+        (
+            9,
+            "fn ro[A](v: Vec[A]) -> [A] from v { v[..] } fn f[A](inout v: Vec[A]) -> [A] from v { ro(v) }",
+            "let mut v: Vec[Word] = Vec::new(); v.push(1); let z = f(inout v); z[0] = 9; v[0]",
+        ),
+        (
+            9,
+            "fn f(inout w: L) -> [Word] from w { w.own[..] }",
+            "let a = [1, 2, 3]; let mut w = L { s: a[..], own: [4, 5, 6] }; let z = f(inout w); z[0] = 9; w.own[0]",
+        ),
+        (
+            9,
+            "struct K { v: [N; 1], s: [Word] } fn f(inout w: K) -> [Word] from w { for x in w.v[..] { return x.d[..]; } w.v[0].d[..] }",
+            "let a = [1, 2, 3]; let mut w = K { v: [N { d: [4, 5, 6] }], s: a[..] }; let z = f(inout w); z[0] = 9; w.v[0].d[0]",
+        ),
+        (
+            9,
+            "fn f(inout v: N) -> [Word] from v { if v.d[0] == 5 { v.d[..] } else { v.d[1..] } }",
+            "let mut v = N { d: [4, 5, 6] }; let z = f(inout v); z[0] = 9; v.d[1]",
+        ),
+        (
+            9,
+            "fn f(inout w: M2) -> [Word] from w { for x in whole(if w.a[0].d[0] == 5 { w.a[..] } else { w.b[..] }) { return x.d[..]; } w.a[0].d[..] } struct M2 { a: [N; 1], b: [N; 1] }",
+            "let mut w = M2 { a: [N { d: [4, 5, 6] }], b: [N { d: [7, 8, 9] }] }; let z = f(inout w); z[1] = 9; w.b[0].d[1]",
+        ),
+    ];
+    for (want, f, main) in owned {
+        assert_eq!(exit(&src(f, main)), want, "{f}");
+    }
+    // A reader that moves on gives its view in a struct.
+    let next = "struct Cur { t: [Word], at: Word }
+impl Cur { fn next(inout self) -> W from self { self.at += 1; W { rows: self.t[self.at..] } } }";
+    let main =
+        "let a = [1, 2, 3]; let mut c = Cur { t: a[..], at: 0 }; let w = c.next(); w.rows[0]";
+    assert_eq!(exit(&src(next, main)), 2);
+}
+
+/// A `for`'s name reaches every view of what it runs over.
+#[test]
+fn a_loops_name_is_not_returned_when_one_view_is_of_a_local() {
+    let pre = "struct N { d: [Word; 3] }
+fn whole(v: [N]) -> [N] from v { v }
+fn main() -> Word { 0 }";
+    for of in ["if k == 0 { v } else { b[..] }", "whole(if k == 0 { v } else { b[..] })"] {
+        for (to, give, end) in [
+            ("[Word]", "x.d[..]", "v[0].d[..]"),
+            ("W", "W { rows: x.d[..] }", "W { rows: v[0].d[..] }"),
+        ] {
+            let e = refused(&format!(
+                "{pre}
+struct W {{ rows: [Word] }}
+fn f(v: [N], k: Word) -> {to} from v {{
+    let b = [N {{ d: [4, 5, 6] }}];
+    for x in {of} {{ return {give}; }}
+    {end}
+}}"
+            ));
+            assert!(e.contains("returned") || e.contains("returns a view"), "{of}, {to}: {e}");
+        }
+    }
+}
+
+const PARTS: &str = "struct Y { d: [Word; 2], n: Word }
+struct B { y: Y, k: Word }
+struct S { s: [Word] }
+fn wy(v: [Y]) -> [Y] from v { v }
+fn wb(v: [B]) -> [B] from v { v }
+fn wd(v: [[Word; 2]]) -> [[Word; 2]] from v { v }
+fn wv(v: [Vec[Word]]) -> [Vec[Word]] from v { v }
+fn wx(v: [Box[Y]]) -> [Box[Y]] from v { v }
+fn gd(y: Y) -> [Word] from y { y.d[..] }
+impl Y { fn all(self) -> [Word] from self { self.d[..] } }
+fn y(k: Word) -> Y { Y { d: [k, k + 1], n: 0 } }
+fn vw() -> Vec[Word] { let mut v: Vec[Word] = Vec::new(); v.push(1); v.push(2); v }
+fn junk(k: Word) -> Word { let a = [k; 40]; let mut t = 0; for x in a[..] { t += x; } t }
+fn set(inout v: [Y]) -> Word { v[0].d[0] = 9; 0 }
+fn clr(inout v: Vec[Vec[Word]]) -> Word { v[0] = Vec::new(); let k = vw(); 0 }
+fn sum(a: Vec[Word], k: Word) -> Word { a[0] + a[1] + k }
+fn eq(a: Y, k: Word) -> Word { a.d[0] * 10 + k }
+";
+
+/// A part of what a call's view reaches is used where it is: a view of a
+/// copy would be of the function's own frame.
+#[test]
+fn a_part_of_a_calls_view_is_not_copied() {
+    for (of, made, parts) in [
+        (
+            "[Y]",
+            "[y(1)]",
+            &[
+                "wy(v)[0].d[..]",
+                "wy(v)[k].d[..]",
+                "gd(wy(v)[0])",
+                "wy(v)[0].all()",
+                "match wy(v)[0] { x => x.d[..] }",
+            ][..],
+        ),
+        ("[B]", "[B { y: y(1), k: 3 }]", &["wb(v)[0].y.d[..]", "gd(wb(v)[k].y)"]),
+        ("[[Word; 2]]", "[[1, 2]]", &["wd(v)[0][..]"]),
+        ("[Vec[Word]]", "[vw()]", &["wv(v)[0][..]"]),
+        ("[Box[Y]]", "[Box::new(y(1))]", &["(*wx(v)[0]).d[..]", "gd(*wx(v)[0])"]),
+    ] {
+        for part in parts {
+            for (to, give, read) in
+                [("[Word]", (*part).to_string(), "z"), ("S", format!("S {{ s: {part} }}"), "z.s")]
+            {
+                let src = format!(
+                    "{PARTS}fn f(v: {of}, k: Word) -> {to} from v {{ {give} }}
+fn main() -> Word {{ let v = {made}; let z = f(v[..], 0); let j = junk(7); {read}[0] * 10 + {read}[1] }}"
+                );
+                assert_eq!(exit(&src), 12, "{give}");
+            }
+        }
+    }
+}
+
+/// So nothing changes it meanwhile, and a pattern that binds one borrows
+/// it, unless it is a scalar, which is copied.
+#[test]
+fn a_part_used_where_it_is_does_not_change_meanwhile() {
+    let ys = "let mut v = [y(1), y(2)];";
+    let vs = "let mut v: Vec[Vec[Word]] = Vec::new(); v.push(vw());";
+    let src = |made: &str, e: &str| format!("{PARTS}fn main() -> Word {{ {made} {e} }}");
+    for (made, e) in [
+        (ys, "eq(wy(v[..])[0], set(inout v[..]))"),
+        (ys, "if wy(v[..])[0].d == { set(inout v[..]); [9, 2] } { 1 } else { 0 }"),
+        (ys, "match wy(v[..])[0] { Y { d, .. } => { set(inout v[..]); d[0] } }"),
+        (ys, "match v[0] { Y { d, .. } => { set(inout v[..]); d[0] } }"),
+        (vs, "wv(v[..])[0][clr(inout v)]"),
+        (vs, "sum(wv(v[..])[0], clr(inout v))"),
+        (
+            "let mut v: Vec[Y] = Vec::new(); v.push(y(1));",
+            "match v[0] { Y { d, .. } => { v = Vec::new(); d[0] } }",
+        ),
+    ] {
+        let e2 = refused(&src(made, e));
+        assert!(e2.contains("borrow"), "{e}: {e2}");
+    }
+    // To the function it is a copy all the same, and not the caller's.
+    let e = refused(&format!(
+        "{PARTS}fn f(v: [Y]) -> [Word] from v {{ match wy(v)[0] {{ Y {{ d, .. }} => d[..] }} }}
+fn main() -> Word {{ 0 }}"
+    ));
+    assert!(e.contains("a slice of `v`"), "{e}");
+    for (want, e) in [
+        (0, "match v[0] { Y { n, .. } => { v[0].n = 9; n } }"),
+        (1, "match v[0] { Y { d, .. } => { let q = d; set(inout v[..]); q[0] } }"),
+        (1, "let d = wy(v[..])[0].d; set(inout v[..]); d[0]"),
+        (20, "eq([y(2)][0], 0)"),
+    ] {
+        assert_eq!(exit(&src(ys, e)), want, "{e}");
+    }
+}

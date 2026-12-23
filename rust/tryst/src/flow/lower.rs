@@ -17,7 +17,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::{Cfg, DropPoint, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use, When};
 use crate::Error;
 use crate::check::memory;
-use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_part, is_place};
+use crate::check::{
+    Hold, LocalKind, Storage, Typed, compares, constant_index, is_part, is_place, storage,
+};
 use crate::lower::kept;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
@@ -51,6 +53,15 @@ impl Held {
     fn shared(place: Place) -> Held {
         Held::new(place, ProjKind::Shared)
     }
+}
+
+/// What a walk of an expression finds that its value views.
+#[derive(Default)]
+struct Views {
+    held: Vec<Held>,
+    /// It may view static data as well, which is no local's: nothing may be
+    /// written through the value, whatever else it views.
+    fixed: bool,
 }
 
 /// The body of `def`, with its receiver and parameters, as a graph.
@@ -173,8 +184,9 @@ struct Lower<'t> {
     /// made, moved or assigned: every value it has had, since one
     /// assigned in a branch may be the one used after.
     held: HashMap<LocalId, Vec<Held>>,
-    /// The names that may view a temporary, which no projection says: each
-    /// counts as a value of its own, and so its view stays in its scope.
+    /// The names that may view a temporary, which no projection says, or
+    /// are copies left where they were: each counts as a value of its own,
+    /// and so its view stays in its scope.
     of_temps: HashSet<LocalId>,
     /// A closure's captures: its maker's places, which the maker cannot
     /// see written here, so they count as parameters do.
@@ -375,7 +387,7 @@ impl Lower<'_> {
     /// slices view and what the values it is made of hold. `Err` with the
     /// line of a view of a temporary, which ends with its statement.
     fn sources(&self, e: &Expr) -> Result<Vec<Held>, usize> {
-        let mut out = Vec::new();
+        let mut out = Views::default();
         self.sources_into(e, &mut out, Temps::End)?;
         Ok(self.outside(out))
     }
@@ -384,10 +396,11 @@ impl Lower<'_> {
     /// with a block it came from: in place of each, what it views and
     /// holds. A block's own value stays, for `outlived` to refuse. Each is
     /// given once: `w = f(w)` holds what it held, not twice that.
-    fn outside(&self, srcs: Vec<Held>) -> Vec<Held> {
+    fn outside(&self, srcs: Views) -> Vec<Held> {
         let mut out: Vec<Held> = Vec::new();
         let mut seen: Vec<Held> = Vec::new();
-        let mut work = srcs;
+        let mut still = srcs.fixed;
+        let mut work = srcs.held;
         work.reverse();
         while let Some(h) = work.pop() {
             let h = Held { again: true, ..h };
@@ -401,6 +414,7 @@ impl Lower<'_> {
             // A slice that is a view of no place views static data.
             let of_static =
                 view.is_none() && matches!(self.t.locals[l.0 as usize].ty, Ty::Slice(_));
+            still |= of_static && !self.in_scope(l);
             if self.in_scope(l) || (own && !of_static) {
                 out.push(h.clone());
             }
@@ -413,6 +427,7 @@ impl Lower<'_> {
                 work.push(Held { place, fixed: h.fixed || p.fixed, ..h });
             }
         }
+        out.iter_mut().for_each(|h| h.fixed |= still);
         out
     }
 
@@ -427,7 +442,7 @@ impl Lower<'_> {
             Storage::View(view) if !holds => view,
             _ => e,
         };
-        let mut out = Vec::new();
+        let mut out = Views::default();
         match self.sources_into(from, &mut out, Temps::Last) {
             Ok(()) => Ok(self.outside(out)),
             Err(line) => self.err(
@@ -442,42 +457,45 @@ impl Lower<'_> {
 
     /// `temps`: what a view of a temporary gives. The walk goes on to the
     /// other sources after one that lasts.
-    fn sources_into(&self, e: &Expr, out: &mut Vec<Held>, temps: Temps) -> Result<(), usize> {
+    fn sources_into(&self, e: &Expr, out: &mut Views, temps: Temps) -> Result<(), usize> {
         let Some(ty) = self.t.types.get(&e.id) else { return Ok(()) };
         if !self.t.holds_borrow(ty) {
             return Ok(());
         }
         if is_place(self.t, e) {
-            if let Root::Local(p) = self.place_of(e) {
-                if matches!(ty, Ty::Slice(_)) {
-                    out.push(Held {
-                        callers: self.callers_view(e, &p),
-                        fixed: self.through_field(e),
-                        ..Held::shared(p)
-                    });
-                } else {
-                    out.extend(self.held_by(p.root));
-                }
+            match self.place_of(e) {
+                Root::Local(p) if matches!(ty, Ty::Slice(_)) => out.held.push(Held {
+                    callers: self.callers_view(e, &p),
+                    fixed: self.through_field(e),
+                    ..Held::shared(p)
+                }),
+                Root::Local(p) => out.held.extend(self.held_by(p.root)),
+                Root::Static(_) => out.fixed = true,
+                _ => {}
             }
             return Ok(());
         }
         if let Some((arg, mode)) = self.lent(e) {
             let kind = view_kind(mode);
+            // A call that only reads a value gives what a field of it views,
+            // for all that is known here.
+            let read = mode != Mode::Inout && self.t.may_give_read_only(self.ty(arg), ty);
             if is_place(self.t, arg) {
-                if let Root::Local(p) = self.place_of(arg) {
-                    // A call that only reads a value gives what a field of it
-                    // views, for all that is known here.
-                    let read = mode != Mode::Inout && self.holds(arg);
-                    out.push(Held {
+                match self.place_of(arg) {
+                    Root::Local(p) => out.held.push(Held {
                         callers: self.callers_view(arg, &p),
                         fixed: read || self.through_field(arg),
                         ..Held::new(p, kind)
-                    });
+                    }),
+                    Root::Static(_) => out.fixed = true,
+                    _ => {}
                 }
             } else {
-                let mut of = Vec::new();
+                let mut of = Views::default();
                 self.viewed(arg, &mut of, temps, e.line)?;
-                out.extend(of.into_iter().map(|h| Held { kind, ..h }));
+                out.fixed |= of.fixed;
+                let of = of.held.into_iter();
+                out.held.extend(of.map(|h| Held { kind, fixed: h.fixed || read, ..h }));
             }
         }
         match &e.kind {
@@ -520,11 +538,13 @@ impl Lower<'_> {
                 let Ty::Closure(c, _) = ty else { unreachable!("a closure's type") };
                 for k in &self.t.adts.closures[c.0 as usize].captures {
                     match k.mode {
-                        CaptureMode::Let => out.push(Held::shared(Place::local(k.place))),
+                        CaptureMode::Let => out.held.push(Held::shared(Place::local(k.place))),
                         CaptureMode::Inout => {
-                            out.push(Held::new(Place::local(k.place), ProjKind::Exclusive))
+                            out.held.push(Held::new(Place::local(k.place), ProjKind::Exclusive))
                         }
-                        CaptureMode::Copy | CaptureMode::Move => out.extend(self.held_by(k.place)),
+                        CaptureMode::Copy | CaptureMode::Move => {
+                            out.held.extend(self.held_by(k.place))
+                        }
                     }
                 }
             }
@@ -562,8 +582,20 @@ impl Lower<'_> {
             // returned view) or is reached through one, and otherwise a
             // temporary, which ends with its statement (section 7).
             ExprKind::Index { expr: x, index } if matches!(index.kind, ExprKind::Range { .. }) => {
+                let n = out.held.len();
                 self.viewed(x, out, temps, e.line)?;
+                let text = self.t.adts.is_string(self.ty(x));
+                out.held[n..].iter_mut().for_each(|h| h.fixed |= text);
             }
+            // A slice held in a field is read-only, whatever gave the value.
+            ExprKind::Field { expr: x, .. } | ExprKind::TupleField { expr: x, .. }
+                if matches!(ty, Ty::Slice(_)) =>
+            {
+                let n = out.held.len();
+                self.sources_into(x, out, temps)?;
+                out.held[n..].iter_mut().for_each(|h| h.fixed = true);
+            }
+            ExprKind::Str(_) => out.fixed = true,
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
             | ExprKind::TupleField { expr: x, .. }
@@ -574,13 +606,7 @@ impl Lower<'_> {
     }
 
     /// What a view of `x`, which is no place, taken at `line` views.
-    fn viewed(
-        &self,
-        x: &Expr,
-        out: &mut Vec<Held>,
-        temps: Temps,
-        line: usize,
-    ) -> Result<(), usize> {
+    fn viewed(&self, x: &Expr, out: &mut Views, temps: Temps, line: usize) -> Result<(), usize> {
         match storage(self.t, x) {
             _ if matches!(self.ty(x), Ty::Slice(_)) => {}
             Storage::View(view) => return self.sources_into(view, out, temps),
@@ -593,7 +619,7 @@ impl Lower<'_> {
     /// Whether a view of `e`, or of a part of it, may be one of a temporary
     /// that has ended by `temps`.
     fn of_temp(&self, e: &Expr, temps: Temps) -> bool {
-        !is_place(self.t, e) && self.viewed(e, &mut Vec::new(), temps, e.line).is_err()
+        !is_place(self.t, e) && self.viewed(e, &mut Views::default(), temps, e.line).is_err()
     }
 
     /// A view of the temporary that `made` gives, at `line`: `Err` where
@@ -622,26 +648,19 @@ impl Lower<'_> {
         }
     }
 
-    /// Whether place `e` is or goes through a slice held in a field.
+    /// Whether place `e` is or goes through a slice held in a field, or is
+    /// a part of a `String`: nothing is written through it.
     fn through_field(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
                 matches!(self.ty(e), Ty::Slice(_)) || self.through_field(expr)
             }
+            // A part of a `String` is read, so that it stays text.
             ExprKind::Index { expr, .. } | ExprKind::Unary { op: UnOp::Deref, expr } => {
-                self.through_field(expr)
+                self.t.adts.is_string(self.ty(expr)) || self.through_field(expr)
             }
             _ => false,
         }
-    }
-
-    /// Whether `h`, or a view it was reached through, is `fixed`.
-    fn read_only(&self, h: &Held) -> bool {
-        let (mut l, mut fixed) = (h.place.root, h.fixed);
-        while let Some(p) = self.projs.iter().find(|p| p.local == Some(l) && !p.held && !fixed) {
-            (l, fixed) = (p.place.root, p.fixed);
-        }
-        fixed
     }
 
     /// Whether place `e`, at `p`, is or goes through a view that a
@@ -667,13 +686,9 @@ impl Lower<'_> {
     /// What local `l` holds: as made for a borrow-holding local, itself for
     /// a projection, nothing for a value that holds no borrow.
     fn held_by(&self, l: LocalId) -> Vec<Held> {
-        if let Some(h) = self.held.get(&l) {
-            return h.clone();
-        }
-        if self.projs.iter().any(|p| p.local == Some(l) && !p.held) {
-            return vec![Held::shared(Place::local(l))];
-        }
-        Vec::new()
+        let view = self.projs.iter().any(|p| p.local == Some(l) && !p.held);
+        let view = view.then(|| Held::shared(Place::local(l)));
+        view.into_iter().chain(self.held.get(&l).into_iter().flatten().cloned()).collect()
     }
 
     /// How a value is named in an error: its local, or its type.
@@ -1044,12 +1059,14 @@ impl Lower<'_> {
             self.reaches(iter)?
         }
         .into_iter();
-        // Of a view of one of several places, the variable reaches the
-        // first, and the loop keeps them all.
+        // Of a view of one of several places, the variable is a view of the
+        // first and holds the others, and the loop keeps them all.
         let Some(first) = srcs.next() else { return Ok(Vec::new()) };
         let q = self.project(Held { kind, ..first }, Some(var), true, line);
         self.projs[q].ends = Ends::Loop;
-        let mut borrows = self.keep(srcs.collect(), Ends::Loop, line);
+        let rest: Vec<Held> = srcs.collect();
+        self.held.entry(var).or_default().extend(rest.iter().cloned());
+        let mut borrows = self.keep(rest, Ends::Loop, line);
         borrows.push(q);
         Ok(borrows)
     }
@@ -1119,11 +1136,12 @@ impl Lower<'_> {
         if !views.is_empty() && roots.all(|r| r == from) {
             // The caller writes through a view of an `inout` parameter.
             let writes = self.t.locals[from.0 as usize].kind == LocalKind::Param(Mode::Inout);
-            if writes && views.iter().any(|h| self.read_only(h)) {
+            let mut ways = views.iter().flat_map(|h| self.reached(h.place.root, h.fixed));
+            if writes && ways.any(|(_, fixed)| fixed) {
                 return self.err(
                     e.line,
                     format!(
-                        "a slice held in a field is read-only, and a view returned from `inout {n}` may be written: take `{n}` without `inout`"
+                        "a view returned from `inout {n}` may be written, and this one may be of something read-only (a slice held in a field, a static or a `String`): return a struct that holds the view, or take `{n}` without `inout`"
                     ),
                 );
             }
@@ -1153,16 +1171,23 @@ impl Lower<'_> {
     /// check keeps them live. A local that is no view, or may be one of a
     /// temporary, is one of them, whatever it also holds.
     fn roots(&self, l: LocalId) -> BTreeSet<LocalId> {
+        self.reached(l, false).into_iter().map(|(l, _)| l).collect()
+    }
+
+    /// `roots`, each with whether a view on the way there is `fixed`, as
+    /// what leads to `l` is.
+    fn reached(&self, l: LocalId, fixed: bool) -> BTreeSet<(LocalId, bool)> {
         let mut out = BTreeSet::new();
-        let mut seen = BTreeSet::from([l]);
-        let mut work = vec![l];
-        while let Some(at) = work.pop() {
+        let mut seen = BTreeSet::from([(l, fixed)]);
+        let mut work = vec![(l, fixed)];
+        while let Some((at, fixed)) = work.pop() {
             let viewed = self.projs.iter().find(|p| p.local == Some(at) && !p.held);
-            let viewed = viewed.map(|p| p.place.root);
+            let viewed = viewed.map(|p| (p.place.root, fixed || p.fixed));
             if viewed.is_none() || self.of_temps.contains(&at) {
-                out.insert(at);
+                out.insert((at, fixed));
             }
-            let held = self.held.get(&at).into_iter().flatten().map(|h| h.place.root);
+            let held = self.held.get(&at).into_iter().flatten();
+            let held = held.map(|h| (h.place.root, fixed || h.fixed));
             work.extend(viewed.into_iter().chain(held).filter(|r| seen.insert(*r)));
         }
         out
@@ -1891,8 +1916,12 @@ impl Lower<'_> {
             self.hold(l, srcs, line)?;
         }
         let local = &self.t.locals[l.0 as usize];
-        let copy = self.t.is_copy(&local.ty, self.def);
-        if m.of_temp && !owned && !copy {
+        // A `Copy` part of more than a register or two is looked at where it
+        // is, so it is borrowed; but the name is a value of its own, as a
+        // copy is, and no view of it is one of what it came from.
+        let is_copy = self.t.is_copy(&local.ty, self.def);
+        let copy = is_copy && (owned || !kept(&local.ty));
+        if (m.of_temp || is_copy) && !owned && !copy {
             self.of_temps.insert(l);
         }
         if let (Some((first, rest)), false) = (m.within.split_first(), copy) {
@@ -2033,28 +2062,6 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
         | PatKind::Range { .. }
         | PatKind::Path(_) => {}
     }
-}
-
-/// Where a value that is no place is.
-enum Storage<'e> {
-    /// In what this slice views, the last one on the way to it.
-    View(&'e Expr),
-    /// In the temporary this makes.
-    Temp(&'e Expr),
-}
-
-fn storage<'e>(t: &Typed, mut e: &'e Expr) -> Storage<'e> {
-    while let ExprKind::Field { expr, .. }
-    | ExprKind::TupleField { expr, .. }
-    | ExprKind::Index { expr, .. }
-    | ExprKind::Unary { op: UnOp::Deref, expr } = &e.kind
-    {
-        if matches!(t.types[&expr.id], Ty::Slice(_)) {
-            return Storage::View(expr);
-        }
-        e = expr;
-    }
-    Storage::Temp(e)
 }
 
 /// What a walk for what a value views does at a view of a temporary.

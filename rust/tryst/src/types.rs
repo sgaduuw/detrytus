@@ -429,6 +429,30 @@ pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
     matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
+/// Whether a call that only reads a `ty` may give, as `given`, a view that
+/// nothing may write through: of a slice the value holds, or, as trytes, of
+/// a `String` in it. A type parameter may be a type that has either. A
+/// collection holds no borrow (section 26), so a `[T]` or a `Vec[T]` has no
+/// slice to give.
+pub fn may_give_read_only(ty: &Ty, given: &Ty, adts: &Adts, norm: Norm) -> bool {
+    let text = matches!(given, Ty::Slice(t) if **t == Ty::Tryte);
+    let at = |t: &Ty| match t {
+        Ty::Adt(..) if text && adts.is_string(t) => At::Found(()),
+        Ty::Array(..) if !text => At::Past,
+        Ty::Adt(..) if !text && adts.on_heap(t).is_some() => At::Past,
+        Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..) => At::Found(()),
+        Ty::Closure(c, _) if adts.closures[c.0 as usize].borrows() => At::Found(()),
+        Ty::Ptr(..) => At::Past,
+        _ => At::Into,
+    };
+    let of = match ty {
+        Ty::Slice(_) if !text => return false,
+        Ty::Slice(t) => t,
+        _ => ty,
+    };
+    matches!(search(of, adts, norm, &at), Ok(Some(())))
+}
+
 /// The element of an array, a `Vec` or a `Box` within `ty` (through its
 /// elements, fields and type arguments) that holds a borrow: a collection
 /// never holds one
