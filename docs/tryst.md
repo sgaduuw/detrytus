@@ -1169,10 +1169,12 @@ cannot be a tuple element.
 
 ## 17. The prelude
 
-A library written in Tryst ships with the compiler (`prelude.tst` in
-`rust/tryst/src/`) and is in scope in every module without a `use`. A
-program's own item of the same name hides the prelude's in its module,
-so a stage 1 program that declares its own `Option` goes on working.
+A library written in Tryst ships with the compiler (`prelude.tst` and
+`library/` in `rust/tryst/src/`) and is in scope in every module without
+a `use`. A program's own item of the same name hides the prelude's in
+its module, so a stage 1 program that declares its own `Option` goes on
+working. In a method call, a method of a program's own trait hides one
+of the same name that a trait of the prelude gives the type.
 
 ```rust
 fn find(a: [Word], x: Word) -> Option[Word] {
