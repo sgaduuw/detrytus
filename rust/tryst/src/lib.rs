@@ -160,14 +160,13 @@ fn pipeline(
     typed.section = section;
     let warnings = exhaust::check_matches(&typed)?;
     let mut rest = || {
-        // Stages 1 and 2 have no drops, so lowering needs nothing from the
-        // move check but its verdict.
-        moves::check_moves(&typed)?;
+        typed.moves = moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
         // Every check has seen the debug asserts; a build that does not
-        // run them lowers a program without them.
-        if !checks {
-            strip::debug_asserts(&mut typed);
+        // run them lowers a program without them. What is dropped where is
+        // then asked again: what an assert made or moved, it no longer does.
+        if !checks && strip::debug_asserts(&mut typed) {
+            typed.moves = moves::check_moves(&typed)?;
         }
         emit::module(&typed, tests)
     };

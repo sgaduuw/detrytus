@@ -18,7 +18,6 @@ impl Error {
 
 /// When the features tryst.md section 12 lists come: a stage, or what
 /// the design waits on where it names no stage.
-pub const STAGE_3: &str = "stage 3";
 pub const MACROS_LATER: &str = "whether macros come at all is a later decision";
 pub const NO_STAGE: &str = "no stage planned";
 
@@ -57,10 +56,9 @@ pub fn missing_name(name: &str) -> Option<String> {
         "BitOrAssign",
     ];
     Some(match name {
-        "Drop" | "Send" => not_yet(&format!("`{name}`"), STAGE_3),
-        "Vec" | "Box" | "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
+        "Send" => not_yet("`Send`", NO_STAGE),
         _ if OPERATOR_TRAITS.contains(&name) => {
-            not_yet(&format!("the operator trait `{name}`"), STAGE_3)
+            not_yet(&format!("the operator trait `{name}`"), NO_STAGE)
         }
         "std" | "core" | "alloc" => another_crate(name, "in scope"),
         "prelude" => PRELUDE_UNNAMED.to_string(),

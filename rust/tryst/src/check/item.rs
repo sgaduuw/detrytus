@@ -5,7 +5,7 @@
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
 use crate::syntax::TraitItem;
-use crate::types::any_part;
+use crate::types::{any_part, endless, grows_for_ever};
 
 impl Checker<'_> {
     pub(super) fn in_item<T>(&mut self, id: ItemId, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -68,6 +68,15 @@ impl Checker<'_> {
         self.derive_all()?;
         self.impl_types()?;
         self.coherent()?;
+        self.drop_impls()?;
+        for (i, (path, item)) in items.iter().enumerate() {
+            if matches!(item, Item::Struct(_) | Item::Enum(_))
+                && endless(&self.own_type(ItemId(i)), &self.adts, &|x| self.normalize(x))
+            {
+                let file = &self.p.meta[i].file;
+                return Err(Error::new(file, item_line(item), grows_for_ever(&path.join("::"))));
+            }
+        }
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
@@ -164,7 +173,7 @@ impl Checker<'_> {
             }
         }
         self.no_sync_bound(id, line)?;
-        Ok(())
+        self.no_drop_bound(id, line)
     }
 
     /// A `where` bound on a type with no parameter in it holds or not
@@ -311,6 +320,7 @@ impl Checker<'_> {
             Item::Extern(f) => {
                 let sig = self.in_item(id, |c| {
                     let sig = c.sig(&f.name, None, &f.params, f.ret.as_ref(), true)?;
+                    c.extern_drops_nothing(&sig, f.line)?;
                     c.returns_from(sig, None, f.line)
                 })?;
                 self.sigs.insert(Def::Fn(id), sig);
@@ -471,7 +481,6 @@ impl Checker<'_> {
         let got = self.block(body, Some(&sig.ret))?;
         let line = body.tail.as_ref().map_or(line, |t| t.line);
         self.coerce(&got, &sig.ret, line)?;
-        self.no_move_by_index_tail(body)?;
         // A closure no bound has met by now meets none: its parameters
         // are as written.
         self.settle_pending()

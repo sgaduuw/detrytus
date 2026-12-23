@@ -14,16 +14,15 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::check::{Callee, OrderArg, Sig, Typed, atomic, order_arg, traits};
+use crate::check::{Callee, OrderArg, Sig, Typed, atomic, memory, order_arg, traits};
 use crate::emit;
-use crate::resolve::{Def, ItemId, LocalId};
+use crate::lower::drop;
+use crate::resolve::{Def, ItemId, LocalId, PRELUDE};
 use crate::syntax::*;
-use crate::types::{self, ClosureId, MEMORY_TRYTES, NoLayout, Ty, any_part, map_params};
+use crate::types::{
+    self, ClosureId, DEPTH, MEMORY_TRYTES, NoLayout, PARTS, Ty, any_part, map_params, parts,
+};
 use crate::walk::{walk_body, walk_expr, walk_with_lets};
-
-/// How deep a chain of instances may go, each made by a call in the one
-/// before it: a limit of this compiler (section 13).
-pub(crate) const DEPTH: usize = 64;
 
 /// A function, method or trait default body at one set of type
 /// arguments and `Order`s: what lowering makes one function of, and the
@@ -42,6 +41,9 @@ pub(crate) struct Instance {
     /// `def`'s own (section 24): one per closure type, `Ty::Closure` at
     /// `types`, whose words are in a value of that type.
     pub closure: Option<ClosureId>,
+    /// The function that drops a value of `types[0]` (section 29), which
+    /// no text gives; `def` is `Drop::drop`, for its name and place.
+    pub drops: bool,
 }
 
 impl Instance {
@@ -52,7 +54,7 @@ impl Instance {
                 *ty = Ty::Unit;
             }
         }
-        Instance { def, types, orders: Vec::new(), closure: None }
+        Instance { def, types, orders: Vec::new(), closure: None, drops: false }
     }
 
     /// The code of closure `c` at its type's arguments `args`.
@@ -63,7 +65,13 @@ impl Instance {
 
     /// `def` where it is not generic.
     pub fn plain(def: Def) -> Instance {
-        Instance { def, types: Vec::new(), orders: Vec::new(), closure: None }
+        Instance { types: Vec::new(), orders: Vec::new(), closure: None, drops: false, def }
+    }
+
+    /// The function that drops a value of `ty`, which needs it.
+    pub fn drops(t: &Typed, ty: Ty) -> Instance {
+        let tr = t.drop.expect("the prelude declares `Drop`");
+        Instance { drops: true, types: vec![ty], ..Instance::plain(Def::TraitMethod(tr, 0)) }
     }
 }
 
@@ -141,6 +149,12 @@ fn refused_order(t: &Typed, inst: &Instance) -> Result<Option<String>, Error> {
         Ok(())
     });
     found
+}
+
+/// The `drop` the program gives `ty` itself, if it does.
+pub(crate) fn own_drop(t: &Typed, ty: &Ty) -> Option<Instance> {
+    t.drop_impl(ty)?;
+    trait_method(t, t.drop?, 0, vec![ty.clone()]).ok()
 }
 
 /// The item that declares a function, method or trait method.
@@ -308,6 +322,12 @@ pub(crate) fn symbol(t: &Typed, inst: &Instance) -> String {
         let within = Instance { closure: None, ..inst.clone() };
         return format!("{}.$c{}", symbol(t, &within), c.0);
     }
+    if inst.drops {
+        // Beside the type's own `drop`, and like a closure's code no
+        // symbol that begins with it and `$`.
+        let own = Instance { drops: false, ..inst.clone() };
+        return format!("{}.$all", symbol(t, &own));
+    }
     let p = &t.program;
     let in_trait = |tr: ItemId, name: &str, me: &Ty| {
         let mut s = t.own(&format!("{}.{name}$", p.spelled(&p.items[tr.0].0, "$")));
@@ -454,32 +474,76 @@ pub(crate) struct Node<'t> {
     /// The instance whose call first made it, and that call: none for a
     /// call of a value (section 24), whose callee its type gives.
     parent: Option<(usize, Option<&'t Callee>)>,
+    /// The line of that call.
+    line: usize,
 }
 
-/// At most this many parts (each type a type is made of, itself
-/// included) in an instance's types. A loop of calls whose types grow
-/// that `endless` cannot tell grows (it gives up rather than guess)
-/// reaches it long before `DEPTH` when they grow fast, as `(T, T)` does:
-/// a backstop, so that no program makes the compiler build types past
-/// its memory.
-pub(crate) const PARTS: usize = 1 << 16;
+/// Where to report that the call at `line` of `nodes[here]` makes an
+/// instance of `callee` that is refused: there, or where it is in the
+/// library, at the nearest call outside it that led there. Gives the
+/// file and the line, and the function that call names.
+fn outside(
+    t: &Typed,
+    nodes: &[Node],
+    mut here: usize,
+    mut line: usize,
+    mut callee: Def,
+) -> (String, usize, Def) {
+    loop {
+        let node = &nodes[here];
+        let meta = &t.program.meta[item_of(node.inst.def).0];
+        match node.parent {
+            Some((parent, _)) if meta.module == [PRELUDE] => {
+                callee = node.inst.def;
+                line = node.line;
+                here = parent;
+            }
+            _ => return (meta.file.clone(), line, callee),
+        }
+    }
+}
+
+/// The value `inst` moves through a pointer though it holds a borrow, as
+/// `memory::refused_move` says it of `who`. The checker has asked it of
+/// what is not generic, and the body a closure is in asks it of the
+/// closure's code.
+fn moved_borrow(t: &Typed, inst: &Instance, who: &str) -> Option<String> {
+    if inst.closure.is_some() || inst.drops {
+        return None;
+    }
+    let mut found = None;
+    let _ = walk_body(body(t, inst.def)?.block, &mut |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some((b, of)) = memory::called(t, callee, args)
+        {
+            found = memory::refused_move(t, who, b, &concrete(t, inst, of));
+        }
+        if found.is_some() { Err(()) } else { Ok(()) }
+    });
+    found
+}
 
 /// Every instance the program needs: `roots`, the functions that are not
 /// generic, then what their calls make, breadth first, so each instance's
-/// depth is its shortest chain. A chain deeper than `DEPTH`, one that
-/// would grow without end, one whose types pass `PARTS`, and an instance
-/// with a value larger than memory are refused at the call that makes it.
+/// depth is its shortest chain. A chain deeper than `DEPTH` (a limit of
+/// this compiler, section 13), one that would grow without end, one whose
+/// types pass `PARTS`, and an instance with a value larger than memory, or
+/// of a type whose parts never end, are refused at the call that makes it.
+/// `PARTS` is a backstop: a loop of calls whose types grow that `endless`
+/// cannot tell grows (it gives up rather than guess) reaches it long
+/// before `DEPTH` when they grow fast, as `(T, T)` does, so that no
+/// program makes the compiler build types past its memory.
 pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<Node<'t>>, Error> {
     let mut nodes: Vec<Node> = roots
         .into_iter()
-        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None })
+        .map(|inst| Node { inst, calls: Vec::new(), depth: 0, parent: None, line: 0 })
         .collect();
     for n in &nodes {
         // The checker sizes what is not generic, but not a type with a
         // projection it laid out before the `impl`s were known.
-        if let Some((ty, line)) = too_large(t, &n.inst) {
+        if let Some((message, line)) = no_size(t, &n.inst) {
             let file = &t.program.meta[item_of(n.inst.def).0].file;
-            return Err(Error::new(file, line, larger_than_memory(t, &ty)));
+            return Err(Error::new(file, line, message));
         }
     }
     let mut index: HashMap<Instance, usize> =
@@ -511,18 +575,23 @@ pub(crate) fn instances<'t>(t: &'t Typed, roots: Vec<Instance>) -> Result<Vec<No
                 Some(format!("instantiating {name} goes deeper than {DEPTH} levels"))
             } else if inst.types.iter().map(parts).sum::<usize>() > PARTS {
                 Some(format!("instantiating {name} makes types of more than {PARTS} parts"))
-            } else if let Some((ty, _)) = too_large(t, &inst) {
-                Some(larger_than_memory(t, &ty))
+            } else if let Some((message, _)) = no_size(t, &inst) {
+                Some(message)
+            } else if let Some(message) = {
+                let named = outside(t, &nodes, here, line, inst.def).2;
+                moved_borrow(t, &inst, &format!("`{}`", self::name(t, named)))
+            } {
+                Some(message)
             } else {
                 refused_order(t, &inst)?
             };
             if let Some(message) = refused {
-                let file = &t.program.meta[item_of(nodes[here].inst.def).0].file;
-                return Err(Error::new(file, line, message));
+                let (file, line, _) = outside(t, &nodes, here, line, inst.def);
+                return Err(Error::new(&file, line, message));
             }
             index.insert(inst.clone(), nodes.len());
             calls.push(nodes.len());
-            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, via)) });
+            nodes.push(Node { inst, calls: Vec::new(), depth, parent: Some((here, via)), line });
         }
         nodes[here].calls = calls;
     }
@@ -544,9 +613,20 @@ enum Call<'t> {
 /// function's types too, so their callees are made with it.
 fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
     let mut out = Vec::new();
+    if inst.drops {
+        let ty = &inst.types[0];
+        let parts = drop::parts(t, ty);
+        let parts = parts.types().into_iter().map(|p| Instance::drops(t, p.clone()));
+        out.extend(own_drop(t, ty).into_iter().chain(parts).map(|i| (Call::Value(i), 0)));
+        return out;
+    }
     let mut f = |e: &Expr| -> Result<(), ()> {
         if let Some(c) = t.calls.get(&e.id) {
             out.push((Call::Named(c), e.line));
+        } else if let Some(form) = t.forms.get(&e.id) {
+            let steps = form.steps.iter().map(|(_, c)| c);
+            let all = form.start.iter().chain(steps).chain(&form.end);
+            out.extend(all.map(|c| (Call::Named(c), e.line)));
         } else if let ExprKind::Call { callee, .. } = &e.kind
             && t.value_calls.contains_key(&e.id)
             && let Some(v) = value_callee(t, &concrete(t, inst, &t.types[&callee.id]))
@@ -562,6 +642,9 @@ fn calls_of<'t>(t: &'t Typed, inst: &Instance) -> Vec<(Call<'t>, usize)> {
             None => Ok(()),
         },
     };
+    let line = body(t, inst.def).map_or(0, |b| b.line);
+    let dropped = drop::dropped(t, inst).into_iter();
+    out.extend(dropped.map(|ty| (Call::Value(Instance::drops(t, ty)), line)));
     out
 }
 
@@ -593,17 +676,6 @@ pub(crate) fn closure_body(t: &Typed, c: ClosureId) -> (&[ClosureParam], &Expr) 
     found.expect("a closure is in the body it was made in")
 }
 
-/// How many types `ty` is made of, itself included.
-fn parts(ty: &Ty) -> usize {
-    1 + match ty {
-        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
-        Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Closure(_, ts) | Ty::FnItem(_, ts) => {
-            ts.iter().map(parts).sum()
-        }
-        _ => 0,
-    }
-}
-
 /// The holes in `ty`, each once, in order.
 fn holes(ty: &Ty, out: &mut Vec<u32>) {
     match ty {
@@ -614,31 +686,55 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
     }
 }
 
-/// A type in `inst`, at its types, larger than memory, and the line of
-/// the code that has it: a parameter, the result, a local or the value
+/// Why a type in `inst`, at its types, is refused, larger than memory or
+/// of parts that never end, and the line of the code that has it: a parameter, the result, a local or the value
 /// of an expression. A closure's code is part of the body it is written
 /// in, whose instance at the same types has looked.
-fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
+fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
+    if inst.drops {
+        // The `impl` is for every instance of the type, and this one may
+        // hold a borrow that the type as declared does not.
+        let ty = &inst.types[0];
+        return (t.drop_impl(ty).is_some() && t.holds_borrow(ty)).then(|| {
+            let n = types::name(ty, &t.program);
+            (format!("`{n}` holds a borrow, so it cannot implement `Drop`"), 0)
+        });
+    }
     if inst.closure.is_some() {
         return None;
     }
     let b = body(t, inst.def)?;
-    let big = |ty: &Ty| {
+    let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
-        (t.try_layout(&ty) == Err(NoLayout::LargerThanMemory)).then_some(ty)
+        let name = |ty| types::name(ty, &t.program);
+        if t.try_layout(&ty) == Err(NoLayout::LargerThanMemory) {
+            Some(format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", name(&ty)))
+        } else if any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
+            && t.endless(&ty)
+        {
+            // The checker has asked it of each type that is not generic.
+            Some(types::grows_for_ever(&name(&ty)))
+        } else {
+            None
+        }
     };
     let sig = &t.sigs[&inst.def];
     let at_sig = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
-    if let Some(ty) = at_sig.into_iter().find_map(big) {
-        return Some((ty, b.line));
+    if let Some(message) = at_sig.into_iter().find_map(refused) {
+        return Some((message, b.line));
     }
     let mut lets = Vec::new();
     let mut found = None;
     let _ = walk_with_lets(
         b.block,
-        &mut |e: &Expr| match t.types.get(&e.id).and_then(big) {
-            Some(ty) => {
-                found = Some((ty, e.line));
+        // What a pointer points at has a size only where a builtin
+        // moves it, or asks for its size.
+        &mut |e: &Expr| match t.types.get(&e.id).and_then(refused).or_else(|| match &e.kind {
+            ExprKind::Call { callee, args } => refused(memory::called(t, callee, args)?.1),
+            _ => None,
+        }) {
+            Some(message) => {
+                found = Some((message, e.line));
                 Err(())
             }
             None => Ok(()),
@@ -648,14 +744,10 @@ fn too_large(t: &Typed, inst: &Instance) -> Option<(Ty, usize)> {
     found.or_else(|| {
         lets.iter().find_map(|id| {
             let l = t.program.bindings[id];
-            big(&t.locals[l.0 as usize].ty).map(|ty| (ty, t.program.locals[l.0 as usize].line))
+            let line = t.program.locals[l.0 as usize].line;
+            refused(&t.locals[l.0 as usize].ty).map(|message| (message, line))
         })
     })
-}
-
-/// The checker's message for a type larger than memory.
-fn larger_than_memory(t: &Typed, ty: &Ty) -> String {
-    format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", types::name(ty, &t.program))
 }
 
 /// The item the holes of `endless` are parameters of: none of the
@@ -713,8 +805,7 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
         // `Order`s never grow, so the holes are in the types alone.
-        let mut at =
-            Instance { def: from.def, types: shape.clone(), orders: Vec::new(), closure: None };
+        let mut at = Instance { types: shape.clone(), ..Instance::plain(from.def) };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

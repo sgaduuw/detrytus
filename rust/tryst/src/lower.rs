@@ -25,9 +25,12 @@ mod atomic;
 mod call;
 mod closure;
 mod compare;
+pub(crate) mod drop;
 mod dword;
 mod expr;
+mod format;
 mod matching;
+mod memory;
 pub(crate) mod mono;
 mod place;
 mod primitive;
@@ -43,6 +46,7 @@ use detrytus_tc::alloc;
 use crate::Error;
 use crate::check::{Hold, LocalKind, Sig, Typed};
 use crate::emit::Data;
+use crate::flow::When;
 use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{CaptureMode, Ty};
@@ -97,6 +101,14 @@ pub(crate) fn by_address(mode: Mode, ty: &Ty) -> bool {
         _ if mode == Mode::Inout => true,
         _ => width(ty).is_none(),
     }
+}
+
+/// Whether an operand of type `ty` that is a place is kept as an address
+/// or a view while later operands run (docs/tryst.md section 7), rather
+/// than read into registers at once. A type parameter may be either, so
+/// generic code is held to the first.
+pub(crate) fn kept(ty: &Ty) -> bool {
+    matches!(ty, Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..)) || by_address(Mode::Let, ty)
 }
 
 /// Where each word of an argument goes (abi.md 2.2).
@@ -197,6 +209,7 @@ pub(crate) struct Lower<'a, 'm> {
     /// The panics the function's checks jump to, by label, with their
     /// messages: each made on first use, and emitted at the end.
     panics: Vec<(String, &'static str)>,
+    drops: drop::State<'a>,
 }
 
 /// The instance `inst` as the lines after its comment: its label and its
@@ -210,6 +223,9 @@ pub(crate) fn function(
     if inst.closure.is_some() {
         return closure_code(m, file, inst);
     }
+    if inst.drops {
+        return drop::function(m, file, inst);
+    }
     let t = m.t;
     let f = mono::body(t, inst.def).expect("an instance has a body");
     let sig = mono::sig(t, inst);
@@ -221,17 +237,21 @@ pub(crate) fn function(
     }
     params.extend(f.params.iter().zip(&sig.params).map(|(p, pt)| (p.id, p.mode, pt.ty.clone())));
     let (stack_params, _) = l.params(params, false);
+    l.drops(f.block.id, When::Enter);
     let v = match l.ret_slot {
         // Built where the caller wants it.
         Some(slot) => {
             l.stmts(f.block)?;
             if let Some(tail) = &f.block.tail {
-                l.init_at(&Loc::Mem(slot, 0), &sig.ret, tail)?;
+                l.drops(tail.id, When::Open);
+                l.result_at(slot, tail)?;
             }
+            l.end_block(f.block);
             Vec::new()
         }
         None => l.block(f.block)?,
     };
+    l.drops(f.block.id, When::Leave);
     l.finish(v, stack_params, main, f.line)
 }
 
@@ -266,13 +286,17 @@ fn closure_code(m: &mut Module, file: &str, inst: &mono::Instance) -> R<Vec<Stri
         };
         l.locals.insert(k.place, loc);
     }
+    l.drops(body.id, When::Enter);
+    l.drops(body.id, When::Open);
     let v = match l.ret_slot {
         Some(slot) => {
-            l.init_at(&Loc::Mem(slot, 0), &sig.ret, body)?;
+            l.result_at(slot, body)?;
             Vec::new()
         }
         None => l.value_as(body, &sig.ret)?,
     };
+    l.drops(body.id, When::Temps);
+    l.drops(body.id, When::Leave);
     l.finish(v, stack_params, false, info.line)
 }
 
@@ -301,6 +325,7 @@ impl<'a, 'm> Lower<'a, 'm> {
             unit_main: false,
             ret_slot: None,
             panics: Vec::new(),
+            drops: drop::State::new(t, inst),
         }
     }
 
@@ -391,7 +416,7 @@ enum Code<'a> {
 }
 
 /// The locals of `code` that need an address: those passed `inout` by
-/// name, those a place given to `builtin::addr` or `addr_mut` starts from
+/// name, as an argument or a receiver, those a place given to `builtin::addr` or `addr_mut` starts from
 /// (section 22), and those a closure borrows other than a slice, which it
 /// holds by address (abi.md 2.6).
 fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
@@ -405,6 +430,15 @@ fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
             });
             out.extend(borrowed.map(|k| k.place));
             return Ok(());
+        }
+        if let ExprKind::MethodCall { recv, .. } = &e.kind
+            && let ExprKind::Path(_) = recv.kind
+            && let Some(Def::Local(l)) = t.program.uses.get(&recv.id)
+            && !matches!(t.types[&recv.id], Ty::Slice(_))
+            && let Some(sig) = t.methods.get(&e.id).and_then(|d| t.sigs.get(d))
+            && sig.receiver.is_some_and(|(m, _)| m == Mode::Inout)
+        {
+            out.insert(*l);
         }
         let (args, taken) = match &e.kind {
             ExprKind::Call { callee, args } => {
@@ -611,21 +645,53 @@ impl<'a> Lower<'a, '_> {
     /// A block's value: its tail's, or nothing.
     fn block(&mut self, b: &Block) -> R<Vec<Reg>> {
         self.stmts(b)?;
-        match &b.tail {
-            Some(e) => self.value(e),
-            None => Ok(Vec::new()),
+        let v = match &b.tail {
+            Some(e) => {
+                self.drops(e.id, When::Open);
+                self.value(e)?
+            }
+            None => Vec::new(),
+        };
+        self.end_block(b);
+        Ok(v)
+    }
+
+    /// Drops what goes when a block's value is made.
+    fn end_block(&mut self, b: &Block) {
+        if let Some(e) = &b.tail {
+            self.drops(e.id, When::Temps);
         }
+        self.drops(b.id, When::Scope);
     }
 
     /// A block's statements, its tail left out.
     fn stmts(&mut self, b: &Block) -> R<()> {
         for s in &b.stmts {
+            let e = match s {
+                Stmt::Let { init, .. } => init.as_ref(),
+                Stmt::LetPat { init, .. } => Some(init),
+                Stmt::Expr { expr, .. } => Some(expr),
+            };
+            if let Some(e) = e {
+                self.drops(e.id, When::Open);
+            }
             match s {
-                Stmt::Let { id, init, .. } => self.let_stmt(*id, init.as_ref())?,
-                Stmt::LetPat { pat, init, .. } => self.let_pattern(pat, init)?,
+                Stmt::Let { id, init, .. } => {
+                    self.let_stmt(*id, init.as_ref())?;
+                    self.drops(*id, When::Bound);
+                    // `let _`, whose value goes at once.
+                    self.drops(*id, When::Scope);
+                }
+                Stmt::LetPat { pat, init, .. } => {
+                    self.let_pattern(pat, init)?;
+                    self.drops(pat.id, When::Bound);
+                }
                 Stmt::Expr { expr, .. } => {
                     self.value(expr)?;
                 }
+            }
+            if let Some(e) = e {
+                self.drops(e.id, When::Temps);
             }
         }
         Ok(())
@@ -666,7 +732,7 @@ impl<'a> Lower<'a, '_> {
         let end = self.new_label();
         for link in links {
             let next = self.new_label();
-            self.branch(&link.cond, &next, false)?;
+            self.condition(&link.cond, &next)?;
             let v = self.block(&link.then)?;
             self.copy_into(&out, &v);
             self.emit(format!("j     {end}"));
@@ -686,7 +752,7 @@ impl<'a> Lower<'a, '_> {
         let exit = self.new_label();
         self.label(&head);
         if let Some(c) = cond {
-            self.branch(c, &exit, false)?;
+            self.condition(c, &exit)?;
         }
         self.loops.push((head.clone(), exit.clone()));
         self.block(body)?;
@@ -817,30 +883,34 @@ impl<'a> Lower<'a, '_> {
             }
             Loc::Mem(..) => self.copy(&home, &payload, &item),
         }
+        self.drops(var, When::Bound);
         self.loops.push((head.clone(), exit.clone()));
         self.block(body)?;
+        self.drops(var, When::Scope);
         self.loops.pop();
         self.emit(format!("j     {head}"));
         self.label(&exit);
         Ok(())
     }
 
-    fn return_expr(&mut self, v: Option<&Expr>) -> R<()> {
+    fn return_expr(&mut self, e: &Expr, v: Option<&Expr>) -> R<()> {
         let ret = self.ret.clone();
         let vals = match (v, self.ret_slot) {
             (Some(x), Some(slot)) => {
-                self.init_at(&Loc::Mem(slot, 0), &ret, x)?;
+                self.result_at(slot, x)?;
                 Vec::new()
             }
             (Some(x), None) => self.value_as(x, &ret)?,
             (None, _) => Vec::new(),
         };
+        self.drops(e.id, When::Exit);
         self.set_results(&vals);
         self.emit(format!("j     {}$ret", self.sym));
         Ok(())
     }
 
-    fn break_or_continue(&mut self, brk: bool) {
+    fn break_or_continue(&mut self, e: &Expr, brk: bool) {
+        self.drops(e.id, When::Exit);
         let (cont, exit) = self.loops.last().cloned().expect("the checker keeps these in loops");
         self.emit(format!("j     {}", if brk { exit } else { cont }));
     }

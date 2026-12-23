@@ -6,7 +6,9 @@
 
 use super::{ARGS, ArgSlot, Loc, Lower, R, Reg, arg_slots, by_address, mono, width, words};
 use crate::check::atomic::signature;
-use crate::check::{Sig, is_place};
+use crate::check::format::form;
+use crate::check::memory::parameters;
+use crate::check::{Callee, Sig, is_place, is_there};
 use crate::consts::{ConstEnv, eval_const};
 use crate::emit::symbol;
 use crate::resolve::Def;
@@ -29,7 +31,7 @@ impl Lower<'_, '_> {
         dest: Option<&Loc>,
     ) -> R<Vec<Reg>> {
         if self.t.value_calls.contains_key(&e.id) {
-            return self.value_call(callee, args, dest);
+            return self.value_call(e, callee, args, dest);
         }
         match self.t.program.uses[&callee.id] {
             Def::Fn(_) | Def::Method(..) | Def::TraitMethod(..) => {
@@ -45,6 +47,8 @@ impl Lower<'_, '_> {
                 let dest = self.result_address(dest, &mut words);
                 Ok(self.finish_call(&sym, &sig.ret, &words, dest))
             }
+            Def::Builtin(b) if form(b).is_some() => self.format(e, args, dest),
+            Def::Builtin(b) if parameters(b).is_some() => self.memory_builtin(callee, args, dest),
             Def::Builtin(b) => self.builtin(b, args),
             other => unreachable!("the checker calls functions, not {other:?}"),
         }
@@ -53,7 +57,11 @@ impl Lower<'_, '_> {
     /// The symbol and signature of what the call `e` calls, at the
     /// instance its type arguments make here.
     pub(super) fn callee(&self, e: &Expr) -> R<(String, Sig)> {
-        let c = &self.t.calls[&e.id];
+        self.instance(&self.t.calls[&e.id])
+    }
+
+    /// The same of a callee, for the calls of a form.
+    pub(super) fn instance(&self, c: &Callee) -> R<(String, Sig)> {
         let here = self.inst.as_ref().expect("only the program's functions make calls");
         Ok(match mono::resolve(self.t, here, c)? {
             Some(inst) => (mono::symbol(self.t, &inst), mono::sig(self.t, &inst)),
@@ -112,8 +120,8 @@ impl Lower<'_, '_> {
     ) -> R<Vec<Reg>> {
         debug_assert!(args.is_empty());
         if name == "clone" {
-            // A derived `Clone` copies field by field, and with no drops
-            // and no heap (stage 2) that is the value's trytes.
+            // `Clone` is only derived, of parts that all have it, and none
+            // that needs dropping has: so the copy is the value's trytes.
             let ty = self.ty(recv);
             return match dest {
                 Some(d) => {
@@ -183,7 +191,7 @@ impl Lower<'_, '_> {
             self.init_at(&loc, ty, e)?;
             return Ok(vec![self.address_of(&loc)]);
         }
-        if is_place(self.t, e) && !(external || mode == Mode::Sink) {
+        if is_there(self.t, e) && !(external || mode == Mode::Sink) {
             return Ok(vec![self.address(e)?]);
         }
         self.value_as(e, ty)

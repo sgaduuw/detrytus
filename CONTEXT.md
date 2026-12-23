@@ -11143,3 +11143,88 @@ Five faults found in review and in porting trylobite's servers (#211,
    would hide such a fault; and leaving out the last arm's tests, which
    would save a branch a match but is a larger change to how every
    match is lowered.
+
+### 2026-12-23 · Tryst stage 3, part 2: `Drop`, the heap and text (abi.md 0.5)
+
+abi.md goes to 0.5 with section 2.7, how a value is dropped, and
+`tryst_brk` and `tryst_write` in section 3. Nothing it said before
+changes. A program that uses none of this compiles to the same assembly.
+
+1. **The move check says what is dropped, and lowering writes it down.**
+   What is live at a scope's end is what the move check already works
+   out, so it lists the drops and lowering decides nothing. A second
+   answer in lowering would have to agree with the first on every path.
+2. **A flag is for a part, not for a local**, and only for a part moved
+   on some paths. Refused rather than built: a name an or-pattern binds
+   in different fields of one value that needs dropping, since which
+   part is left would then depend on the arm's alternative.
+3. **The allocator ships with the compiler.** The design had the
+   standard library supply `alloc`. A crate's functions carry its
+   prefix, so it cannot define that symbol; one that asks its target
+   only for more memory needs no way to. The bare machine and a guest
+   run the same one.
+4. **A block has a tryte to spare.** A word-aligned value's address is
+   its first word's middle tryte, so a block's bounds in words and in
+   trytes differ by one.
+5. **`v[i]` is a place for the library's types alone**, known by item.
+   A `Vec`'s pointer and length are read after the index is worked out,
+   since the index may grow the `Vec` through a pointer. `*b` is a place
+   only where `b` is: a view of a temporary box would outlive it.
+6. **An operand kept by address is held while later ones run.** On an
+   array `f(a[i], change(inout a))` saw the change; on a `Vec` that grew
+   it would read freed memory. It is refused on both.
+7. **What is not `pub` in the library is hidden from programs.** The
+   heap's functions would otherwise be names every program has, and
+   could hide a mistyped one.
+8. **A sort moves every value once a pass, whatever the comparison
+   says.** A comparison that contradicts itself gives a bad order and
+   loses nothing. It takes a block as large as the slice; a sort in
+   place that is stable is slower or much longer.
+9. **A form records its calls.** The checker settles each call that
+   `print` and the others make, and the instances and lowering read that
+   one list. Turning a form into syntax before the check would need the
+   values' types, which decide the calls: a `[Tryte]` cannot implement
+   `Show`, since a slice cannot be a type argument.
+10. **A print's buffer is never cut inside a character** of two trytes:
+    the bare machine's console takes each write as text.
+11. **A program's trait hides the library's by a method's name too.**
+    `n.show()` finds the program's own trait first, whatever it is
+    called, and the library's calls find the library's. Otherwise every
+    trait the library gains could make a call in a working program
+    ambiguous.
+12. **One walk says what a value views.** There were two, and the shorter
+    gave up at anything that is no place, so a part of a call's result
+    was not borrowed. That read a changed value before the heap and
+    reads freed memory with it. A block's value may not view a temporary
+    of the block that needs dropping; one that does not (an array) has
+    the function's frame, and stays allowed.
+    A view that ends with its block stands for what it views from there
+    on, and a view kept after an `if` is not read again: the arm that made
+    it read it, and in another arm the place may be moved or not yet set.
+    A name that may view a temporary counts as a value of its own, so
+    nothing it gives leaves its scope, and `let (x, n) = make()[0];` is
+    refused when what `make` gives is dropped.
+13. **A build without checks asks what is dropped twice**, before and
+    after its debug asserts are taken out: what one would have moved is
+    still there. Refusing moves in a debug assert was the other choice.
+14. **A view returned from `inout` is of nothing read-only.** The
+    caller may write through it, and the field's type does not say that
+    what it views may be written: a method could change an immutable
+    `let`. Making such a result read-only for the caller would need the
+    signature to say so.
+    One walk answers whose a view is and whether it is read-only, since a
+    second one that followed fewer ways let some through. A type parameter
+    counts as holding a slice; a `Vec[T]` does not, since a collection
+    holds no borrow.
+15. **A part of what a slice views is used where it is**, by the borrow
+    check and by lowering alike, which share the rule (`storage`). When
+    lowering copied it, a view the check took to be of the caller's data
+    was of the function's own frame. A name a pattern gives a `Copy`
+    aggregate is its address too, so it borrows the part: before, a
+    changed value was read through it. It is still the function's own
+    value, so a view of it is not returned.
+16. **A block moves its value out whatever uses it.** That a use only
+    reads the value says nothing of where it came from: a capture was
+    dropped by the closure and by its maker, and an element by the block
+    and by its array. So the check that nothing moves out of an element
+    is made where a block, a branch or an arm ends, not at each use.

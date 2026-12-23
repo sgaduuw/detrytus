@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use detrytus_asm::operands::Operands;
 
 use crate::Error;
+use crate::check::format::form;
 use crate::syntax::*;
 
 /// An item's full path: its module's path, then its name (`["num", "add"]`).
@@ -238,7 +239,8 @@ const BUILTINS: &[&str] = &[
     "abs", "min", "max", "divr", "remr", "tmul", "tsum", "tcons", "tany", "tabs", "tlut", "tex",
     "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
     "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
-    "amomax", "amotlut", "load", "store", "addr", "addr_mut",
+    "amomax", "amotlut", "load", "store", "addr", "addr_mut", "take", "put", "copy", "size",
+    "slice",
 ];
 
 /// The refusal of a register name where a name goes (section 2): a root
@@ -271,6 +273,7 @@ fn built_in(name: &str, ns: Ns) -> Option<Def> {
         (Ns::Value, "assert_eq") => Def::Builtin("assert_eq"),
         (Ns::Value, "debug_assert") => Def::Builtin("debug_assert"),
         (Ns::Value, "debug_assert_eq") => Def::Builtin("debug_assert_eq"),
+        (Ns::Value, _) => Def::Builtin(form(name)?),
         _ => return None,
     })
 }
@@ -297,7 +300,7 @@ const SELF_OUTSIDE: &str = "`Self` is only available inside a trait or an impl";
 
 /// Symbols the start code defines (section 6): a root definition may
 /// not take them; an `extern fn` may declare one.
-const START_SYMBOLS: &[&str] = &["_start", "putc", "tryst_panic"];
+const START_SYMBOLS: &[&str] = &["_start", "putc", "tryst_panic", "tryst_brk", "tryst_write"];
 
 #[derive(Debug, Clone, Copy)]
 enum Target {
@@ -382,9 +385,9 @@ struct Resolver {
     file: String,
     /// The names in scope in the body being walked, innermost last.
     scopes: Vec<(String, LocalId)>,
-    /// The prelude's module, which every other module reads below its own
-    /// names and imports (section 17).
-    prelude: Option<usize>,
+    /// The prelude's files, which every module reads below its own names
+    /// and imports (section 17), and each reads the others' the same way.
+    prelude: Vec<usize>,
     /// Each crate named to the compiler, and its root module (section 27).
     crates: HashMap<String, usize>,
     /// The module of each item.
@@ -446,7 +449,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         cur_mod: 0,
         file: String::new(),
         scopes: Vec::new(),
-        prelude: None,
+        prelude: Vec::new(),
         crates: HashMap::new(),
         item_mod: Vec::new(),
         trait_members: HashMap::new(),
@@ -461,7 +464,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         fn_bounds: Vec::new(),
         closure_locals: HashMap::new(),
     };
-    r.prelude = modules.iter().position(|m| m.path == [PRELUDE]);
+    r.prelude = (0..modules.len()).filter(|&i| modules[i].path == [PRELUDE]).collect();
     for name in &crates {
         let root = modules.iter().position(|m| m.path == [name.as_str()]);
         r.crates.insert(name.clone(), root.expect("the loader loads each crate's root"));
@@ -525,8 +528,9 @@ impl Resolver {
                 .err(line, "`builtin` names the builtins and may not name an item or a module");
         }
         // A primitive type's name may not name a type, nor a builtin
-        // function's a function.
-        let is_fn = matches!(target, Target::Def(Def::Fn(_)));
+        // function's a function; `print` and the other forms may be hidden,
+        // as a name of the prelude is.
+        let is_fn = matches!(target, Target::Def(Def::Fn(_))) && form(name).is_none();
         let ns = ns_of(target);
         if built_in(name, ns).is_some() && (ns == Ns::Type || is_fn) {
             return self
@@ -556,7 +560,8 @@ impl Resolver {
             modules.iter().enumerate().map(|(i, m)| (m.path.clone(), i)).collect();
         for m in &modules {
             let root = match m.path.first() {
-                Some(first) if first == PRELUDE => index[&m.path],
+                // Its files are one module, and `use` starts at the first.
+                Some(first) if first == PRELUDE => self.prelude[0],
                 Some(first) => self.crates.get(first).copied().unwrap_or(0),
                 None => 0,
             };
@@ -868,10 +873,13 @@ impl Resolver {
             if let Some(d) = built_in(name, ns) {
                 return Some(Cursor::Def(d));
             }
-            if let Some(p) = self.prelude
-                && let Some(decl) =
-                    self.mods[p].names.get(&key).or_else(|| self.mods[p].imports.get(&key))
-            {
+            // What is not `pub` there is the prelude's alone.
+            let inside = self.prelude.contains(&self.cur_mod);
+            let found = self.prelude.iter().find_map(|&p| {
+                let own = self.mods[p].names.get(&key).filter(|d| inside || d.public);
+                own.or_else(|| self.mods[p].imports.get(&key))
+            });
+            if let Some(decl) = found {
                 return Some(match decl.target {
                     Target::Module(m) => Cursor::Module(m),
                     Target::Def(d) => Cursor::Def(d),
@@ -902,10 +910,12 @@ impl Resolver {
             Some(m) => {
                 self.err(line, format!("`{shown}` is private to {}", self.module_name(m.module)))
             }
-            None => self.err(
-                line,
-                format!("`{}` has no variant or function `{seg}`", self.item_names[ty.0]),
-            ),
+            None => {
+                let name = &self.item_names[ty.0];
+                // `Noisy::drop(inout x)`: what it was meant to do has a name.
+                let hint = if seg == "drop" { ": to drop `x` now, write `drop(x)`" } else { "" };
+                self.err(line, format!("`{name}` has no variant or function `{seg}`{hint}"))
+            }
         }
     }
 
@@ -1093,12 +1103,18 @@ impl Resolver {
                 _ => false,
             };
             if !alike {
-                let what = match item {
+                // The library's declarations come last, and are right.
+                let (wrong, right) =
+                    if self.prelude.contains(&item_mod[i]) { (j, i) } else { (i, j) };
+                self.file = self.mods[item_mod[wrong]].file.clone();
+                let there =
+                    format!("{}:{}", self.mods[item_mod[right]].file, item_line(&items[right].1));
+                let what = match &items[wrong].1 {
                     Item::Static(_) => "extern static",
                     _ => "extern fn",
                 };
                 return self.err(
-                    line,
+                    item_line(&items[wrong].1),
                     format!("`{what} {name}` is declared at {there} with a different signature"),
                 );
             }

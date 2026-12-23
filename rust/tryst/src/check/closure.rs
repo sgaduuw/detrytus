@@ -368,6 +368,7 @@ impl<'p> Checker<'p> {
         given: &[SegmentArgs],
         hint: &FnSig,
     ) -> R<Ty> {
+        self.no_drop_call(def, e.line)?;
         let shown = path.join("::");
         let sig = self.sigs[&def].clone();
         if sig.external {
@@ -478,6 +479,7 @@ impl<'p> Checker<'p> {
                 | ExprKind::Field { .. }
                 | ExprKind::TupleField { .. }
                 | ExprKind::Index { .. }
+                | ExprKind::Unary { op: UnOp::Deref, .. }
         );
         match sig.kind {
             FnKind::FnMut if place => self.mutable_place(callee, "called as `FnMut`")?,
@@ -838,9 +840,11 @@ impl<'p> Checker<'p> {
     /// How expression `e`, used as `how` says, uses the captured names.
     fn uses(&self, e: &Expr, how: How, caps: &mut Caps) {
         // A part of a place used as a whole: moving a field that is not
-        // Copy moves out of the root, changing one changes the root.
-        let part = |c: &Self| match how {
-            How::Move if c.types.get(&e.id).is_some_and(|t| c.copy(t)) => How::Read,
+        // Copy moves out of the root, but for a slice, a view that stays
+        // where it is; changing one changes the root.
+        let stays = |t: &Ty| matches!(t, Ty::Slice(_)) || self.copy(t);
+        let part = || match how {
+            How::Move if self.types.get(&e.id).is_some_and(stays) => How::Read,
             h => h,
         };
         match &e.kind {
@@ -860,12 +864,18 @@ impl<'p> Checker<'p> {
                 }
             }
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => {
-                self.uses(expr, part(self), caps)
+                self.uses(expr, part(), caps)
             }
             // Nothing moves out of an element (section 8).
             ExprKind::Index { expr, index } => {
                 self.uses(index, How::Read, caps);
                 self.uses(expr, if how == How::Change { How::Change } else { How::Read }, caps);
+            }
+            // Nor out of a box, whose contents are part of it.
+            ExprKind::Unary { op: UnOp::Deref, expr }
+                if how == How::Change && self.is_box(expr) =>
+            {
+                self.uses(expr, How::Change, caps)
             }
             ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
                 self.uses(expr, How::Read, caps)
@@ -923,27 +933,27 @@ impl<'p> Checker<'p> {
             ExprKind::If { links, otherwise } => {
                 for l in links {
                     self.uses(&l.cond, How::Read, caps);
-                    self.block_uses(&l.then, how, caps);
+                    self.block_uses(&l.then, caps);
                 }
-                otherwise.iter().for_each(|b| self.block_uses(b, how, caps));
+                otherwise.iter().for_each(|b| self.block_uses(b, caps));
             }
             ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
                 self.scrutinee_uses(pat, scrutinee, caps);
-                self.block_uses(then, how, caps);
-                otherwise.iter().for_each(|b| self.block_uses(b, how, caps));
+                self.block_uses(then, caps);
+                otherwise.iter().for_each(|b| self.block_uses(b, caps));
             }
             ExprKind::WhileLet { pat, scrutinee, body } => {
                 self.scrutinee_uses(pat, scrutinee, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
             ExprKind::Match { scrutinee, arms } => {
                 let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pat).collect();
                 self.matched_uses(&pats, scrutinee, caps);
-                arms.iter().for_each(|a| self.uses(&a.body, how, caps));
+                arms.iter().for_each(|a| self.uses(&a.body, How::Move, caps));
             }
             ExprKind::While { cond, body } => {
                 self.uses(cond, How::Read, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
             // A slice is borrowed for the loop, `inout` by `for inout`; an
             // iterator is used up.
@@ -954,10 +964,10 @@ impl<'p> Checker<'p> {
                     _ => How::Move,
                 };
                 self.uses(iter, how, caps);
-                self.block_uses(body, How::Move, caps);
+                self.block_uses(body, caps);
             }
-            ExprKind::Loop { body } => self.block_uses(body, How::Move, caps),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_uses(b, how, caps),
+            ExprKind::Loop { body } => self.block_uses(body, caps),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_uses(b, caps),
             // A closure inside takes what it captures from outside this
             // one through this one, as it holds it.
             ExprKind::Closure { .. } => {
@@ -979,7 +989,9 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn block_uses(&self, b: &Block, how: How, caps: &mut Caps) {
+    /// A block moves its value out, whatever then uses it, and so do the
+    /// blocks of an `if` and the arms of a `match`.
+    fn block_uses(&self, b: &Block, caps: &mut Caps) {
         for s in &b.stmts {
             match s {
                 Stmt::Let { init: Some(x), .. } | Stmt::Expr { expr: x, .. } => {
@@ -990,7 +1002,7 @@ impl<'p> Checker<'p> {
             }
         }
         if let Some(t) = &b.tail {
-            self.uses(t, how, caps);
+            self.uses(t, How::Move, caps);
         }
     }
 
@@ -1002,7 +1014,7 @@ impl<'p> Checker<'p> {
     /// owned part that is not Copy, changed where one binds an exclusive
     /// part, else read. A value that is not a place is moved.
     fn matched_uses(&self, pats: &[&Pattern], e: &Expr, caps: &mut Caps) {
-        if !super::place::is_place_in(&self.p.uses, e) {
+        if !self.is_place(e) {
             return self.uses(e, How::Move, caps);
         }
         let mut how = How::Read;
@@ -1033,6 +1045,10 @@ impl<'p> Checker<'p> {
             }
             Some(Def::Variant(..)) => vec![How::Move; n],
             Some(Def::Builtin("addr_mut")) => vec![How::Change; n],
+            Some(Def::Builtin("write")) => {
+                (0..n).map(|i| if i == 0 { How::Change } else { How::Read }).collect()
+            }
+            Some(Def::Builtin("put")) => vec![How::Read, How::Move],
             _ => vec![How::Read; n],
         }
     }

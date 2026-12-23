@@ -335,6 +335,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, base: &'static str) -> R<Vec<St
         unit_main: false,
         ret_slot: None,
         panics: Vec::new(),
+        drops: Default::default(),
     };
     l.dword_divide(base == REM);
     let body = std::mem::take(&mut l.body);

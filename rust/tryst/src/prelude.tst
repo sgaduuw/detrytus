@@ -603,3 +603,11 @@ use Option::None;
 use Option::Some;
 use Result::Ok;
 use Result::Err;
+
+// What runs when a value's scope ends (section 29): never called by name.
+pub trait Drop {
+    fn drop(inout self);
+}
+
+// Drops `value` now: it is moved here, and this is where its scope ends.
+pub fn drop[T](sink value: T) {}

@@ -19,6 +19,11 @@ use crate::syntax::*;
 /// powers off with its result, `putc` and `tryst_panic`.
 pub const START: &str = include_str!("start.s");
 
+/// The start code's functions that only a program that calls them has
+/// (sections 30 and 31), so that every other stays as it was.
+const START_ON_DEMAND: [(&str, &str); 2] =
+    [("tryst_brk", include_str!("start_heap.s")), ("tryst_write", include_str!("start_write.s"))];
+
 /// The data a module's code names, as assembly lines.
 #[derive(Default)]
 pub(crate) struct Data {
@@ -247,9 +252,17 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
             statics::static_data(t, id, s, m.data)?;
         }
     }
-    // The map goes before the start code, which places the stack and the
-    // program by it.
     if !section {
+        let calls =
+            |sym: &str| code.iter().any(|l| !l.starts_with('#') && names_in(l).any(|w| w == sym));
+        let reached = START_ON_DEMAND.iter().filter(|(sym, _)| calls(sym));
+        let extra: Vec<String> =
+            reached.flat_map(|(_, s)| [String::new(), s.trim_end().to_string()]).collect();
+        let after = code.iter().position(|l| l == "# Tryst functions, then their data");
+        let after = after.expect("the functions follow the start code") - 1;
+        code.splice(after..after, extra);
+        // The map goes before the start code, which places the stack and
+        // the program by it.
         code.splice(1..1, map::lines(&reserved));
     }
     let mut out = code.join("\n");
@@ -350,6 +363,9 @@ fn comment(t: &Typed, inst: &Instance) -> String {
         let line = t.adts.closures[c.0 as usize].line;
         return format!("# closure {}, {file}:{line}", mono::symbol(t, inst));
     }
+    if inst.drops {
+        return format!("# {}: drops a value", mono::symbol(t, inst));
+    }
     let line = mono::body(t, inst.def).expect("an instance has a body").line;
     match (&t.program.items[id.0].1, inst.types.is_empty() && inst.orders.is_empty()) {
         (Item::Fn(f), true) => format!("# fn {}, {file}:{line}", f.name),
@@ -374,6 +390,11 @@ fn call_sites(nodes: &[mono::Node], rooted: usize, syms: &[String]) -> HashMap<S
     sites
 }
 
+/// The names in a line of assembly.
+fn names_in(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.')))
+}
+
 /// Which instances are written out: the roots, and those that code
 /// written out names. One every caller holds a copy of is named by none
 /// and left out, its calls the copies' to make (section 27: a crate's
@@ -385,9 +406,7 @@ fn named(rooted: usize, lowered: &[Vec<String>], syms: &[String]) -> Vec<bool> {
     let mut todo: Vec<usize> = (0..rooted).collect();
     keep[..rooted].fill(true);
     while let Some(i) = todo.pop() {
-        let words = lowered[i].iter().flat_map(|l| {
-            l.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.')))
-        });
+        let words = lowered[i].iter().flat_map(|l| names_in(l));
         for w in words {
             if let Some(&k) = index.get(w)
                 && !std::mem::replace(&mut keep[k], true)

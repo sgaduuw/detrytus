@@ -18,7 +18,7 @@ use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
     Adts, ClosureId, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty,
-    WORD_TRITS, holds_borrow, is_generic, name, subst,
+    WORD_TRITS, holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -28,8 +28,12 @@ pub(crate) mod atomic;
 mod call;
 mod closure;
 mod derive;
+mod drop;
+pub(crate) mod format;
+pub(crate) mod heap_place;
 mod infer;
 mod item;
+pub(crate) mod memory;
 mod method;
 mod pattern;
 mod place;
@@ -37,7 +41,7 @@ pub(crate) mod traits;
 mod try_let;
 
 pub use closure::{FnBoundTy, FnSig};
-pub(crate) use place::{constant_index, is_place};
+pub(crate) use place::{Storage, constant_index, is_part, is_place, is_there, storage};
 
 /// How a callee or a binding holds its value (sections 5 and 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,8 @@ pub struct Typed {
     /// Every call of a function, method or trait method, by the call's
     /// id, with its type arguments.
     pub calls: HashMap<ExprId, Callee>,
+    /// Every use of `format`, `write` or a print form, by its call's id.
+    pub forms: HashMap<ExprId, format::Form>,
     /// What each struct and enum derives, in the order written.
     pub derives: HashMap<ItemId, Vec<Derived>>,
     /// The prelude's compiler-known traits, by item.
@@ -221,6 +227,8 @@ pub struct Typed {
     /// The prelude's `Order`, a function parameter of which is a
     /// compile-time constant (ruling E).
     pub order: Option<ItemId>,
+    /// The prelude's `Drop` (section 29).
+    pub drop: Option<ItemId>,
     /// Every `Fn` bound (section 24), with its types.
     pub fn_bounds: Vec<FnBoundTy>,
     /// Each call of a value (a closure, a function passed as one, or a
@@ -230,6 +238,9 @@ pub struct Typed {
     /// `--section PREFIX` (section 28): the prefix every symbol the
     /// program defines carries. Set after the checks, by the driver.
     pub section: Option<String>,
+    /// What each body drops, and where (section 29). Set by the driver,
+    /// from the move check.
+    pub moves: crate::moves::MoveInfo,
 }
 
 impl Typed {
@@ -272,6 +283,36 @@ impl Typed {
     pub fn holds_borrow(&self, ty: &Ty) -> bool {
         let i = self.impls();
         holds_borrow(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    pub(crate) fn may_give_read_only(&self, ty: &Ty, given: &Ty) -> bool {
+        let i = self.impls();
+        may_give_read_only(ty, given, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// The `impl` of `Drop` for `ty` itself, and its arguments there.
+    pub(crate) fn drop_impl(&self, ty: &Ty) -> Option<(ItemId, Vec<Ty>)> {
+        self.impls().impl_for(self.drop?, ty)
+    }
+
+    /// Whether a value of `ty` has anything to run when it is dropped
+    /// (section 29). In a generic body a type parameter may.
+    pub(crate) fn needs_drop(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        let drops = |t: &Ty| self.drop_impl(t).is_some();
+        crate::types::needs_drop(ty, &self.adts, &|x| i.normalize(x), &drops)
+    }
+
+    /// `needs_drop` in the body of `def`, whose bounds may say that a type
+    /// parameter is `Copy`. The graph and the drop list both ask it here.
+    pub(crate) fn needs_drop_in(&self, ty: &Ty, def: Def) -> bool {
+        !self.is_copy(ty, def) && self.needs_drop(ty)
+    }
+
+    /// Whether the parts of `ty` never end (`types::endless`).
+    pub(crate) fn endless(&self, ty: &Ty) -> bool {
+        let i = self.impls();
+        crate::types::endless(ty, &self.adts, &|x| i.normalize(x))
     }
 
     /// The element of an array in `ty` that holds a borrow, which no
@@ -391,6 +432,7 @@ struct Checker<'p> {
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
     to_collect: Vec<(Ty, String, usize)>,
+    forms: HashMap<ExprId, format::Form>,
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
     known: HashMap<ItemId, Derived>,
@@ -402,6 +444,8 @@ struct Checker<'p> {
     option: Option<ItemId>,
     result: Option<ItemId>,
     order: Option<ItemId>,
+    /// The prelude's `Drop` (section 29).
+    drop: Option<ItemId>,
     /// The prelude's `Iterator`, which a `for` runs over, and `Range`,
     /// which `a..b` is as a method's receiver (section 25).
     iterator: Option<ItemId>,
@@ -444,6 +488,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         to_size: Vec::new(),
         to_collect: Vec::new(),
         calls: HashMap::new(),
+        forms: HashMap::new(),
         derives: HashMap::new(),
         known: HashMap::new(),
         sync: None,
@@ -451,6 +496,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option: None,
         result: None,
         order: None,
+        drop: None,
         iterator: None,
         range: None,
         bounds: HashMap::new(),
@@ -473,6 +519,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         statics,
         methods,
         calls,
+        forms,
         derives,
         known,
         bounds,
@@ -481,6 +528,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        drop,
         fn_bounds,
         value_calls,
         ..
@@ -496,6 +544,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         statics,
         methods,
         calls,
+        forms,
         derives,
         known,
         bounds,
@@ -504,9 +553,11 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         option,
         result,
         order,
+        drop,
         fn_bounds,
         value_calls,
         section: None,
+        moves: Default::default(),
     })
 }
 
@@ -568,7 +619,11 @@ impl Checker<'_> {
                     tys.push(self.ty(a)?);
                 }
                 self.type_args(id, &path.join("::"), &tys, t.line)?;
-                Ty::Adt(id, tys)
+                let ty = Ty::Adt(id, tys);
+                if let Some(held) = self.adts.on_heap(&ty).cloned() {
+                    self.no_collected_borrow(&held, t.line)?;
+                }
+                ty
             }
             TypeKind::Tuple(elems) => {
                 let mut tys = Vec::new();
@@ -660,6 +715,9 @@ impl Checker<'_> {
         let hint = match (got, want) {
             (Ty::Array(a, _), Ty::Slice(b)) if a == b => {
                 ": write `x[..]` to pass an array as a slice"
+            }
+            (_, Ty::Slice(b)) if self.adts.row(got) == Some(&**b) => {
+                ": write `x[..]` to pass its elements as a slice"
             }
             // Two closures, or two types alike but for the closures in
             // them, are told apart by why (section 24).
@@ -758,42 +816,36 @@ impl Checker<'_> {
 
     /// Refuses moving a non-Copy value out of an array or slice element,
     /// which a move check cannot follow at a run-time index (Rust's
-    /// E0508, R33). `e` is in a place that moves its value; a block,
-    /// `if` or `match` moves its result in turn.
+    /// E0508, R33). `e` is in a place that moves its value, as the end of a
+    /// block or a `match` arm is, whatever then uses the block.
     fn no_move_by_index(&self, e: &Expr) -> R<()> {
-        match &e.kind {
-            ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::TupleField { .. } => {
-                if through_index(e) && !self.copy(&self.types[&e.id]) {
-                    return self.err(
-                        e.line,
-                        format!(
-                            "a `{}` cannot be moved out of an array or slice by index: match on it, or pass it to a `let` parameter",
-                            self.show(&self.types[&e.id])
-                        ),
-                    );
-                }
-                Ok(())
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.no_move_by_index_tail(b),
-            ExprKind::If { links, otherwise } => {
-                for link in links {
-                    self.no_move_by_index_tail(&link.then)?;
-                }
-                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
-            }
-            ExprKind::IfLet { then, otherwise, .. } => {
-                self.no_move_by_index_tail(then)?;
-                otherwise.as_ref().map_or(Ok(()), |b| self.no_move_by_index_tail(b))
-            }
-            ExprKind::Match { arms, .. } => {
-                arms.iter().try_for_each(|a| self.no_move_by_index(&a.body))
-            }
+        match self.stays_in(e) {
+            Some(place) if !self.copy(&self.types[&e.id]) => self.err(
+                e.line,
+                format!("a `{}` cannot be moved out of {place}", self.show(&self.types[&e.id])),
+            ),
             _ => Ok(()),
         }
     }
 
-    fn no_move_by_index_tail(&self, b: &Block) -> R<()> {
-        b.tail.as_ref().map_or(Ok(()), |t| self.no_move_by_index(t))
+    /// What part `e` is reached through that nothing moves out of, and
+    /// what to do instead: an element, `a[i]` or `a[i].f`, or a box's
+    /// contents. A slice expression `a[i..j]` is a projection, neither.
+    fn stays_in(&self, e: &Expr) -> Option<&'static str> {
+        match &e.kind {
+            ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.stays_in(expr),
+            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. }) => None,
+            ExprKind::Index { expr, .. } if self.adts.row(&self.types[&expr.id]).is_some() => Some(
+                "a `Vec` by index: match on it, pass it to a `let` parameter, or take it out with `remove`",
+            ),
+            ExprKind::Index { .. } => {
+                Some("an array or slice by index: match on it, or pass it to a `let` parameter")
+            }
+            ExprKind::Unary { op: UnOp::Deref, expr } if self.is_box(expr) => {
+                Some("a `Box` through `*`: `into_inner()` gives up the box for what it holds")
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1019,8 +1071,12 @@ impl Checker<'_> {
                 }
             }
             UnOp::Deref => {
+                let t = self.expr(x, None)?;
+                if let Some(held) = self.adts.boxed(&t) {
+                    return Ok(held.clone());
+                }
                 self.need_unsafe(line, "dereferencing a raw pointer")?;
-                match self.expr(x, None)? {
+                match t {
                     Ty::Ptr(_, to) => Ok(*to),
                     t => self.err(
                         line,
@@ -1181,6 +1237,9 @@ impl Checker<'_> {
             Ty::Param(..) | Ty::Assoc(..) if part == ty => {
                 format!("`{t}` has no {what}: bound it `{t}: {dn}`")
             }
+            _ if part == ty && !self.instead(ty, d).is_empty() => {
+                format!("`{t}` is not `{dn}`, so it has no {what}{}", self.instead(ty, d))
+            }
             Ty::Adt(..) if part == ty => format!(
                 "`{t}` is not `{dn}`, so it has no {what}: derive `{dn}` on it{}",
                 if d == Derived::Eq { ", or compare it by `match` or field by field" } else { "" }
@@ -1191,7 +1250,7 @@ impl Checker<'_> {
                 if matches!(part, Ty::Param(..) | Ty::Assoc(..)) {
                     format!(": bound it `{p}: {dn}`")
                 } else {
-                    String::new()
+                    self.instead(part, d).to_string()
                 }
             ),
         }
@@ -1310,6 +1369,9 @@ impl Checker<'_> {
         if let Some(sig) = atomic::signature(b) {
             return self.atomic((b, shown), sig, args, line);
         }
+        if let Some(params) = memory::parameters(b) {
+            return self.memory((b, shown), params, args, line);
+        }
         // Positions that must be constants: tlut's table, tex's and
         // tins's position and length.
         let (arity, constant): (std::ops::RangeInclusive<usize>, &[usize]) = match b {
@@ -1397,6 +1459,7 @@ impl Checker<'_> {
         let base = self.expr(x, None)?;
         let elem = match &base {
             Ty::Array(t, _) | Ty::Slice(t) => (**t).clone(),
+            _ if self.adts.row(&base).is_some() => self.adts.row(&base).expect("asked").clone(),
             _ => {
                 return self.err(
                     x.line,
@@ -1522,6 +1585,10 @@ impl Checker<'_> {
             (_, Ty::Array(..)) => {
                 self.err(iter.line, "a `for` runs over a slice, not an array: write `a[..]`")
             }
+            (_, ty) if self.adts.row(&ty).is_some() => self.err(
+                iter.line,
+                format!("a `for` runs over a slice, not a `{}`: write `v[..]`", self.show(&ty)),
+            ),
             (_, ty) if self.lacking(&ty, iterator).is_none() => {
                 let item = self.for_next(id, &ty, iter.line)?;
                 Ok(owned(item))
@@ -1587,6 +1654,7 @@ impl Checker<'_> {
         for arm in arms {
             self.pattern(&arm.pat, &st, hold)?;
             let t = self.expr(&arm.body, acc.as_ref().or(want))?;
+            self.no_move_by_index(&arm.body)?;
             self.join(&mut acc, t, arm.body.line)?;
         }
         Ok(acc.unwrap_or(Ty::Never))
@@ -1626,7 +1694,11 @@ impl Checker<'_> {
             diverges |= t == Ty::Never;
         }
         match &b.tail {
-            Some(e) => self.expr(e, want),
+            Some(e) => {
+                let t = self.expr(e, want)?;
+                self.no_move_by_index(e)?;
+                Ok(t)
+            }
             None if diverges => Ok(Ty::Never),
             None => Ok(Ty::Unit),
         }
@@ -1755,15 +1827,5 @@ fn op_symbol(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::LogAnd => "&&",
         BinOp::LogOr => "||",
-    }
-}
-
-/// A place reached through an element of an array or slice: `a[i]`,
-/// `a[i].f`. A slice expression `a[i..j]` is a projection, not an element.
-fn through_index(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => through_index(expr),
-        ExprKind::Index { index, .. } => !matches!(index.kind, ExprKind::Range { .. }),
-        _ => false,
     }
 }

@@ -2,7 +2,8 @@
 //! else may reach its place in a way the borrow forbids. A borrow is a
 //! projection held in a local, live from where it is made to its last
 //! use on any path (a backward liveness over the graph, so a use in a
-//! loop's next round counts), a call's argument, live until the call, or
+//! loop's next round counts), a part of an expression that is kept while
+//! later ones run, a call's argument most of all, live until it is used, or
 //! one a borrow-holding value keeps (section 26), live while the value
 //! is, from where the value takes it (a forward pass over the graph:
 //! made on some path to the point).
@@ -16,7 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
-use crate::flow::{Cfg, Event, Place, ProjKind, Set, Step, Use, graphs};
+use crate::flow::{Cfg, Ends, Event, Place, ProjKind, Set, Use, graphs};
 use crate::resolve::LocalId;
 
 pub fn check_exclusive(t: &Typed) -> Result<(), Error> {
@@ -86,15 +87,7 @@ impl<'a> Exclusive<'a> {
         if self.g.projs[q].cut {
             return r;
         }
-        let mut rest = place.steps.as_slice();
-        // `v[k]` and `v[i..j]` on a slice `v = a[..]` stay at the slice's
-        // level of `a`: the slice step already covers them.
-        if r.steps.last() == Some(&Step::Slice)
-            && let Some(Step::Index(_) | Step::Slice) = rest.first()
-        {
-            rest = &rest[1..];
-        }
-        r.steps.extend(rest.iter().cloned());
+        r.steps.extend(place.steps.iter().cloned());
         r
     }
 
@@ -162,9 +155,11 @@ impl<'a> Exclusive<'a> {
                 }
                 (used, None)
             }
-            Event::Set { how: Set::Bind, .. } | Event::Declare(_) | Event::End(_) => {
-                (Vec::new(), None)
-            }
+            Event::Set { how: Set::Bind, .. }
+            | Event::Declare(..)
+            | Event::Open(..)
+            | Event::Old(..)
+            | Event::End(..) => (Vec::new(), None),
         }
     }
 
@@ -275,7 +270,7 @@ impl<'a> Exclusive<'a> {
             Event::Use { place, how, line } => {
                 let (access, made) = match how {
                     Use::Read => (Access::Read, None),
-                    Use::Move(_) => (Access::Move, None),
+                    Use::Move(..) => (Access::Move, None),
                     Use::Borrow(q) => {
                         let p = &self.g.projs[*q];
                         let access = match (p.kind, p.local) {
@@ -290,7 +285,7 @@ impl<'a> Exclusive<'a> {
                 skip.extend(made);
                 self.conflict(place, &self.resolve(place), access, *line, live, &skip)
             }
-            Event::Set { place, how: Set::Assign | Set::Compound, line } => self.conflict(
+            Event::Set { place, how: Set::Assign | Set::Compound, line, .. } => self.conflict(
                 place,
                 &self.resolve(place),
                 Access::Write,
@@ -361,13 +356,13 @@ impl<'a> Exclusive<'a> {
         let proj = &self.g.projs[p];
         let held = proj.place.show(self.t);
         let why = match (proj.local, proj.kind) {
-            _ if proj.looped && proj.local.is_none() => {
+            _ if proj.ends == Ends::Loop && proj.local.is_none() => {
                 format!(
                     "`{held}` is borrowed by the iterator of the `for` loop on line {}",
                     proj.line
                 )
             }
-            _ if proj.looped => {
+            _ if proj.ends == Ends::Loop => {
                 let lp = if proj.kind == ProjKind::Exclusive { "for inout" } else { "for" };
                 format!("`{held}` is borrowed by the `{lp}` loop on line {}", proj.line)
             }
@@ -375,6 +370,9 @@ impl<'a> Exclusive<'a> {
                 "`{}` (line {}) borrows `{held}` and is used later",
                 self.t.program.locals[l.0 as usize].name, proj.line
             ),
+            _ if proj.ends == Ends::Expr => {
+                format!("`{held}` is borrowed by this expression, which uses it after")
+            }
             (None, ProjKind::Exclusive) => {
                 format!("`{held}` is already passed `inout` to this call")
             }

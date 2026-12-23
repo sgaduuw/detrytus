@@ -42,10 +42,6 @@ const Q_MIN: Word = -383;
 // The exponent that marks a subnormal (isa.md 7.11).
 const E_SUBNORMAL: Word = -364;
 
-// The longest decimal: a subnormal's "0." and 182 zeros before its
-// digits, a sign, and room.
-pub const LONGEST: Word = 200;
-
 // A natural number, least significant limb first, `len` of them in use;
 // the limbs from `len` up are 0.
 struct Big { limb: [Word; LIMBS], len: Word }
@@ -162,7 +158,7 @@ impl Big {
 
 // The digits of a positive float `m x 3^q` and where they go: the value
 // is `0.d1 d2 ... x 10^k`. At most 12 digits (a float has under 10.1).
-pub struct Digits { pub digit: [Word; 12], pub n: Word, pub k: Word }
+struct Digits { digit: [Word; 12], n: Word, k: Word }
 
 // `a / b` rounded toward minus infinity, `b` > 0: trynum's div_euclid.
 fn floor_div(a: Word, b: Word) -> Word {
@@ -170,11 +166,11 @@ fn floor_div(a: Word, b: Word) -> Word {
     if a % b < 0 { q - 1 } else { q }
 }
 
-// `x x 3^e x 10^-k` in place, the scaling shortest gives r, lo and hi
+// `x x 3^e x 10^-tens` in place, the scaling shortest gives r, lo and hi
 // (trynum loops over the three).
-fn scale(inout x: Big, e: Word, k: Word) {
+fn scale(inout x: Big, e: Word, tens: Word) {
     x.mul3(builtin::max(e, 0));
-    x.mul10(builtin::max(-k, 0));
+    x.mul10(builtin::max(-tens, 0));
 }
 
 fn times_ten(inout r: Big, inout lo: Big, inout hi: Big) {
@@ -185,7 +181,7 @@ fn times_ten(inout r: Big, inout lo: Big, inout hi: Big) {
 
 // The shortest digits of `m x 3^q`, `m` > 0 a float's significand, `q`
 // its place (`E - 20`, or -383 for a subnormal).
-pub fn shortest(m: Word, q: Word) -> Digits {
+fn shortest(m: Word, q: Word) -> Digits {
     // A word no operation makes may hold a normal value unnormalised.
     let mut m = m;
     let mut q = q;
@@ -200,25 +196,26 @@ pub fn shortest(m: Word, q: Word) -> Digits {
     let below = if m == M_NORMAL && q > Q_MIN { 2 } else { 3 };
     let above = if m == M_MAX { 6 } else { 3 };
     let e = q - 1;
-    // A first guess at k, where 10^k just passes the high end: log10 of
-    // m x 3^q is about q x 0.47712 + 9.5. The loops below correct it.
-    let mut k = floor_div(q * 47712 + 950000, 100000) + 1;
-    // v / 10^k = r / s, and the ends' distances are lo / s and hi / s.
+    // A first guess at `tens`, where 10^tens just passes the high end:
+    // log10 of m x 3^q is about q x 0.47712 + 9.5. The loops below
+    // correct it.
+    let mut tens = floor_div(q * 47712 + 950000, 100000) + 1;
+    // v / 10^tens = r / s, and the ends' distances are lo / s and hi / s.
     let mut r = Big::of(6 * m);
     let mut lo = Big::of(below);
     let mut hi = Big::of(above);
     let mut s = Big::of(2);
-    scale(inout r, e, k);
-    scale(inout lo, e, k);
-    scale(inout hi, e, k);
+    scale(inout r, e, tens);
+    scale(inout lo, e, tens);
+    scale(inout hi, e, tens);
     s.mul3(builtin::max(-e, 0));
-    s.mul10(builtin::max(k, 0));
-    // The high end below 10^k (it is inside, so equal is too far)...
+    s.mul10(builtin::max(tens, 0));
+    // The high end below 10^tens (it is inside, so equal is too far)...
     while r.plus_reaches(hi, s) {
         s.mul(10);
-        k += 1;
+        tens += 1;
     }
-    // ...and at least 10^(k - 1), so the first digit is not 0.
+    // ...and at least 10^(tens - 1), so the first digit is not 0.
     loop {
         let mut ten = r.copy();
         ten.add(hi);
@@ -227,9 +224,9 @@ pub fn shortest(m: Word, q: Word) -> Digits {
             break;
         }
         times_ten(inout r, inout lo, inout hi);
-        k -= 1;
+        tens -= 1;
     }
-    let mut out = Digits { digit: [0; 12], n: 0, k: k };
+    let mut out = Digits { digit: [0; 12], n: 0, k: tens };
     loop {
         times_ten(inout r, inout lo, inout hi);
         let mut d = 0;
@@ -255,76 +252,32 @@ pub fn shortest(m: Word, q: Word) -> Digits {
     }
 }
 
-// Write `-` if `negative`, then the digits positionally, into `buf`;
-// gives the length written. (trynum hands the bytes to a closure; Tryst
-// has no closures in stage 1, so the caller's buffer takes them.)
-pub fn write(negative: bool, d: Digits, inout buf: [Tryte; LONGEST]) -> Word {
-    for i in 0..LONGEST {
-        buf[i] = '0';
-    }
-    let mut at = 0;
-    if negative {
-        buf[at] = '-';
-        at += 1;
-    }
-    if d.k <= 0 {
-        // 0.000ddd: the zeros are already in the buffer.
-        buf[at + 1] = '.';
-        at += 2 + builtin::abs(d.k);
-    }
-    for i in 0..d.n {
-        if d.k > 0 && i == d.k {
-            buf[at] = '.';
-            at += 1;
+impl Show for Float {
+    fn show[W: Writer](self, inout w: W) {
+        if self != self { return w.write("NaN"); }
+        if self == 0.0 { return w.write("0"); }
+        if self < 0.0 { w.write("-"); }
+        let infinity = 1.0 / 0.0;
+        if self == infinity || self == -infinity { return w.write("inf"); }
+        // `E = x[26:21]`, `M = x[20:0]` (isa.md 7.11): dropping the low 21
+        // balanced trits leaves E, and what they were is M.
+        let bits = builtin::trits(self);
+        let e = bits >> 21;
+        let q = if e == E_SUBNORMAL { Q_MIN } else { e - 20 };
+        let d = shortest(builtin::abs(bits - (e << 21)), q);
+        let mut text: [Tryte; 12] = [0; 12];
+        for i in 0..d.n { text[i] = ('0' + d.digit[i]) as Tryte; }
+        if d.k <= 0 {
+            w.write("0.");
+            repeat("0", -d.k, inout w);
+            w.write(text[..d.n]);
+        } else if d.k >= d.n {
+            w.write(text[..d.n]);
+            repeat("0", d.k - d.n, inout w);
+        } else {
+            w.write(text[..d.k]);
+            w.write(".");
+            w.write(text[d.k..d.n]);
         }
-        buf[at] = '0' + d.digit[i] as Tryte;
-        at += 1;
     }
-    if d.k > d.n {
-        // Whole: the zeros are there already.
-        at += d.k - d.n;
-    }
-    at
-}
-
-// A float's exponent and significand: `E = x[26:21]`, `M = x[20:0]`.
-// (trynum gives a tuple; stage 1 has none.)
-pub struct Fields { pub e: Word, pub m: Word }
-
-pub fn fields(x: Word) -> Fields {
-    // Dropping the low 21 balanced trits leaves E; what they were is M.
-    let e = x >> 21;
-    Fields { e: e, m: x - (e << 21) }
-}
-
-fn put(s: [Tryte], inout buf: [Tryte; LONGEST]) -> Word {
-    for i in 0..s.len() {
-        buf[i] = s[i];
-    }
-    s.len()
-}
-
-// The float in decimal, as Rust's `{}` writes an `f64` (trynum's
-// Float::write_decimal): `NaN`, `inf`, `-inf`, `0`, or the shortest
-// digits, `-` first when negative. Written into `buf`; gives the length.
-pub fn write_float(x: Float, inout buf: [Tryte; LONGEST]) -> Word {
-    // trynum asks fclass; Tryst's comparisons tell the same classes.
-    let infinity = 1.0 / 0.0;
-    if x != x {
-        return put("NaN", inout buf);
-    }
-    if x == infinity {
-        return put("inf", inout buf);
-    }
-    if x == -infinity {
-        return put("-inf", inout buf);
-    }
-    if x == 0.0 {
-        return put("0", inout buf);
-    }
-    let f = fields(builtin::trits(x));
-    let q = if f.e == E_SUBNORMAL { Q_MIN } else { f.e - 20 };
-    let negative = f.m < 0;
-    let digits = shortest(if negative { -f.m } else { f.m }, q);
-    write(negative, digits, inout buf)
 }

@@ -15,9 +15,18 @@ use crate::syntax::{Item, Module};
 use crate::{Error, resolve::LoadedModule};
 
 /// The library that ships with the compiler (docs/tryst.md section 17),
-/// loaded after the program's own files as the module `prelude`.
-const PRELUDE_SOURCE: &str = include_str!("prelude.tst");
-const PRELUDE_FILE: &str = "prelude.tst";
+/// loaded after the program's own files: each file's name and text, all
+/// of them the one module `prelude`.
+const LIBRARY: &[(&str, &str)] = &[
+    ("prelude.tst", include_str!("prelude.tst")),
+    ("library/heap.tst", include_str!("library/heap.tst")),
+    ("library/vec.tst", include_str!("library/vec.tst")),
+    ("library/boxed.tst", include_str!("library/boxed.tst")),
+    ("library/string.tst", include_str!("library/string.tst")),
+    ("library/sort.tst", include_str!("library/sort.tst")),
+    ("library/show.tst", include_str!("library/show.tst")),
+    ("library/float_text.tst", include_str!("library/float_text.tst")),
+];
 
 /// Reads the root file and every file it reaches with `mod name;`, then
 /// resolves the names in them, the prelude's too.
@@ -90,10 +99,29 @@ fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The names the prelude declares, which a crate may not take.
+/// The names the prelude gives programs, which a crate may not take.
 fn prelude_names() -> Result<Vec<String>, Error> {
-    let ast = parse_from(&tokens(PRELUDE_SOURCE, PRELUDE_FILE)?, PRELUDE_FILE, 0)?;
-    Ok(ast.items.iter().filter_map(|item| item_name(item).map(|(n, _)| n.clone())).collect())
+    let mut names = Vec::new();
+    for (file, source) in LIBRARY {
+        let ast = parse_from(&tokens(source, file)?, file, 0)?;
+        let public = ast.items.iter().filter(|i| is_public(i));
+        names.extend(public.filter_map(item_name).map(|(n, _)| n.clone()));
+    }
+    Ok(names)
+}
+
+fn is_public(item: &Item) -> bool {
+    match item {
+        Item::Trait(t) => t.public,
+        Item::Fn(f) => f.public,
+        Item::Extern(f) => f.public,
+        Item::Struct(s) => s.public,
+        Item::Enum(e) => e.public,
+        Item::Const(c) => c.public,
+        Item::Static(s) => s.public,
+        Item::Mod { public, .. } => *public,
+        Item::Use { .. } | Item::Impl(_) => false,
+    }
 }
 
 /// An item's name and line; `None` for an `impl`, which has none. A
@@ -225,13 +253,16 @@ fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<Loade
             ast,
         });
     }
-    let ast = parse_from(&tokens(PRELUDE_SOURCE, PRELUDE_FILE)?, PRELUDE_FILE, next_id)?;
-    loaded.push(LoadedModule {
-        path: vec![PRELUDE.to_string()],
-        file: PRELUDE_FILE.to_string(),
-        mod_line: 0,
-        ast,
-    });
+    for (file, source) in LIBRARY {
+        let ast = parse_from(&tokens(source, file)?, file, next_id)?;
+        next_id = ast.next_expr_id;
+        loaded.push(LoadedModule {
+            path: vec![PRELUDE.to_string()],
+            file: file.to_string(),
+            mod_line: 0,
+            ast,
+        });
+    }
     Ok(loaded)
 }
 

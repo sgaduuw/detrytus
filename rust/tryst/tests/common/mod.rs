@@ -47,6 +47,44 @@ pub fn refused(src: &str) -> String {
     }
 }
 
+/// Asserts that `src` is refused with a message that has `msg` in it.
+#[track_caller]
+pub fn says(src: &str, msg: &str) {
+    let e = refused(src);
+    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{src}");
+}
+
+/// The line of `src` its refusal points at, and what it says.
+pub fn refused_at(src: &str) -> (usize, String) {
+    match with_file(src, |p| compile(p)) {
+        Ok(_) => panic!("compiled, but should not have\n{src}"),
+        Err(e) => {
+            assert!(e.error.file.ends_with("main.tst"), "{:?}", e.error);
+            (e.error.line, e.error.message)
+        }
+    }
+}
+
+/// `n(id)` is a value that appends its id to a log as it is dropped, a
+/// digit each, and `note` appends one.
+pub const NOISY: &str = "
+static mut LOG: Word = 0;
+struct Noisy { id: Word }
+impl Drop for Noisy {
+    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
+}
+fn n(id: Word) -> Noisy { Noisy { id: id } }
+fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
+";
+
+/// The log of a `work` with the body `b`, its scope's end included, with
+/// the items `more` beside it.
+pub fn log_with(more: &str, b: &str) -> i64 {
+    exit(&format!(
+        "{NOISY}{more}fn work() {{ {b} }}\nfn main() -> Word {{ work(); unsafe {{ LOG }} }}"
+    ))
+}
+
 /// A machine with `src` compiled into memory, and the assembly.
 pub fn load(src: &str) -> (Machine, String) {
     load_with(src, "")
@@ -121,6 +159,17 @@ pub fn run_with(src: &str, extra: &str) -> (i64, String) {
 /// What a run of `src` stops on.
 pub fn stop(src: &str) -> Outcome {
     load(src).0.run(STEPS)
+}
+
+/// The exit status and output of `src` on a machine with `spare` pages
+/// of RAM past the ones the program is in.
+pub fn run_on(src: &str, spare: i64, steps: u64) -> (i64, String) {
+    let image = image(src);
+    let mut machine = machine_of(pages_needed(&image) + spare, image);
+    match machine.run(steps) {
+        Outcome::Exit { code, .. } => (code, machine.bus.console.text()),
+        other => panic!("{other:?}"),
+    }
 }
 
 pub fn exit(src: &str) -> i64 {

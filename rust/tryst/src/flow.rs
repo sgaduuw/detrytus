@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use crate::Error;
 use crate::check::Typed;
 use crate::resolve::{Def, ItemId, LocalId};
-use crate::syntax::{Block, ExprKind, Item, TraitItem};
-use crate::types::Ty;
+use crate::syntax::{Block, ExprId, ExprKind, Item, TraitItem};
+use crate::types::{ClosureId, Ty};
 use crate::walk::walk_body;
 
 /// One step from a value into a part of it.
@@ -27,8 +27,10 @@ pub enum Step {
     /// A slice `a[i..j]`: some of the elements at this level, so it
     /// overlaps every element and slice of it. Indexing the slice stays
     /// at this level (`v[k]` on `v = a[i..j]` is an element of `a`), so
-    /// the exclusivity check folds that index into this step.
+    /// `levels` folds that index into this step.
     Slice,
+    /// What a `Box` holds, `*b`: a part of the box, as a field is.
+    Deref,
 }
 
 /// A place rooted at a local: `s`, `s.inner.v`, `a[3]`. Places rooted
@@ -52,10 +54,11 @@ impl Place {
         self.root == other.root && steps_overlap(&self.steps, &other.steps)
     }
 
-    /// As the programmer would write it: `s.inner`, `a[0]`, `a[..]`.
+    /// As the programmer would write it: `s.inner`, `a[0]`, `a[..]`,
+    /// `*b`, `(*b).left`.
     pub fn show(&self, t: &Typed) -> String {
         let mut s = t.program.locals[self.root.0 as usize].name.clone();
-        for step in &self.steps {
+        for (i, step) in self.steps.iter().enumerate() {
             match step {
                 Step::Field(f) => {
                     s.push('.');
@@ -67,14 +70,28 @@ impl Place {
                 Step::Index(Some(i)) => s.push_str(&format!("[{i}]")),
                 Step::Index(None) => s.push_str("[_]"),
                 Step::Slice => s.push_str("[..]"),
+                Step::Deref if i + 1 == self.steps.len() => s.insert(0, '*'),
+                Step::Deref => s = format!("(*{s})"),
             }
         }
         s
     }
 }
 
+/// `steps`, one for each level: a slice of a slice, and an element of a
+/// slice, are at the slice's own level (`a[..][k]` is an element of `a`),
+/// which its step covers.
+fn levels(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    let mut sliced = false;
+    steps.iter().filter(move |s| {
+        let within = sliced && matches!(s, Step::Slice | Step::Index(_));
+        sliced = matches!(s, Step::Slice);
+        !within
+    })
+}
+
 pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
-    for (x, y) in a.iter().zip(b) {
+    for (x, y) in levels(a).zip(levels(b)) {
         let apart = match (x, y) {
             (Step::Field(f), Step::Field(g)) => f != g,
             (Step::Variant(i, f), Step::Variant(j, g)) => i == j && f != g,
@@ -86,6 +103,14 @@ pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
         }
     }
     true
+}
+
+/// Whether `a` and `b` first part at different variants of one enum. A
+/// value has only one of them, so what was moved out of the one is never
+/// missed by the other.
+pub fn other_variants(a: &[Step], b: &[Step]) -> bool {
+    let first = a.iter().zip(b).find(|(x, y)| x != y);
+    matches!(first, Some((Step::Variant(i, _), Step::Variant(j, _))) if i != j)
 }
 
 /// Where a moved value goes (section 8). It words the error when what
@@ -121,7 +146,9 @@ impl Site {
 pub enum Use {
     /// A copy, or a look at the value in place.
     Read,
-    Move(Site),
+    /// Moved, at the point given; `None` for a temporary its expression
+    /// has used up, which nothing asks about again.
+    Move(Site, Option<DropPoint>),
     /// The place is borrowed by projection `projs[n]`, which this makes.
     Borrow(usize),
 }
@@ -148,15 +175,29 @@ pub enum ProjKind {
     Reserved,
 }
 
+/// What a borrow lasts for, which its errors name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// The last use of the local that holds it.
+    Use,
+    /// The call it is an argument of.
+    Call,
+    /// The rest of the expression that keeps it (section 7).
+    Expr,
+    /// The whole of the `for` loop that runs over it (section 25).
+    Loop,
+}
+
 /// A borrow that outlasts the event that makes it: a projection held in
 /// a local (`let v = a[0..3]`, a binding made by matching a borrowed
-/// place), or a call's argument, borrowed until the call.
+/// place), or a part of an expression, a call's argument most of all,
+/// borrowed until the expression uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proj {
     /// As written; a projection made from a projection names that one.
     pub place: Place,
     pub kind: ProjKind,
-    /// The local that holds it; `None` for a call's argument.
+    /// The local that holds it; `None` for a part of an expression.
     pub local: Option<LocalId>,
     /// Its place is only a part that holds it, not the part itself: a
     /// name an or-pattern binds in several parts gets their common part.
@@ -166,33 +207,83 @@ pub struct Proj {
     /// local holds the place borrowed while it is used, but a place
     /// reached through that local is the local's own.
     pub held: bool,
-    /// A `for` loop's borrow of the slice it runs over, held by the
-    /// loop's variable and kept for the whole loop (section 25).
-    pub looped: bool,
+    /// The view was made before, and is only kept from here on. Its place
+    /// was read where it was made: here it may be moved, or not yet set,
+    /// on the path of another arm.
+    pub again: bool,
+    /// Reached through a slice held in a field: nothing writes through it.
+    pub fixed: bool,
+    pub ends: Ends,
     pub line: usize,
+}
+
+/// A point in a body where values may be dropped or a drop flag changed
+/// (docs/tryst.md section 29), named by the syntax it belongs to: what the
+/// move check finds for it is what lowering does there.
+pub type DropPoint = (ExprId, When);
+
+/// Which point of the syntax an id names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum When {
+    /// A body starts, with its parameters: the body's id.
+    Enter,
+    /// A body ends: its parameters go.
+    Leave,
+    /// An expression that has temporaries of its own starts: a
+    /// statement's, a block's last, an arm's, a condition, a subject.
+    Open,
+    /// It has ended, and its temporaries go.
+    Temps,
+    /// A subject the pattern did not match: its temporaries go.
+    Fail,
+    /// An arm has ended: the subject's temporaries go. The pattern's id.
+    Subject,
+    /// A block, an arm (its pattern's id) or a round of a loop (its
+    /// variable's or pattern's) has ended: its locals go.
+    Scope,
+    /// `return`, `break`, `continue` or a `?` that returns leaves.
+    Exit,
+    /// A `let`, a pattern or a loop's variable has its value.
+    Bound,
+    /// An expression's value is made, a temporary.
+    Made,
+    /// A place's value has moved out of it.
+    Moved,
+    /// An assignment has worked out its value and its place, and is about
+    /// to store it.
+    Old,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A local comes into scope with no value yet.
-    Declare(LocalId),
+    Declare(LocalId, DropPoint),
+    /// An expression with temporaries of its own starts; those it may
+    /// make, none made yet.
+    Open(DropPoint, Vec<LocalId>),
     Set {
         place: Place,
         how: Set,
         line: usize,
+        at: DropPoint,
     },
+    /// An assignment to a place that is not tracked, a static or a raw
+    /// pointer's target, whose old value, of this type, is dropped.
+    Old(DropPoint, Ty),
     Use {
         place: Place,
         how: Use,
         line: usize,
     },
-    /// A call: the borrows of its arguments end.
+    /// A call, or another expression, has used what it kept: the borrows
+    /// of its arguments or parts end.
     Call {
         borrows: Vec<usize>,
         line: usize,
     },
-    /// Locals go out of scope.
-    End(Vec<LocalId>),
+    /// Locals and temporaries go out of scope, in the order they are
+    /// dropped.
+    End(DropPoint, Vec<LocalId>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,9 +297,15 @@ pub struct Node {
 pub struct Cfg {
     /// The function or method whose body it is.
     pub def: Def,
+    /// The closure whose body it is, written in `def`.
+    pub closure: Option<ClosureId>,
     pub file: String,
     pub nodes: Vec<Node>,
     pub projs: Vec<Proj>,
+    /// The temporaries that own a value which needs dropping, by the
+    /// expression that makes each, with its type. The `n`th is a local
+    /// like any other here, numbered `n` past the program's own.
+    pub temps: Vec<(ExprId, Ty)>,
 }
 
 impl Cfg {
@@ -280,7 +377,7 @@ fn closures(t: &Typed, file: &str, body: &Block, out: &mut Vec<Cfg>) -> Result<(
                 unreachable!("the checker gives a closure its type")
             };
             let info = &t.adts.closures[c.0 as usize];
-            out.push(lower::lower_closure(t, info, file, params, body)?);
+            out.push(lower::lower_closure(t, *c, info, file, params, body)?);
         }
         Ok(())
     })

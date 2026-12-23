@@ -6,7 +6,7 @@
 mod common;
 use common::*;
 
-const STAGE_3: &str = "is not supported yet (stage 3)";
+const NO_STAGE: &str = "is not supported yet (no stage planned)";
 
 fn says(src: &str, want: &str) {
     let got = refused(src);
@@ -14,27 +14,13 @@ fn says(src: &str, want: &str) {
 }
 
 #[test]
-fn drop_and_send_in_a_bound_or_an_impl() {
+fn send_in_a_bound_or_an_impl() {
     let cases = [
-        ("struct S { x: Word } impl Drop for S { fn drop(inout self) {} } fn main() {}", "Drop"),
-        ("fn f[T: Drop](x: T) {} fn main() {}", "Drop"),
-        ("fn f[T](x: T) where T: Send {} fn main() {}", "Send"),
-        ("struct S { x: Word } unsafe impl Send for S {} fn main() {}", "Send"),
+        "fn f[T](x: T) where T: Send {} fn main() {}",
+        "struct S { x: Word } unsafe impl Send for S {} fn main() {}",
     ];
-    for (src, name) in cases {
-        says(src, &format!("`{name}` {STAGE_3}"));
-    }
-}
-
-#[test]
-fn the_heap_s_types() {
-    let cases = [
-        ("fn main() { let v: Vec[Word] = Vec::new(); }", "Vec"),
-        ("fn main() -> Word { let b = Box::new(1); 0 }", "Box"),
-        ("fn f(s: String) {} fn main() {}", "String"),
-    ];
-    for (src, name) in cases {
-        says(src, &format!("`{name}`, which needs the heap, {STAGE_3}"));
+    for src in cases {
+        says(src, &format!("`Send` {NO_STAGE}"));
     }
 }
 
@@ -42,7 +28,7 @@ fn the_heap_s_types() {
 fn operator_traits() {
     for name in ["Add", "Neg", "Index", "AddAssign", "Not"] {
         let src = format!("struct P {{ x: Word }} impl {name} for P {{}} fn main() {{}}");
-        says(&src, &format!("the operator trait `{name}` {STAGE_3}"));
+        says(&src, &format!("the operator trait `{name}` {NO_STAGE}"));
     }
 }
 
@@ -58,13 +44,13 @@ fn closures_for_inout_and_match_guards() {
     compiled("fn main() { let mut v = [1, 2]; for inout d in v[..] { d = 0; } }");
     says(
         "fn main() -> Word { match 3 { x if x > 1 => 1, _ => 0 } }",
-        &format!("a match guard {STAGE_3}"),
+        &format!("a match guard {NO_STAGE}"),
     );
 }
 
 #[test]
 fn a_sync_bound() {
-    says("fn f[T: Sync](x: T) {} fn main() {}", &format!("a `Sync` bound {STAGE_3}"));
+    says("fn f[T: Sync](x: T) {} fn main() {}", &format!("a `Sync` bound {NO_STAGE}"));
 }
 
 #[test]

@@ -88,6 +88,7 @@ impl Checker<'_> {
         };
         let shown = path.join("::");
         let def = self.p.uses[&callee.id];
+        self.no_drop_call(def, line)?;
         match def {
             Def::Local(_) if given.is_empty() => self.value_call(id, callee, args, line),
             Def::Fn(_) | Def::Method(..) => {
@@ -158,6 +159,9 @@ impl Checker<'_> {
             Def::Builtin(b) => {
                 if !given.is_empty() {
                     return self.err(line, format!("`{shown}` takes no type arguments"));
+                }
+                if format::form(b).is_some() {
+                    return self.format(id, b, args, line);
                 }
                 self.builtin(b, &shown, args, line)
             }
@@ -463,6 +467,7 @@ impl Checker<'_> {
             }
             Found::Trait(tr, j) => {
                 let def = Def::TraitMethod(tr, j);
+                self.no_drop_call(def, line)?;
                 let sig = self.sigs[&def].clone();
                 self.receiver(recv, sig.receiver, name, &ty_name, line)?;
                 let inst = self.begin(&shown, tr, Some(j as usize), true);
@@ -511,7 +516,7 @@ impl Checker<'_> {
         };
         if mode == Mode::Inout {
             // A temporary, such as an adapter's result, can be made a place.
-            if !super::place::is_place_in(&self.p.uses, recv) {
+            if !self.is_place(recv) {
                 return self.err(
                     recv.line,
                     format!(

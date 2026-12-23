@@ -5,7 +5,7 @@
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::check::Sig;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Prim, Program};
@@ -114,15 +114,10 @@ pub struct ClosureInfo {
 }
 
 impl ClosureInfo {
-    /// Whether the closure, at `args`, holds a borrow (section 26): it
-    /// borrows a capture, or copies or moves in one that holds a borrow.
-    fn holds_borrow(&self, args: &[Ty], adts: &Adts, norm: Norm) -> bool {
-        self.captures.iter().any(|c| match c.mode {
-            CaptureMode::Let | CaptureMode::Inout => true,
-            CaptureMode::Copy | CaptureMode::Move => {
-                holds_borrow(&norm(&subst(&c.ty, args)), adts, norm)
-            }
-        })
+    /// Whether the closure borrows a capture, and so holds a borrow
+    /// (section 26) whatever its types are.
+    fn borrows(&self) -> bool {
+        self.captures.iter().any(|c| matches!(c.mode, CaptureMode::Let | CaptureMode::Inout))
     }
 
     /// What the closure keeps of each capture, in order, at `args`
@@ -290,56 +285,204 @@ pub(crate) fn any_part(ty: &Ty, f: &dyn Fn(&Ty) -> bool) -> bool {
         }
 }
 
+/// What `search` does at a type it meets.
+pub(crate) enum At<R> {
+    /// The answer: the search ends.
+    Found(R),
+    /// Its parts are looked at next.
+    Into,
+    /// Its parts are, but not a struct's or enum's type arguments, which
+    /// it may name without holding a value of them.
+    Held,
+    /// Nothing in it is looked at.
+    Past,
+}
+
+/// A type whose parts, each at the arguments it is held at, never end:
+/// `struct S[T] { p: Hold[S[(T, T)]] }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Endless;
+
+/// How many times a type may meet itself inside itself at larger
+/// arguments, and how many parts the types of one search may come to: past
+/// either it is taken to grow without end. The first stops a type that
+/// grows slowly, the second one that doubles or that grows in several ways
+/// at once. The limits of a chain of instances, for the same reason
+/// (`lower::mono`).
+pub(crate) const DEPTH: usize = 64;
+pub(crate) const PARTS: usize = 1 << 16;
+
+/// The one walk over what a value of `ty` is made of: elements, fields,
+/// every variant's payload, what a closure keeps, then type arguments,
+/// depth first in the order written, `at` saying what to do at each. A
+/// struct or enum is looked into once at each set of arguments, so a type
+/// that reaches itself through a generic pointer ends the walk, having
+/// nothing to add the second time.
+pub(crate) fn search<R>(
+    ty: &Ty,
+    adts: &Adts,
+    norm: Norm,
+    at: &dyn Fn(&Ty) -> At<R>,
+) -> Result<Option<R>, Endless> {
+    let mut s = Search { adts, norm, at, seen: HashSet::new(), path: Vec::new(), parts: 0 };
+    s.look(ty)
+}
+
+struct Search<'a, R> {
+    adts: &'a Adts,
+    norm: Norm<'a>,
+    at: &'a dyn Fn(&Ty) -> At<R>,
+    seen: HashSet<Ty>,
+    /// The structs and enums the walk is inside, each with its parts.
+    path: Vec<(ItemId, usize)>,
+    /// The parts of every type in `seen`.
+    parts: usize,
+}
+
+impl<R> Search<'_, R> {
+    fn look(&mut self, ty: &Ty) -> Result<Option<R>, Endless> {
+        match (self.at)(ty) {
+            At::Found(r) => return Ok(Some(r)),
+            At::Past => return Ok(None),
+            At::Into | At::Held => {}
+        }
+        match ty {
+            Ty::Array(t, _) | Ty::Slice(t) => self.look(t),
+            Ty::Tuple(ts) => self.all(ts),
+            Ty::Closure(c, args) => {
+                self.all(&self.adts.closures[c.0 as usize].fields(args, self.norm))
+            }
+            Ty::Adt(id, args) => {
+                if self.seen.contains(ty) {
+                    return Ok(None);
+                }
+                let size = parts(ty);
+                self.parts += size;
+                let grown = self.path.iter().filter(|(i, n)| i == id && *n < size).count();
+                if grown > DEPTH || self.parts > PARTS {
+                    return Err(Endless);
+                }
+                self.seen.insert(ty.clone());
+                self.path.push((*id, size));
+                for f in self.adts.variants(*id).iter().flatten() {
+                    let found = self.look(&(self.norm)(&subst(&f.ty, args)))?;
+                    if found.is_some() {
+                        return Ok(found);
+                    }
+                }
+                let held = matches!((self.at)(ty), At::Held);
+                let found = if held { None } else { self.all(args)? };
+                self.path.pop();
+                Ok(found)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn all(&mut self, tys: &[Ty]) -> Result<Option<R>, Endless> {
+        for t in tys {
+            if let Some(r) = self.look(t)? {
+                return Ok(Some(r));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// How many types `ty` is made of, itself included.
+pub(crate) fn parts(ty: &Ty) -> usize {
+    1 + match ty {
+        Ty::Array(e, _) | Ty::Slice(e) | Ty::Ptr(_, e) | Ty::Assoc(e, ..) => parts(e),
+        Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Closure(_, ts) | Ty::FnItem(_, ts) => {
+            ts.iter().map(parts).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// Whether the parts of `ty` grow without end. Such a program is refused,
+/// where the type is declared or, when only an `impl`'s associated type
+/// makes it grow, at the instance that has it; so the answers below need
+/// not be right about such a type, only end.
+pub(crate) fn endless(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
+    search(ty, adts, norm, &|_| At::<()>::Into).is_err()
+}
+
+/// The refusal of an `endless` type.
+pub(crate) fn grows_for_ever(name: &str) -> String {
+    format!("`{name}` holds types that grow without end: each holds itself at larger arguments")
+}
+
 /// Whether a value of `ty` holds a borrow (docs/tryst.md section 26), and
 /// so stays in a local to the end of its block: a slice, or a struct,
 /// enum, tuple or array with a part that holds one, a type argument
 /// included. Inferred, never written, as `Sync` is. A raw pointer is not a
-/// borrow, which also ends the search through a type that holds itself
-/// behind one; a type parameter is its instances' to answer for, so a
-/// generic body treats it as holding none.
+/// borrow; a type parameter is its instances' to answer for, so a generic
+/// body treats it as holding none.
 pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
-    match ty {
-        Ty::Slice(_) => true,
-        Ty::Array(t, _) => holds_borrow(t, adts, norm),
-        Ty::Tuple(ts) => ts.iter().any(|t| holds_borrow(t, adts, norm)),
-        Ty::Adt(id, args) => {
-            let variants = match adts.structs.get(id) {
-                Some(fields) => std::slice::from_ref(fields),
-                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
-            };
-            args.iter().any(|a| holds_borrow(a, adts, norm))
-                || variants
-                    .iter()
-                    .flatten()
-                    .any(|f| holds_borrow(&norm(&subst(&f.ty, args)), adts, norm))
-        }
-        Ty::Closure(c, args) => adts.closures[c.0 as usize].holds_borrow(args, adts, norm),
-        _ => false,
-    }
+    let at = |t: &Ty| match t {
+        Ty::Slice(_) => At::Found(()),
+        // One that copies or moves a capture in holds what that holds.
+        Ty::Closure(c, _) if adts.closures[c.0 as usize].borrows() => At::Found(()),
+        _ => At::Into,
+    };
+    matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
-/// The element of an array within `ty` (through its elements, fields and
-/// type arguments) that holds a borrow: a collection never holds one
+/// Whether a call that only reads a `ty` may give, as `given`, a view that
+/// nothing may write through: of a slice the value holds, or, as trytes, of
+/// a `String` in it. A type parameter may be a type that has either. A
+/// collection holds no borrow (section 26), so a `[T]` or a `Vec[T]` has no
+/// slice to give.
+pub fn may_give_read_only(ty: &Ty, given: &Ty, adts: &Adts, norm: Norm) -> bool {
+    let text = matches!(given, Ty::Slice(t) if **t == Ty::Tryte);
+    let at = |t: &Ty| match t {
+        Ty::Adt(..) if text && adts.is_string(t) => At::Found(()),
+        Ty::Array(..) if !text => At::Past,
+        Ty::Adt(..) if !text && adts.on_heap(t).is_some() => At::Past,
+        Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..) => At::Found(()),
+        Ty::Closure(c, _) if adts.closures[c.0 as usize].borrows() => At::Found(()),
+        Ty::Ptr(..) => At::Past,
+        _ => At::Into,
+    };
+    let of = match ty {
+        Ty::Slice(_) if !text => return false,
+        Ty::Slice(t) => t,
+        _ => ty,
+    };
+    matches!(search(of, adts, norm, &at), Ok(Some(())))
+}
+
+/// The element of an array, a `Vec` or a `Box` within `ty` (through its
+/// elements, fields and type arguments) that holds a borrow: a collection
+/// never holds one
 /// (section 26). `None` when there is none.
 pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
-    match ty {
-        Ty::Array(t, _) if holds_borrow(t, adts, norm) => Some((**t).clone()),
-        Ty::Array(t, _) => collected_borrow(t, adts, norm),
-        Ty::Tuple(ts) => ts.iter().find_map(|t| collected_borrow(t, adts, norm)),
-        Ty::Adt(id, args) => {
-            let variants = match adts.structs.get(id) {
-                Some(fields) => std::slice::from_ref(fields),
-                None => adts.enums.get(id).map_or(&[][..], Vec::as_slice),
-            };
-            args.iter().find_map(|a| collected_borrow(a, adts, norm)).or_else(|| {
-                variants
-                    .iter()
-                    .flatten()
-                    .find_map(|f| collected_borrow(&norm(&subst(&f.ty, args)), adts, norm))
-            })
-        }
-        _ => None,
-    }
+    let at = |t: &Ty| match t {
+        Ty::Array(e, _) if holds_borrow(e, adts, norm) => At::Found((**e).clone()),
+        Ty::Adt(..) => match adts.on_heap(t).filter(|e| holds_borrow(e, adts, norm)) {
+            Some(e) => At::Found(e.clone()),
+            None => At::Into,
+        },
+        Ty::Slice(_) | Ty::Closure(..) => At::Past,
+        _ => At::Into,
+    };
+    search(ty, adts, norm, &at).ok().flatten()
+}
+
+/// Whether dropping a value of `ty` runs anything (docs/tryst.md section
+/// 29): it, or a value it holds, is of a type that implements `Drop`,
+/// which `drops` tells. What a slice or a raw pointer leads to is not the
+/// value's. A type parameter may be such a type, so a generic body takes
+/// it to be one, and its instances ask again.
+pub fn needs_drop(ty: &Ty, adts: &Adts, norm: Norm, drops: &dyn Fn(&Ty) -> bool) -> bool {
+    let at = |t: &Ty| match t {
+        Ty::Slice(_) | Ty::Ptr(..) => At::Past,
+        Ty::Param(..) | Ty::Assoc(..) => At::Found(()),
+        Ty::Adt(..) if drops(t) => At::Found(()),
+        _ => At::Held,
+    };
+    matches!(search(ty, adts, norm, &at), Ok(Some(())))
 }
 
 /// Whether `ty` is generic: it holds a type parameter or a projection, so
@@ -437,6 +580,8 @@ pub struct Adts {
     pub enums: HashMap<ItemId, Vec<Vec<Field>>>,
     /// Every closure, by `ClosureId`: an anonymous type, of its captures.
     pub closures: Vec<ClosureInfo>,
+    /// The library's types whose values are on the heap (section 30).
+    pub heap: crate::check::heap_place::HeapTypes,
 }
 
 /// How much room a value takes, and whether it is centred on a word.
@@ -477,6 +622,15 @@ pub enum NoLayout {
 }
 
 impl Adts {
+    /// The fields of each variant of an enum, or of a struct as its one
+    /// variant.
+    pub(crate) fn variants(&self, id: ItemId) -> &[Vec<Field>] {
+        match self.structs.get(&id) {
+            Some(fields) => std::slice::from_ref(fields),
+            None => self.enums.get(&id).map_or(&[][..], Vec::as_slice),
+        }
+    }
+
     /// A type's size and alignment (abi.md 1). The checker refuses a type
     /// that contains itself, and it and monomorphisation one larger than
     /// memory, so for a lowered program this always ends and never

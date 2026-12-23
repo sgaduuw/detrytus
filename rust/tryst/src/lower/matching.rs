@@ -8,6 +8,7 @@
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::{Hold, LocalKind};
 use crate::consts::{FALSE, TRUE};
+use crate::flow::When;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Field, Ty};
@@ -15,6 +16,7 @@ use crate::types::{Field, Ty};
 impl Lower<'_, '_> {
     pub(super) fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
+        self.drops(scrutinee.id, When::Open);
         if width(&ty).is_none() {
             return self.match_memory(e, scrutinee, arms);
         }
@@ -128,8 +130,18 @@ impl Lower<'_, '_> {
 
     fn arm(&mut self, arm: &Arm, bound: &Loc, out: &[Reg], end: &str) -> R<()> {
         self.bind(&arm.pat, bound);
+        self.arm_value(arm, out, end)
+    }
+
+    /// An arm's value, once its names are bound, and on to the match's end.
+    fn arm_value(&mut self, arm: &Arm, out: &[Reg], end: &str) -> R<()> {
+        self.drops(arm.pat.id, When::Bound);
+        self.drops(arm.body.id, When::Open);
         let v = self.value(&arm.body)?;
         self.copy_into(out, &v);
+        self.drops(arm.body.id, When::Temps);
+        self.drops(arm.pat.id, When::Scope);
+        self.drops(arm.pat.id, When::Subject);
         self.emit(format!("j     {end}"));
         Ok(())
     }
@@ -253,9 +265,7 @@ impl Lower<'_, '_> {
             let start = self.body.len();
             self.test_at(&arm.pat, &ty, b, o, &next);
             let tested = start..self.body.len();
-            let v = self.value(&arm.body)?;
-            self.copy_into(&out, &v);
-            self.emit(format!("j     {end}"));
+            self.arm_value(arm, &out, &end)?;
             self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         self.label(&end);
@@ -334,7 +344,7 @@ impl Lower<'_, '_> {
     }
 
     /// Jumps to `fail` unless the enum `ty` at `b + o` holds variant `i`.
-    fn tag_is(&mut self, b: Reg, o: i128, ty: &Ty, i: usize, fail: &str) {
+    pub(super) fn tag_is(&mut self, b: Reg, o: i128, ty: &Ty, i: usize, fail: &str) {
         let tag = self.tag(b, o, ty);
         let k = self.int(i as i128);
         self.emit(format!("bne   {tag}, {k}, {fail}"));
@@ -438,15 +448,20 @@ impl Lower<'_, '_> {
     ) -> R<Vec<Reg>> {
         let out = self.vregs(words(&self.ty(e)));
         let (next, end) = (self.new_label(), self.new_label());
+        self.drops(scrutinee.id, When::Open);
         self.test_scrutinee(p, scrutinee, &next)?;
+        self.drops(p.id, When::Bound);
         let v = self.block(then)?;
         self.copy_into(&out, &v);
+        self.drops(p.id, When::Scope);
+        self.drops(p.id, When::Subject);
         self.emit(format!("j     {end}"));
         self.label(&next);
         if let Some(b) = otherwise {
             let v = self.block(b)?;
             self.copy_into(&out, &v);
         }
+        self.drops(scrutinee.id, When::Fail);
         self.label(&end);
         Ok(out)
     }
@@ -455,21 +470,33 @@ impl Lower<'_, '_> {
     /// before each round.
     pub(super) fn while_let(&mut self, p: &Pattern, scrutinee: &Expr, body: &Block) -> R<()> {
         let (head, exit) = (self.new_label(), self.new_label());
+        // A `break` has dropped the subject's temporaries, and a subject
+        // that does not match has them still.
+        let drops = self.will_drop(scrutinee.id, When::Fail);
+        let fail = if drops { self.new_label() } else { exit.clone() };
         self.label(&head);
-        self.test_scrutinee(p, scrutinee, &exit)?;
+        self.drops(scrutinee.id, When::Open);
+        self.test_scrutinee(p, scrutinee, &fail)?;
+        self.drops(p.id, When::Bound);
         self.loops.push((head.clone(), exit.clone()));
         self.block(body)?;
         self.loops.pop();
+        self.drops(p.id, When::Scope);
+        self.drops(p.id, When::Subject);
         self.emit(format!("j     {head}"));
+        if drops {
+            self.label(&fail);
+            self.drops(scrutinee.id, When::Fail);
+        }
         self.label(&exit);
         Ok(())
     }
 
-    /// `x?` (section 18): where the `Some` or `Ok` value of `x` lies, once
+    /// `x?`, the expression `e` (section 18): where the `Some` or `Ok` value of `x` lies, once
     /// a `None` or an `Err` has returned from the function, the error
     /// moved into the function's own `Result`. `None` when `x` never
     /// finishes.
-    pub(super) fn try_payload(&mut self, x: &Expr) -> R<Option<Loc>> {
+    pub(super) fn try_payload(&mut self, e: &Expr, x: &Expr) -> R<Option<Loc>> {
         let ty = self.ty(x);
         if ty == Ty::Never {
             self.value(x)?;
@@ -480,6 +507,7 @@ impl Lower<'_, '_> {
         let (good_name, bad_name) = if result { ("Ok", "Err") } else { ("Some", "None") };
         let (good, bad) = (self.variant_index(&ty, good_name), self.variant_index(&ty, bad_name));
         let (b, o) = self.memory(x)?;
+        self.drops(x.id, When::Moved);
         let tag = self.tag(b, o, &ty);
         let k = self.int(good as i128);
         let ok = self.new_label();
@@ -496,6 +524,7 @@ impl Lower<'_, '_> {
             let err = &args[1];
             self.copy(&Loc::Mem(slot, i128::from(to)), &Loc::Mem(b, o + i128::from(from)), err);
         }
+        self.drops(e.id, When::Exit);
         self.set_results(&[]);
         self.emit(format!("j     {}$ret", self.sym));
         self.label(&ok);

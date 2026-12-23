@@ -3,6 +3,7 @@
 //! of a primitive's.
 
 use super::*;
+use crate::resolve::PRELUDE;
 use crate::syntax::TraitItem;
 
 /// What a method call `x.m()` finds (section 14).
@@ -69,7 +70,9 @@ impl Checker<'_> {
         if let Some((params, ret)) = self.primitive_method(rt, name) {
             return Ok(Found::Primitive(params, ret));
         }
-        self.err(line, format!("`{}` has no method `{name}`", self.show(rt)))
+        let viewed = self.adts.row(rt).is_some() && self.p.slice_method(name).is_some();
+        let hint = if viewed { ", but a slice of it, `x[..]`, has" } else { "" };
+        self.err(line, format!("`{}` has no method `{name}`{hint}", self.show(rt)))
     }
 
     /// The traits that give `rt` a method `name`: a parameter's bounds'
@@ -87,6 +90,7 @@ impl Checker<'_> {
                 .filter_map(|i| i.trait_)
                 .collect(),
         };
+        let bounded = matches!(rt, Ty::Param(..) | Ty::Assoc(..));
         let mut out: Vec<(ItemId, u32)> = Vec::new();
         for tr in traits {
             let Item::Trait(t) = &self.p.items[tr.0].1 else { unreachable!("a trait") };
@@ -97,6 +101,14 @@ impl Checker<'_> {
             {
                 out.push((tr, j as u32));
             }
+        }
+        // A program's own hides the prelude's (section 17), here by the
+        // method's name; and the prelude's own calls find the prelude's.
+        // What a bound names is no accident, so there neither hides.
+        let ours =
+            |tr: ItemId| (self.p.meta[tr.0].module == [PRELUDE]) == (self.body.module == [PRELUDE]);
+        if !bounded && out.iter().any(|(tr, _)| ours(*tr)) {
+            out.retain(|(tr, _)| ours(*tr));
         }
         out
     }

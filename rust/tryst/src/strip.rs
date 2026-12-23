@@ -11,8 +11,9 @@ use crate::walk::walk_body_mut;
 
 /// Each call of `debug_assert` or `debug_assert_eq` in `t` becomes `()`,
 /// the type the checker gave the call. A program's own function of that
-/// name hides the built-in one, and its calls stay.
-pub(crate) fn debug_asserts(t: &mut Typed) {
+/// name hides the built-in one, and its calls stay. Whether there was one.
+pub(crate) fn debug_asserts(t: &mut Typed) -> bool {
+    let mut any = false;
     let p = &mut t.program;
     let uses = &p.uses;
     let mut f = |e: &mut Expr| {
@@ -20,6 +21,7 @@ pub(crate) fn debug_asserts(t: &mut Typed) {
             && let Some(Def::Builtin("debug_assert" | "debug_assert_eq")) = uses.get(&callee.id)
         {
             e.kind = ExprKind::Unit;
+            any = true;
         }
     };
     for (_, item) in &mut p.items {
@@ -48,4 +50,5 @@ pub(crate) fn debug_asserts(t: &mut Typed) {
             | Item::Use { .. } => {}
         }
     }
+    any
 }

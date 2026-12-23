@@ -6,7 +6,7 @@
 //! directly; not a stable interface. `compile` is the entry.
 
 use crate::Error;
-use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, STAGE_3, not_yet};
+use crate::error::{CRATE_NAMED, MACROS_LATER, NO_STAGE, not_yet};
 use crate::lex::{Tok, Token};
 use crate::syntax::*;
 
@@ -1053,7 +1053,7 @@ impl<'a> Parser<'a> {
                 }
             }
             p.expect_punct("}")?;
-            Ok(Block { stmts, tail, line })
+            Ok(Block { id: p.fresh_id(), stmts, tail, line })
         })
     }
 
@@ -1190,7 +1190,8 @@ impl<'a> Parser<'a> {
     fn else_if(&mut self) -> R<Block> {
         let line = self.line();
         let inner = self.deeper(Self::if_expr)?;
-        Ok(Block { stmts: Vec::new(), tail: Some(Box::new(inner)), line })
+        let id = self.fresh_id();
+        Ok(Block { id, stmts: Vec::new(), tail: Some(Box::new(inner)), line })
     }
 
     fn arms(&mut self) -> R<Vec<Arm>> {
@@ -1201,7 +1202,7 @@ impl<'a> Parser<'a> {
                 let line = p.line();
                 let pat = p.pattern()?;
                 if p.is_kw("if") {
-                    return p.err(not_yet("a match guard", STAGE_3));
+                    return p.err(not_yet("a match guard", NO_STAGE));
                 }
                 p.expect_punct("=>")?;
                 // As a statement ends at its closing brace, so does a
@@ -2529,13 +2530,14 @@ mod tests {
         v.dedup();
         assert_eq!(v.len(), n);
         assert_eq!(n, 8);
-        assert_eq!(m.next_expr_id as usize, n);
+        // The block has one too.
+        assert_eq!(m.next_expr_id as usize, n + 1);
         // The next file continues from where this one stopped.
         let toks = tokens("fn h() { x }", "u.tst").unwrap();
         let m2 = parse_from(&toks, "u.tst", m.next_expr_id).unwrap();
         let Item::Fn(h) = &m2.items[0] else { panic!() };
         assert_eq!(h.body.tail.as_ref().unwrap().id, ExprId(m.next_expr_id));
-        assert_eq!(m2.next_expr_id, m.next_expr_id + 1);
+        assert_eq!(m2.next_expr_id, m.next_expr_id + 2);
     }
 
     #[test]

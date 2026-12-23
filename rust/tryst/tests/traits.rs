@@ -322,7 +322,7 @@ fn a_field_that_cannot_be_derived_names_its_type_with_its_article() {
 
 #[test]
 fn a_sync_bound_is_stage_3() {
-    refused("fn f[T: Sync](x: T) {}", "a `Sync` bound is not supported yet (stage 3)");
+    refused("fn f[T: Sync](x: T) {}", "a `Sync` bound is not supported yet (no stage planned)");
 }
 
 // --- calls: inferred and given type arguments ----------------------------------

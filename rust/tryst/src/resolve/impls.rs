@@ -70,7 +70,7 @@ impl Resolver {
     /// The compiler-known trait `tr` is, if it is one: they are in the
     /// prelude and have no items (section 14).
     pub(super) fn known_trait(&self, tr: ItemId) -> Option<&'static str> {
-        if Some(self.item_mod[tr.0]) != self.prelude {
+        if !self.prelude.contains(&self.item_mod[tr.0]) {
             return None;
         }
         ["Copy", "Clone", "Eq", "Ord", "Sync"].into_iter().find(|n| self.item_names[tr.0] == *n)
@@ -85,7 +85,7 @@ impl Resolver {
     ) -> R<()> {
         let line = imp.line;
         let label = impl_label(&imp.self_ty);
-        let in_prelude = |m: usize| Some(m) == self.prelude;
+        let in_prelude = |m: usize| self.prelude.contains(&m);
         let Some(tr) = trait_ else {
             if imp.unsafe_ {
                 return self.err(line, ONLY_SYNC);
@@ -169,7 +169,9 @@ impl Resolver {
         }
         let trait_mod = self.item_mod[tr.0];
         let type_mod = adt.map(|t| self.item_mod[t.0]);
-        if self.cur_mod != trait_mod && Some(self.cur_mod) != type_mod {
+        // The library is one module in several files.
+        let here = |m| m == self.cur_mod || in_prelude(m) && in_prelude(self.cur_mod);
+        if !here(trait_mod) && !type_mod.is_some_and(here) {
             let of_type = type_mod
                 .map(|m| format!(", `{label}` in {}", self.module_name(m)))
                 .unwrap_or_default();
