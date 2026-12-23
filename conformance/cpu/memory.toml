@@ -114,6 +114,37 @@ done:
 expect.exit_code = 321
 
 
+[[case]]
+name = "under strict fence.i a store to code already run is seen only after fence.i"
+# Strict keeps a hart's decoded code until its own fence.i (docs/isa.md
+# 7.12): the same program as above, but the store alone changes nothing.
+strict_fence_i = true
+program = '''
+        li    t0, 19683          # RAM page 1
+        li    t2, first
+        lw    t1, 0(t2)
+        sw    t1, 0(t0)
+        lw    t1, 3(t2)
+        sw    t1, 3(t0)
+        jalr  ra, 0(t0)          # runs addi a0, r0, 1
+        mv    a1, a0
+        li    t2, second
+        lw    t1, 0(t2)
+        sw    t1, 0(t0)          # a word store over it
+        jalr  ra, 0(t0)          # still addi a0, r0, 1
+        add   a1, a1, a0
+        fence.i
+        jalr  ra, 0(t0)          # now addi a0, r0, 20
+        add   a0, a0, a1
+        j     done
+first:  addi  a0, r0, 1
+        jalr  r0, 0(ra)
+second: addi  a0, r0, 20
+done:
+'''
+expect.exit_code = 22
+
+
 # Binary loads and stores (docs/isa.md 7.8): a 32-bit value as 4 bytes,
 # one a tryte, least significant first, at any address. Bytes 01 82 02
 # C8 differ in every position, so a byte out of place shows.

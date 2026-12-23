@@ -179,8 +179,19 @@ pub trait Memory {
 
     /// `fence.i`, after the hart's earlier accesses: whether the hart must
     /// drop the code it decoded. False where a store over decoded code is
-    /// seen at once (`code_writes`), so nothing can be stale.
+    /// seen at once (`code_writes`), so nothing can be stale; true where
+    /// the hart may have kept stale code (parallel mode, or strict:
+    /// `strict_fence_i`).
     fn fence_i(&mut self) -> bool;
+
+    /// Whether a hart keeps the code it decoded across code writes, until
+    /// its own `fence.i` or the decode cache's cap, rather than dropping
+    /// it when the count of code writes moves. Read only on the hart's
+    /// cold fetch path (`Hart::fetch_miss`). False unless the memory
+    /// models a stale instruction fetch.
+    fn strict_fence_i(&self) -> bool {
+        false
+    }
 
     /// The clock for a read of `time` or `timeh`, given the hart's copy,
     /// which the machine set before the step: so two harts' reads keep

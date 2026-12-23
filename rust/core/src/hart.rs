@@ -810,7 +810,12 @@ impl Hart {
         let code = &mut self.code;
         let writes = bus.code_writes();
         if code.writes != writes {
-            code.clear();
+            // Under strict `fence.i` the hart keeps what it decoded until
+            // its own `fence.i` (`Memory::strict_fence_i`, isa.md 7.12);
+            // it adopts the count either way, so later fetches hit.
+            if !bus.strict_fence_i() {
+                code.clear();
+            }
             code.writes = writes;
             // The count was read Relaxed. A code write stores its words,
             // then moves the count with Release (`PackedRam::hit_code`);
