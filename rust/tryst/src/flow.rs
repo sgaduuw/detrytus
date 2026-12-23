@@ -207,6 +207,10 @@ pub struct Proj {
     /// local holds the place borrowed while it is used, but a place
     /// reached through that local is the local's own.
     pub held: bool,
+    /// The view was made before, and is only kept from here on. Its place
+    /// was read where it was made: here it may be moved, or not yet set,
+    /// on the path of another arm.
+    pub again: bool,
     pub ends: Ends,
     pub line: usize,
 }

@@ -11198,6 +11198,9 @@ changes. A program that uses none of this compiles to the same assembly.
     reads freed memory with it. A block's value may not view a temporary
     of the block that needs dropping; one that does not (an array) has
     the function's frame, and stays allowed.
+    A view that ends with its block stands for what it views from there
+    on, and a view kept after an `if` is not read again: the arm that made
+    it read it, and in another arm the place may be moved or not yet set.
 13. **A build without checks asks what is dropped twice**, before and
     after its debug asserts are taken out: what one would have moved is
     still there. Refusing moves in a debug assert was the other choice.

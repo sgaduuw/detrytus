@@ -26,7 +26,7 @@ use crate::types::{CaptureMode, ClosureId, ClosureInfo, Ty};
 type R<T> = Result<T, Error>;
 
 /// A borrow a borrow-holding value keeps (section 26).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Held {
     /// As written.
     place: Place,
@@ -35,11 +35,14 @@ struct Held {
     /// value holds: a borrow of the caller's, which nothing here can
     /// reach. A borrow of the parameter itself is not one.
     callers: bool,
+    /// Found from a value already worked out, which read `place` then
+    /// (`Proj::again`).
+    again: bool,
 }
 
 impl Held {
     fn new(place: Place, kind: ProjKind) -> Held {
-        Held { place, kind, callers: false }
+        Held { place, kind, callers: false, again: false }
     }
 
     fn shared(place: Place) -> Held {
@@ -282,16 +285,11 @@ impl Lower<'_> {
         self.emit(Event::Set { place: Place::local(l), how: Set::Bind, line, at });
     }
 
-    fn project(
-        &mut self,
-        place: Place,
-        kind: ProjKind,
-        local: Option<LocalId>,
-        cut: bool,
-        line: usize,
-    ) -> usize {
+    fn project(&mut self, h: Held, local: Option<LocalId>, cut: bool, line: usize) -> usize {
+        let Held { place, kind, again, .. } = h;
         let ends = if local.is_some() { Ends::Use } else { Ends::Call };
-        self.projs.push(Proj { place: place.clone(), kind, local, cut, held: false, ends, line });
+        let p = Proj { place: place.clone(), kind, local, cut, held: false, again, ends, line };
+        self.projs.push(p);
         let n = self.projs.len() - 1;
         self.emit(Event::Use { place, how: Use::Borrow(n), line });
         n
@@ -306,19 +304,8 @@ impl Lower<'_> {
         self.outlived(&x, closure, &srcs, line)?;
         for h in srcs {
             if !h.callers {
-                let place = h.place.clone();
-                let p = Proj {
-                    place: place.clone(),
-                    kind: h.kind,
-                    local: Some(l),
-                    cut: true,
-                    held: true,
-                    ends: Ends::Use,
-                    line,
-                };
-                self.projs.push(p);
-                let n = self.projs.len() - 1;
-                self.emit(Event::Use { place, how: Use::Borrow(n), line });
+                let n = self.project(h.clone(), Some(l), true, line);
+                self.projs[n].held = true;
             }
             self.held.entry(l).or_default().push(h);
         }
@@ -348,7 +335,7 @@ impl Lower<'_> {
     /// value is used after the block ends, so it cannot view the block's
     /// own bindings. A view of a temporary lasts its statement.
     fn temp_outlived(&self, e: &Expr) -> R<()> {
-        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
+        let holds = self.borrows(e);
         if is_place(self.t, e) || !holds {
             return Ok(());
         }
@@ -366,6 +353,11 @@ impl Lower<'_> {
         !matches!(ty, Ty::Slice(_)) && self.t.holds_borrow(ty)
     }
 
+    /// Whether `e`'s value holds a borrow or is one.
+    fn borrows(&self, e: &Expr) -> bool {
+        self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty))
+    }
+
     /// Whether `e`'s value is of a `holder` type.
     fn holds(&self, e: &Expr) -> bool {
         self.t.types.get(&e.id).is_some_and(|ty| self.holder(ty))
@@ -377,7 +369,40 @@ impl Lower<'_> {
     fn sources(&self, e: &Expr) -> Result<Vec<Held>, usize> {
         let mut out = Vec::new();
         self.sources_into(e, &mut out, Temps::End)?;
-        Ok(out)
+        Ok(self.outside(out))
+    }
+
+    /// `srcs`, of a value just worked out, without the views that ended
+    /// with a block it came from: in place of each, what it views and
+    /// holds. A block's own value stays, for `outlived` to refuse. Each is
+    /// given once: `w = f(w)` holds what it held, not twice that.
+    fn outside(&self, srcs: Vec<Held>) -> Vec<Held> {
+        let mut out: Vec<Held> = Vec::new();
+        let mut seen: Vec<Held> = Vec::new();
+        let mut work = srcs;
+        work.reverse();
+        while let Some(h) = work.pop() {
+            let h = Held { again: true, ..h };
+            if seen.contains(&h) {
+                continue;
+            }
+            seen.push(h.clone());
+            let l = h.place.root;
+            let views = |p: &&Proj| p.local == Some(l) && !p.held;
+            if self.in_scope(l) || !self.projs.iter().any(|p| views(&p)) {
+                out.push(h);
+                continue;
+            }
+            work.extend(self.held.get(&l).into_iter().flatten().rev().cloned());
+            for p in self.projs.iter().filter(views) {
+                let mut place = p.place.clone();
+                if !p.cut {
+                    place.steps.extend(h.place.steps.iter().cloned());
+                }
+                work.push(Held { place, ..h.clone() });
+            }
+        }
+        out
     }
 
     /// What `e`, which is no place, reaches of what outlasts its
@@ -386,14 +411,14 @@ impl Lower<'_> {
     /// (`rows(t)[0]`). A view of a temporary of the statement is left out;
     /// one of a block that has ended is refused.
     fn reaches(&self, e: &Expr) -> R<Vec<Held>> {
-        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
+        let holds = self.borrows(e);
         let from = match storage(self.t, e) {
             Storage::View(view) if !holds => view,
             _ => e,
         };
         let mut out = Vec::new();
         match self.sources_into(from, &mut out, Temps::Last) {
-            Ok(()) => Ok(out),
+            Ok(()) => Ok(self.outside(out)),
             Err(line) => self.err(
                 line,
                 format!(
@@ -429,15 +454,7 @@ impl Lower<'_> {
                 }
             } else {
                 let mut of = Vec::new();
-                match (self.ty(arg), storage(self.t, arg)) {
-                    (Ty::Slice(_), _) => self.sources_into(arg, &mut of, temps)?,
-                    (_, Storage::View(view)) => self.sources_into(view, &mut of, temps)?,
-                    // A view of the temporary, or of what it holds.
-                    (_, Storage::Temp(made)) => {
-                        self.ends(made, temps, e.line)?;
-                        self.sources_into(arg, &mut of, temps)?;
-                    }
-                }
+                self.viewed(arg, &mut of, temps, e.line)?;
                 out.extend(of.into_iter().map(|h| Held { kind, ..h }));
             }
         }
@@ -523,11 +540,7 @@ impl Lower<'_> {
             // returned view) or is reached through one, and otherwise a
             // temporary, which ends with its statement (section 7).
             ExprKind::Index { expr: x, index } if matches!(index.kind, ExprKind::Range { .. }) => {
-                match (self.ty(x), storage(self.t, x)) {
-                    (Ty::Slice(_), _) => self.sources_into(x, out, temps)?,
-                    (_, Storage::View(view)) => self.sources_into(view, out, temps)?,
-                    (_, Storage::Temp(made)) => self.ends(made, temps, e.line)?,
-                }
+                self.viewed(x, out, temps, e.line)?;
             }
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
@@ -536,6 +549,23 @@ impl Lower<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// What a view of `x`, which is no place, taken at `line` views.
+    fn viewed(
+        &self,
+        x: &Expr,
+        out: &mut Vec<Held>,
+        temps: Temps,
+        line: usize,
+    ) -> Result<(), usize> {
+        match storage(self.t, x) {
+            _ if matches!(self.ty(x), Ty::Slice(_)) => {}
+            Storage::View(view) => return self.sources_into(view, out, temps),
+            // The temporary, or what it holds.
+            Storage::Temp(made) => self.ends(made, temps, line)?,
+        }
+        self.sources_into(x, out, temps)
     }
 
     /// A view of the temporary that `made` gives, at `line`: `Err` where
@@ -719,7 +749,7 @@ impl Lower<'_> {
             // `let v = a[i..j];` is a projection of `a` (section 7); a
             // string literal is static data and borrows nothing.
             Some(e) if slice && is_place(self.t, e) => match self.root(e)? {
-                Root::Local(p) => Some((p, ProjKind::Shared, false)),
+                Root::Local(p) => Some((Held::shared(p), false)),
                 _ => None,
             },
             // `make()[..]` would outlive the value it views; `"abc"[1..]`
@@ -735,7 +765,7 @@ impl Lower<'_> {
                 let mut srcs = self.sources_for(e, &n)?.into_iter();
                 let first = srcs.next();
                 self.hold(local, srcs.collect(), line)?;
-                first.map(|h| (h.place, h.kind, true))
+                first.map(|h| (h, true))
             }
             Some(e) if self.holder(&self.t.locals[local.0 as usize].ty) => {
                 self.value(e, Site::Let)?;
@@ -750,8 +780,8 @@ impl Lower<'_> {
             }
             None => None,
         };
-        if let Some((place, kind, cut)) = view {
-            self.project(place, kind, Some(local), cut, line);
+        if let Some((h, cut)) = view {
+            self.project(h, Some(local), cut, line);
         }
         self.declare(local, (id, When::Bound));
         if init.is_some() {
@@ -940,7 +970,7 @@ impl Lower<'_> {
         // Of a view of one of several places, the variable reaches the
         // first, and the loop keeps them all.
         let Some(first) = srcs.next() else { return Ok(Vec::new()) };
-        let q = self.project(first.place, kind, Some(var), true, line);
+        let q = self.project(Held { kind, ..first }, Some(var), true, line);
         self.projs[q].ends = Ends::Loop;
         let mut borrows = self.keep(srcs.collect(), Ends::Loop, line);
         borrows.push(q);
@@ -969,15 +999,14 @@ impl Lower<'_> {
         let x = self.who(e);
         let srcs = self.sources_for(e, &x)?;
         // A `sink` parameter's own storage is the callee's (section 7):
-        // only the borrows it holds pass through, the parameter whole or a
-        // field of it, never a slice of what it owns.
-        let passed = |p: &Place| {
-            self.t.locals[p.root.0 as usize].kind == LocalKind::Param(Mode::Sink)
-                && p.steps.iter().all(|s| matches!(s, Step::Field(_) | Step::Variant(..)))
+        // only the borrows it holds pass through, never a view of what it
+        // owns.
+        let passed = |h: &Held| {
+            h.callers && self.t.locals[h.place.root.0 as usize].kind == LocalKind::Param(Mode::Sink)
         };
         let out: Vec<Held> = srcs
             .iter()
-            .filter(|h| !passed(&h.place))
+            .filter(|h| !passed(h))
             .flat_map(|h| {
                 let roots = self.roots(h.place.root).into_iter();
                 roots.map(|r| Held::new(Place::local(r), h.kind))
@@ -1099,7 +1128,7 @@ impl Lower<'_> {
                 self.root(e).map(|_| ())?
             }
             for h in self.reaches(e)?.into_iter().filter(|h| !h.callers) {
-                self.arg_borrow(h.place, kind, e.line);
+                self.arg_borrow(Held { kind, ..h }, e.line);
             }
             return Ok(());
         }
@@ -1151,15 +1180,17 @@ impl Lower<'_> {
             (Usage::Borrow, Root::Local(place)) if !kept(&ty) => {
                 self.emit(Event::Use { place, how: Use::Read, line: e.line });
             }
-            (Usage::Borrow, Root::Local(place)) => self.arg_borrow(place, ProjKind::Shared, e.line),
-            (Usage::Exclusive(kind), Root::Local(place)) => self.arg_borrow(place, kind, e.line),
+            (Usage::Borrow, Root::Local(place)) => self.arg_borrow(Held::shared(place), e.line),
+            (Usage::Exclusive(kind), Root::Local(place)) => {
+                self.arg_borrow(Held::new(place, kind), e.line)
+            }
             _ => {}
         }
         Ok(())
     }
 
-    fn arg_borrow(&mut self, place: Place, kind: ProjKind, line: usize) {
-        let n = self.project(place, kind, None, false, line);
+    fn arg_borrow(&mut self, h: Held, line: usize) {
+        let n = self.project(h, None, false, line);
         self.calls.last_mut().expect("arguments belong to a call").push(n);
     }
 
@@ -1521,7 +1552,7 @@ impl Lower<'_> {
             let Root::Local(p) = &root else { continue };
             let name = self.t.program.locals[p.root.0 as usize].name.clone();
             for &(value, vm) in args {
-                let borrows = self.t.types.get(&value.id).is_some_and(|ty| self.t.holds_borrow(ty));
+                let borrows = self.borrows(value);
                 if vm == Mode::Sink && borrows {
                     self.assign_holder(&root, target, value, line, Some((callee, &name)))?;
                 }
@@ -1777,7 +1808,7 @@ impl Lower<'_> {
         let local = &self.t.locals[l.0 as usize];
         let copy = self.t.is_copy(&local.ty, self.def);
         if let (Some((first, rest)), false) = (m.within.split_first(), copy) {
-            self.project(first.place.clone(), first.kind, Some(l), true, line);
+            self.project(first.clone(), Some(l), true, line);
             return self.hold(l, rest.to_vec(), line);
         }
         let from = match (&m.root, &m.temp) {
@@ -1804,11 +1835,11 @@ impl Lower<'_> {
                 self.emit(Event::Use { place, how, line });
             }
             Hold::Exclusive => {
-                self.project(place, ProjKind::Exclusive, Some(l), b.cut, line);
+                self.project(Held::new(place, ProjKind::Exclusive), Some(l), b.cut, line);
             }
             Hold::Shared if copy => self.emit(Event::Use { place, how: Use::Read, line }),
             Hold::Shared => {
-                self.project(place, ProjKind::Shared, Some(l), b.cut, line);
+                self.project(Held::shared(place), Some(l), b.cut, line);
             }
         }
         Ok(())

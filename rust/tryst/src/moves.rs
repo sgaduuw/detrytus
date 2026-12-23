@@ -179,6 +179,8 @@ impl Moves<'_> {
             Event::Set { place, how: Set::Assign, line, .. } => {
                 self.assign(st, place, *line, &mut out)
             }
+            // Read where the view was made, not here.
+            Event::Use { how: Use::Borrow(p), .. } if self.g.projs[*p].again => {}
             Event::Use { place, how, line } => {
                 self.read(st, place, *line, &mut out);
                 if let Use::Move(site, _) = how {

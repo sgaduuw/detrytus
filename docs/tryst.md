@@ -530,8 +530,8 @@ s.v[0][grow(inout s)];           // s.v[0] is kept while grow runs
 
 are errors that name the place and the change. How the view is come by
 makes no difference: a part of what a call returns (`rows(t)[0]`) and
-the value of a block or an `if` keep what they view borrowed as a slice
-expression would. A primitive is read at
+the value of a block or an `if` (`{ let z = a[..]; z }`) keep what they
+view borrowed as a slice expression would. A primitive is read at
 once and is not kept, so `f(a[0], change(inout a))` on an array of
 `Word`s passes the old element; and a `Copy` struct put in a literal is
 copied at once. In an assignment the value is worked out before the

@@ -13,15 +13,14 @@ use crate::types::Ty;
 impl Lower<'_> {
     /// Borrows each of `srcs` until its `ends`, held by no local. What a
     /// parameter's value holds is its caller's, and nothing here can reach
-    /// it (as in `hold`); a block's own binding ends with the block, which
-    /// is refused where the value goes.
+    /// it (as in `hold`).
     pub(super) fn keep(&mut self, srcs: Vec<Held>, ends: Ends, line: usize) -> Vec<usize> {
         let mut out = Vec::new();
         for h in srcs {
-            if h.callers || !self.in_scope(h.place.root) {
+            if h.callers {
                 continue;
             }
-            let q = self.project(h.place, h.kind, None, true, line);
+            let q = self.project(h, None, true, line);
             self.projs[q].ends = ends;
             out.push(q);
         }
@@ -101,7 +100,7 @@ impl Lower<'_> {
     /// borrows against its kind. `operand` has done so for a place that is
     /// borrowed, and for a view a call returns.
     pub(super) fn argument_holds(&mut self, e: &Expr, moved: bool) -> R<()> {
-        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
+        let holds = self.borrows(e);
         let slice = matches!(self.t.types.get(&e.id), Some(Ty::Slice(_)));
         if !holds || (!moved && (slice || is_place(self.t, e))) {
             return Ok(());

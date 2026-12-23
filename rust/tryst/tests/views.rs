@@ -19,6 +19,10 @@ fn empty(inout r: Vec[Vec[Word]]) -> Word { r.truncate(0); 0 }
 struct W { rows: [Word], at: Word }
 impl W { fn all(self) -> [Word] from self { self.rows } }
 fn wholem(inout v: [Vec[Word]]) -> [Vec[Word]] from v { v }
+fn wsee(w: W, k: Word) -> Word { see(w.rows) + k }
+fn callf[F: Fn() -> Word](f: F, k: Word) -> Word { f() + k }
+fn id(sink w: W) -> W { w }
+fn eat(sink v: Vec[Word]) { }
 fn ofv(v: Vec[Word]) -> [Word] from v { v[..] }
 fn mid(m: [[Word; 2]]) -> [[Word; 2]] from m { m }
 fn wipe(inout m: [[Word; 2]; 2]) -> [Word; 2] { m = [[9, 9], [9, 9]]; [9, 9] }
@@ -37,11 +41,13 @@ fn all_refused(bodies: &[&str], why: &[&str]) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// How a change of what is still viewed is refused.
+const KEPT: &[&str] = &["cannot pass", "cannot assign", "cannot move"];
+
 #[test]
 fn what_a_view_leads_to_is_not_changed_while_it_is_used() {
     let bodies = [
         "let mut r = rows(); match whole(r[..])[0] { x => { empty(inout r); return see(x[..]); } }",
-        "let mut a = vec(3); if let Some(v) = Some(first(a[..])) { change(inout a); see(v) } else { 0 }",
         "let mut a = vec(3); let s = first({ a[..] }); change(inout a); see(s)",
         "let mut r = rows(); let s = whole(r[..])[0][..]; empty(inout r); see(s)",
         "let mut r = rows(); whole(r[..])[0][{ empty(inout r); 0 }]",
@@ -59,7 +65,134 @@ fn what_a_view_leads_to_is_not_changed_while_it_is_used() {
         "let mut r = rows(); plus(ofv(whole(r[..])[0]), empty(inout r))",
         "let mut m = [[1, 2], [3, 4]]; if mid(m[..])[0] == wipe(inout m) { 1 } else { 0 }",
     ];
-    all_refused(&bodies, &["while", "borrow"]);
+    all_refused(&bodies, KEPT);
+}
+
+#[test]
+fn a_view_by_way_of_a_blocks_own_view_is_kept() {
+    let bodies = [
+        "let mut a = vec(3); wsee(W { rows: { let z = a[..]; z }, at: 0 }, change(inout a))",
+        "let mut a = vec(3); wsee({ let z = a[..]; W { rows: z, at: 0 } }, change(inout a))",
+        "let mut a = vec(3); W { rows: { let z = a[..]; z }, at: change(inout a) }.rows[1]",
+        "let mut a = vec(3); first({ let z = a[..]; z })[{ change(inout a); 1 }]",
+        "let mut a = vec(3); callf({ let z = a[..]; fn() see(z) }, change(inout a))",
+        "let mut a = vec(3); let mut t = 0; for x in { let z = a[..]; z.copied() } { change(inout a); t += x; } t",
+        "let mut a = [vec(3)]; let mut t = 0; for x in match a[0] { z => z[..].copied() } { change(inout a[0]); t += x; } t",
+        "let mut a = vec(3); let b = vec(3); let mut t = 0; for x in if false { b[..] } else { let z = a[..]; z } { change(inout a); t += x; } t",
+        "let mut r = rows(); let mut t = 0; for x in match r[0] { x => x[..].copied() } { empty(inout r); t += x; } t",
+        "let mut a = vec(3); wsee({ let y = a[..]; { let z = y[1..]; W { rows: z, at: 0 } } }, change(inout a))",
+        "let mut a = vec(3); let b = vec(3); wsee({ let z = first(if true { a[..] } else { b[..] }); W { rows: z, at: 0 } }, change(inout a))",
+        "let mut a = vec(3); let mut b = vec(3); wsee({ let z = first(if true { a[..] } else { b[..] }); W { rows: z, at: 0 } }, change(inout b))",
+        "let mut a = vec(3); wsee(if true { let z = a[..]; W { rows: z, at: 0 } } else { change(inout a); W { rows: a[..], at: 0 } }, change(inout a))",
+    ];
+    all_refused(&bodies, KEPT);
+}
+
+/// A call's view is of some part of its argument, and which is not known.
+#[test]
+fn a_blocks_view_of_an_unnamed_part_is_of_the_whole() {
+    let src = |b: &str| {
+        format!(
+            "{}\nstruct H {{ list: Vec[Vec[Word]], n: Word }}\nfn all(h: H) -> [Vec[Word]] from h {{ h.list[..] }}",
+            main_of(&format!("let mut h = H {{ list: rows(), n: 0 }}; {b}"))
+        )
+    };
+    let e = refused(&src("plus({ let z = all(h); z[0][..] }, empty(inout h.list))"));
+    assert!(e.contains("cannot pass `h.list`"), "{e}");
+    assert_eq!(exit(&src("plus({ let z = all(h); z[0][..] }, h.n)")), 6);
+    // `x` is in either field, so a change of one of them may be its own.
+    let src = |k: &str| {
+        let f = "fn f(inout t: (W3, W3, Word)) -> Word { plus(match t { (x, _, 1) | (_, x, _) => x.v[..] }, KK) }";
+        let main = main_of("let mut t = (W3 { v: vec(3) }, W3 { v: vec(3) }, 2); f(inout t)");
+        format!("{main}\nstruct W3 {{ v: Vec[Word] }}\n{}", f.replace("KK", k))
+    };
+    let e = refused(&src("change(inout t.1.v)"));
+    assert!(e.contains("cannot pass `t.1.v`"), "{e}");
+    assert_eq!(exit(&src("t.2")), 8);
+}
+
+/// An arm's value is read in the arm: after it, what the arm viewed may
+/// be out of scope, not set, or moved, on the path of another arm.
+#[test]
+fn an_arm_may_give_what_another_does_not_have() {
+    for (want, b) in [
+        (7, "let a = [1, 2, 3]; plus(if true { let z = a[..]; z } else { a[..] }, 1)"),
+        (
+            6,
+            "let a = [1, 2, 3]; let mut t = 0; for x in if true { let z = a[..]; z } else { a[..] } { t += x; } t",
+        ),
+        (
+            5,
+            "let a = [1, 2, 3]; see(match Some(1) { Some(k) => { let z = a[k..]; z }, None => a[..] })",
+        ),
+        (
+            6,
+            "let a = [1, 2, 3]; let w = W { rows: if true { let z = a[..]; z } else { a[..] }, at: 0 }; see(w.rows)",
+        ),
+        (6, "let v = vec(3); let d = vec(2); plus(if false { eat(v); d[..] } else { v[..] }, 0)"),
+        (3, "let v = vec(3); let d = vec(2); plus(if true { eat(v); d[..] } else { v[..] }, 0)"),
+        (
+            6,
+            "let v = vec(3); let d = vec(2); let mut t = 0; for x in if false { eat(v); d[..] } else { v[..] } { t += x; } t",
+        ),
+        (
+            6,
+            "let v = vec(3); let d = vec(2); let w = W { rows: if false { eat(v); d[..] } else { v[..] }, at: 0 }; see(w.rows)",
+        ),
+        (
+            6,
+            "let mut a = vec(3); wsee(if false { let z = a[..]; W { rows: z, at: 0 } } else { a = vec(3); W { rows: a[..], at: 0 } }, 0)",
+        ),
+    ] {
+        assert_eq!(exit(&main_of(b)), want, "{b}");
+    }
+    let option = "fn pick(o: Option[W2], d: [Word]) -> Word { see(match o { Some(x) => x.d[..], None => d }) }
+struct W2 { d: [Word; 3] }
+fn show(x: Option[String]) { print(\"{}\", match x { Some(n) => n[..], None => \"none\" }); }";
+    let body = "let a = [1, 2]; show(Some(String::of(\"ab\"))); show(None); pick(Some(W2 { d: [1, 2, 3] }), a[..])";
+    assert_eq!(run(&format!("{}{option}", main_of(body))), (6, "abnone".to_string()));
+}
+
+/// What was moved or not set is still an error where it is read.
+#[test]
+fn a_view_of_what_is_gone_is_refused() {
+    let bodies = [
+        "let v = vec(3); eat(v); plus(v[..], 0)",
+        "let v = vec(3); eat(v); plus({ v[..] }, 0)",
+        "let v = vec(3); eat(v); wsee(W { rows: v[..], at: 0 }, 0)",
+        "let v = vec(3); if true { eat(v); } plus(if true { v[..] } else { \"\"; v[..] }, 0)",
+        "let v = vec(3); wsee(W { rows: { let z = v[..]; z }, at: { eat(v); 0 } }, 0)",
+        "let v = vec(3); wsee({ let z = v[..]; W { rows: z, at: 0 } }, { eat(v); 0 })",
+    ];
+    all_refused(&bodies, &["was moved on line", "cannot move"]);
+}
+
+/// A `sink` parameter ends with the function, and so does what it owns.
+#[test]
+fn no_view_of_what_a_sink_parameter_owns_is_returned() {
+    for f in [
+        "fn f(sink h: H) -> W { W { rows: h.v[..], at: 0 } }",
+        "fn f(sink h: H) -> W { W { rows: ofv(h.v), at: 0 } }",
+        "fn f(sink h: H) -> W { W { rows: { let z = ofv(h.v); z }, at: 0 } }",
+        "fn f(sink h: H) -> W { let w = W { rows: ofv(h.v), at: 0 }; w }",
+    ] {
+        let main = main_of("let w = f(H { v: vec(3) }); see(w.rows)");
+        let e = refused(&format!("{main}\nstruct H {{ v: Vec[Word] }}\n{f}"));
+        assert!(e.contains("cannot be returned"), "{f}: {e}");
+    }
+    let through = "fn f(sink w: W) -> W { W { rows: w.rows, at: 1 } }";
+    let main = main_of("let a = vec(3); let w = f(W { rows: a[..], at: 0 }); see(w.rows) + w.at");
+    assert_eq!(exit(&format!("{main}\n{through}")), 7);
+}
+
+/// What `w = id(w)` holds is what it held, not twice that.
+#[test]
+fn a_holder_assigned_to_itself_holds_no_more() {
+    let again = "w = id(w); ".repeat(40);
+    let b = format!("let a = vec(3); let mut w = W {{ rows: a[..], at: 0 }}; {again}see(w.rows)");
+    let src = main_of(&b);
+    let done = within(20, move || with_file(&src, |p| detrytus_tryst::compile(p)).is_ok());
+    assert_eq!(done, Ok(true));
 }
 
 #[test]
