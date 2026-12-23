@@ -22,3 +22,4 @@ detrytus-tryst = { version = "0.1.0", path = "../tryst" }
 
 [dev-dependencies]
 toml = "0.8"
+toml_edit = "0.22"
