@@ -224,6 +224,7 @@ dependencies = [
  "detrytus-tc",
  "detrytus-tryst",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]

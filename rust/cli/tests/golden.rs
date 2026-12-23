@@ -10,13 +10,16 @@
 //! `file_hex`. In arguments and outputs, {root} is the repository,
 //! {here} this directory and {tmp} a scratch directory for the case. To accept new
 //! output after a deliberate change, run with DETRYTUS_UPDATE_GOLDEN=1
-//! and review the diff.
+//! and review the diff. Only the outputs that changed are written back,
+//! in the files' own style (`record`); every other byte is kept, comments
+//! too, though not one on the same line as a value that changed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use toml::{Table, Value};
+use toml_edit::DocumentMut;
 
 fn here() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").canonicalize().unwrap()
@@ -106,10 +109,13 @@ fn transcripts_match() {
     files.sort();
     let (mut count, mut failures) = (0, Vec::new());
     for path in files {
-        let mut data: Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let data: Table = text.parse().unwrap();
+        let mut doc: DocumentMut = text.parse().unwrap();
         let mut changed = false;
-        for case in data.get_mut("case").and_then(Value::as_array_mut).unwrap() {
-            let case = case.as_table_mut().unwrap();
+        let cases = data.get("case").and_then(Value::as_array).unwrap();
+        for (i, case) in cases.iter().enumerate() {
+            let case = case.as_table().unwrap();
             let tmp = tempdir(&format!("{}-{count}", path.file_stem().unwrap().to_string_lossy()));
             let places = Places {
                 root: root().display().to_string(),
@@ -129,12 +135,7 @@ fn transcripts_match() {
                 continue;
             }
             if update {
-                case.insert("status".into(), Value::Integer(status));
-                case.insert("stdout".into(), Value::String(stdout));
-                case.insert("stderr".into(), Value::String(stderr));
-                if let Some(file) = file {
-                    case.insert("file_hex".into(), Value::String(file));
-                }
+                record(&mut doc, i, status, &stdout, &stderr, file.as_deref());
                 changed = true;
                 continue;
             }
@@ -148,7 +149,7 @@ fn transcripts_match() {
             ));
         }
         if changed {
-            fs::write(&path, toml::to_string(&data).unwrap()).unwrap();
+            fs::write(&path, doc.to_string()).unwrap();
         }
     }
     assert!(count > 100, "found only {count} cases");
@@ -165,4 +166,133 @@ fn tempdir(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
+}
+
+/// Write case `i`'s outputs into `doc`, each only if it differs from what
+/// is there, so an unchanged output keeps the way it is written. A
+/// `file_hex` is written only when the case names a file.
+fn record(
+    doc: &mut DocumentMut,
+    i: usize,
+    status: i64,
+    stdout: &str,
+    stderr: &str,
+    file: Option<&str>,
+) {
+    let case = doc["case"].as_array_of_tables_mut().unwrap().get_mut(i).unwrap();
+    if case.get("status").and_then(|v| v.as_integer()) != Some(status) {
+        case["status"] = toml_edit::value(status);
+    }
+    let strings = [("stdout", Some(stdout)), ("stderr", Some(stderr)), ("file_hex", file)];
+    for (key, new) in strings {
+        let Some(new) = new else { continue };
+        if case.get(key).and_then(|v| v.as_str()) != Some(new) {
+            case[key] = toml_edit::Item::Value(styled(new));
+        }
+    }
+}
+
+/// A string as the golden files write it: `""` when empty, a multi-line
+/// literal (`'''`, its first newline dropped by TOML) for text over several
+/// lines that a literal can hold, else whatever string toml_edit picks.
+fn styled(text: &str) -> toml_edit::Value {
+    let literal = !text.contains("'''")
+        && !text.ends_with('\'')
+        && text.chars().all(|c| c == '\n' || c == '\t' || !c.is_control());
+    let mut value: toml_edit::Value = if text.contains('\n') && literal {
+        format!("'''\n{text}'''").parse().unwrap()
+    } else {
+        text.into()
+    };
+    value.decor_mut().set_prefix(" ");
+    value
+}
+
+/// Every golden file, rewritten with each case's outputs as they are, is
+/// the same file byte for byte: the regenerator adds no churn.
+#[test]
+fn recording_unchanged_outputs_keeps_every_file() {
+    for entry in fs::read_dir(here()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let data: Table = text.parse().unwrap();
+        let mut doc: DocumentMut = text.parse().unwrap();
+        for (i, case) in data["case"].as_array().unwrap().iter().enumerate() {
+            let s = |k: &str| case[k].as_str().unwrap().to_string();
+            let file = case.get("file_hex").and_then(Value::as_str);
+            record(
+                &mut doc,
+                i,
+                case["status"].as_integer().unwrap(),
+                &s("stdout"),
+                &s("stderr"),
+                file,
+            );
+        }
+        assert_eq!(doc.to_string(), text, "{}", path.display());
+    }
+}
+
+/// A multi-line output the files write as a literal is written so again,
+/// exactly as it is there.
+#[test]
+fn styled_writes_each_files_literals_as_they_are() {
+    let mut seen = 0;
+    for entry in fs::read_dir(here()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let doc: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+        for case in doc["case"].as_array_of_tables().unwrap() {
+            for key in ["stdout", "stderr"] {
+                let value = case[key].as_value().unwrap();
+                let written = value.to_string();
+                if written.trim_start().starts_with("'''") {
+                    assert_eq!(styled(value.as_str().unwrap()).to_string(), written);
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "only {seen} literals");
+}
+
+/// A changed output is written in the files' style, and reads back as the
+/// same text, whatever it holds.
+#[test]
+fn styled_text_reads_back_the_same() {
+    let cases = [
+        ("", "\"\""),
+        ("one line", "\"one line\""),
+        ("two\nlines\n", "'''\ntwo\nlines\n'''"),
+        ("\nstarts with a newline\n", "'''\n\nstarts with a newline\n'''"),
+        ("no newline at the end\nhere", "'''\nno newline at the end\nhere'''"),
+    ];
+    for (text, want) in cases {
+        assert_eq!(styled(text).to_string().trim_start(), want, "{text:?}");
+    }
+    let awkward =
+        ["has ''' in it\n", "a\u{1b}[0m escape\n", "ends with a quote\n'", "cr\r\n", "tab\there\n"];
+    for text in cases.iter().map(|(t, _)| *t).chain(awkward) {
+        let doc: DocumentMut = format!("x ={}\n", styled(text)).parse().unwrap();
+        assert_eq!(doc["x"].as_str(), Some(text), "{text:?}");
+    }
+}
+
+/// Changed outputs go into the file where the old ones were, with the
+/// status an integer, a new `file_hex` after the case's other keys, and
+/// every comment and unchanged case left alone.
+#[test]
+fn recording_changed_outputs_edits_in_place() {
+    let text = "# head\n\n[[case]]\nname = \"a\"\nstatus = 0\nstdout = \'\'\'\nold\n\'\'\'\nstderr = \"\"\n\n# between\n[[case]]\nname = \"b\"\nstatus = 1\nstdout = \"\"\nstderr = \'\'\n";
+    let mut doc: DocumentMut = text.parse().unwrap();
+    record(&mut doc, 0, 3, "new\n", "", Some("ab"));
+    let want = "# head\n\n[[case]]\nname = \"a\"\nstatus = 3\nstdout = \'\'\'\nnew\n\'\'\'\nstderr = \"\"\nfile_hex = \"ab\"\n\n# between\n[[case]]\nname = \"b\"\nstatus = 1\nstdout = \"\"\nstderr = \'\'\n";
+    assert_eq!(doc.to_string(), want);
+    let back: Table = doc.to_string().parse().unwrap();
+    assert_eq!(back["case"][0]["status"].as_integer(), Some(3));
 }
