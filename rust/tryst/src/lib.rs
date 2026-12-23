@@ -163,9 +163,10 @@ fn pipeline(
         typed.moves = moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
         // Every check has seen the debug asserts; a build that does not
-        // run them lowers a program without them.
-        if !checks {
-            strip::debug_asserts(&mut typed);
+        // run them lowers a program without them. What is dropped where is
+        // then asked again: what an assert made or moved, it no longer does.
+        if !checks && strip::debug_asserts(&mut typed) {
+            typed.moves = moves::check_moves(&typed)?;
         }
         emit::module(&typed, tests)
     };

@@ -608,3 +608,17 @@ fn every_path_drops_each_value_once() {
         }
     }
 }
+
+/// A build that leaves the debug asserts out drops what one would have
+/// made or taken as if it were not there.
+#[test]
+fn a_debug_assert_left_out_takes_nothing() {
+    for (b, want) in [
+        ("debug_assert_eq(id(n(1)), 1); note(2);", 2),
+        ("let a = n(1); debug_assert_eq({ eat(a); 1 }, 1); note(2);", 21),
+        ("let p = pair(1, 2); debug_assert_eq({ eat(p.left); 1 }, 1); note(3);", 312),
+        ("for i in 0..2 { if i == 1 { debug_assert(id(n(4)) == 4); } note(3); }", 33),
+    ] {
+        assert_eq!(body(b), want, "{b}");
+    }
+}

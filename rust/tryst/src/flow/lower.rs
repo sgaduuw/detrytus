@@ -352,7 +352,7 @@ impl Lower<'_> {
         if is_place(self.t, e) || !holds {
             return Ok(());
         }
-        self.outlived(&self.who(e), self.is_closure(e), &self.lasting_sources(e), e.line)
+        self.outlived(&self.who(e), self.is_closure(e), &self.reaches(e)?, e.line)
     }
 
     /// Whether `l` is declared in a scope still open.
@@ -376,23 +376,37 @@ impl Lower<'_> {
     /// line of a view of a temporary, which ends with its statement.
     fn sources(&self, e: &Expr) -> Result<Vec<Held>, usize> {
         let mut out = Vec::new();
-        self.sources_into(e, &mut out, false)?;
+        self.sources_into(e, &mut out, Temps::End)?;
         Ok(out)
     }
 
-    /// The borrows a value of `e` holds that outlast its statement: a
-    /// view of a temporary lasts the statement (a call, a loop), so it
-    /// is left out, and every other source is kept.
-    fn lasting_sources(&self, e: &Expr) -> Vec<Held> {
+    /// What `e`, which is no place, reaches of what outlasts its
+    /// statement, for as long as `e` is used in it: the borrows its value
+    /// holds, or where it is, when it is a part reached through a view
+    /// (`rows(t)[0]`). A view of a temporary of the statement is left out;
+    /// one of a block that has ended is refused.
+    fn reaches(&self, e: &Expr) -> R<Vec<Held>> {
+        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
+        let from = match storage(self.t, e) {
+            Storage::View(view) if !holds => view,
+            _ => e,
+        };
         let mut out = Vec::new();
-        let walked = self.sources_into(e, &mut out, true);
-        debug_assert!(walked.is_ok(), "a walk that skips temporaries finds no error");
-        out
+        match self.sources_into(from, &mut out, Temps::Last) {
+            Ok(()) => Ok(out),
+            Err(line) => self.err(
+                line,
+                format!(
+                    "`{}` views a temporary, which is dropped at the end of its block: bind the value to a local outside the block first",
+                    self.who(e)
+                ),
+            ),
+        }
     }
 
-    /// `skip_temps`: a view of a temporary gives nothing rather than
-    /// `Err`, and the walk goes on to the other sources.
-    fn sources_into(&self, e: &Expr, out: &mut Vec<Held>, skip_temps: bool) -> Result<(), usize> {
+    /// `temps`: what a view of a temporary gives. The walk goes on to the
+    /// other sources after one that lasts.
+    fn sources_into(&self, e: &Expr, out: &mut Vec<Held>, temps: Temps) -> Result<(), usize> {
         let Some(ty) = self.t.types.get(&e.id) else { return Ok(()) };
         if !self.t.holds_borrow(ty) {
             return Ok(());
@@ -407,12 +421,24 @@ impl Lower<'_> {
             }
             return Ok(());
         }
-        if let Some((_, mode)) = self.t.lends(e) {
-            match self.view_of(e) {
-                Root::Local(p) => out.push(Held::new(p, view_kind(mode))),
-                Root::Temp if skip_temps => {}
-                Root::Temp => return Err(e.line),
-                Root::Static(_) | Root::Deref => {}
+        if let Some((arg, mode)) = self.lent(e) {
+            let kind = view_kind(mode);
+            if is_place(self.t, arg) {
+                if let Root::Local(p) = self.place_of(arg) {
+                    out.push(Held::new(p, kind));
+                }
+            } else {
+                let mut of = Vec::new();
+                match (self.ty(arg), storage(self.t, arg)) {
+                    (Ty::Slice(_), _) => self.sources_into(arg, &mut of, temps)?,
+                    (_, Storage::View(view)) => self.sources_into(view, &mut of, temps)?,
+                    // A view of the temporary, or of what it holds.
+                    (_, Storage::Temp(made)) => {
+                        self.ends(made, temps, e.line)?;
+                        self.sources_into(arg, &mut of, temps)?;
+                    }
+                }
+                out.extend(of.into_iter().map(|h| Held { kind, ..h }));
             }
         }
         match &e.kind {
@@ -429,7 +455,7 @@ impl Lower<'_> {
                 };
                 for (a, sink) in args.iter().zip(sinks) {
                     if sink {
-                        self.sources_into(&a.expr, out, skip_temps)?;
+                        self.sources_into(&a.expr, out, temps)?;
                     }
                 }
             }
@@ -440,13 +466,13 @@ impl Lower<'_> {
                     std::iter::once(&**recv).chain(args.iter().map(|a| &a.expr)).zip(sinks)
                 {
                     if sink {
-                        self.sources_into(x, out, skip_temps)?;
+                        self.sources_into(x, out, temps)?;
                     }
                 }
             }
             ExprKind::StructLit { fields, .. } => {
                 for f in fields {
-                    self.sources_into(&f.value, out, skip_temps)?;
+                    self.sources_into(&f.value, out, temps)?;
                 }
             }
             // A closure holds what it borrows, and what the values it
@@ -465,50 +491,62 @@ impl Lower<'_> {
             }
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
                 for x in items {
-                    self.sources_into(x, out, skip_temps)?;
+                    self.sources_into(x, out, temps)?;
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => {
                 if let Some(t) = tail(b) {
-                    self.sources_into(t, out, skip_temps)?;
+                    self.sources_into(t, out, temps.in_tail())?;
                 }
             }
             ExprKind::If { links, otherwise } => {
                 for b in links.iter().map(|l| &l.then).chain(otherwise) {
                     if let Some(t) = tail(b) {
-                        self.sources_into(t, out, skip_temps)?;
+                        self.sources_into(t, out, temps.in_tail())?;
                     }
                 }
             }
             ExprKind::IfLet { then, otherwise, .. } => {
                 for b in std::iter::once(then).chain(otherwise) {
                     if let Some(t) = tail(b) {
-                        self.sources_into(t, out, skip_temps)?;
+                        self.sources_into(t, out, temps.in_tail())?;
                     }
                 }
             }
             ExprKind::Match { arms, .. } => {
                 for a in arms {
-                    self.sources_into(&a.body, out, skip_temps)?;
+                    self.sources_into(&a.body, out, temps.in_tail())?;
                 }
             }
             // A slice of a value that is not a place views what that value
             // does when it is a slice (a string literal's static data, or a
-            // returned view), and otherwise a temporary, which ends with
-            // its statement (section 7).
+            // returned view) or is reached through one, and otherwise a
+            // temporary, which ends with its statement (section 7).
             ExprKind::Index { expr: x, index } if matches!(index.kind, ExprKind::Range { .. }) => {
-                if !matches!(self.t.types.get(&x.id), Some(Ty::Slice(_))) {
-                    return if skip_temps { Ok(()) } else { Err(e.line) };
+                match (self.ty(x), storage(self.t, x)) {
+                    (Ty::Slice(_), _) => self.sources_into(x, out, temps)?,
+                    (_, Storage::View(view)) => self.sources_into(view, out, temps)?,
+                    (_, Storage::Temp(made)) => self.ends(made, temps, e.line)?,
                 }
-                self.sources_into(x, out, skip_temps)?;
             }
             ExprKind::Try(x)
             | ExprKind::Field { expr: x, .. }
             | ExprKind::TupleField { expr: x, .. }
-            | ExprKind::Index { expr: x, .. } => self.sources_into(x, out, skip_temps)?,
+            | ExprKind::Index { expr: x, .. } => self.sources_into(x, out, temps)?,
             _ => {}
         }
         Ok(())
+    }
+
+    /// A view of the temporary that `made` gives, at `line`: `Err` where
+    /// the temporary has ended.
+    fn ends(&self, made: &Expr, temps: Temps, line: usize) -> Result<(), usize> {
+        match temps {
+            Temps::Last => Ok(()),
+            // One that drops nothing has the function's frame to itself.
+            Temps::Tail if !self.needs_drop(self.ty(made)) => Ok(()),
+            Temps::Tail | Temps::End => Err(line),
+        }
     }
 
     /// Which of a call's arguments, receiver first, are moved in: a
@@ -689,32 +727,15 @@ impl Lower<'_> {
             // A view of either branch of an `if` has two sources: the
             // first is the one reached through it, and the rest are held
             // as a borrow-holding value's are, borrowed while it is used.
-            Some(e) if slice && is_range_index(e) => {
+            // `let w = k.words();` views the call's argument (section 19),
+            // some part of it the place does not name.
+            Some(e) if slice => {
                 self.value(e, Site::Let)?;
                 let n = self.t.program.locals[local.0 as usize].name.clone();
                 let mut srcs = self.sources_for(e, &n)?.into_iter();
                 let first = srcs.next();
                 self.hold(local, srcs.collect(), line)?;
                 first.map(|h| (h.place, h.kind, true))
-            }
-            // `let w = k.words();` views the call's argument (section 19),
-            // some part of it the place does not name.
-            Some(e) if slice && self.t.lends(e).is_some() => {
-                let (_, mode) = self.t.lends(e).expect("matched above");
-                self.value(e, Site::Temp)?;
-                match self.view_of(e) {
-                    Root::Local(p) => Some((p, view_kind(mode), true)),
-                    Root::Temp => {
-                        let n = &self.t.program.locals[local.0 as usize].name;
-                        return self.err(
-                            line,
-                            format!(
-                                "`{n}` would view a temporary, which ends with the call: bind the value to a local first"
-                            ),
-                        );
-                    }
-                    Root::Static(_) | Root::Deref => None,
-                }
             }
             Some(e) if self.holder(&self.t.locals[local.0 as usize].ty) => {
                 self.value(e, Site::Let)?;
@@ -901,20 +922,29 @@ impl Lower<'_> {
             }
             self.temp_outlived(iter)?;
             // A view of a temporary lasts the statement, which the loop is.
-            let srcs = self.lasting_sources(iter);
+            let srcs = self.reaches(iter)?;
             return Ok(self.keep(srcs, Ends::Loop, line));
         }
-        let root = if is_place(self.t, iter) {
-            self.root(iter)?
+        let kind = if mode == Mode::Inout { ProjKind::Exclusive } else { ProjKind::Shared };
+        let mut srcs = if is_place(self.t, iter) {
+            match self.root(iter)? {
+                Root::Local(place) => vec![Held::new(place, kind)],
+                _ => Vec::new(),
+            }
         } else {
             self.value(iter, Site::Temp)?;
-            self.view_of(iter)
-        };
-        let Root::Local(place) = root else { return Ok(Vec::new()) };
-        let kind = if mode == Mode::Inout { ProjKind::Exclusive } else { ProjKind::Shared };
-        let q = self.project(place, kind, Some(var), true, line);
+            self.temp_outlived(iter)?;
+            self.reaches(iter)?
+        }
+        .into_iter();
+        // Of a view of one of several places, the variable reaches the
+        // first, and the loop keeps them all.
+        let Some(first) = srcs.next() else { return Ok(Vec::new()) };
+        let q = self.project(first.place, kind, Some(var), true, line);
         self.projs[q].ends = Ends::Loop;
-        Ok(vec![q])
+        let mut borrows = self.keep(srcs.collect(), Ends::Loop, line);
+        borrows.push(q);
+        Ok(borrows)
     }
 
     /// `x?`: takes `x`'s value. A `None` or an `Err` returns from the
@@ -969,18 +999,17 @@ impl Lower<'_> {
         {
             return args.iter().try_for_each(|a| self.value(&a.expr, Site::Temp));
         }
-        let root = if is_place(self.t, e) {
-            let root = self.root(e)?;
-            if let Root::Local(p) = &root {
-                self.emit(Event::Use { place: p.clone(), how: Use::Read, line: e.line });
+        if is_place(self.t, e) {
+            if let Root::Local(place) = self.root(e)? {
+                self.emit(Event::Use { place, how: Use::Read, line: e.line });
             }
-            root
         } else {
             self.value(e, Site::Temp)?;
-            self.view_of(e)
-        };
+        }
+        let views = self.sources(e).unwrap_or_default();
         let from = self.from.expect("the checker lets only a function with `from` return a slice");
-        if matches!(&root, Root::Local(p) if self.roots(p.root).iter().all(|&r| r == from)) {
+        let mut roots = views.iter().flat_map(|h| self.roots(h.place.root));
+        if !views.is_empty() && roots.all(|r| r == from) {
             return Ok(());
         }
         let n = &self.t.program.locals[from.0 as usize].name;
@@ -1027,18 +1056,17 @@ impl Lower<'_> {
         out
     }
 
-    /// What call `e`, which returns a view (section 19), views: the place
-    /// of its argument for the `from` parameter, or of what that argument
-    /// views in turn; `Root::Temp` for a temporary.
-    fn view_of(&self, e: &Expr) -> Root {
-        let Some((n, _)) = self.t.lends(e) else { return Root::Temp };
+    /// The argument that call `e`, which returns a view (section 19),
+    /// views, and the mode it is passed in.
+    fn lent<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, Mode)> {
+        let (n, mode) = self.t.lends(e)?;
         let arg = match &e.kind {
             ExprKind::MethodCall { recv, .. } if n == 0 => &**recv,
             ExprKind::MethodCall { args, .. } => &args[n - 1].expr,
             ExprKind::Call { args, .. } => &args[n].expr,
             _ => unreachable!("only a call returns a view"),
         };
-        if is_place(self.t, arg) { self.place_of(arg) } else { self.view_of(arg) }
+        Some((arg, mode))
     }
 
     /// A place expression used as `usage` says.
@@ -1053,20 +1081,25 @@ impl Lower<'_> {
     /// chain of calls is, so this frame is kept apart from the place's
     /// (detrytus #164).
     fn temporary(&mut self, e: &Expr, usage: Usage) -> R<()> {
-        // A view passed straight to a call is borrowed for it, as a
-        // slice expression would be (section 19).
+        // A view passed straight to a call is borrowed for it, as a slice
+        // expression would be (section 19), and so is what a view leads
+        // to, unless it is read at once.
         let borrow = match usage {
             Usage::Value(_) => None,
-            Usage::Borrow => Some(ProjKind::Shared),
+            Usage::Borrow => kept(self.ty(e)).then_some(ProjKind::Shared),
             Usage::Exclusive(kind) => Some(kind),
         };
+        let slice = matches!(self.ty(e), Ty::Slice(_));
         if let Some(kind) = borrow
-            && matches!(self.ty(e), Ty::Slice(_))
-            && self.t.lends(e).is_some()
+            && (slice || matches!(storage(self.t, e), Storage::View(_)))
         {
-            self.value(e, Site::Temp)?;
-            if let Root::Local(place) = self.view_of(e) {
-                self.arg_borrow(place, kind, e.line);
+            if slice {
+                self.value(e, Site::Temp)?
+            } else {
+                self.root(e).map(|_| ())?
+            }
+            for h in self.reaches(e)?.into_iter().filter(|h| !h.callers) {
+                self.arg_borrow(h.place, kind, e.line);
             }
             return Ok(());
         }
@@ -1389,7 +1422,7 @@ impl Lower<'_> {
             FnKind::FnOnce => taken = self.called_once(callee)?,
         }
         self.temp_outlived(callee)?;
-        self.argument_holds(callee, taken.is_some());
+        self.argument_holds(callee, taken.is_some())?;
         for (a, (m, _)) in args.iter().zip(&sig.params) {
             self.arg(&a.expr, *m, Site::Sink)?;
         }
@@ -1425,7 +1458,7 @@ impl Lower<'_> {
                     }
                 }
                 self.temp_outlived(recv)?;
-                self.argument_holds(recv, mode == Mode::Sink);
+                self.argument_holds(recv, mode == Mode::Sink)?;
                 sig.params.iter().map(|p| p.mode).collect()
             }
             // `len` on an array or slice, `clone`, and the methods on
@@ -1507,7 +1540,7 @@ impl Lower<'_> {
             }
         }
         self.temp_outlived(e)?;
-        self.argument_holds(e, m == Mode::Sink);
+        self.argument_holds(e, m == Mode::Sink)?;
         Ok(())
     }
 
@@ -1706,7 +1739,11 @@ impl Lower<'_> {
             Root::Temp if self.holds(e) => self.sources_for(e, &self.who(e))?,
             _ => Vec::new(),
         };
-        Ok(Matched { root, temp, held })
+        let within = match root {
+            Root::Temp if matches!(storage(self.t, e), Storage::View(_)) => self.reaches(e)?,
+            _ => Vec::new(),
+        };
+        Ok(Matched { root, temp, held, within })
     }
 
     /// Declares the names `pat` binds in the open scope, each given its
@@ -1739,6 +1776,10 @@ impl Lower<'_> {
         }
         let local = &self.t.locals[l.0 as usize];
         let copy = self.t.is_copy(&local.ty, self.def);
+        if let (Some((first, rest)), false) = (m.within.split_first(), copy) {
+            self.project(first.place.clone(), first.kind, Some(l), true, line);
+            return self.hold(l, rest.to_vec(), line);
+        }
         let from = match (&m.root, &m.temp) {
             (Root::Local(p), _) => p,
             (_, Some(p)) if owned && !copy => p,
@@ -1781,6 +1822,8 @@ struct Matched {
     /// A temporary that owns its value, or the part of one matched.
     temp: Option<Place>,
     held: Vec<Held>,
+    /// For a part reached through a view, what the view reaches.
+    within: Vec<Held>,
 }
 
 /// A name a pattern binds.
@@ -1861,6 +1904,50 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
         | PatKind::Int(_)
         | PatKind::Range { .. }
         | PatKind::Path(_) => {}
+    }
+}
+
+/// Where a value that is no place is.
+enum Storage<'e> {
+    /// In what this slice views, the last one on the way to it.
+    View(&'e Expr),
+    /// In the temporary this makes.
+    Temp(&'e Expr),
+}
+
+fn storage<'e>(t: &Typed, mut e: &'e Expr) -> Storage<'e> {
+    while let ExprKind::Field { expr, .. }
+    | ExprKind::TupleField { expr, .. }
+    | ExprKind::Index { expr, .. }
+    | ExprKind::Unary { op: UnOp::Deref, expr } = &e.kind
+    {
+        if matches!(t.types[&expr.id], Ty::Slice(_)) {
+            return Storage::View(expr);
+        }
+        e = expr;
+    }
+    Storage::Temp(e)
+}
+
+/// What a walk for what a value views does at a view of a temporary.
+#[derive(Clone, Copy)]
+enum Temps {
+    /// The value outlasts the statement, and so every temporary.
+    End,
+    /// The value is used in its statement, which they last.
+    Last,
+    /// As `Last`, but the value is a block's, and its temporaries were
+    /// dropped at the block's end (section 29).
+    Tail,
+}
+
+impl Temps {
+    /// For the last expression of a block, or an arm's.
+    fn in_tail(self) -> Temps {
+        match self {
+            Temps::End => Temps::End,
+            Temps::Last | Temps::Tail => Temps::Tail,
+        }
     }
 }
 

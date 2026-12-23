@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
 use crate::check::Typed;
-use crate::flow::{Cfg, Ends, Event, Place, ProjKind, Set, Step, Use, graphs};
+use crate::flow::{Cfg, Ends, Event, Place, ProjKind, Set, Use, graphs};
 use crate::resolve::LocalId;
 
 pub fn check_exclusive(t: &Typed) -> Result<(), Error> {
@@ -87,15 +87,7 @@ impl<'a> Exclusive<'a> {
         if self.g.projs[q].cut {
             return r;
         }
-        let mut rest = place.steps.as_slice();
-        // `v[k]` and `v[i..j]` on a slice `v = a[..]` stay at the slice's
-        // level of `a`: the slice step already covers them.
-        if r.steps.last() == Some(&Step::Slice)
-            && let Some(Step::Index(_) | Step::Slice) = rest.first()
-        {
-            rest = &rest[1..];
-        }
-        r.steps.extend(rest.iter().cloned());
+        r.steps.extend(place.steps.iter().cloned());
         r
     }
 

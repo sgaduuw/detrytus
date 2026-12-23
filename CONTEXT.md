@@ -11192,3 +11192,12 @@ changes. A program that uses none of this compiles to the same assembly.
     called, and the library's calls find the library's. Otherwise every
     trait the library gains could make a call in a working program
     ambiguous.
+12. **One walk says what a value views.** There were two, and the shorter
+    gave up at anything that is no place, so a part of a call's result
+    was not borrowed. That read a changed value before the heap and
+    reads freed memory with it. A block's value may not view a temporary
+    of the block that needs dropping; one that does not (an array) has
+    the function's frame, and stays allowed.
+13. **A build without checks asks what is dropped twice**, before and
+    after its debug asserts are taken out: what one would have moved is
+    still there. Refusing moves in a debug assert was the other choice.

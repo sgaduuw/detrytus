@@ -528,7 +528,10 @@ W { rows: a[..], n: change(inout a) };   // the view is kept
 s.v[0][grow(inout s)];           // s.v[0] is kept while grow runs
 ```
 
-are errors that name the place and the change. A primitive is read at
+are errors that name the place and the change. How the view is come by
+makes no difference: a part of what a call returns (`rows(t)[0]`) and
+the value of a block or an `if` keep what they view borrowed as a slice
+expression would. A primitive is read at
 once and is not kept, so `f(a[0], change(inout a))` on an array of
 `Word`s passes the old element; and a `Copy` struct put in a literal is
 copied at once. In an assignment the value is worked out before the
@@ -2252,6 +2255,10 @@ that a statement leaves behind when it returns early is dropped then:
 in `f(make(), other()?)` the first argument is dropped when the `?`
 returns, and so are the fields already made of a half-made literal.
 `let _ = e;` and `e;` drop the value at once.
+
+A view of a temporary that needs dropping is no value for a block or an
+arm to give, since the temporary is dropped at its end:
+`see({ make()[..] })` is an error, and `see(make()[..])` is not.
 
 **Dropping early** is `drop(x)`, a function of the prelude with an
 empty body and a `sink` parameter. `drop` as a method is not called:

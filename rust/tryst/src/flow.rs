@@ -27,7 +27,7 @@ pub enum Step {
     /// A slice `a[i..j]`: some of the elements at this level, so it
     /// overlaps every element and slice of it. Indexing the slice stays
     /// at this level (`v[k]` on `v = a[i..j]` is an element of `a`), so
-    /// the exclusivity check folds that index into this step.
+    /// `levels` folds that index into this step.
     Slice,
     /// What a `Box` holds, `*b`: a part of the box, as a field is.
     Deref,
@@ -78,8 +78,20 @@ impl Place {
     }
 }
 
+/// `steps`, one for each level: a slice of a slice, and an element of a
+/// slice, are at the slice's own level (`a[..][k]` is an element of `a`),
+/// which its step covers.
+fn levels(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    let mut sliced = false;
+    steps.iter().filter(move |s| {
+        let within = sliced && matches!(s, Step::Slice | Step::Index(_));
+        sliced = matches!(s, Step::Slice);
+        !within
+    })
+}
+
 pub fn steps_overlap(a: &[Step], b: &[Step]) -> bool {
-    for (x, y) in a.iter().zip(b) {
+    for (x, y) in levels(a).zip(levels(b)) {
         let apart = match (x, y) {
             (Step::Field(f), Step::Field(g)) => f != g,
             (Step::Variant(i, f), Step::Variant(j, g)) => i == j && f != g,

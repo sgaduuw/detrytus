@@ -47,7 +47,8 @@ impl Lower<'_> {
         for x in parts {
             self.value(x, Site::Literal)?;
             taken.extend(self.own(x));
-            borrows.extend(self.keep(self.lasting_sources(x), Ends::Expr, x.line));
+            let srcs = self.reaches(x)?;
+            borrows.extend(self.keep(srcs, Ends::Expr, x.line));
         }
         self.take(taken, line);
         self.used(borrows, line);
@@ -58,12 +59,13 @@ impl Lower<'_> {
     /// 15): an aggregate on the left is kept while the right one runs.
     pub(super) fn compared(&mut self, lhs: &Expr, rhs: &Expr) -> R<()> {
         let (root, _) = self.scrutinee(lhs)?;
-        let mut borrows = Vec::new();
-        if let Root::Local(place) = root
-            && kept(self.ty(lhs))
-        {
-            borrows = self.keep(vec![Held::shared(place)], Ends::Expr, lhs.line);
-        }
+        let srcs = match root {
+            _ if !kept(self.ty(lhs)) => Vec::new(),
+            Root::Local(place) => vec![Held::shared(place)],
+            Root::Temp => self.reaches(lhs)?,
+            Root::Static(_) | Root::Deref => Vec::new(),
+        };
+        let borrows = self.keep(srcs, Ends::Expr, lhs.line);
         self.scrutinee(rhs)?;
         self.used(borrows, lhs.line);
         Ok(())
@@ -83,7 +85,7 @@ impl Lower<'_> {
         if !ends.iter().flatten().all(|e| still(e)) {
             let srcs = match self.place_of(base) {
                 Root::Local(place) if is_place(self.t, base) => vec![Held::shared(place)],
-                _ => self.lasting_sources(base),
+                _ => self.reaches(base)?,
             };
             borrows = self.keep(srcs, Ends::Expr, base.line);
         }
@@ -98,13 +100,16 @@ impl Lower<'_> {
     /// passed to it is kept: nothing else in the call may reach what it
     /// borrows against its kind. `operand` has done so for a place that is
     /// borrowed, and for a view a call returns.
-    pub(super) fn argument_holds(&mut self, e: &Expr, moved: bool) {
+    pub(super) fn argument_holds(&mut self, e: &Expr, moved: bool) -> R<()> {
+        let holds = self.t.types.get(&e.id).is_some_and(|ty| self.t.holds_borrow(ty));
         let slice = matches!(self.t.types.get(&e.id), Some(Ty::Slice(_)));
-        if (is_place(self.t, e) && !moved) || (slice && self.t.lends(e).is_some()) {
-            return;
+        if !holds || (!moved && (slice || is_place(self.t, e))) {
+            return Ok(());
         }
-        let borrows = self.keep(self.lasting_sources(e), Ends::Call, e.line);
+        let srcs = self.reaches(e)?;
+        let borrows = self.keep(srcs, Ends::Call, e.line);
         self.calls.last_mut().expect("arguments belong to a call").extend(borrows);
+        Ok(())
     }
 
     /// The value a call of an `FnOnce` value calls (section 24). Its code
