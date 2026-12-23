@@ -325,8 +325,7 @@ fn a_target_symbol_is_only_declared() {
     }
     // The program's declaration is the one that is wrong.
     let src = "fn main() {}\nextern fn tryst_brk(end: Word);";
-    let e = with_file(src, |p| detrytus_tryst::compile(p)).expect_err("refused").error;
-    assert!(e.file.ends_with("main.tst"), "{e:?}");
-    assert_eq!(e.line, 2);
-    assert!(e.message.contains("different signature"), "{e:?}");
+    let (line, message) = refused_at(src);
+    assert_eq!(line, 2);
+    assert!(message.contains("different signature"), "{message}");
 }

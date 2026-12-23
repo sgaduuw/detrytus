@@ -5,14 +5,7 @@ mod common;
 
 use common::*;
 
-const NOISY: &str = "
-static mut LOG: Word = 0;
-struct Noisy { id: Word }
-impl Drop for Noisy {
-    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
-}
-fn n(id: Word) -> Noisy { Noisy { id: id } }
-fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
+const ROWS: &str = "
 fn noisy(ids: [Word]) -> Vec[Noisy] {
     let mut v: Vec[Noisy] = Vec::new();
     for i in ids { v.push(n(i)); }
@@ -21,7 +14,7 @@ fn noisy(ids: [Word]) -> Vec[Noisy] {
 ";
 
 fn log(b: &str) -> i64 {
-    exit(&format!("{NOISY}fn work() {{ {b} }}\nfn main() -> Word {{ work(); unsafe {{ LOG }} }}"))
+    log_with(ROWS, b)
 }
 
 #[test]
@@ -81,14 +74,8 @@ fn replace_swap_and_take_refuse_a_borrow_holder() {
                  {call}
              }}"
         );
-        match with_file(&src, |p| detrytus_tryst::compile(p)) {
-            Ok(_) => panic!("compiled: {call}"),
-            Err(e) => {
-                assert!(e.error.file.ends_with("main.tst"), "{call}: {:?}", e.error);
-                assert_eq!(e.error.line, 7, "{call}: {}", e.error.message);
-                assert!(e.error.message.contains("borrow"), "{call}: {}", e.error.message);
-            }
-        }
+        let (line, message) = refused_at(&src);
+        assert!(line == 7 && message.contains("borrow"), "{call}: {line}: {message}");
     }
 }
 

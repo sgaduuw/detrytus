@@ -31,6 +31,18 @@ fn place_by(uses: &HashMap<ExprId, Def>, boxed: &dyn Fn(&Expr) -> bool, e: &Expr
     }
 }
 
+/// Whether `e` is a field, an element or a box's contents, of a place or
+/// of a temporary.
+pub(crate) fn is_part(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary { op: UnOp::Deref, .. }
+    )
+}
+
 /// An index known at compile time: a literal, a `const`, or the negation
 /// of one. Shared as `is_place` is: flow tells elements apart by it, and
 /// lowering skips the bounds check for it.
@@ -50,7 +62,11 @@ pub(crate) fn constant_index(t: &Typed, e: &Expr) -> Option<i128> {
 impl Checker<'_> {
     /// `is_place`, before there is a `Typed`.
     pub(super) fn is_place(&self, e: &Expr) -> bool {
-        place_by(&self.p.uses, &|b| self.adts.boxed(&self.types[&b.id]).is_some(), e)
+        place_by(&self.p.uses, &|b| self.is_box(b), e)
+    }
+
+    pub(super) fn is_box(&self, e: &Expr) -> bool {
+        self.adts.boxed(&self.types[&e.id]).is_some()
     }
 
     /// `builtin::addr(place)`, or `addr_mut` (`mutable`): a raw pointer to
@@ -160,9 +176,7 @@ impl Checker<'_> {
             ),
             ExprKind::Index { expr, .. } => self.mutable_place(expr, what),
             // A box's contents are part of it.
-            ExprKind::Unary { op: UnOp::Deref, expr }
-                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
-            {
+            ExprKind::Unary { op: UnOp::Deref, expr } if self.is_box(expr) => {
                 self.mutable_place(expr, what)
             }
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
@@ -217,23 +231,19 @@ impl Checker<'_> {
             ExprKind::Index { expr, .. } if self.adts.is_string(&self.types[&expr.id]) => {
                 Hold::Shared
             }
-            ExprKind::Index { expr, .. } => match self.hold(expr) {
-                Hold::Owned => Hold::Shared,
-                h => h,
-            },
-            ExprKind::Unary { op: UnOp::Deref, expr }
-                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
-            {
-                match self.hold(expr) {
-                    Hold::Owned => Hold::Shared,
-                    h => h,
-                }
-            }
+            ExprKind::Index { expr, .. } => within(self.hold(expr)),
             ExprKind::Unary { op: UnOp::Deref, expr } => match self.types[&expr.id] {
+                _ if self.is_box(expr) => within(self.hold(expr)),
                 Ty::Ptr(true, _) => Hold::Exclusive,
                 _ => Hold::Shared,
             },
             _ => Hold::Owned,
         }
     }
+}
+
+/// How what is in an array, a `Vec` or a box held as `h` is held: nothing
+/// moves out of it.
+fn within(h: Hold) -> Hold {
+    if h == Hold::Owned { Hold::Shared } else { h }
 }

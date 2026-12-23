@@ -5,7 +5,7 @@
 //! laid out at its type arguments.
 
 use super::{Loc, Lower, R, Reg, width};
-use crate::check::{Typed, is_place};
+use crate::check::{Typed, is_part, is_place};
 use crate::resolve::Def;
 use crate::syntax::*;
 use crate::types::{Field, Ty};
@@ -99,7 +99,8 @@ impl Lower<'_, '_> {
     #[inline(never)]
     fn init_other_at(&mut self, loc: &Loc, ty: &Ty, e: &Expr) -> R<()> {
         let Loc::Mem(base, off) = *loc else { unreachable!("filled in memory") };
-        if is_place(self.t, e) {
+        // What is in memory already, of a place or of a temporary.
+        if is_place(self.t, e) || is_part(e) {
             let src = self.place(e)?;
             self.copy(loc, &src, ty);
             return Ok(());
@@ -175,17 +176,6 @@ impl Lower<'_, '_> {
                 if let Some(part) = self.try_payload(e, x)? {
                     self.copy(loc, &part, ty);
                 }
-            }
-            // A field or element of a temporary, or a box's contents.
-            (
-                ExprKind::Field { .. }
-                | ExprKind::TupleField { .. }
-                | ExprKind::Index { .. }
-                | ExprKind::Unary { op: UnOp::Deref, .. },
-                _,
-            ) => {
-                let src = self.place(e)?;
-                self.copy(loc, &src, ty);
             }
             // What gives its value as an address (`if`, `match`, a
             // block): copied in.

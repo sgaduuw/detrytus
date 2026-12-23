@@ -6,11 +6,6 @@ mod common;
 
 use common::*;
 
-fn says(src: &str, msg: &str) {
-    let e = refused(src);
-    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{src}");
-}
-
 /// What `b`, the body of `main`, prints.
 fn printed(b: &str) -> String {
     let (code, out) = run(&format!("fn main() {{ {b} }}"));
@@ -177,6 +172,16 @@ writes: .word 0
 trytes: .word 0
 ";
 
+/// A machine with `src` in it, `write` in place of the start code's own
+/// `tryst_write`.
+fn writing_by(write: &str, src: &str) -> detrytus_core::Machine {
+    let own = include_str!("../src/start_write.s");
+    let assembly = compiled(src).assembly;
+    assert_eq!(assembly.matches(own).count(), 1, "{src} prints");
+    let assembly = assembly.replace(own, write);
+    machine(detrytus_asm::assemble(&assembly, Some("main.s")).unwrap_or_else(|e| panic!("{e}")))
+}
+
 /// The writes `b` makes, and the trytes in them all.
 fn writes(b: &str) -> (i64, i64) {
     let src = format!(
@@ -184,13 +189,7 @@ fn writes(b: &str) -> (i64, i64) {
          extern static trytes: Word;
          fn main() -> Word {{ {b} unsafe {{ writes * 100000 + trytes }} }}"
     );
-    // In place of the start code's own, one that counts.
-    let own = include_str!("../src/start_write.s");
-    let assembly = compiled(&src).assembly;
-    assert_eq!(assembly.matches(own).count(), 1, "{b} prints");
-    let assembly = assembly.replace(own, COUNTED);
-    let image = detrytus_asm::assemble(&assembly, Some("main.s")).unwrap_or_else(|e| panic!("{e}"));
-    match machine(image).run(STEPS) {
+    match writing_by(COUNTED, &src).run(STEPS) {
         detrytus_core::Outcome::Exit { code, .. } => (code / 100_000, code % 100_000),
         other => panic!("{other:?}"),
     }
@@ -332,12 +331,7 @@ fn each_form_writes_to_its_stream() {
     // Shows the stream it is given, and nothing else.
     let shown = "tryst_write:\n        addi  a0, a0, 48\n        j     putc\n";
     for (form, stream) in [("print", "1"), ("println", "1"), ("eprint", "2"), ("eprintln", "2")] {
-        let own = include_str!("../src/start_write.s");
-        let assembly = compiled(&format!("fn main() {{ {form}(\"x\"); }}")).assembly;
-        assert_eq!(assembly.matches(own).count(), 1, "{form} prints");
-        let assembly = assembly.replace(own, shown);
-        let image = detrytus_asm::assemble(&assembly, Some("main.s")).unwrap();
-        let mut machine = machine(image);
+        let mut machine = writing_by(shown, &format!("fn main() {{ {form}(\"x\"); }}"));
         machine.run(STEPS);
         assert_eq!(machine.bus.console.text(), stream, "{form}");
     }

@@ -41,7 +41,7 @@ pub(crate) mod traits;
 mod try_let;
 
 pub use closure::{FnBoundTy, FnSig};
-pub(crate) use place::{constant_index, is_place};
+pub(crate) use place::{constant_index, is_part, is_place};
 
 /// How a callee or a binding holds its value (sections 5 and 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +296,12 @@ impl Typed {
         let i = self.impls();
         let drops = |t: &Ty| self.drop_impl(t).is_some();
         crate::types::needs_drop(ty, &self.adts, &|x| i.normalize(x), &drops)
+    }
+
+    /// `needs_drop` in the body of `def`, whose bounds may say that a type
+    /// parameter is `Copy`. The graph and the drop list both ask it here.
+    pub(crate) fn needs_drop_in(&self, ty: &Ty, def: Def) -> bool {
+        !self.is_copy(ty, def) && self.needs_drop(ty)
     }
 
     /// Whether the parts of `ty` never end (`types::endless`).
@@ -850,9 +856,7 @@ impl Checker<'_> {
             ExprKind::Index { .. } => {
                 Some("an array or slice by index: match on it, or pass it to a `let` parameter")
             }
-            ExprKind::Unary { op: UnOp::Deref, expr }
-                if self.adts.boxed(&self.types[&expr.id]).is_some() =>
-            {
+            ExprKind::Unary { op: UnOp::Deref, expr } if self.is_box(expr) => {
                 Some("a `Box` through `*`: `into_inner()` gives up the box for what it holds")
             }
             _ => None,

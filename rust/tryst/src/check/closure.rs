@@ -871,7 +871,7 @@ impl<'p> Checker<'p> {
             }
             // Nor out of a box, whose contents are part of it.
             ExprKind::Unary { op: UnOp::Deref, expr }
-                if how == How::Change && self.adts.boxed(&self.types[&expr.id]).is_some() =>
+                if how == How::Change && self.is_box(expr) =>
             {
                 self.uses(expr, How::Change, caps)
             }

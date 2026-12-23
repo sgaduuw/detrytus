@@ -6,32 +6,6 @@ mod common;
 
 use common::*;
 
-const NOISY: &str = "
-static mut LOG: Word = 0;
-struct Noisy { id: Word }
-impl Drop for Noisy {
-    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
-}
-fn n(id: Word) -> Noisy { Noisy { id: id } }
-fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
-";
-
-/// The log of a `work` with this body.
-fn body(b: &str) -> i64 {
-    exit(&format!("{NOISY}fn work() {{ {b} }}\nfn main() -> Word {{ work(); unsafe {{ LOG }} }}"))
-}
-
-/// Where the refusal of `src` points, and what it says.
-fn refused_at(src: &str) -> (usize, String) {
-    match with_file(src, |p| detrytus_tryst::compile(p)) {
-        Ok(_) => panic!("compiled, but should not have"),
-        Err(e) => {
-            assert!(e.error.file.ends_with("main.tst"), "{:?}", e.error);
-            (e.error.line, e.error.message)
-        }
-    }
-}
-
 // --- what each does -----------------------------------------------------------
 
 #[test]
@@ -185,7 +159,7 @@ fn take_then_scope_end_drops_once() {
             builtin::put(p, n(2));
         }
         note(3);";
-    assert_eq!(body(src), 132);
+    assert_eq!(log_with("", src), 132);
 }
 
 #[test]
@@ -200,7 +174,7 @@ fn a_value_taken_and_not_kept_is_dropped_at_once() {
             builtin::put(p, b);
             note(6);
         }";
-    assert_eq!(body(src), 1562);
+    assert_eq!(log_with("", src), 1562);
 }
 
 // --- refusals -----------------------------------------------------------------

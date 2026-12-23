@@ -5,8 +5,8 @@
 //! and otherwise it goes when the expression it was made for ends, or
 //! when something in that expression returns early.
 
-use super::{Bound, Lower, R, is_part};
-use crate::check::is_place;
+use super::{Bound, Lower, R};
+use crate::check::{is_part, is_place};
 use crate::flow::{DropPoint, Event, Place, Set, Site, Step, Use, When, other_variants};
 use crate::resolve::LocalId;
 use crate::syntax::*;
@@ -25,7 +25,7 @@ pub(super) struct Open {
 impl Lower<'_> {
     /// Whether a value of `ty` may have to be dropped here.
     pub(super) fn needs_drop(&self, ty: &Ty) -> bool {
-        !self.t.is_copy(ty, self.def) && self.t.needs_drop(ty)
+        self.t.needs_drop_in(ty, self.def)
     }
 
     /// Starts expression `id`, which has temporaries of its own.

@@ -6,7 +6,7 @@
 //! words, low first (R19).
 
 use super::{Loc, Lower, R, Reg, width, words};
-use crate::check::is_place;
+use crate::check::{is_part, is_place};
 use crate::consts::{FALSE, TRUE, pow3, wrap};
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -30,7 +30,9 @@ impl Lower<'_, '_> {
         {
             return self.temporary(e);
         }
-        if is_place(self.t, e) {
+        // A field or element of a temporary, or what a box holds, is in
+        // memory as a place is.
+        if is_place(self.t, e) || is_part(e) {
             let loc = self.place(e)?;
             return Ok(self.read(&loc, &ty));
         }
@@ -44,15 +46,6 @@ impl Lower<'_, '_> {
             ExprKind::Cast { expr, .. } => self.cast(expr, &ty),
             ExprKind::Call { callee, args } => self.call(e, callee, args, None),
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None),
-            ExprKind::Field { .. }
-            | ExprKind::TupleField { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary { op: UnOp::Deref, .. } => {
-                // Their base is a temporary: a field or element of an
-                // aggregate value, or what a box holds.
-                let loc = self.place(e)?;
-                Ok(self.read(&loc, &ty))
-            }
             ExprKind::Try(x) => match self.try_payload(e, x)? {
                 Some(part) => Ok(self.read(&part, &ty)),
                 None => Ok(Vec::new()),

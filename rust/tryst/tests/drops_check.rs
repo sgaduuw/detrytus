@@ -9,8 +9,7 @@ const NOISY: &str = "struct Noisy { id: Word }
     fn eat(sink x: Noisy) {}\n";
 
 fn says(src: &str, msg: &str) {
-    let e = refused(&format!("{NOISY}{src}"));
-    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{src}");
+    common::says(&format!("{NOISY}{src}"), msg);
 }
 
 #[test]

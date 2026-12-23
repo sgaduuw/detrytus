@@ -57,12 +57,8 @@ impl Checker<'_> {
     ) -> R<Ty> {
         self.need_unsafe(line, format!("`{shown}`"))?;
         if args.len() != params.len() {
-            let n = params.len();
-            let s = if n == 1 { "" } else { "s" };
-            return self.err(
-                line,
-                format!("`{shown}` takes {n} argument{s}, but {} are given", args.len()),
-            );
+            let n = plural(params.len(), "argument");
+            return self.err(line, format!("`{shown}` takes {n}, but {} are given", args.len()));
         }
         let of = self.pointer(shown, params[0], matches!(b, "put" | "copy"), &args[0].expr)?;
         match b {

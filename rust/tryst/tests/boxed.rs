@@ -5,23 +5,12 @@ mod common;
 
 use common::*;
 
-const NOISY: &str = "
-static mut LOG: Word = 0;
-struct Noisy { id: Word }
-impl Drop for Noisy {
-    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
-}
-fn n(id: Word) -> Noisy { Noisy { id: id } }
-fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
-";
-
 fn log(b: &str) -> i64 {
-    exit(&format!("{NOISY}fn work() {{ {b} }}\nfn main() -> Word {{ work(); unsafe {{ LOG }} }}"))
+    log_with("", b)
 }
 
 fn says(b: &str, msg: &str) {
-    let e = refused(&format!("{NOISY}{b}"));
-    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{b}");
+    common::says(&format!("{NOISY}{b}"), msg);
 }
 
 #[test]

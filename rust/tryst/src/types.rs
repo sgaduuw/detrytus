@@ -436,9 +436,10 @@ pub fn holds_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> bool {
 pub fn collected_borrow(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
     let at = |t: &Ty| match t {
         Ty::Array(e, _) if holds_borrow(e, adts, norm) => At::Found((**e).clone()),
-        Ty::Adt(..) if adts.on_heap(t).is_some_and(|e| holds_borrow(e, adts, norm)) => {
-            At::Found(adts.on_heap(t).expect("asked above").clone())
-        }
+        Ty::Adt(..) => match adts.on_heap(t).filter(|e| holds_borrow(e, adts, norm)) {
+            Some(e) => At::Found(e.clone()),
+            None => At::Into,
+        },
         Ty::Slice(_) | Ty::Closure(..) => At::Past,
         _ => At::Into,
     };

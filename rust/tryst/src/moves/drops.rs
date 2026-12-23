@@ -100,16 +100,12 @@ impl Moves<'_> {
     /// Whether the body drops `l`: it owns its value, which may need it.
     fn owns(&self, l: LocalId) -> bool {
         let Some(local) = self.t.locals.get(l.0 as usize) else { return true };
-        let ours = match self.g.closure {
-            // What a closure moved in is its body's, which a call of it
-            // uses up; the rest of what it captured is its maker's.
-            Some(c) => self.t.adts.closures[c.0 as usize]
-                .captures
-                .iter()
-                .find(|k| k.place == l)
-                .map(|k| k.mode == CaptureMode::Move),
-            None => None,
-        };
+        // What a closure moved in is its body's, which a call of it uses
+        // up; the rest of what it captured is its maker's.
+        let ours = self.g.closure.and_then(|c| {
+            let captures = &self.t.adts.closures[c.0 as usize].captures;
+            captures.iter().find(|k| k.place == l).map(|k| k.mode == CaptureMode::Move)
+        });
         let owned = match local.kind {
             LocalKind::Let => !matches!(local.ty, Ty::Slice(_)),
             LocalKind::Param(mode) => mode == Mode::Sink,
@@ -119,7 +115,7 @@ impl Moves<'_> {
     }
 
     fn needs_drop(&self, ty: &Ty) -> bool {
-        !self.t.is_copy(ty, self.g.def) && self.t.needs_drop(ty)
+        self.t.needs_drop_in(ty, self.g.def)
     }
 
     /// The type of local `l`, one of the graph's own temporaries included.

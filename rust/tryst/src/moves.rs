@@ -93,12 +93,6 @@ impl State {
     }
 }
 
-/// Collects the first error on the last pass.
-#[derive(Default)]
-struct Out {
-    errors: Vec<Error>,
-}
-
 struct Moves<'a> {
     t: &'a Typed,
     g: &'a Cfg,
@@ -107,19 +101,19 @@ struct Moves<'a> {
 impl Moves<'_> {
     fn run(&self) -> Result<Drops, Error> {
         let ins = self.fixpoint();
-        let (mut out, mut drops) = (Out::default(), Drops::default());
+        let (mut errors, mut drops) = (Vec::new(), Drops::default());
         for (n, node) in self.g.nodes.iter().enumerate() {
             let mut st = ins[n].clone();
             for ev in &node.events {
-                self.static_check(ev, &mut out);
+                self.static_check(ev, &mut errors);
                 if let Some(s) = st.as_mut() {
                     self.dropped(s, ev, &mut drops);
-                    self.transfer(s, ev, Some(&mut out));
+                    self.transfer(s, ev, Some(&mut errors));
                 }
             }
         }
         // Report the earliest in the source.
-        if let Some(e) = out.errors.into_iter().min_by_key(|e| e.line) {
+        if let Some(e) = errors.into_iter().min_by_key(|e| e.line) {
             return Err(e);
         }
         // Which parts have a flag is known only now.
@@ -162,15 +156,15 @@ impl Moves<'_> {
         &self.t.program.locals[l.0 as usize].name
     }
 
-    fn err(&self, out: &mut Option<&mut Out>, line: usize, message: String) {
+    fn err(&self, out: &mut Option<&mut Vec<Error>>, line: usize, message: String) {
         if let Some(o) = out {
-            o.errors.push(self.g.error(line, message));
+            o.push(self.g.error(line, message));
         }
     }
 
     /// One event's effect on `st`; on the last pass (`out` given), its
     /// errors too.
-    fn transfer(&self, st: &mut State, ev: &Event, mut out: Option<&mut Out>) {
+    fn transfer(&self, st: &mut State, ev: &Event, mut out: Option<&mut Vec<Error>>) {
         match ev {
             Event::Declare(l, _) => st.declare(*l),
             Event::Open(_, made) => made.iter().for_each(|l| st.declare(*l)),
@@ -199,7 +193,7 @@ impl Moves<'_> {
 
     /// A read of `place`: it must be assigned on every path, and no part
     /// of it moved on any.
-    fn read(&self, st: &State, place: &Place, line: usize, out: &mut Option<&mut Out>) {
+    fn read(&self, st: &State, place: &Place, line: usize, out: &mut Option<&mut Vec<Error>>) {
         let l = place.root;
         if !st.must_init.contains(&l) {
             let on = if st.may_init.contains(&l) { " on every path" } else { "" };
@@ -220,7 +214,13 @@ impl Moves<'_> {
     }
 
     /// `place = value`.
-    fn assign(&self, st: &mut State, place: &Place, line: usize, out: &mut Option<&mut Out>) {
+    fn assign(
+        &self,
+        st: &mut State,
+        place: &Place,
+        line: usize,
+        out: &mut Option<&mut Vec<Error>>,
+    ) {
         let l = place.root;
         if place.steps.is_empty() {
             let local = &self.t.locals[l.0 as usize];
@@ -265,7 +265,7 @@ impl Moves<'_> {
     }
 
     /// What may never move, whatever the path: a borrow.
-    fn static_check(&self, ev: &Event, out: &mut Out) {
+    fn static_check(&self, ev: &Event, out: &mut Vec<Error>) {
         let Event::Use { place, how: Use::Move(site, _), line } = ev else { return };
         if let Some(message) = self.borrowed(place, *site).or_else(|| {
             let ty = types::name(&self.drops_itself(place)?, &self.t.program);
@@ -273,7 +273,7 @@ impl Moves<'_> {
                 "`{ty}` implements `Drop`, so no part of it can be moved out: its `drop` would find the part gone"
             ))
         }) {
-            out.errors.push(self.g.error(*line, message));
+            out.push(self.g.error(*line, message));
         }
     }
 

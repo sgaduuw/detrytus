@@ -5,11 +5,6 @@ mod common;
 
 use common::*;
 
-fn says(src: &str, msg: &str) {
-    let e = refused(src);
-    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{src}");
-}
-
 #[test]
 fn a_string_grows_and_is_read() {
     let src = r#"

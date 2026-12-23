@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::{Cfg, DropPoint, Ends, Event, Node, Place, Proj, ProjKind, Set, Site, Step, Use, When};
 use crate::Error;
 use crate::check::memory;
-use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_place};
+use crate::check::{Hold, LocalKind, Typed, compares, constant_index, is_part, is_place};
 use crate::lower::kept;
 use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
@@ -1862,18 +1862,6 @@ fn bindings(t: &Typed, p: &Pattern, path: Vec<Step>, out: &mut Vec<Bound>) {
         | PatKind::Range { .. }
         | PatKind::Path(_) => {}
     }
-}
-
-/// Whether `e` is a field, an element or a box's contents, of a place or
-/// of a temporary.
-fn is_part(e: &Expr) -> bool {
-    matches!(
-        e.kind,
-        ExprKind::Field { .. }
-            | ExprKind::TupleField { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary { op: UnOp::Deref, .. }
-    )
 }
 
 /// How a view holds what it views: as the `from` parameter's mode does.

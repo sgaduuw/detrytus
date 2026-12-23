@@ -6,14 +6,7 @@ mod common;
 
 use common::*;
 
-const NOISY: &str = "
-static mut LOG: Word = 0;
-struct Noisy { id: Word }
-impl Drop for Noisy {
-    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
-}
-fn n(id: Word) -> Noisy { Noisy { id: id } }
-fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
+const ROWS: &str = "
 fn ids(v: [Noisy]) -> Word { let mut t = 0; for x in v { t = t * 10 + x.id; } t }
 fn upto(k: Word) -> Vec[Noisy] {
     let mut v: Vec[Noisy] = Vec::new();
@@ -24,17 +17,15 @@ fn upto(k: Word) -> Vec[Noisy] {
 
 /// What `main` with this body gives.
 fn main_of(b: &str) -> i64 {
-    exit(&format!("{NOISY}fn main() -> Word {{ {b} }}"))
+    exit(&format!("{NOISY}{ROWS}fn main() -> Word {{ {b} }}"))
 }
 
-/// The log of a `work` with this body, its scope's end included.
 fn log(b: &str) -> i64 {
-    exit(&format!("{NOISY}fn work() {{ {b} }}\nfn main() -> Word {{ work(); unsafe {{ LOG }} }}"))
+    log_with(ROWS, b)
 }
 
 fn says(b: &str, msg: &str) {
-    let e = refused(&format!("{NOISY}{b}"));
-    assert!(e.contains(msg), "error {e:?} does not say {msg:?}\n{b}");
+    common::says(&format!("{NOISY}{ROWS}{b}"), msg);
 }
 
 // --- the methods --------------------------------------------------------------

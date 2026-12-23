@@ -27,13 +27,8 @@ impl Lower<'_, '_> {
         let writer = match &form.start {
             Some(start) => {
                 let (sym, sig) = self.instance(start)?;
-                let to = match dest {
-                    Some(d) => self.address_of(d),
-                    None => {
-                        let slot = self.allocate(&sig.ret);
-                        self.address_of(&slot)
-                    }
-                };
+                let at = dest.cloned().unwrap_or_else(|| self.allocate(&sig.ret));
+                let to = self.address_of(&at);
                 self.finish_call(&sym, &sig.ret, &[vec![to]], Some(to));
                 vec![to]
             }

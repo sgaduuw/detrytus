@@ -7,15 +7,8 @@ mod common;
 use common::*;
 use detrytus_core::Outcome;
 
-const NOISY: &str = "
-static mut LOG: Word = 0;
-struct Noisy { id: Word }
-impl Drop for Noisy {
-    fn drop(inout self) { unsafe { LOG = LOG * 10 + self.id; } }
-}
-fn n(id: Word) -> Noisy { Noisy { id: id } }
+const MORE: &str = "
 fn log() -> Word { unsafe { LOG } }
-fn note(d: Word) { unsafe { LOG = LOG * 10 + d; } }
 fn eat(sink x: Noisy) {}
 fn id(x: Noisy) -> Word { x.id }
 struct Pair { left: Noisy, right: Noisy }
@@ -25,7 +18,7 @@ fn maybe(ok: bool, d: Word) -> Option[Word] { if ok { Some(d) } else { None } }
 
 /// The log once `work`, the function `src` gives, has returned.
 fn logged(src: &str) -> i64 {
-    exit(&format!("{NOISY}{src}\nfn main() -> Word {{ work(); log() }}"))
+    exit(&format!("{NOISY}{MORE}{src}\nfn main() -> Word {{ work(); log() }}"))
 }
 
 /// The log of a `work` with this body.
