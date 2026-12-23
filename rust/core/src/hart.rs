@@ -811,9 +811,10 @@ impl Hart {
         let writes = bus.code_writes();
         if code.writes != writes {
             // Under strict `fence.i` the hart keeps what it decoded until
-            // its own `fence.i` (`Memory::strict_fence_i`, isa.md 7.12);
-            // it adopts the count either way, so later fetches hit.
-            if !bus.strict_fence_i() {
+            // its own `fence.i` (`Memory::strict_fence_i`, isa.md 7.12),
+            // or the cache's cap, which still applies; it adopts the
+            // count either way, so later fetches hit.
+            if !bus.strict_fence_i() || code.fetched.len() >= CODE_CACHE_MAX {
                 code.clear();
             }
             code.writes = writes;
