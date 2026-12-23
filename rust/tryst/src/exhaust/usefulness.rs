@@ -1,8 +1,11 @@
 //! The usefulness algorithm of Maranget, "Warnings for pattern matching"
 //! (2007), over constructors: `bool` has 2, `Trit` 3, an enum its
-//! variants, a struct one. Integers are ranges, split at the ends of the
-//! ranges the patterns name, so a set of ranges that covers the type is
-//! exhaustive and no value is ever listed.
+//! variants, a struct and a tuple one. A generic enum's or struct's fields
+//! are taken at the type arguments of the type matched, and a type
+//! parameter has no constructors: only `_` or a binding covers it.
+//! Integers are ranges, split at the ends of the ranges the patterns name,
+//! so a set of ranges that covers the type is exhaustive and no value is
+//! ever listed.
 //!
 //! A row, a pattern vector and a witness are stacks: the first column is
 //! the last element, so taking it and putting a constructor's fields in
@@ -49,21 +52,24 @@ impl Space<'_> {
         match ty {
             Ty::Bool => Some(2),
             Ty::Trit => Some(3),
-            Ty::Enum(id) => Some(self.t.adts.enums[id].len()),
-            Ty::Struct(_) => Some(1),
+            Ty::Adt(id, _) => Some(self.t.adts.enums.get(id).map_or(1, Vec::len)),
+            Ty::Tuple(_) => Some(1),
             _ => None,
         }
     }
 
-    /// The types of a constructor's fields.
+    /// The types of a constructor's fields, each projection made the
+    /// type its `impl` gives, so a field typed `T::K` has `K`'s values;
+    /// one of a parameter has no fixed few, and needs a wildcard.
     pub fn fields(&self, ty: &Ty, c: Ctor) -> Vec<Ty> {
         match (ty, c) {
-            (Ty::Enum(id), Ctor::Variant(i)) => {
-                self.t.adts.enums[id][i].iter().map(|f| f.ty.clone()).collect()
+            (Ty::Adt(id, args), Ctor::Variant(i)) if self.t.adts.enums.contains_key(id) => {
+                self.t.field_types(&self.t.adts.enums[id][i], args)
             }
-            (Ty::Struct(id), Ctor::Variant(_)) => {
-                self.t.adts.structs[id].iter().map(|f| f.ty.clone()).collect()
+            (Ty::Adt(id, args), Ctor::Variant(_)) => {
+                self.t.field_types(&self.t.adts.structs[id], args)
             }
+            (Ty::Tuple(elems), Ctor::Variant(_)) => elems.clone(),
             _ => Vec::new(),
         }
     }

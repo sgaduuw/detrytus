@@ -214,7 +214,7 @@ fn divides(q: Trits, r: Trits, a: Trits, b: Trits) -> bool {
 struct Gen { s: Word }
 
 fn next(inout g: Gen) -> Word {
-    g.s = g.s * 1640531527 + 2654435761;
+    g.s = g.s.wrapping_mul(1640531527).wrapping_add(2654435761);
     g.s
 }
 
@@ -250,7 +250,7 @@ fn pick(inout g: Gen, max: Word) -> Word {
             if k > 26 {
                 p = max;
             }
-            let v = clamp(p + below(inout g, 3) - 1, max);
+            let v = clamp(p.wrapping_add(below(inout g, 3)).wrapping_sub(1), max);
             if below(inout g, 2) == 0 { v } else { -v }
         }
         2 => clamp(next(inout g) % 10000, max),
@@ -416,10 +416,10 @@ fn word_matches_the_trit_model() {
         let ta = of_word(a);
         let tb = of_word(b);
 
-        expect(same(of_word(a + b), low(add(ta, tb), WORD_TRITS)), "+", i, a, b);
-        expect(same(of_word(a - b), low(add(ta, neg(tb)), WORD_TRITS)), "-", i, a, b);
+        expect(same(of_word(a.wrapping_add(b)), low(add(ta, tb), WORD_TRITS)), "+", i, a, b);
+        expect(same(of_word(a.wrapping_sub(b)), low(add(ta, neg(tb)), WORD_TRITS)), "-", i, a, b);
         let p = mul(ta, tb);
-        expect(same(of_word(a * b), low(p, WORD_TRITS)), "*", i, a, b);
+        expect(same(of_word(a.wrapping_mul(b)), low(p, WORD_TRITS)), "*", i, a, b);
         // trynum's mul_wide: the whole product, its low word and its high.
         expect(same(of_dword(a as DWord * b as DWord), p), "mul_wide", i, a, b);
 
@@ -505,10 +505,10 @@ fn dword_matches_the_trit_model() {
         let b = pick_dword(inout g);
         let ta = of_dword(a);
         let tb = of_dword(b);
-        expect_dword(same(of_dword(a + b), low(add(ta, tb), DWORD_TRITS)), "+", i, a, b);
-        expect_dword(same(of_dword(a - b), low(add(ta, neg(tb)), DWORD_TRITS)), "-", i, a, b);
+        expect_dword(same(of_dword(a.wrapping_add(b)), low(add(ta, tb), DWORD_TRITS)), "+", i, a, b);
+        expect_dword(same(of_dword(a.wrapping_sub(b)), low(add(ta, neg(tb)), DWORD_TRITS)), "-", i, a, b);
         let p = mul(ta, tb);
-        expect_dword(same(of_dword(a * b), low(p, DWORD_TRITS)), "*", i, a, b);
+        expect_dword(same(of_dword(a.wrapping_mul(b)), low(p, DWORD_TRITS)), "*", i, a, b);
         if b != 0 {
             let ok = divides(of_dword(a / b), of_dword(a % b), ta, tb);
             expect_dword(ok, "/ %", i, a, b);
@@ -539,10 +539,10 @@ fn tryte_matches_the_trit_model() {
         // to those.
         let ta = low(of_word(a), TRYTE_TRITS);
         let tb = low(of_word(b), TRYTE_TRITS);
-        expect(same(of_word((x + y) as Word), low(add(ta, tb), TRYTE_TRITS)), "+", i, a, b);
-        expect(same(of_word((x - y) as Word), low(add(ta, neg(tb)), TRYTE_TRITS)), "-", i, a, b);
+        expect(same(of_word(x.wrapping_add(y) as Word), low(add(ta, tb), TRYTE_TRITS)), "+", i, a, b);
+        expect(same(of_word(x.wrapping_sub(y) as Word), low(add(ta, neg(tb)), TRYTE_TRITS)), "-", i, a, b);
         let p = mul(ta, tb);
-        expect(same(of_word((x * y) as Word), low(p, TRYTE_TRITS)), "*", i, a, b);
+        expect(same(of_word(x.wrapping_mul(y) as Word), low(p, TRYTE_TRITS)), "*", i, a, b);
         if b != 0 {
             let ok = divides(of_word((x / y) as Word), of_word((x % y) as Word), ta, tb);
             expect(ok, "/ %", i, a, b);
@@ -768,9 +768,9 @@ fn dword_edges_match_the_trit_model() {
             let b = DWORD_EDGES[j];
             let ta = of_dword(a);
             let tb = of_dword(b);
-            expect_dword(same(of_dword(a + b), low(add(ta, tb), DWORD_TRITS)), "+", i, a, b);
-            expect_dword(same(of_dword(a - b), low(add(ta, neg(tb)), DWORD_TRITS)), "-", i, a, b);
-            expect_dword(same(of_dword(a * b), low(mul(ta, tb), DWORD_TRITS)), "*", i, a, b);
+            expect_dword(same(of_dword(a.wrapping_add(b)), low(add(ta, tb), DWORD_TRITS)), "+", i, a, b);
+            expect_dword(same(of_dword(a.wrapping_sub(b)), low(add(ta, neg(tb)), DWORD_TRITS)), "-", i, a, b);
+            expect_dword(same(of_dword(a.wrapping_mul(b)), low(mul(ta, tb), DWORD_TRITS)), "*", i, a, b);
             if b != 0 {
                 expect_dword(divides(of_dword(a / b), of_dword(a % b), ta, tb), "/ %", i, a, b);
             }

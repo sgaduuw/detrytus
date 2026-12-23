@@ -1,11 +1,11 @@
 //! Patterns (docs/tryst.md section 5): each checked against the type it
 //! matches, and the names it binds given their types and holds.
 
-use super::{Checker, Hold, LocalKind, LocalTy, R};
+use super::{Checker, Field, Hold, LocalKind, LocalTy, R};
 use crate::consts::fits;
-use crate::resolve::Def;
+use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
-use crate::types::Ty;
+use crate::types::{Ty, subst};
 
 impl Checker<'_> {
     /// Checks pattern `p` against a value of type `ty` held as `hold`, and
@@ -17,6 +17,25 @@ impl Checker<'_> {
             c.err(line, format!("{what} cannot match a value of type `{}`", c.show(ty)))
         };
         match &p.kind {
+            PatKind::Elems { pats, rest } => {
+                let Ty::Tuple(elems) = ty else {
+                    return mismatch(self, "a tuple pattern");
+                };
+                if pats.len() > elems.len() || (!rest && pats.len() != elems.len()) {
+                    return self.err(
+                        line,
+                        format!(
+                            "`{}` has {} elements, but the pattern has {}",
+                            self.show(ty),
+                            elems.len(),
+                            pats.len()
+                        ),
+                    );
+                }
+                for (q, t) in pats.iter().zip(elems) {
+                    self.pattern(q, t, hold)?;
+                }
+            }
             PatKind::Wild => {}
             PatKind::Bind(name) => match self.p.uses.get(&p.id) {
                 Some(Def::Const(c)) => {
@@ -33,7 +52,7 @@ impl Checker<'_> {
                     self.const_value(*c)?;
                 }
                 Some(Def::Variant(t, _)) => {
-                    if *ty != Ty::Enum(*t) {
+                    if !is_adt(ty, *t) {
                         return mismatch(self, &format!("`{name}`"));
                     }
                 }
@@ -78,7 +97,7 @@ impl Checker<'_> {
             }
             PatKind::Path(path) => match self.p.uses[&p.id] {
                 Def::Variant(t, i) => {
-                    if *ty != Ty::Enum(t) {
+                    if !is_adt(ty, t) {
                         return mismatch(self, &format!("`{}`", path.join("::")));
                     }
                     if self.variant_kind(t, i) != Some(true) {
@@ -96,14 +115,14 @@ impl Checker<'_> {
             PatKind::Tuple { path, pats, rest } => {
                 let shown = path.join("::");
                 let Def::Variant(t, i) = self.p.uses[&p.id] else { unreachable!("a variant") };
-                if *ty != Ty::Enum(t) {
+                if !is_adt(ty, t) {
                     return mismatch(self, &format!("`{shown}`"));
                 }
                 if self.variant_kind(t, i) != Some(false) {
                     return self
                         .err(line, format!("`{shown}` is not a variant with a list of values"));
                 }
-                let fields = self.adts.enums[&t][i].clone();
+                let fields = self.fields_at(&self.adts.enums[&t][i].clone(), ty);
                 if pats.len() > fields.len() || (!rest && pats.len() != fields.len()) {
                     return self.err(
                         line,
@@ -120,16 +139,17 @@ impl Checker<'_> {
             }
             PatKind::Struct { path, fields, rest } => {
                 let shown = path.join("::");
-                let (want, defs, owner) = match self.p.uses[&p.id] {
-                    Def::Struct(s) => (Ty::Struct(s), self.adts.structs[&s].clone(), s),
+                let (defs, owner) = match self.p.uses[&p.id] {
+                    Def::Struct(s) => (self.adts.structs[&s].clone(), s),
                     Def::Variant(t, i) if self.variant_kind(t, i).is_none() => {
-                        (Ty::Enum(t), self.adts.enums[&t][i].clone(), t)
+                        (self.adts.enums[&t][i].clone(), t)
                     }
                     _ => return self.err(line, format!("`{shown}` has no named fields")),
                 };
-                if *ty != want {
+                if !is_adt(ty, owner) {
                     return mismatch(self, &format!("`{shown}`"));
                 }
+                let defs = self.fields_at(&defs, ty);
                 let mut seen: Vec<&str> = Vec::new();
                 for fp in fields {
                     let Some(f) = defs.iter().find(|f| f.name == fp.name) else {
@@ -161,6 +181,16 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A generic type's fields at the arguments `ty`, an instance of it,
+    /// has.
+    fn fields_at(&self, fields: &[Field], ty: &Ty) -> Vec<Field> {
+        let Ty::Adt(_, args) = ty else { unreachable!("checked to be a struct or enum") };
+        fields
+            .iter()
+            .map(|f| Field { ty: self.normalize(&subst(&f.ty, args)), ..f.clone() })
+            .collect()
+    }
+
     fn int_pattern(&self, values: &[i128], ty: &Ty, line: usize) -> R<()> {
         if !ty.is_int() {
             return self
@@ -171,4 +201,9 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether `ty` is an instance of the struct or enum `id`.
+fn is_adt(ty: &Ty, id: ItemId) -> bool {
+    matches!(ty, Ty::Adt(t, _) if *t == id)
 }

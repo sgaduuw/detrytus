@@ -5,7 +5,7 @@
 //! operators and conversions, `call` calls, builtins and panics,
 //! `place` where values live and how memory is reached, `aggregate`
 //! structs, enums and arrays in memory, `matching` the `match`
-//! expression.
+//! expression, `mono` the instances of generic code.
 //!
 //! Values are evaluated in the order `crate::flow` lowers them (R37 M6):
 //! operands and arguments left to right, the right side of an assignment
@@ -21,12 +21,21 @@
 //! aggregate is built there directly (`aggregate`).
 
 mod aggregate;
+mod atomic;
 mod call;
+mod closure;
+mod compare;
+pub(crate) mod drop;
 mod dword;
 mod expr;
+mod format;
 mod matching;
+mod memory;
+pub(crate) mod mono;
 mod place;
+mod primitive;
 
+pub(crate) use aggregate::{struct_fields, variant_fields};
 pub(crate) use dword::{DIV, helper};
 pub(crate) use expr::split_dword;
 
@@ -35,12 +44,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use detrytus_tc::alloc;
 
 use crate::Error;
-use crate::check::{Sig, Typed};
+use crate::check::{Hold, LocalKind, Sig, Typed};
 use crate::emit::Data;
-use crate::resolve::{Def, LocalId};
+use crate::flow::When;
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
-use crate::types::Ty;
-use crate::walk::walk_body;
+use crate::types::{CaptureMode, Ty};
+use crate::walk::{walk_body, walk_expr};
 
 /// A register: virtual (`%...`), or a fixed one (`a0`, `s0`, `zero`).
 pub(crate) type Reg = &'static str;
@@ -65,8 +75,12 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
     match ty {
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::Float | Ty::Ptr(..) => Some(1),
         Ty::DWord | Ty::Slice(_) => Some(2),
-        Ty::Unit | Ty::Never => Some(0),
-        Ty::Array(..) | Ty::Struct(_) | Ty::Enum(_) => None,
+        // A function passed as a closure keeps nothing (abi.md 2.6).
+        Ty::Unit | Ty::Never | Ty::FnItem(..) => Some(0),
+        Ty::Array(..) | Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) => None,
+        Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
+            unreachable!("generic code is refused before lowering")
+        }
     }
 }
 
@@ -87,6 +101,14 @@ pub(crate) fn by_address(mode: Mode, ty: &Ty) -> bool {
         _ if mode == Mode::Inout => true,
         _ => width(ty).is_none(),
     }
+}
+
+/// Whether an operand of type `ty` that is a place is kept as an address
+/// or a view while later operands run (docs/tryst.md section 7), rather
+/// than read into registers at once. A type parameter may be either, so
+/// generic code is held to the first.
+pub(crate) fn kept(ty: &Ty) -> bool {
+    matches!(ty, Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..)) || by_address(Mode::Let, ty)
 }
 
 /// Where each word of an argument goes (abi.md 2.2).
@@ -136,17 +158,36 @@ pub(crate) struct Module<'a> {
     /// symbol, and the copies made, which number their labels.
     pub inlinable: BTreeMap<String, alloc::Inline>,
     pub inlined: usize,
+    /// How many calls of each function the code makes, by symbol, a
+    /// root's counted as more than one (`emit::call_sites`).
+    pub sites: HashMap<String, usize>,
     /// The helper functions the code calls (`dword::DIV`, `dword::REM`).
     pub helpers: BTreeSet<&'static str>,
+    /// The statics whose address emitted code takes (`place`), inlined
+    /// copies included. A crate's or the prelude's is data only if it is
+    /// here, as its functions are code only where called.
+    pub reached: BTreeSet<ItemId>,
+    /// A test build's: `+ - *` on an integer panic where they would wrap
+    /// (docs/tryst.md section 21).
+    pub trap_overflow: bool,
 }
 
-/// The most instructions, copies aside, of a function copied into its
-/// callers: tc's limit, where a call's own cost is about the same.
-const INLINE_MAX: usize = 4;
+/// The most instructions, copies aside, on the paths that return of a
+/// function copied into every caller (`alloc::inline_candidate`); one
+/// with a single call is copied whatever its size, as tc does, and left
+/// out once copied (`emit`). Chosen by measuring trylobite's file server
+/// (CONTEXT.md), counted after the back end folds constants: below it
+/// the chains of small reads stay calls, above it code grows and steps
+/// do not fall.
+const INLINE_MAX: usize = 40;
 
 pub(crate) struct Lower<'a, 'm> {
     t: &'a Typed,
     m: &'m mut Module<'a>,
+    /// The instance being lowered, whose types every checked type is
+    /// read at; none for a helper (`dword::helper`), which is no
+    /// function of the program's.
+    inst: Option<mono::Instance>,
     file: String,
     /// The function's assembly symbol.
     sym: String,
@@ -165,79 +206,171 @@ pub(crate) struct Lower<'a, 'm> {
     /// Where an aggregate result goes: the address the caller passed as
     /// a hidden first argument (abi.md 2.3).
     ret_slot: Option<Reg>,
-    /// The label of the bounds-check panic, made on first use.
-    oob: Option<String>,
+    /// The panics the function's checks jump to, by label, with their
+    /// messages: each made on first use, and emitted at the end.
+    panics: Vec<(String, &'static str)>,
+    drops: drop::State<'a>,
 }
 
-/// The function `f`, with signature `sig`, as the lines after its
-/// comment: its label and its code. `recv` is a method's receiver type.
+/// The instance `inst` as the lines after its comment: its label and its
+/// code.
 pub(crate) fn function(
     m: &mut Module,
     file: &str,
-    sym: &str,
-    f: &FnDef,
-    sig: &Sig,
-    recv: Option<Ty>,
+    inst: &mono::Instance,
     main: bool,
 ) -> R<Vec<String>> {
+    if inst.closure.is_some() {
+        return closure_code(m, file, inst);
+    }
+    if inst.drops {
+        return drop::function(m, file, inst);
+    }
     let t = m.t;
-    let mut l = Lower {
-        t,
-        m,
-        file: file.to_string(),
-        sym: sym.to_string(),
-        body: Vec::new(),
-        labels: 0,
-        slots: 0,
-        locals: HashMap::new(),
-        addressed: addressed(t, f),
-        loops: Vec::new(),
-        ret: sig.ret.clone(),
-        unit_main: main && sig.ret == Ty::Unit,
-        ret_slot: None,
-        oob: None,
-    };
-    let results = if l.unit_main { 1 } else { words(&sig.ret) };
-    let stack_params = l.params(f, sig, recv)?;
+    let f = mono::body(t, inst.def).expect("an instance has a body");
+    let sig = mono::sig(t, inst);
+    let mut l = Lower::new(m, file, inst, addressed(t, Code::Body(f.block)), &sig);
+    l.unit_main = main && sig.ret == Ty::Unit;
+    let mut params: Vec<(ExprId, Mode, Ty)> = Vec::new();
+    if let (Some(r), Some(ty)) = (f.receiver, mono::receiver(t, inst)) {
+        params.push((r.id, r.mode, ty));
+    }
+    params.extend(f.params.iter().zip(&sig.params).map(|(p, pt)| (p.id, p.mode, pt.ty.clone())));
+    let (stack_params, _) = l.params(params, false);
+    l.drops(f.block.id, When::Enter);
     let v = match l.ret_slot {
         // Built where the caller wants it.
         Some(slot) => {
-            l.stmts(&f.body)?;
-            if let Some(tail) = &f.body.tail {
-                l.init_at(&Loc::Mem(slot, 0), &sig.ret, tail)?;
+            l.stmts(f.block)?;
+            if let Some(tail) = &f.block.tail {
+                l.drops(tail.id, When::Open);
+                l.result_at(slot, tail)?;
             }
+            l.end_block(f.block);
             Vec::new()
         }
-        None => l.block(&f.body)?,
+        None => l.block(f.block)?,
     };
-    l.set_results(&v);
-    if let Some(oob) = l.oob.clone() {
-        l.emit(format!("j     {}$ret", l.sym));
-        l.label(&oob);
-        l.panic_with("index out of bounds");
+    l.drops(f.block.id, When::Leave);
+    l.finish(v, stack_params, main, f.line)
+}
+
+/// The code of a closure (abi.md 2.6): a function whose first argument,
+/// after an aggregate result's address, is the address of the closure's
+/// value, which holds what it captured; then the closure's parameters.
+/// Its body reads each capture where the value holds it, or through the
+/// address it holds.
+fn closure_code(m: &mut Module, file: &str, inst: &mono::Instance) -> R<Vec<String>> {
+    let t = m.t;
+    let c = inst.closure.expect("a closure's code");
+    let (cparams, body) = mono::closure_body(t, c);
+    let sig = mono::sig(t, inst);
+    let mut l = Lower::new(m, file, inst, addressed(t, Code::Closure(body)), &sig);
+    let params = cparams.iter().zip(&sig.params).map(|(p, pt)| (p.id, pt.mode, pt.ty.clone()));
+    let (stack_params, env) = l.params(params.collect(), true);
+    let env = env.expect("a closure's code takes its value");
+    // Its type here: as its body has it, at the instance's types.
+    let info = &t.adts.closures[c.0 as usize];
+    let Ty::Closure(_, args) = l.mono(&t.types[&info.expr]) else {
+        unreachable!("a closure's type")
+    };
+    let (offsets, _) = t.closure_layout(c, &args);
+    let fields = t.closure_fields(c, &args);
+    for ((k, off), field) in info.captures.iter().zip(offsets).zip(fields) {
+        let loc = if closure::held_by_address(k, &field) {
+            let p = l.vreg();
+            l.emit(format!("lw    {p}, {off}({env})"));
+            Loc::Mem(p, 0)
+        } else {
+            Loc::Mem(env, i128::from(off))
+        };
+        l.locals.insert(k.place, loc);
     }
-    let ret = format!("        j     {}$ret", l.sym);
-    if l.body.last() == Some(&ret) {
-        l.body.pop();
+    l.drops(body.id, When::Enter);
+    l.drops(body.id, When::Open);
+    let v = match l.ret_slot {
+        Some(slot) => {
+            l.result_at(slot, body)?;
+            Vec::new()
+        }
+        None => l.value_as(body, &sig.ret)?,
+    };
+    l.drops(body.id, When::Temps);
+    l.drops(body.id, When::Leave);
+    l.finish(v, stack_params, false, info.line)
+}
+
+impl<'a, 'm> Lower<'a, 'm> {
+    fn new(
+        m: &'m mut Module<'a>,
+        file: &str,
+        inst: &mono::Instance,
+        addressed: HashSet<LocalId>,
+        sig: &Sig,
+    ) -> Lower<'a, 'm> {
+        let t = m.t;
+        Lower {
+            t,
+            m,
+            inst: Some(inst.clone()),
+            file: file.to_string(),
+            sym: mono::symbol(t, inst),
+            body: Vec::new(),
+            labels: 0,
+            slots: 0,
+            locals: HashMap::new(),
+            addressed,
+            loops: Vec::new(),
+            ret: sig.ret.clone(),
+            unit_main: false,
+            ret_slot: None,
+            panics: Vec::new(),
+            drops: drop::State::new(t, inst),
+        }
     }
-    let body = std::mem::take(&mut l.body);
-    let (slots, m) = (l.slots, l.m);
-    let vregs = &mut *m.vregs;
-    let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
-        *vregs += 1;
-        alloc::vreg(*vregs)
-    });
-    if !main
-        && let Some(cost) = alloc::inline_cost(&body, slots, stack_params)
-        && cost <= INLINE_MAX
-    {
-        m.inlinable.insert(sym.to_string(), alloc::Inline { body: body.clone() });
+
+    /// The code's end, once its value `v` is made: the results, the
+    /// panics its checks jump to, a copy of it kept to put into its
+    /// callers if it is small, and its registers and frame.
+    fn finish(
+        mut self,
+        v: Vec<Reg>,
+        stack_params: bool,
+        main: bool,
+        line: usize,
+    ) -> R<Vec<String>> {
+        let results = if self.unit_main { 1 } else { words(&self.ret) };
+        self.set_results(&v);
+        if !self.panics.is_empty() {
+            self.emit(format!("j     {}$ret", self.sym));
+            for (label, message) in std::mem::take(&mut self.panics) {
+                self.label(&label);
+                self.panic_with(message);
+            }
+        }
+        let ret = format!("        j     {}$ret", self.sym);
+        if self.body.last() == Some(&ret) {
+            self.body.pop();
+        }
+        let Lower { body, slots, m, sym, file, .. } = self;
+        let vregs = &mut *m.vregs;
+        let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
+            *vregs += 1;
+            alloc::vreg(*vregs)
+        });
+        if !main
+            && let Some((copy, cost)) =
+                alloc::inline_candidate(&sym, &body, results, slots, stack_params)
+            && (cost <= INLINE_MAX || m.sites.get(&sym) == Some(&1))
+        {
+            m.inlinable.insert(sym.clone(), alloc::Inline { body: copy });
+        }
+        let done = alloc::finish(alloc::Func { name: &sym, results, slots, stack_params, body })
+            .map_err(|e| Error::new(&file, line, e))?;
+        let mut out = vec![format!("{sym}:")];
+        out.extend(br3_reach(&sym, done));
+        Ok(out)
     }
-    let done = alloc::finish(alloc::Func { name: sym, results, slots, stack_params, body })
-        .map_err(|e| Error::new(file, f.line, e))?;
-    let mut out = vec![format!("{sym}:")];
-    out.extend(br3_reach(sym, done));
-    Ok(out)
 }
 
 /// The comment a `Trit` match puts before its `br3`, then `file:line`.
@@ -276,24 +409,67 @@ fn br3_reach(sym: &str, code: Vec<String>) -> Vec<String> {
     out
 }
 
-/// The locals of `f` passed `inout` by name, which need an address.
-fn addressed(t: &Typed, f: &FnDef) -> HashSet<LocalId> {
+/// Code to lower: a function's body, or a closure's.
+enum Code<'a> {
+    Body(&'a Block),
+    Closure(&'a Expr),
+}
+
+/// The locals of `code` that need an address: those passed `inout` by
+/// name, as an argument or a receiver, those a place given to `builtin::addr` or `addr_mut` starts from
+/// (section 22), and those a closure borrows other than a slice, which it
+/// holds by address (abi.md 2.6).
+fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
     let mut out = HashSet::new();
-    let _ = walk_body(&f.body, &mut |e: &Expr| -> Result<(), ()> {
-        let args = match &e.kind {
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args,
+    let mut f = |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Closure { .. } = e.kind {
+            let Ty::Closure(c, _) = &t.types[&e.id] else { unreachable!("a closure's type") };
+            let borrowed = t.adts.closures[c.0 as usize].captures.iter().filter(|k| {
+                matches!(k.mode, CaptureMode::Let | CaptureMode::Inout)
+                    && !matches!(k.ty, Ty::Slice(_))
+            });
+            out.extend(borrowed.map(|k| k.place));
+            return Ok(());
+        }
+        if let ExprKind::MethodCall { recv, .. } = &e.kind
+            && let ExprKind::Path(_) = recv.kind
+            && let Some(Def::Local(l)) = t.program.uses.get(&recv.id)
+            && !matches!(t.types[&recv.id], Ty::Slice(_))
+            && let Some(sig) = t.methods.get(&e.id).and_then(|d| t.sigs.get(d))
+            && sig.receiver.is_some_and(|(m, _)| m == Mode::Inout)
+        {
+            out.insert(*l);
+        }
+        let (args, taken) = match &e.kind {
+            ExprKind::Call { callee, args } => {
+                let b = t.program.uses.get(&callee.id);
+                (args, matches!(b, Some(Def::Builtin("addr" | "addr_mut"))))
+            }
+            ExprKind::MethodCall { args, .. } => (args, false),
             _ => return Ok(()),
         };
-        for a in args.iter().filter(|a| a.inout) {
-            if let ExprKind::Path(_) = a.expr.kind
-                && let Some(Def::Local(l)) = t.program.uses.get(&a.expr.id)
-                && !matches!(t.types[&a.expr.id], Ty::Slice(_))
+        for a in args.iter().filter(|a| a.inout || taken) {
+            let mut root = &a.expr;
+            while let ExprKind::Field { expr, .. }
+            | ExprKind::TupleField { expr, .. }
+            | ExprKind::Index { expr, .. } = &root.kind
+            {
+                root = expr;
+            }
+            if let ExprKind::Path(_) = root.kind
+                && let Some(Def::Local(l)) = t.program.uses.get(&root.id)
+                && !matches!(t.types[&root.id], Ty::Slice(_))
+                && (taken || std::ptr::eq(root, &a.expr))
             {
                 out.insert(*l);
             }
         }
         Ok(())
-    });
+    };
+    let _ = match code {
+        Code::Body(b) => walk_body(b, &mut f),
+        Code::Closure(e) => walk_expr(e, &mut f),
+    };
     out
 }
 
@@ -313,6 +489,18 @@ impl<'a> Lower<'a, '_> {
         format!("{}${}", self.sym, self.labels)
     }
 
+    /// The label a check jumps to to panic with `message`, made on first
+    /// use as the function's `$` and `name`; the function ends with the
+    /// panic there.
+    fn panic_label(&mut self, name: &str, message: &'static str) -> String {
+        if let Some((label, _)) = self.panics.iter().find(|(_, m)| *m == message) {
+            return label.clone();
+        }
+        let label = format!("{}${name}", self.sym);
+        self.panics.push((label.clone(), message));
+        label
+    }
+
     fn vreg(&mut self) -> Reg {
         *self.m.vregs += 1;
         alloc::vreg(*self.m.vregs)
@@ -322,16 +510,45 @@ impl<'a> Lower<'a, '_> {
         (0..n).map(|_| self.vreg()).collect()
     }
 
+    /// `e`'s type in this instance.
     fn ty(&self, e: &Expr) -> Ty {
-        self.t.types[&e.id].clone()
+        self.mono(&self.t.types[&e.id])
+    }
+
+    /// A checked type, written in the parameters of the instance's item,
+    /// at the instance's types.
+    fn mono(&self, ty: &Ty) -> Ty {
+        match &self.inst {
+            Some(inst) => mono::concrete(self.t, inst, ty),
+            None => ty.clone(),
+        }
+    }
+
+    /// The type of local `l` in this instance.
+    fn local_ty(&self, l: LocalId) -> Ty {
+        self.mono(&self.t.locals[l.0 as usize].ty)
     }
 
     /// Frame room for a value of `ty`: its place, from `s0` (abi.md 2.4:
     /// `ra` at -3, the caller's `s0` at -6, locals below), centred on a
     /// word when it is word-aligned and starting at the slot's lowest
     /// tryte otherwise (abi.md 1.2).
+    ///
+    /// A slot is never given to anything else for the rest of the
+    /// function. That keeps ruling V: a temporary lives until the
+    /// outermost call of its statement returns, so a view of one passed
+    /// straight to a call (`two(mk(1).words(), mk(50).words())`) reads
+    /// it intact. Reusing slots must keep that span.
+    ///
+    /// A value of no size gets no slot and the address 0, which nothing
+    /// is read or written through (abi.md 1.1: an empty slice may have
+    /// any address). An address from `s0` would assume a frame pointer
+    /// that a function with no other slot never sets up.
     fn allocate(&mut self, ty: &Ty) -> Loc {
-        let layout = self.t.adts.layout(ty);
+        let layout = self.t.layout(ty);
+        if layout.size == 0 {
+            return Loc::Mem("zero", 0);
+        }
         self.slots += (i128::from(layout.size) + 2) / 3;
         let centre = -3 * (2 + self.slots);
         Loc::Mem("s0", if layout.word_aligned { centre } else { centre - 1 })
@@ -350,32 +567,33 @@ impl<'a> Lower<'a, '_> {
 
     // --- the function ----------------------------------------------------------
 
-    /// Binds the receiver and parameters from where the caller put them,
-    /// after the hidden address of an aggregate result; whether any came
-    /// on the stack.
-    fn params(&mut self, f: &FnDef, sig: &Sig, recv: Option<Ty>) -> R<bool> {
-        let hidden = usize::from(width(&sig.ret).is_none());
-        let mut params: Vec<(ExprId, Mode, Ty, usize)> = Vec::new();
-        if let (Some(r), Some(ty)) = (&f.receiver, recv) {
-            params.push((r.id, r.mode, ty, r.line));
-        }
-        for (p, pt) in f.params.iter().zip(&sig.params) {
-            params.push((p.id, p.mode, pt.ty.clone(), p.line));
-        }
-        let widths: Vec<usize> = std::iter::repeat_n(1, hidden)
-            .chain(params.iter().map(|(_, mode, ty, _)| {
+    /// Binds the parameters (the receiver first, for a method) from where
+    /// the caller put them, after the hidden address of an aggregate
+    /// result and, for a closure's code (`env`), the address of the
+    /// closure's value, which it gives; and whether any came on the stack.
+    fn params(&mut self, params: Vec<(ExprId, Mode, Ty)>, env: bool) -> (bool, Option<Reg>) {
+        let hidden = usize::from(width(&self.ret).is_none());
+        let widths: Vec<usize> = std::iter::repeat_n(1, hidden + usize::from(env))
+            .chain(params.iter().map(|(_, mode, ty)| {
                 if by_address(*mode, ty) { 1 } else { width(ty).expect("by value: a scalar") }
             }))
             .collect();
-        let mut slots = arg_slots(&widths);
+        let mut slots = arg_slots(&widths).into_iter();
         if hidden == 1 {
             let slot = self.vreg();
             self.emit(format!("mv    {slot}, a0"));
             self.ret_slot = Some(slot);
-            slots.remove(0);
+            slots.next();
         }
+        // The first or second word: always a register.
+        let env = env.then(|| {
+            slots.next();
+            let r = self.vreg();
+            self.emit(format!("mv    {r}, {}", ARGS[hidden]));
+            r
+        });
         let mut stack = false;
-        for ((id, mode, ty, _), places) in params.into_iter().zip(slots) {
+        for ((id, mode, ty), places) in params.into_iter().zip(slots) {
             let regs = self.vregs(places.len());
             for (r, s) in regs.iter().zip(&places) {
                 match s {
@@ -400,7 +618,7 @@ impl<'a> Lower<'a, '_> {
             };
             self.locals.insert(local, loc);
         }
-        Ok(stack)
+        (stack, env)
     }
 
     /// Leaves a function's result in `a0` (and `a1`); `main` giving `()`
@@ -427,20 +645,53 @@ impl<'a> Lower<'a, '_> {
     /// A block's value: its tail's, or nothing.
     fn block(&mut self, b: &Block) -> R<Vec<Reg>> {
         self.stmts(b)?;
-        match &b.tail {
-            Some(e) => self.value(e),
-            None => Ok(Vec::new()),
+        let v = match &b.tail {
+            Some(e) => {
+                self.drops(e.id, When::Open);
+                self.value(e)?
+            }
+            None => Vec::new(),
+        };
+        self.end_block(b);
+        Ok(v)
+    }
+
+    /// Drops what goes when a block's value is made.
+    fn end_block(&mut self, b: &Block) {
+        if let Some(e) = &b.tail {
+            self.drops(e.id, When::Temps);
         }
+        self.drops(b.id, When::Scope);
     }
 
     /// A block's statements, its tail left out.
     fn stmts(&mut self, b: &Block) -> R<()> {
         for s in &b.stmts {
+            let e = match s {
+                Stmt::Let { init, .. } => init.as_ref(),
+                Stmt::LetPat { init, .. } => Some(init),
+                Stmt::Expr { expr, .. } => Some(expr),
+            };
+            if let Some(e) = e {
+                self.drops(e.id, When::Open);
+            }
             match s {
-                Stmt::Let { id, init, .. } => self.let_stmt(*id, init.as_ref())?,
+                Stmt::Let { id, init, .. } => {
+                    self.let_stmt(*id, init.as_ref())?;
+                    self.drops(*id, When::Bound);
+                    // `let _`, whose value goes at once.
+                    self.drops(*id, When::Scope);
+                }
+                Stmt::LetPat { pat, init, .. } => {
+                    self.let_pattern(pat, init)?;
+                    self.drops(pat.id, When::Bound);
+                }
                 Stmt::Expr { expr, .. } => {
                     self.value(expr)?;
                 }
+            }
+            if let Some(e) = e {
+                self.drops(e.id, When::Temps);
             }
         }
         Ok(())
@@ -448,7 +699,7 @@ impl<'a> Lower<'a, '_> {
 
     fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>) -> R<()> {
         let local = self.t.program.bindings[&id];
-        let ty = self.t.locals[local.0 as usize].ty.clone();
+        let ty = self.local_ty(local);
         let loc = match width(&ty) {
             None => {
                 let loc = self.allocate(&ty);
@@ -481,7 +732,7 @@ impl<'a> Lower<'a, '_> {
         let end = self.new_label();
         for link in links {
             let next = self.new_label();
-            self.branch(&link.cond, &next, false)?;
+            self.condition(&link.cond, &next)?;
             let v = self.block(&link.then)?;
             self.copy_into(&out, &v);
             self.emit(format!("j     {end}"));
@@ -501,7 +752,7 @@ impl<'a> Lower<'a, '_> {
         let exit = self.new_label();
         self.label(&head);
         if let Some(c) = cond {
-            self.branch(c, &exit, false)?;
+            self.condition(c, &exit)?;
         }
         self.loops.push((head.clone(), exit.clone()));
         self.block(body)?;
@@ -513,9 +764,18 @@ impl<'a> Lower<'a, '_> {
 
     /// `for var in lo..hi`: `hi` is evaluated once, before the first
     /// round, and the variable counts up to `hi - 1`.
-    fn for_loop(&mut self, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+    fn for_loop(&mut self, e: &Expr, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+        if self.t.calls.contains_key(&e.id) {
+            return self.for_iterator(e, var, iter, body);
+        }
+        // A range `a..b` has no type of its own: only its ends do.
+        if self.t.types.contains_key(&iter.id)
+            && let Ty::Slice(elem) = self.ty(iter)
+        {
+            return self.for_slice(var, iter, &elem, body);
+        }
         let ExprKind::Range { lo: Some(lo), hi: Some(hi) } = &iter.kind else {
-            unreachable!("the checker allows only `a..b` in a `for`")
+            unreachable!("the checker allows only `a..b` and slices in a `for`")
         };
         let lo = self.value_as(lo, &Ty::Word)?[0];
         let hi = self.value_as(hi, &Ty::Word)?[0];
@@ -524,8 +784,17 @@ impl<'a> Lower<'a, '_> {
         let (head, step, exit) = (self.new_label(), self.new_label(), self.new_label());
         self.label(&head);
         self.emit(format!("bge   {i}, {hi}, {exit}"));
-        // The variable is immutable, so it can be the counter itself.
-        self.locals.insert(self.t.program.bindings[&var], Loc::Regs(vec![i]));
+        // The variable is immutable, so it can be the counter itself,
+        // unless its address is taken: then each round copies it home.
+        let local = self.t.program.bindings[&var];
+        let home = if self.addressed.contains(&local) {
+            let home = self.allocate(&Ty::Word);
+            self.write(&home, &Ty::Word, &[i]);
+            home
+        } else {
+            Loc::Regs(vec![i])
+        };
+        self.locals.insert(local, home);
         self.loops.push((step.clone(), exit.clone()));
         self.block(body)?;
         self.loops.pop();
@@ -536,22 +805,112 @@ impl<'a> Lower<'a, '_> {
         Ok(())
     }
 
-    fn return_expr(&mut self, v: Option<&Expr>) -> R<()> {
+    /// `for x in v` over a slice (section 25): no iterator is made; the
+    /// loop counts the elements and keeps a pointer to the one it is at.
+    /// The variable is that element where it lies, except a `Copy`
+    /// scalar seen through a `let` borrow, which is read into registers
+    /// each round: the slice is borrowed for the loop, so nothing changes
+    /// it while the copy is used.
+    fn for_slice(&mut self, var: ExprId, iter: &Expr, elem: &Ty, body: &Block) -> R<()> {
+        let s = self.value(iter)?;
+        let (at, len) = (self.vreg(), s[1]);
+        self.emit(format!("mv    {at}, {}", s[0]));
+        let i = self.int(0);
+        let size = i128::from(self.t.layout(elem).size);
+        let local = self.t.program.bindings[&var];
+        let exclusive = self.t.locals[local.0 as usize].kind == LocalKind::For(Hold::Exclusive);
+        let copied = match width(elem) {
+            Some(n) if !exclusive && !self.addressed.contains(&local) => Some(self.vregs(n)),
+            _ => None,
+        };
+        let home = match &copied {
+            Some(rs) => Loc::Regs(rs.clone()),
+            None => Loc::Mem(at, 0),
+        };
+        self.locals.insert(local, home.clone());
+        let (head, step, exit) = (self.new_label(), self.new_label(), self.new_label());
+        self.label(&head);
+        self.emit(format!("bge   {i}, {len}, {exit}"));
+        if copied.is_some() {
+            let v = self.read(&Loc::Mem(at, 0), elem);
+            self.write(&home, elem, &v);
+        }
+        self.loops.push((step.clone(), exit.clone()));
+        self.block(body)?;
+        self.loops.pop();
+        self.label(&step);
+        self.emit(format!("addi  {i}, {i}, 1"));
+        self.emit(format!("addi  {at}, {at}, {size}"));
+        self.emit(format!("j     {head}"));
+        self.label(&exit);
+        Ok(())
+    }
+
+    /// `for x in it` over an iterator (section 25): the iterator is moved
+    /// into a temporary, and each round calls its `next`, the call the
+    /// checker recorded under the loop, into a slot of its own; `Some`'s
+    /// payload moves into the variable.
+    fn for_iterator(&mut self, e: &Expr, var: ExprId, iter: &Expr, body: &Block) -> R<()> {
+        let ty = self.ty(iter);
+        let it = self.allocate(&ty);
+        self.init_at(&it, &ty, iter)?;
+        let (sym, sig) = self.callee(e)?;
+        let opt = sig.ret;
+        let Ty::Adt(_, args) = &opt else { unreachable!("`next` gives an `Option`") };
+        let item = args[0].clone();
+        let slot = self.allocate(&opt);
+        let some = self.variant_index(&opt, "Some");
+        let at = i128::from(self.variant_fields(&opt, some).1[0]);
+        let local = self.t.program.bindings[&var];
+        let home = match width(&item) {
+            Some(n) if !self.addressed.contains(&local) => Loc::Regs(self.vregs(n)),
+            _ => self.allocate(&item),
+        };
+        self.locals.insert(local, home.clone());
+        let (head, exit) = (self.new_label(), self.new_label());
+        self.label(&head);
+        let (dest, recv) = (self.address_of(&slot), self.address_of(&it));
+        self.finish_call(&sym, &opt, &[vec![dest], vec![recv]], Some(dest));
+        let Loc::Mem(b, o) = slot else { unreachable!("an `Option` lives in memory") };
+        let tag = self.tag(b, o, &opt);
+        let k = self.int(some as i128);
+        self.emit(format!("bne   {tag}, {k}, {exit}"));
+        let payload = Loc::Mem(b, o + at);
+        match &home {
+            Loc::Regs(_) => {
+                let v = self.read(&payload, &item);
+                self.write(&home, &item, &v);
+            }
+            Loc::Mem(..) => self.copy(&home, &payload, &item),
+        }
+        self.drops(var, When::Bound);
+        self.loops.push((head.clone(), exit.clone()));
+        self.block(body)?;
+        self.drops(var, When::Scope);
+        self.loops.pop();
+        self.emit(format!("j     {head}"));
+        self.label(&exit);
+        Ok(())
+    }
+
+    fn return_expr(&mut self, e: &Expr, v: Option<&Expr>) -> R<()> {
         let ret = self.ret.clone();
         let vals = match (v, self.ret_slot) {
             (Some(x), Some(slot)) => {
-                self.init_at(&Loc::Mem(slot, 0), &ret, x)?;
+                self.result_at(slot, x)?;
                 Vec::new()
             }
             (Some(x), None) => self.value_as(x, &ret)?,
             (None, _) => Vec::new(),
         };
+        self.drops(e.id, When::Exit);
         self.set_results(&vals);
         self.emit(format!("j     {}$ret", self.sym));
         Ok(())
     }
 
-    fn break_or_continue(&mut self, brk: bool) {
+    fn break_or_continue(&mut self, e: &Expr, brk: bool) {
+        self.drops(e.id, When::Exit);
         let (cont, exit) = self.loops.last().cloned().expect("the checker keeps these in loops");
         self.emit(format!("j     {}", if brk { exit } else { cont }));
     }

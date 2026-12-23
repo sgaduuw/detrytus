@@ -1,19 +1,22 @@
-//! `match` (docs/tryst.md section 5). A `Trit` goes to its arm with one
-//! `br3` and a `bool` with one branch, each value's arm known at compile
-//! time; other scalars try the arms in order. An enum or a struct is
-//! matched where it lies in memory, arm by arm, an enum by its tag first,
-//! then each part a pattern names.
+//! `match` (docs/tryst.md section 5), and its one-pattern forms: a `let`
+//! pattern, `if let`, `while let` and `?` (sections 16 and 18). A `Trit`
+//! goes to its arm with one `br3` and a `bool` with one branch, each
+//! value's arm known at compile time; other scalars try the arms in order.
+//! An enum, a struct or a tuple is matched where it lies in memory, arm by
+//! arm, an enum by its tag first, then each part a pattern names.
 
 use super::{Loc, Lower, R, Reg, width, words};
 use crate::check::{Hold, LocalKind};
 use crate::consts::{FALSE, TRUE};
-use crate::resolve::{Def, ItemId};
+use crate::flow::When;
+use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Field, Ty};
 
 impl Lower<'_, '_> {
     pub(super) fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
+        self.drops(scrutinee.id, When::Open);
         if width(&ty).is_none() {
             return self.match_memory(e, scrutinee, arms);
         }
@@ -95,19 +98,50 @@ impl Lower<'_, '_> {
         out: &[Reg],
         end: &str,
     ) -> R<()> {
-        for arm in arms {
+        for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
+            let start = self.body.len();
             self.test(&arm.pat, ty, v, &next);
+            let tested = start..self.body.len();
             self.arm(arm, bound, out, end)?;
-            self.label(&next);
+            self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         Ok(())
     }
 
+    /// The label a failed test of an arm's pattern jumps to, after the
+    /// arm: the next arm's test, or, after the last arm, a panic. The
+    /// exhaustiveness check leaves no value for a failed test of the last
+    /// arm, but the back end cannot know that: on to the match's end,
+    /// that path would reach it with no result, which would then be live
+    /// from the function's start, and a chain of matches (each `unwrap`
+    /// of `x.checked_add(1).unwrap()...`) would hold every link's result
+    /// at once. The panic is a cold block, put after the return and kept
+    /// once a function; it is made only if the test (the lines `tested`)
+    /// jumps to `next`.
+    fn after_arm(&mut self, next: &str, last: bool, tested: std::ops::Range<usize>) {
+        self.label(next);
+        let jumps =
+            || self.body[tested.clone()].iter().any(|l| l.split([' ', ',']).any(|t| t == next));
+        if last && jumps() {
+            self.panic_with("no arm matched");
+        }
+    }
+
     fn arm(&mut self, arm: &Arm, bound: &Loc, out: &[Reg], end: &str) -> R<()> {
         self.bind(&arm.pat, bound);
+        self.arm_value(arm, out, end)
+    }
+
+    /// An arm's value, once its names are bound, and on to the match's end.
+    fn arm_value(&mut self, arm: &Arm, out: &[Reg], end: &str) -> R<()> {
+        self.drops(arm.pat.id, When::Bound);
+        self.drops(arm.body.id, When::Open);
         let v = self.value(&arm.body)?;
         self.copy_into(out, &v);
+        self.drops(arm.body.id, When::Temps);
+        self.drops(arm.pat.id, When::Scope);
+        self.drops(arm.pat.id, When::Subject);
         self.emit(format!("j     {end}"));
         Ok(())
     }
@@ -115,6 +149,7 @@ impl Lower<'_, '_> {
     /// Whether pattern `p` matches the constant `x` (a `Trit` or `bool`).
     fn matches_value(&self, p: &Pattern, x: i128) -> bool {
         match &p.kind {
+            PatKind::Elems { .. } => unreachable!("a tuple is matched in memory"),
             PatKind::Wild => true,
             PatKind::Bind(_) => match self.t.program.uses.get(&p.id) {
                 Some(Def::Const(c)) => self.t.consts[c] == x,
@@ -136,6 +171,7 @@ impl Lower<'_, '_> {
             s.compare(BinOp::Ne, ty, v, &c, fail, true);
         };
         match &p.kind {
+            PatKind::Elems { .. } => unreachable!("a tuple is matched in memory"),
             PatKind::Wild => {}
             PatKind::Bind(_) => {
                 if let Some(Def::Const(c)) = self.t.program.uses.get(&p.id) {
@@ -176,13 +212,33 @@ impl Lower<'_, '_> {
     fn bind(&mut self, p: &Pattern, bound: &Loc) {
         match &p.kind {
             PatKind::Bind(_) => {
-                if let Some(l) = self.t.program.bindings.get(&p.id) {
-                    self.locals.insert(*l, bound.clone());
+                if let Some(&l) = self.t.program.bindings.get(&p.id) {
+                    let home = self.bound_home(l, bound);
+                    self.locals.insert(l, home);
                 }
             }
             PatKind::Or(alts) => alts.iter().for_each(|a| self.bind(a, bound)),
             _ => {}
         }
+    }
+
+    /// Where binding `l` of the value in `bound` lives: there, unless the
+    /// value is in registers and the binding's address is taken (section
+    /// 22). Then it is copied home to memory, as `bind_at` does. The
+    /// alternatives of an or-pattern share one binding, so it has one
+    /// home, made by the first and written by each.
+    fn bound_home(&mut self, l: LocalId, bound: &Loc) -> Loc {
+        let Loc::Regs(v) = bound else { return bound.clone() };
+        if !self.addressed.contains(&l) {
+            return bound.clone();
+        }
+        let ty = self.local_ty(l);
+        let home = match self.locals.get(&l) {
+            Some(home @ Loc::Mem(..)) => home.clone(),
+            _ => self.allocate(&ty),
+        };
+        self.write(&home, &ty, v);
+        home
     }
 
     fn binds_exclusive(&self, p: &Pattern) -> bool {
@@ -204,13 +260,13 @@ impl Lower<'_, '_> {
         let (b, o) = self.memory(scrutinee)?;
         let out = self.vregs(words(&self.ty(e)));
         let end = self.new_label();
-        for arm in arms {
+        for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
+            let start = self.body.len();
             self.test_at(&arm.pat, &ty, b, o, &next);
-            let v = self.value(&arm.body)?;
-            self.copy_into(&out, &v);
-            self.emit(format!("j     {end}"));
-            self.label(&next);
+            let tested = start..self.body.len();
+            self.arm_value(arm, &out, &end)?;
+            self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         self.label(&end);
         Ok(out)
@@ -221,6 +277,14 @@ impl Lower<'_, '_> {
     /// part fails is never read: its arm is not taken.
     fn test_at(&mut self, p: &Pattern, ty: &Ty, b: Reg, o: i128, fail: &str) {
         match &p.kind {
+            PatKind::Elems { pats, .. } => {
+                // A trailing `..` leaves out the elements after `pats`.
+                let Ty::Tuple(ts) = ty else { unreachable!("a tuple pattern on a tuple") };
+                let offsets = self.t.tuple_layout(ts).0;
+                for ((q, et), at) in pats.iter().zip(ts).zip(offsets) {
+                    self.test_at(q, et, b, o + i128::from(at), fail);
+                }
+            }
             PatKind::Wild => {}
             PatKind::Bind(_) if self.t.program.bindings.contains_key(&p.id) => {
                 self.bind_at(p, ty, b, o);
@@ -244,31 +308,27 @@ impl Lower<'_, '_> {
                 self.test(p, ty, &v, fail);
             }
             PatKind::Bind(_) | PatKind::Path(_) => {
-                let Def::Variant(t, i) = self.t.program.uses[&p.id] else {
+                let Def::Variant(_, i) = self.t.program.uses[&p.id] else {
                     unreachable!("an enum's unit variant")
                 };
-                self.tag_is(b, o, t, i, fail);
+                self.tag_is(b, o, ty, i, fail);
             }
             PatKind::Tuple { pats, .. } => {
-                let Def::Variant(t, i) = self.t.program.uses[&p.id] else {
+                let Def::Variant(_, i) = self.t.program.uses[&p.id] else {
                     unreachable!("a variant")
                 };
-                self.tag_is(b, o, t, i, fail);
-                let fields = self.t.adts.enums[&t][i].clone();
-                let offsets = self.t.adts.enum_layout(t).payloads.swap_remove(i);
+                self.tag_is(b, o, ty, i, fail);
+                let (fields, offsets) = self.variant_fields(ty, i);
                 for ((q, f), at) in pats.iter().zip(&fields).zip(offsets) {
                     self.test_at(q, &f.ty, b, o + i128::from(at), fail);
                 }
             }
             PatKind::Struct { fields, .. } => {
                 let (defs, offsets): (Vec<Field>, Vec<i64>) = match self.t.program.uses[&p.id] {
-                    Def::Struct(s) => {
-                        (self.t.adts.structs[&s].clone(), self.t.adts.struct_layout(s).0)
-                    }
-                    Def::Variant(t, i) => {
-                        self.tag_is(b, o, t, i, fail);
-                        let offsets = self.t.adts.enum_layout(t).payloads.swap_remove(i);
-                        (self.t.adts.enums[&t][i].clone(), offsets)
+                    Def::Struct(_) => self.struct_fields(ty),
+                    Def::Variant(_, i) => {
+                        self.tag_is(b, o, ty, i, fail);
+                        self.variant_fields(ty, i)
                     }
                     other => unreachable!("a struct or variant, not {other:?}"),
                 };
@@ -283,9 +343,9 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Jumps to `fail` unless the enum `t` at `b + o` holds variant `i`.
-    fn tag_is(&mut self, b: Reg, o: i128, t: ItemId, i: usize, fail: &str) {
-        let tag = self.tag(b, o, t);
+    /// Jumps to `fail` unless the enum `ty` at `b + o` holds variant `i`.
+    pub(super) fn tag_is(&mut self, b: Reg, o: i128, ty: &Ty, i: usize, fail: &str) {
+        let tag = self.tag(b, o, ty);
         let k = self.int(i as i128);
         self.emit(format!("bne   {tag}, {k}, {fail}"));
     }
@@ -307,6 +367,8 @@ impl Lower<'_, '_> {
             None => {
                 let home = match (hold, width(ty)) {
                     (Hold::Exclusive, _) | (Hold::Shared, None) => Loc::Mem(self.vreg(), 0),
+                    // A copy whose address is taken lives in memory.
+                    (_, Some(_)) if self.addressed.contains(&l) => self.allocate(ty),
                     (_, Some(n)) => Loc::Regs(self.vregs(n)),
                     (Hold::Owned, None) => self.allocate(ty),
                 };
@@ -335,5 +397,145 @@ fn trit_value(d: Def) -> Option<i128> {
         Def::Builtin("Trit::Zero") => Some(0),
         Def::Builtin("Trit::Pos") => Some(1),
         _ => None,
+    }
+}
+
+impl Lower<'_, '_> {
+    /// Jumps to `fail` unless `scrutinee` matches `p`, binding its names
+    /// when it does, as a `match` arm would (section 18).
+    fn test_scrutinee(&mut self, p: &Pattern, scrutinee: &Expr, fail: &str) -> R<()> {
+        let ty = self.ty(scrutinee);
+        if ty == Ty::Never {
+            self.value(scrutinee)?;
+            return Ok(());
+        }
+        if width(&ty).is_none() {
+            let (b, o) = self.memory(scrutinee)?;
+            self.test_at(p, &ty, b, o, fail);
+            return Ok(());
+        }
+        // As `match_expr` does: an exclusive binding gets the place.
+        let (v, bound) = if self.binds_exclusive(p) {
+            let loc = self.place(scrutinee)?;
+            (self.read(&loc, &ty), loc)
+        } else {
+            let v = self.value_as(scrutinee, &ty)?;
+            (v.clone(), Loc::Regs(v))
+        };
+        self.test(p, &ty, &v, fail);
+        self.bind(p, &bound);
+        Ok(())
+    }
+
+    /// `let P = e;` with a pattern, which matches every value (the
+    /// exhaustiveness check holds it to that).
+    pub(super) fn let_pattern(&mut self, p: &Pattern, init: &Expr) -> R<()> {
+        let done = self.new_label();
+        self.test_scrutinee(p, init, &done)?;
+        self.label(&done);
+        Ok(())
+    }
+
+    /// `if let P = e { .. } else { .. }`: a `match` with `P` and a
+    /// wildcard.
+    pub(super) fn if_let(
+        &mut self,
+        e: &Expr,
+        p: &Pattern,
+        scrutinee: &Expr,
+        then: &Block,
+        otherwise: Option<&Block>,
+    ) -> R<Vec<Reg>> {
+        let out = self.vregs(words(&self.ty(e)));
+        let (next, end) = (self.new_label(), self.new_label());
+        self.drops(scrutinee.id, When::Open);
+        self.test_scrutinee(p, scrutinee, &next)?;
+        self.drops(p.id, When::Bound);
+        let v = self.block(then)?;
+        self.copy_into(&out, &v);
+        self.drops(p.id, When::Scope);
+        self.drops(p.id, When::Subject);
+        self.emit(format!("j     {end}"));
+        self.label(&next);
+        if let Some(b) = otherwise {
+            let v = self.block(b)?;
+            self.copy_into(&out, &v);
+        }
+        self.drops(scrutinee.id, When::Fail);
+        self.label(&end);
+        Ok(out)
+    }
+
+    /// `while let P = e { .. }`: the scrutinee is evaluated and matched
+    /// before each round.
+    pub(super) fn while_let(&mut self, p: &Pattern, scrutinee: &Expr, body: &Block) -> R<()> {
+        let (head, exit) = (self.new_label(), self.new_label());
+        // A `break` has dropped the subject's temporaries, and a subject
+        // that does not match has them still.
+        let drops = self.will_drop(scrutinee.id, When::Fail);
+        let fail = if drops { self.new_label() } else { exit.clone() };
+        self.label(&head);
+        self.drops(scrutinee.id, When::Open);
+        self.test_scrutinee(p, scrutinee, &fail)?;
+        self.drops(p.id, When::Bound);
+        self.loops.push((head.clone(), exit.clone()));
+        self.block(body)?;
+        self.loops.pop();
+        self.drops(p.id, When::Scope);
+        self.drops(p.id, When::Subject);
+        self.emit(format!("j     {head}"));
+        if drops {
+            self.label(&fail);
+            self.drops(scrutinee.id, When::Fail);
+        }
+        self.label(&exit);
+        Ok(())
+    }
+
+    /// `x?`, the expression `e` (section 18): where the `Some` or `Ok` value of `x` lies, once
+    /// a `None` or an `Err` has returned from the function, the error
+    /// moved into the function's own `Result`. `None` when `x` never
+    /// finishes.
+    pub(super) fn try_payload(&mut self, e: &Expr, x: &Expr) -> R<Option<Loc>> {
+        let ty = self.ty(x);
+        if ty == Ty::Never {
+            self.value(x)?;
+            return Ok(None);
+        }
+        let Ty::Adt(id, args) = &ty else { unreachable!("`?` takes an Option or a Result") };
+        let result = Some(*id) == self.t.result;
+        let (good_name, bad_name) = if result { ("Ok", "Err") } else { ("Some", "None") };
+        let (good, bad) = (self.variant_index(&ty, good_name), self.variant_index(&ty, bad_name));
+        let (b, o) = self.memory(x)?;
+        self.drops(x.id, When::Moved);
+        let tag = self.tag(b, o, &ty);
+        let k = self.int(good as i128);
+        let ok = self.new_label();
+        self.emit(format!("beq   {tag}, {k}, {ok}"));
+        // The function returns an Option or a Result: an aggregate, built
+        // where its caller asked.
+        let slot = self.ret_slot.expect("`?` is in a function that returns an aggregate");
+        let ret = self.ret.clone();
+        let ret_bad = self.variant_index(&ret, bad_name);
+        self.tag_at(slot, 0, &ret, ret_bad);
+        if result {
+            let (from, to) =
+                (self.variant_fields(&ty, bad).1[0], self.variant_fields(&ret, ret_bad).1[0]);
+            let err = &args[1];
+            self.copy(&Loc::Mem(slot, i128::from(to)), &Loc::Mem(b, o + i128::from(from)), err);
+        }
+        self.drops(e.id, When::Exit);
+        self.set_results(&[]);
+        self.emit(format!("j     {}$ret", self.sym));
+        self.label(&ok);
+        let at = self.variant_fields(&ty, good).1[0];
+        Ok(Some(Loc::Mem(b, o + i128::from(at))))
+    }
+
+    /// The index of the variant named `name` of the enum `ty`.
+    pub(super) fn variant_index(&self, ty: &Ty, name: &str) -> usize {
+        let Ty::Adt(id, _) = ty else { unreachable!("an enum") };
+        let Item::Enum(e) = &self.t.program.items[id.0].1 else { unreachable!("an enum") };
+        e.variants.iter().position(|v| v.name == name).expect("the prelude's variant")
     }
 }

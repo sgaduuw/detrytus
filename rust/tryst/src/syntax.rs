@@ -16,8 +16,79 @@ pub struct Module {
     pub next_expr_id: u32,
 }
 
+/// A path as written: `Ord`, `num::Big`, `S::Key`.
+pub type Path = Vec<String>;
+
+/// A generic item's type parameters (section 13). A bound written inline
+/// (`T: Ord + Copy`) is in its parameter; one written in a `where`
+/// clause is in `wheres`, whose left side may be any type (`S::Key: Eq`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Generics {
+    pub params: Vec<GenericParam>,
+    pub wheres: Vec<(TypeExpr, Vec<Path>)>,
+    /// `where F: Fn(Word) -> bool` (section 24): the `Fn` bounds of a
+    /// `where` clause, kept apart from the trait bounds, since a closure
+    /// bound is no path and appears nowhere but in a bound.
+    pub fn_wheres: Vec<(TypeExpr, FnBound)>,
+}
+
+/// A `where` clause as the parser reads it: trait bounds, and `Fn` bounds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Wheres {
+    pub traits: Vec<(TypeExpr, Vec<Path>)>,
+    pub fns: Vec<(TypeExpr, FnBound)>,
+}
+
+impl Generics {
+    pub fn new(params: Vec<GenericParam>, wheres: Wheres) -> Self {
+        Generics { params, wheres: wheres.traits, fn_wheres: wheres.fns }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.params.is_empty() && self.wheres.is_empty() && self.fn_wheres.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericParam {
+    pub name: String,
+    pub bounds: Vec<Path>,
+    /// The `Fn` bounds written inline (`F: Fn(Word) -> bool`).
+    pub fn_bounds: Vec<FnBound>,
+    pub line: usize,
+}
+
+/// Which of the three closure traits a bound names (section 24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnKind {
+    Fn,
+    FnMut,
+    FnOnce,
+}
+
+/// `Fn(A, inout B) -> R`: a bound a closure or a function meets. It is
+/// its own type, not a `TypeKind`, so that it cannot be written where a
+/// type is wanted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnBound {
+    pub kind: FnKind,
+    pub params: Vec<(Mode, TypeExpr)>,
+    /// `None` is `()`.
+    pub ret: Option<Box<TypeExpr>>,
+    pub line: usize,
+}
+
+/// An attribute on a struct or an enum (section 15). `#[test]` is the
+/// function's own flag.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Attr {
+    /// `#[derive(Copy, Clone, Eq, Ord)]`: the names, in order.
+    Derive(Vec<String>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    Trait(TraitDef),
     Fn(FnDef),
     Extern(ExternFnDef),
     Struct(StructDef),
@@ -49,6 +120,19 @@ pub struct Param {
     pub line: usize,
 }
 
+/// A closure's parameter (section 24): a function's, but its mode and
+/// type are inferred from the bound the closure meets when not written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosureParam {
+    pub id: ExprId,
+    pub name: String,
+    pub mode: Option<Mode>,
+    /// `sink mut name`.
+    pub mutable: bool,
+    pub ty: Option<TypeExpr>,
+    pub line: usize,
+}
+
 /// A method's `self`, `inout self`, `sink self` or `sink mut self`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Receiver {
@@ -65,10 +149,17 @@ pub struct FnDef {
     pub public: bool,
     /// Marked `#[test]` (section 11).
     pub test: bool,
+    /// `const fn` (section 22): its body is one literal, evaluated at
+    /// compile time where a constant is wanted.
+    pub const_: bool,
+    pub generics: Generics,
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     /// `None` is `()`.
     pub ret: Option<TypeExpr>,
+    /// `-> [T] from p` (section 19): the parameter the result borrows
+    /// from, `self` for the receiver.
+    pub returns_from: Option<String>,
     pub body: Block,
     pub line: usize,
 }
@@ -95,6 +186,8 @@ pub struct FieldDef {
 pub struct StructDef {
     pub name: String,
     pub public: bool,
+    pub attrs: Vec<Attr>,
+    pub generics: Generics,
     pub fields: Vec<FieldDef>,
     pub line: usize,
 }
@@ -117,6 +210,8 @@ pub struct Variant {
 pub struct EnumDef {
     pub name: String,
     pub public: bool,
+    pub attrs: Vec<Attr>,
+    pub generics: Generics,
     pub variants: Vec<Variant>,
     pub line: usize,
 }
@@ -134,18 +229,69 @@ pub struct ConstDef {
 pub struct StaticDef {
     pub name: String,
     pub public: bool,
-    /// `static mut`.
+    /// `static mut`; an `extern static` is written like one.
     pub mutable: bool,
     pub ty: TypeExpr,
-    pub init: Expr,
+    /// None for an `extern static`, whose data the host defines
+    /// (section 28).
+    pub init: Option<Expr>,
+    pub line: usize,
+}
+
+/// `trait Name { .. }` (section 14).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitDef {
+    pub name: String,
+    pub public: bool,
+    pub items: Vec<TraitItem>,
     pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum TraitItem {
+    Fn(Box<TraitFn>),
+    /// `type Key;`
+    Type {
+        name: String,
+        line: usize,
+    },
+}
+
+/// A method of a trait: a signature, and a body when it is a default.
+/// Its other fields are `FnDef`'s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitFn {
+    pub name: String,
+    pub generics: Generics,
+    pub receiver: Option<Receiver>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub returns_from: Option<String>,
+    pub body: Option<Block>,
+    pub line: usize,
+}
+
+/// `impl[T] Type[T] { .. }`, `impl[T] Trait for Type[T] { .. }` and
+/// `unsafe impl Sync for T {}`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImplDef {
-    /// The type's path, as written.
-    pub target: Vec<String>,
+    pub generics: Generics,
+    /// The trait, for `impl Trait for Type`.
+    pub trait_: Option<Path>,
+    /// The type the methods are for, as written.
+    pub self_ty: TypeExpr,
+    /// `unsafe impl` (section 23).
+    pub unsafe_: bool,
+    /// `type Key = Word;`, in order.
+    pub assoc_types: Vec<AssocTypeDef>,
     pub methods: Vec<FnDef>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssocTypeDef {
+    pub name: String,
+    pub ty: TypeExpr,
     pub line: usize,
 }
 
@@ -162,8 +308,13 @@ pub struct TypeExpr {
 pub enum TypeKind {
     /// `()`
     Unit,
-    /// A primitive or a declared type, by its path: `Word`, `num::Big`.
+    /// A primitive or a declared type, by its path: `Word`, `num::Big`,
+    /// and `S::Key`, an associated type.
     Path(Vec<String>),
+    /// A generic type with its arguments: `Option[Word]` (section 13).
+    Generic(Vec<String>, Vec<TypeExpr>),
+    /// `(Word, bool)`: two or more elements (section 16).
+    Tuple(Vec<TypeExpr>),
     /// `[T; N]`, `N` a constant expression.
     Array(Box<TypeExpr>, Box<Expr>),
     /// `[T]`
@@ -174,6 +325,8 @@ pub enum TypeKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
+    /// Names the block's scope, whose end drops its locals.
+    pub id: ExprId,
     pub stmts: Vec<Stmt>,
     /// The last expression when it has no `;`: the block's value.
     pub tail: Option<Box<Expr>>,
@@ -191,6 +344,9 @@ pub enum Stmt {
         init: Option<Expr>,
         line: usize,
     },
+    /// `let (a, b) [: T] = init;`: a pattern that is not a single name
+    /// (section 16).
+    LetPat { pat: Pattern, ty: Option<TypeExpr>, init: Expr, line: usize },
     /// An expression statement. `semi` says whether a `;` followed; a
     /// block-like expression (`if`, `match`, a loop, a block) needs none.
     Expr { expr: Expr, semi: bool },
@@ -268,6 +424,14 @@ pub struct FieldInit {
     pub line: usize,
 }
 
+/// Type arguments written after one segment of a path: `Option[Word]::None`
+/// is the path `Option::None` with `Word` after segment 0 (section 13).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SegmentArgs {
+    pub segment: usize,
+    pub args: Vec<TypeExpr>,
+}
+
 /// One condition and its block in an `if` chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IfLink {
@@ -296,6 +460,33 @@ pub enum ExprKind {
     /// A name or a path: `x`, `Trit::Neg`, `num::add`, `builtin::abs`.
     /// `self` is the path `["self"]`.
     Path(Vec<String>),
+    /// A path with type arguments: `max[Tryte]`, `Option[Word]::None`.
+    GenericPath {
+        path: Vec<String>,
+        args: Vec<SegmentArgs>,
+    },
+    /// `(a, b)`: two or more elements (section 16).
+    Tuple(Vec<Expr>),
+    /// `t.0`
+    TupleField {
+        expr: Box<Expr>,
+        index: u32,
+    },
+    /// `e?` (section 18).
+    Try(Box<Expr>),
+    /// `if let P = e { } else { }`; the `else` is a block, which holds
+    /// the `if` for an `else if` (section 18).
+    IfLet {
+        pat: Pattern,
+        scrutinee: Box<Expr>,
+        then: Block,
+        otherwise: Option<Block>,
+    },
+    WhileLet {
+        pat: Pattern,
+        scrutinee: Box<Expr>,
+        body: Block,
+    },
     Unary {
         op: UnOp,
         expr: Box<Expr>,
@@ -362,8 +553,15 @@ pub enum ExprKind {
     Loop {
         body: Block,
     },
-    /// `for var in iter { body }`; `iter` is a range in stage 1.
+    /// `fn(a, b: Word) expr` or `fn(a) { .. }` (section 24).
+    Closure {
+        params: Vec<ClosureParam>,
+        body: Box<Expr>,
+    },
+    /// `for var in iter { body }`, or `for inout var in iter { body }`
+    /// (section 25); `mode` is `Let` or `Inout`.
     For {
+        mode: Mode,
         var: String,
         /// Names the loop variable's binding.
         var_id: ExprId,
@@ -424,6 +622,13 @@ pub enum PatKind {
     Struct {
         path: Vec<String>,
         fields: Vec<FieldPat>,
+        rest: bool,
+    },
+    /// `(a, b, ..)`: an unnamed tuple's elements, and a trailing `..` for
+    /// the rest (section 16). Two or more elements, the rest counting as
+    /// at least one.
+    Elems {
+        pats: Vec<Pattern>,
         rest: bool,
     },
     /// Alternatives, `a | b`.

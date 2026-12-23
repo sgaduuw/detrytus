@@ -1,10 +1,12 @@
 //! Expressions on scalars (docs/tryst.md sections 3 and 4): literals,
 //! operators, conversions and conditions. Integer arithmetic wraps as the
-//! machine's does; a `Tryte` result is cut back to nine trits. A `bool`
-//! is +1 or -1 (abi.md 1.1). A `DWord` is two words, low first (R19).
+//! machine's does; a `Tryte` result is cut back to nine trits. In a test
+//! build `+ - *` on an integer panic instead where they would wrap
+//! (section 21). A `bool` is +1 or -1 (abi.md 1.1). A `DWord` is two
+//! words, low first (R19).
 
 use super::{Loc, Lower, R, Reg, width, words};
-use crate::check::is_place;
+use crate::check::{is_part, is_place};
 use crate::consts::{FALSE, TRUE, pow3, wrap};
 use crate::resolve::Def;
 use crate::syntax::*;
@@ -20,6 +22,7 @@ impl Lower<'_, '_> {
             && !matches!(
                 e.kind,
                 ExprKind::If { .. }
+                    | ExprKind::IfLet { .. }
                     | ExprKind::Match { .. }
                     | ExprKind::Block(_)
                     | ExprKind::Unsafe(_)
@@ -27,9 +30,47 @@ impl Lower<'_, '_> {
         {
             return self.temporary(e);
         }
-        if is_place(self.t, e) {
+        // A field or element of a temporary, or what a box holds, is in
+        // memory as a place is.
+        if is_place(self.t, e) || is_part(e) {
             let loc = self.place(e)?;
             return Ok(self.read(&loc, &ty));
+        }
+        // The kinds that chain, which alone reach the parser's 1,000
+        // levels (R30), are here; the rest nest through its 128-level
+        // limit and are in `other_value`. So a level of a chain costs only
+        // this small frame, not every kind's locals, which a debug build
+        // does not share (detrytus #164).
+        match &e.kind {
+            ExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs),
+            ExprKind::Cast { expr, .. } => self.cast(expr, &ty),
+            ExprKind::Call { callee, args } => self.call(e, callee, args, None),
+            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None),
+            ExprKind::Try(x) => match self.try_payload(e, x)? {
+                Some(part) => Ok(self.read(&part, &ty)),
+                None => Ok(Vec::new()),
+            },
+            _ if width(&ty).is_none() => self.branch_value(e, &ty),
+            _ => self.other_value(e, &ty),
+        }
+    }
+
+    /// The aggregate a branch or a block gives, where it made it.
+    #[inline(never)]
+    fn branch_value(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
+        let v = self.other_value(e, ty)?;
+        if let Some(&at) = v.first() {
+            self.made(e, &Loc::Mem(at, 0));
+        }
+        Ok(v)
+    }
+
+    #[inline(never)]
+    fn other_value(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
+        let ty = ty.clone();
+        // A function named as a value keeps nothing (abi.md 2.6).
+        if let Ty::FnItem(..) = ty {
+            return Ok(Vec::new());
         }
         Ok(match &e.kind {
             ExprKind::Unit => Vec::new(),
@@ -62,23 +103,25 @@ impl Lower<'_, '_> {
                 vec![self.op2("neg", x[0])]
             }
             ExprKind::Unary { op: UnOp::Deref, .. } => unreachable!("a place"),
-            ExprKind::Binary { op, lhs, rhs } => self.binary(e, *op, lhs, rhs)?,
             ExprKind::Assign { op, target, value } => {
-                self.assign(*op, target, value)?;
+                self.assign(e, *op, target, value)?;
                 Vec::new()
             }
-            ExprKind::Cast { expr, .. } => self.cast(expr, &ty)?,
-            ExprKind::Call { callee, args } => self.call(callee, args, None)?,
-            ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args, None)?,
-            ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                // Their base is a temporary: a field or element of an
-                // aggregate value.
-                let loc = self.place(e)?;
-                self.read(&loc, &ty)
-            }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
-            ExprKind::StructLit { .. } | ExprKind::Array(_) | ExprKind::Repeat { .. } => {
+            ExprKind::StructLit { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Array(_)
+            | ExprKind::Repeat { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::GenericPath { .. } => {
                 unreachable!("an aggregate, built in a temporary above")
+            }
+            ExprKind::IfLet { pat, scrutinee, then, otherwise } => {
+                self.if_let(e, pat, scrutinee, then, otherwise.as_ref())?
+            }
+            ExprKind::WhileLet { pat, scrutinee, body } => {
+                self.while_let(pat, scrutinee, body)?;
+                Vec::new()
             }
             ExprKind::If { links, otherwise } => self.if_chain(e, links, otherwise.as_ref())?,
             ExprKind::While { cond, body } => {
@@ -90,23 +133,31 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::For { var_id, iter, body, .. } => {
-                self.for_loop(*var_id, iter, body)?;
+                self.for_loop(e, *var_id, iter, body)?;
                 Vec::new()
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms)?,
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b)?,
             ExprKind::Return(v) => {
-                self.return_expr(v.as_deref())?;
+                self.return_expr(e, v.as_deref())?;
                 Vec::new()
             }
             ExprKind::Break => {
-                self.break_or_continue(true);
+                self.break_or_continue(e, true);
                 Vec::new()
             }
             ExprKind::Continue => {
-                self.break_or_continue(false);
+                self.break_or_continue(e, false);
                 Vec::new()
             }
+            ExprKind::Binary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleField { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Try(_) => unreachable!("a chain's kind, which `value` takes"),
         })
     }
 
@@ -178,7 +229,7 @@ impl Lower<'_, '_> {
 
     /// Cuts `r` to `ty`'s range, keeping its low trits, as `as` and
     /// wrapping arithmetic do.
-    fn narrow(&mut self, r: Reg, ty: &Ty) -> Reg {
+    pub(super) fn narrow(&mut self, r: Reg, ty: &Ty) -> Reg {
         match ty {
             Ty::Tryte => self.field(r, TRYTE_TRITS),
             Ty::Trit => self.field(r, 1),
@@ -201,6 +252,24 @@ impl Lower<'_, '_> {
 
     fn binary(&mut self, e: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> R<Vec<Reg>> {
         let ty = self.ty(e);
+        if op.is_comparison() || matches!(op, BinOp::LogAnd | BinOp::LogOr | BinOp::Cmp) {
+            return self.compared(e, op, lhs, rhs);
+        }
+        // Both operands never finish: the left one stops first.
+        if ty == Ty::Never {
+            self.value(lhs)?;
+            return Ok(Vec::new());
+        }
+        let a = self.value_as(lhs, &ty)?;
+        let count = if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
+        let b = self.value_as(rhs, &count)?;
+        Ok(self.operator(op, &ty, &a, &b))
+    }
+
+    /// A comparison, `&&`, `||` or `<=>`, kept apart from `binary` for
+    /// the frame of a chain of sums (detrytus #164).
+    #[inline(never)]
+    fn compared(&mut self, e: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> R<Vec<Reg>> {
         match op {
             BinOp::LogAnd
             | BinOp::LogOr
@@ -219,22 +288,15 @@ impl Lower<'_, '_> {
             }
             BinOp::Cmp => {
                 let opty = self.operand_ty(lhs, rhs);
+                if width(&opty).is_none() {
+                    let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
+                    return Ok(vec![self.three_way_at(&opty, a, b)]);
+                }
                 let a = self.value_as(lhs, &opty)?;
                 let b = self.value_as(rhs, &opty)?;
                 Ok(vec![self.three_way(&opty, &a, &b)])
             }
-            // Both operands never finish: the left one stops first.
-            _ if ty == Ty::Never => {
-                self.value(lhs)?;
-                Ok(Vec::new())
-            }
-            _ => {
-                let a = self.value_as(lhs, &ty)?;
-                let count =
-                    if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::Word } else { ty.clone() };
-                let b = self.value_as(rhs, &count)?;
-                Ok(self.arith(op, &ty, &a, &b))
-            }
+            _ => unreachable!("arithmetic, which `binary` takes"),
         }
     }
 
@@ -245,6 +307,75 @@ impl Lower<'_, '_> {
             (Ty::Never, Ty::Never) => Ty::Word,
             (Ty::Never, t) | (t, _) => t,
         }
+    }
+
+    /// `a op b` as the operator gives it: as `arith`, but in a test build
+    /// `+ - *` on an integer panic where the exact result is out of range
+    /// (section 21).
+    fn operator(&mut self, op: BinOp, ty: &Ty, a: &[Reg], b: &[Reg]) -> Vec<Reg> {
+        if !(self.m.trap_overflow
+            && ty.is_int()
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul))
+        {
+            return self.arith(op, ty, a, b);
+        }
+        let (r, over) = self.overflowing(op, ty, a, b);
+        let to = self.panic_label("overflow", "arithmetic overflow");
+        self.emit(format!("bnez  {over}, {to}"));
+        r
+    }
+
+    /// `a op b` for `+ - *` on an integer type `ty`, wrapped as `arith`
+    /// gives it, and a register that is non-zero exactly when the exact
+    /// result is out of `ty`'s range.
+    pub(super) fn overflowing(
+        &mut self,
+        op: BinOp,
+        ty: &Ty,
+        a: &[Reg],
+        b: &[Reg],
+    ) -> (Vec<Reg>, Reg) {
+        match (ty, op) {
+            (Ty::DWord, _) => self.dword_overflowing(op, a, b),
+            // A Tryte's sum, difference or product is exact in a word, and
+            // out of range where cutting it to nine trits changes it.
+            (Ty::Tryte, _) => {
+                let f = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    _ => unreachable!("+ - * overflow"),
+                };
+                let r = self.op3(f, a[0], b[0]);
+                let n = self.narrow(r, ty);
+                (vec![n], self.op3("sub", r, n))
+            }
+            (_, BinOp::Add) => {
+                let (r, carry) = self.add_carry(a[0], b[0]);
+                (vec![r], carry)
+            }
+            // Negation is exact in a balanced range.
+            (_, BinOp::Sub) => {
+                let nb = self.op2("neg", b[0]);
+                let (r, carry) = self.add_carry(a[0], nb);
+                (vec![r], carry)
+            }
+            // The 54-trit product is `mulh × 3^27 + mul` (isa.md 7.1), so
+            // it fits a word exactly when its high word is 0.
+            (_, BinOp::Mul) => (vec![self.op3("mul", a[0], b[0])], self.op3("mulh", a[0], b[0])),
+            _ => unreachable!("+ - * overflow"),
+        }
+    }
+
+    /// The word sum `x + y`, wrapped, and its carry, the Trit it wrapped by
+    /// (`x + y` is `sum + carry × 3^27`): `tcons(sign(x), cmp(y, sum))`.
+    /// With `x` positive the sum fell below `y` exactly when it wrapped
+    /// down from above the range, and the other way with `x` negative.
+    pub(super) fn add_carry(&mut self, x: Reg, y: Reg) -> (Reg, Reg) {
+        let sum = self.op3("add", x, y);
+        let sign = self.op3("cmp", x, "zero");
+        let fell = self.op3("cmp", y, sum);
+        (sum, self.op3("tcons", sign, fell))
     }
 
     /// `a op b` on values of `ty` (a shift's count is a `Word`).
@@ -323,13 +454,14 @@ impl Lower<'_, '_> {
         })
     }
 
-    fn assign(&mut self, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
+    fn assign(&mut self, e: &Expr, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
         let ty = self.ty(target);
         if width(&ty).is_none() {
             // The whole value first, in a temporary, since it may read
             // the target (R37 M6).
             let v = self.value(value)?;
             let loc = self.place(target)?;
+            self.drop_old(e.id, &loc, &ty);
             if let Some(&addr) = v.first() {
                 self.copy(&loc, &Loc::Mem(addr, 0), &ty);
             }
@@ -346,7 +478,7 @@ impl Lower<'_, '_> {
             None => v,
             Some(op) => {
                 let cur = self.read(&loc, &ty);
-                self.arith(op, &ty, &cur, &v)
+                self.operator(op, &ty, &cur, &v)
             }
         };
         self.write(&loc, &ty, &v);
@@ -374,6 +506,11 @@ impl Lower<'_, '_> {
             }
             ExprKind::Binary { op, lhs, rhs } if op.is_comparison() => {
                 let opty = self.operand_ty(lhs, rhs);
+                if width(&opty).is_none() {
+                    let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
+                    self.compare_at(*op, &opty, a, b, to, when);
+                    return Ok(());
+                }
                 let a = self.value_as(lhs, &opty)?;
                 let b = self.value_as(rhs, &opty)?;
                 self.compare(*op, &opty, &a, &b, to, when);

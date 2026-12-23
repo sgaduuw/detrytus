@@ -4,8 +4,10 @@
 mod common;
 
 use common::*;
-use detrytus_core::{Machine, Outcome};
+use detrytus_core::Outcome;
 use detrytus_tryst::compile;
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[test]
 fn returns_word() {
@@ -59,9 +61,11 @@ fn trit_match_is_one_br3() {
     let (code, _) = run(src);
     assert_eq!(code, 10 + 2000 + 300_000);
     let asm = compiled(src).assembly;
-    let program = asm.split("# Tryst functions").nth(1).expect("the program's part");
-    let br3 = program.lines().filter(|l| l.trim_start().starts_with("br3 ")).count();
-    assert_eq!(br3, 1, "{program}");
+    // `main` holds copies of `sign` too; `sign`'s own code is one match.
+    let sign = asm.split("\nsign:\n").nth(1).expect("sign's code");
+    let sign = sign.split("\n\n").next().unwrap();
+    let br3 = sign.lines().filter(|l| l.trim_start().starts_with("br3 ")).count();
+    assert_eq!(br3, 1, "{sign}");
 }
 
 #[test]
@@ -573,10 +577,7 @@ fn symbols_follow_module_paths() {
         assert!(out.assembly.contains(label), "{label} in\n{}", out.assembly);
     }
     let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
+    let mut machine = machine(image);
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 157, .. }));
 }
 
@@ -636,21 +637,21 @@ mk:     li a0, 11
 
 /// A small function is copied into its callers (R38): `num.abs`, a
 /// dotted symbol with a label of its own, called twice in `main`, leaves
-/// no call to it there, and each copy's label is its own.
+/// no call to it there, and each copy's label is its own. The arguments
+/// are loaded, since a constant one would decide the copy's branch and
+/// leave it no label.
 #[test]
 fn small_functions_are_inlined() {
     let root = "mod num;
-        fn main() -> Word { num::abs(-7) * 100 + num::abs(5) }";
+        static V: [Word; 2] = [-7, 5];
+        fn main() -> Word { num::abs(V[0]) * 100 + num::abs(V[1]) }";
     let num = "pub fn abs(x: Word) -> Word { if x < 0 { -x } else { x } }";
     let out = with_files(&[("main.tst", root), ("num.tst", num)], |p| compile(p)).unwrap();
     let main = out.assembly.split("\nmain:").nth(1).unwrap();
     assert!(!main.contains("call"), "a call remains in main:{main}");
     assert!(main.contains("_1:") && main.contains("_2:"), "two copies in main:{main}");
     let image = detrytus_asm::assemble(&out.assembly, Some("main.s")).unwrap();
-    let mut machine = Machine::with_harts(10, 1, 1);
-    for (addr, tryte) in image.trytes {
-        machine.bus.poke(addr, tryte);
-    }
+    let mut machine = machine(image);
     assert!(matches!(machine.run(STEPS), Outcome::Exit { code: 705, .. }));
 }
 
@@ -914,4 +915,524 @@ fn a_repeat_of_none_evaluates_its_element() {
         }}"
     );
     assert_eq!(run(&src), (0, "acd".to_string()));
+}
+
+/// A function that returns a view (section 19) gives the address and
+/// length of a slice of its `from` argument, read through, and written
+/// through when that is `inout`; a view of a view, and a view chosen by
+/// a branch, too.
+#[test]
+fn projections_view_their_argument() {
+    let src = "
+        struct Run { len: Word, data: [Word; 8] }
+        impl Run {
+            fn words(self) -> [Word] from self { self.data[0..self.len] }
+            fn words_mut(inout self) -> [Word] from self { self.data[0..self.len] }
+            fn tail(self) -> [Word] from self {
+                let w = self.words();
+                if w.len() > 1 { w[1..w.len()] } else { w }
+            }
+        }
+        fn head(s: [Word], n: Word) -> [Word] from s { s[0..n] }
+        fn sum(s: [Word]) -> Word {
+            let mut t = 0;
+            for i in 0..s.len() { t += s[i]; }
+            t
+        }
+        fn bump(inout r: Run) {
+            let w = r.words_mut();
+            for i in 0..w.len() { w[i] = w[i] * 10; }
+        }
+        fn main() -> Word {
+            let mut r = Run { len: 4, data: [1, 2, 3, 4, 5, 6, 7, 8] };
+            let a = sum(r.words());
+            bump(inout r);
+            let b = sum(r.tail());
+            let c = sum(head(r.words(), 2));
+            a + b * 1000 + c * 1000000 + r.data[4] * 1000000000
+        }";
+    assert_eq!(exit(src), 10 + 90 * 1000 + 30 * 1_000_000 + 5 * 1_000_000_000);
+}
+
+// --- stage 2: generic code on the machine --------------------------------------
+
+/// The symbols of the functions an image defines, in order, and of
+/// those copied into every caller, which are noted where they would be.
+fn labels(asm: &str) -> Vec<&str> {
+    asm.lines()
+        .filter_map(|l| match l.split_once(": copied into every caller, as ") {
+            Some((_, sym)) => Some(sym),
+            None => l.strip_suffix(':').filter(|l| !l.starts_with(' ')),
+        })
+        .collect()
+}
+
+#[test]
+fn a_generic_function_is_one_function_per_type() {
+    let src = "
+        fn max[T: Ord + Copy](a: T, b: T) -> T { if a < b { b } else { a } }
+        fn unused[T](sink x: T) -> T { x }
+        fn main() -> Word {
+            let a = max(3, 9);
+            let b = max[Tryte](-4, -2) as Word;
+            let c = max(max(1, 5), 2);
+            a * 100 + b * 10 + c
+        }";
+    assert_eq!(exit(src), 900 - 20 + 5);
+    let asm = compiled(src).assembly;
+    let syms = labels(&asm);
+    assert!(syms.contains(&"max$Word") && syms.contains(&"max$Tryte"), "{syms:?}");
+    // One instance per set of type arguments, however often it is used;
+    // a generic item no one uses emits nothing.
+    assert_eq!(syms.iter().filter(|s| **s == "max$Word").count(), 1, "{syms:?}");
+    assert!(!asm.contains("unused"), "{asm}");
+}
+
+#[test]
+fn a_generic_struct_over_an_array() {
+    let src = "
+        struct Stack[T] { items: [T; 8], len: Word }
+        impl[T: Copy] Stack[T] {
+            fn push(inout self, x: T) -> bool {
+                if self.len == 8 { return false; }
+                self.items[self.len] = x;
+                self.len += 1;
+                true
+            }
+            fn pop(inout self) -> Option[T] {
+                if self.len == 0 { return None; }
+                self.len -= 1;
+                Some(self.items[self.len])
+            }
+        }
+        fn main() -> Word {
+            let mut w = Stack { items: [0; 8], len: 0 };
+            let mut t = Stack { items: [(0 as Tryte, false); 8], len: 0 };
+            for i in 0..10 { w.push(i); }
+            t.push((7, true));
+            t.push((-3, false));
+            let mut total = 0;
+            while let Some(x) = w.pop() { total += x; }
+            let mut odd = 0;
+            while let Some((v, flag)) = t.pop() {
+                if flag { odd += v as Word * 100; } else { odd += v as Word; }
+            }
+            total * 10000 + odd
+        }";
+    // 0 + 1 + ... + 7: the stack holds eight.
+    assert_eq!(exit(src), 28 * 10000 + 700 - 3);
+}
+
+#[test]
+fn tuples_are_returned_built_and_taken_apart() {
+    let src = "
+        fn split(w: Word) -> (Tryte, Word) { ((w % 100) as Tryte, w / 100) }
+        fn divmod(a: Word, b: Word) -> (Word, Word) { (a / b, a % b) }
+        fn swap[A, B](sink t: (A, B)) -> (B, A) { let (a, b) = t; (b, a) }
+        fn main() -> Word {
+            let (lo, hi) = split(12345);
+            let s = split(678);
+            let (q, r) = divmod(17, 5);
+            let t = (q, r > 1);
+            let m = match t { (3, true) => t.0 + 1, (_, _) => 0 };
+            let u = swap((true, 9 as Tryte));
+            lo as Word + hi * 100 + s.0 as Word * 1000000 + m * 100000000 + u.0 as Word * 1000000000
+        }";
+    assert_eq!(exit(src), 45 + 12300 + 78 * 1_000_000 + 4 * 100_000_000 + 9 * 1_000_000_000);
+}
+
+#[test]
+fn a_trait_default_method_runs_on_each_type() {
+    let src = "
+        trait Shape {
+            fn area(self) -> Word;
+            fn twice(self) -> Word { self.area() * 2 }
+        }
+        struct Sq { s: Word }
+        struct Rect { w: Word, h: Tryte }
+        struct Dot { x: Word }
+        impl Shape for Sq { fn area(self) -> Word { self.s * self.s } }
+        impl Shape for Rect { fn area(self) -> Word { self.w * self.h as Word } }
+        impl Shape for Dot {
+            fn area(self) -> Word { 0 }
+            fn twice(self) -> Word { 7 }
+        }
+        fn total[S: Shape](s: S) -> Word { s.twice() + Shape::area(s) }
+        fn main() -> Word {
+            let q = Sq { s: 3 };
+            let r = Rect { w: 2, h: 5 };
+            let d = Dot { x: 1 };
+            q.twice() + r.twice() * 100 + d.twice() * 10000 + total(Sq { s: 2 }) * 1000000
+        }";
+    assert_eq!(exit(src), 18 + 2000 + 70000 + 12_000_000);
+}
+
+#[test]
+fn an_associated_function_of_a_parameter() {
+    let src = "
+        trait Zero { fn origin() -> Self; fn is_zero(self) -> bool; }
+        impl Zero for Tryte { fn origin() -> Tryte { 0 } fn is_zero(self) -> bool { self == 0 } }
+        struct V { a: Word, b: Word }
+        impl Zero for V {
+            fn origin() -> V { V { a: 0, b: 0 } }
+            fn is_zero(self) -> bool { self.a == 0 && self.b == 0 }
+        }
+        fn count[T: Zero](sink x: T) -> Word {
+            let z = T::origin();
+            let mut n = 0;
+            if z.is_zero() { n += 1; }
+            if x.is_zero() { n += 10; }
+            n
+        }
+        fn main() -> Word { count(3 as Tryte) + count(V { a: 0, b: 0 }) * 100 }";
+    assert_eq!(exit(src), 1 + 1100);
+}
+
+#[test]
+fn endless_instantiation_is_refused() {
+    let src = "fn f[T: Copy](x: T) { f((x, x)); }\nfn main() { f(1); }";
+    assert_eq!(refused(src), "instantiating f never ends: its type arguments grow each time round");
+}
+
+/// A chain of `n` generic functions, each calling the next.
+fn chain(n: usize) -> String {
+    let mut src = String::new();
+    for i in 0..n - 1 {
+        src.push_str(&format!("fn f{i}[T](sink x: T) -> T {{ f{}(x) }}\n", i + 1));
+    }
+    src.push_str(&format!("fn f{}[T](sink x: T) -> T {{ x }}\n", n - 1));
+    src.push_str("fn main() -> Word { f0(5) }\n");
+    src
+}
+
+#[test]
+fn instantiation_is_cut_off_below_64_levels() {
+    // 64 levels deep is the limit's own depth, and compiles.
+    assert_eq!(exit(&chain(64)), 5);
+    assert_eq!(refused(&chain(65)), "instantiating f64 goes deeper than 64 levels");
+}
+
+#[test]
+fn a_temporary_lives_until_its_statement_s_outermost_call_returns() {
+    // Ruling V: a view of a temporary passed straight to a call reads the
+    // temporary, which no later temporary of the statement overwrites.
+    let src = "
+        struct K { data: [Word; 4], len: Word }
+        impl K { fn words(self) -> [Word] from self { self.data[0..self.len] } }
+        fn mk(n: Word) -> K { K { data: [n, n + 1, n + 2, n + 3], len: 4 } }
+        fn make_k() -> K { mk(10) }
+        fn total(s: [Word]) -> Word {
+            let mut t = 0;
+            for i in 0..s.len() { t += s[i]; }
+            t
+        }
+        fn two(a: [Word], b: [Word]) -> Word { total(a) * 1000 + total(b) }
+        fn main() -> Word { total(make_k().words()) * 1000000 + two(mk(1).words(), mk(50).words()) }";
+    assert_eq!(exit(src), 46 * 1_000_000 + 10 * 1000 + 206);
+}
+
+// --- instantiation refused, not hung or panicked on ----------------------------
+
+/// The compile error of `src`, or what went wrong instead: a panic, or no
+/// answer within `secs` seconds.
+fn refusal_within(src: &'static str, secs: u64) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let got =
+            std::panic::catch_unwind(|| common::with_file(src, |p| detrytus_tryst::compile(p)));
+        let _ = tx.send(match got {
+            Err(_) => Err("the compiler panicked".to_string()),
+            Ok(Ok(_)) => Err("compiled, but should not have".to_string()),
+            Ok(Err(e)) => Ok(e.error.message),
+        });
+    });
+    rx.recv_timeout(Duration::from_secs(secs))
+        .unwrap_or_else(|_| Err(format!("no answer in {secs} s")))
+}
+
+#[test]
+fn endless_instantiation_through_a_trait_impl_is_refused() {
+    // The same growing loop as `f[T]` calling `f[(T, T)]`, closed through
+    // a trait method that resolves to an impl's method.
+    let src = "
+        trait Go { fn go(self) -> Word; }
+        struct W[T] { x: T }
+        impl[T: Copy] Go for W[T] { fn go(self) -> Word { run(W { x: (self.x, self.x) }) } }
+        fn run[G: Go](g: G) -> Word { g.go() }
+        fn main() -> Word { run(W { x: 1 }) }";
+    let got = refusal_within(src, 10);
+    assert!(
+        matches!(&got, Ok(m) if m.starts_with("instantiating ")
+            && m.ends_with(" never ends: its type arguments grow each time round")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_instance_larger_than_memory_is_refused() {
+    // Each type as written fits; `[T; 4782969]` at `T = [Word; 1594323]`
+    // is 3^28 trytes, which the checker refuses when it is written out.
+    let src = "
+        fn wide[T: Copy](x: T) -> Word { let a = [x; 4782969]; 0 }
+        fn main() -> Word { let b = [1; 1594323]; wide(b) }";
+    let got = refusal_within(src, 10);
+    assert!(matches!(&got, Ok(m) if m.contains("larger than memory")), "{got:?}");
+}
+
+#[test]
+fn a_field_of_an_associated_type_is_laid_out_at_the_impl_s_type() {
+    // `T::Key` in a field is `[Word; 3]` at `M`: a variant built and
+    // matched, and a struct's field read.
+    let enum_src = "
+        trait Store { type Key; fn key(self) -> Self::Key; }
+        #[derive(Copy, Clone)]
+        struct M { n: Word }
+        impl Store for M { type Key = [Word; 3]; fn key(self) -> [Word; 3] { [self.n, 2, 3] } }
+        enum E[T: Store] { A(T::Key), B }
+        fn mk[S: Store + Copy](s: S) -> E[S] { E::A(s.key()) }
+        fn main() -> Word { match mk(M { n: 5 }) { E::A(k) => k[0] + k[2] * 10, E::B => -1 } }";
+    let got = std::panic::catch_unwind(|| common::exit(enum_src));
+    assert!(matches!(got, Ok(35)), "{:?}", got.map_err(|_| "panicked"));
+    let struct_src = "
+        trait Store { type Key; }
+        struct M { n: Word }
+        impl Store for M { type Key = [Word; 3]; }
+        struct H[T: Store] { k: T::Key }
+        fn take(h: H[M]) -> Word { h.k[0] }
+        fn main() -> Word { 7 }";
+    let got = std::panic::catch_unwind(|| common::exit(struct_src));
+    assert!(matches!(got, Ok(7)), "{:?}", got.map_err(|_| "panicked"));
+}
+
+#[test]
+fn a_loop_whose_impl_changes_with_the_type_is_not_refused() {
+    // `run` makes `W[Word]` then `W[(Word, Word)]`, whose impl calls
+    // nothing: the types grow once, through another impl, and stop.
+    let src = "
+        trait Go { fn go(self) -> Word; }
+        struct W[T] { x: T }
+        impl Go for W[Word] { fn go(self) -> Word { run(W { x: (self.x, self.x) }) } }
+        impl Go for W[(Word, Word)] { fn go(self) -> Word { self.x.0 * 10 + self.x.1 } }
+        fn run[G: Go](g: G) -> Word { g.go() }
+        fn main() -> Word { run(W { x: 4 }) }";
+    assert_eq!(exit(src), 44);
+}
+
+#[test]
+fn a_loop_that_grows_one_type_while_another_changes_impl_is_not_refused() {
+    // f[Word, W[Word]] -> W's go -> f[(Word, Word), V] -> V's go: finite.
+    // At the second f, a hole binds to (h0, h0) before W[h2] meets V.
+    let src = "
+        trait Go { fn go[A: Copy](self, a: A) -> Word; }
+        #[derive(Copy, Clone)]
+        struct W[T] { x: T }
+        #[derive(Copy, Clone)]
+        struct V { n: Word }
+        impl[T: Copy] Go for W[T] { fn go[A: Copy](self, a: A) -> Word { f((a, a), V { n: 3 }) + 1 } }
+        impl Go for V { fn go[A: Copy](self, a: A) -> Word { self.n * 10 } }
+        fn f[A: Copy, B: Go + Copy](a: A, b: B) -> Word { b.go(a) }
+        fn main() -> Word { f(1, W { x: 2 }) }";
+    assert_eq!(exit(src), 31);
+}
+
+// --- methods on primitives (docs/tryst.md section 20) ---------------------------
+
+#[test]
+fn the_primitive_methods_example_gives_99() {
+    let src = "fn main() -> Word {
+        let a: Word = 3812798742493;      // the largest Word
+        match a.checked_add(1) {
+            Some(_) => 1,
+            None => a.wrapping_add(1).abs().min(99).max(-4),
+        }
+    }";
+    assert_eq!(exit(src), 99);
+}
+
+/// Each program returns the number of its first check that fails, or 0.
+#[test]
+fn word_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: Word = 3812798742493;
+        let min: Word = -3812798742493;
+        let big: Word = 1594323;          // 3^13
+        let seven: Word = 7;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(3812798742492) { return 2; }
+        if min.checked_sub(1) != None { return 3; }
+        if min.checked_sub(-1) != Some(-3812798742492) { return 4; }
+        if (big * 3).checked_mul(big) != None { return 5; }
+        if big.checked_mul(big) != Some(2541865828329) { return 6; }
+        if max.checked_mul(-1) != Some(min) { return 7; }
+        if seven.checked_div(0) != None { return 8; }
+        if seven.checked_div(-2) != Some(seven / -2) { return 9; }
+        if seven.checked_rem(0) != None { return 10; }
+        if seven.checked_rem(-2) != Some(seven % -2) { return 11; }
+        if min.checked_neg() != Some(max) { return 12; }
+        if max.wrapping_add(1) != min { return 13; }
+        if min.wrapping_sub(1) != max { return 14; }
+        if (big * 3).wrapping_mul(big) != 0 { return 15; }
+        if seven.wrapping_div(-2) != seven / -2 { return 16; }
+        if seven.wrapping_rem(-2) != seven % -2 { return 17; }
+        if max.wrapping_neg() != min { return 18; }
+        if min.abs() != max || seven.abs() != 7 { return 19; }
+        if seven.min(-2) != -2 || seven.max(-2) != 7 { return 20; }
+        if seven.signum() != Trit::Pos || min.signum() != Trit::Neg { return 21; }
+        if (seven - 7).signum() != Trit::Zero { return 22; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}
+
+#[test]
+fn tryte_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: Tryte = 9841;
+        let min: Tryte = -9841;
+        let hundred: Tryte = 100;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(9840) { return 2; }
+        if min.checked_sub(1) != None { return 3; }
+        if hundred.checked_mul(hundred) != None { return 4; }
+        if (hundred - 1).checked_mul(hundred - 1) != Some(9801) { return 5; }
+        if hundred.checked_div(0) != None || hundred.checked_rem(0) != None { return 6; }
+        if hundred.checked_div(-7) != Some(hundred / -7) { return 7; }
+        if max.checked_neg() != Some(min) { return 8; }
+        if max.wrapping_add(1) != min || min.wrapping_sub(1) != max { return 9; }
+        if hundred.wrapping_mul(hundred) != (10000 as Tryte) { return 10; }
+        if min.abs() != max || hundred.min(-3) != -3 || hundred.max(-3) != 100 { return 11; }
+        if min.signum() != Trit::Neg { return 12; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}
+
+#[test]
+fn to_tryte_gives_none_where_the_value_does_not_fit() {
+    let src = "fn main() -> Word {
+        let fits: Word = 9841;
+        if (fits + 1).to_tryte() != None { return 1; }
+        if (-fits - 1).to_tryte() != None { return 2; }
+        if fits.to_tryte() != Some(9841) { return 3; }
+        if (-fits).to_tryte() != Some(-9841) { return 4; }
+        match (fits - 41).to_tryte() {
+            Some(t) => t as Word,
+            None => 5,
+        }
+    }";
+    assert_eq!(exit(src), 9800);
+}
+
+#[test]
+fn dword_methods_check_wrap_and_compare() {
+    let src = "fn main() -> Word {
+        let max: DWord = 29074868501520029845195084;
+        let w: DWord = 7625597484987;            // 3^27, a high word of 1
+        let half: DWord = 3812798742494;         // the least with a high word
+        let p50: DWord = 717897987691852588770249;
+        if max.checked_add(1) != None { return 1; }
+        if max.checked_add(-1) != Some(29074868501520029845195083) { return 2; }
+        if (-max).checked_sub(1) != None { return 3; }
+        // The low words carry up while the high words carry out, and the
+        // two carries cancel: the sum is exactly the largest DWord.
+        if (max - (w - 1)).checked_add(w - 1) != Some(max) { return 4; }
+        if (half - 1).checked_add(1) != Some(half) { return 5; }
+        if max.checked_mul(2) != None { return 6; }
+        if p50.checked_mul(81) != None { return 7; }
+        if p50.checked_mul(27) != Some(19383245667680019896796723) { return 8; }
+        // Both high words non-zero, and the product still fits.
+        if half.checked_mul(half) != Some(half * half) { return 9; }
+        if (-max).checked_mul(-1) != Some(max) { return 10; }
+        if max.checked_div(0) != None || max.checked_rem(0) != None { return 11; }
+        if max.checked_div(w) != Some(max / w) || max.checked_rem(w) != Some(max % w) { return 12; }
+        if max.checked_neg() != Some(-max) { return 13; }
+        if max.wrapping_add(1) != -max || (-max).wrapping_sub(1) != max { return 14; }
+        if max.wrapping_mul(2) != max * 2 { return 15; }
+        if max.wrapping_neg() != -max { return 16; }
+        if (-max).abs() != max || w.abs() != w { return 17; }
+        if w.min(-w) != -w || w.max(-w) != w || half.min(w) != half { return 18; }
+        if (-w).signum() != Trit::Neg || w.signum() != Trit::Pos { return 19; }
+        if (w - w).signum() != Trit::Zero { return 20; }
+        0
+    }";
+    assert_eq!(exit(src), 0);
+}
+
+// The memory map (docs/tryst.md section 9).
+
+/// Code that once ran into the stack's reserve, 60,000 trytes of it,
+/// builds and runs as one image: nothing is above the program.
+#[test]
+fn sixty_thousand_trytes_of_code_run_as_one_image() {
+    // Each step a function of its own, too big to be copied into main.
+    let steps = 1500;
+    let mut src = String::new();
+    for k in 0..steps {
+        src.push_str(&format!(
+            "fn step{k}(x: Word, y: Word) -> Word {{
+                 let a = x * 3 + y; let b = a - y * 3; let c = b * 7 - x * 6;
+                 if c == x {{ x + 1 }} else {{ -1000000 }}
+             }}\n"
+        ));
+    }
+    src.push_str("fn main() -> Word { let mut x: Word = 0;\n");
+    for k in 0..steps {
+        src.push_str(&format!("    x = step{k}(x, {k});\n"));
+    }
+    src.push_str("    x }\n");
+    let image = within(120, {
+        let src = src.clone();
+        move || image(&src)
+    })
+    .expect("built in time");
+    let code = image.labels["tryst$entry"] - image.labels["_start"];
+    assert!(code >= 60_000, "only {code} trytes of code");
+    assert_eq!(within(120, move || exit(&src)), Ok(steps));
+}
+
+/// Recursion with no end runs the stack down into the boot page, which
+/// refuses the store: the machine stops with an access fault there, not
+/// after writing over data or code.
+#[test]
+fn a_stack_overflow_stops_at_the_boot_page() {
+    let src = "
+        fn down(n: Word) -> Word { if n == -1 { 0 } else { down(n + 1) + 1 } }
+        fn main() -> Word { down(0) }";
+    let stopped = within(120, move || load(src).0.run(50_000_000)).expect("stopped in time");
+    let Outcome::Unhandled { cause, tval, .. } = stopped else { panic!("not a trap: {stopped:?}") };
+    // Cause +3: an access fault, a store into the read-only boot page.
+    assert_eq!(cause, 3, "{stopped:?}");
+    assert!((-9841..=9841).contains(&tval), "the fault is not in the boot page: {stopped:?}");
+}
+
+/// A machine with less RAM than the program needs loads only the boot
+/// page of it, whose code says how many pages the program needs and
+/// stops with status 1. One more page, and it runs.
+#[test]
+fn too_little_ram_is_named_before_the_program_runs() {
+    let src = "fn main() -> Word { 42 }";
+    let need = pages_needed(&image(src));
+    // The stack's 243 pages, then this small program on the next.
+    assert_eq!(need, 244);
+    let mut small = machine_of(243, image(src));
+    assert!(matches!(small.run(STEPS), Outcome::Exit { code: 1, .. }));
+    assert_eq!(small.bus.console.text(), "this program needs 244 pages of RAM\n");
+    let mut enough = machine_of(244, image(src));
+    assert!(matches!(enough.run(STEPS), Outcome::Exit { code: 42, .. }));
+    assert_eq!(enough.bus.console.text(), "");
+}
+
+/// The need counts the statics of zeros under the program, which the
+/// image does not hold.
+#[test]
+fn the_ram_needed_counts_the_statics_of_zeros() {
+    let src = "static mut BIG: [Word; 100000] = [0; 100000];
+               fn main() -> Word { unsafe { BIG[99999] = 3; BIG[99999] } }";
+    let need = pages_needed(&image(src));
+    // 300,000 trytes of statics take 16 pages past the stack's.
+    assert!(need > 243 + 15, "{need}");
+    let mut small = machine_of(need - 1, image(src));
+    assert!(matches!(small.run(STEPS), Outcome::Exit { code: 1, .. }));
+    assert_eq!(small.bus.console.text(), format!("this program needs {need} pages of RAM\n"));
+    assert!(matches!(machine_of(need, image(src)).run(STEPS), Outcome::Exit { code: 3, .. }));
 }

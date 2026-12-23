@@ -9,6 +9,9 @@ use detrytus_tryst::check::check;
 use detrytus_tryst::exhaust::check_matches;
 use detrytus_tryst::load;
 
+mod common;
+use common::exit;
+
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn project(src: &str) -> PathBuf {
@@ -311,4 +314,143 @@ fn partly_covered_integer_shows_its_range() {
         "enum E { A(Tryte), B }\nfn f(e: E) -> Word { match e { E::A(-9841..=9840) => 1, E::B => 2 } }",
         "E::A(9841) not covered",
     );
+}
+
+// --- generic enums and tuples (stage 2) -------------------------------------------
+
+#[test]
+fn a_generic_enum_is_matched_at_its_type_arguments() {
+    // `Option[Trit]`'s `Some` carries a Trit, so its three values count.
+    let some = "Some(Trit::Neg) => 1, Some(Trit::Pos) => 2";
+    refused(
+        &format!("fn f(o: Option[Trit]) -> Word {{ match o {{ {some}, None => 0 }} }}"),
+        "Some(Trit::Zero) not covered",
+    );
+    ok(&format!(
+        "fn f(o: Option[Trit]) -> Word {{ match o {{ {some}, Some(Trit::Zero) => 3, None => 0 }} }}"
+    ));
+    refused(
+        "fn f(r: Result[bool, Trit]) -> Word { match r { Ok(true) => 1, Err(_) => 2 } }",
+        "Ok(false) not covered",
+    );
+    refused("fn f(o: Option[bool]) -> Word { match o { Some(_) => 1 } }", "None not covered");
+    // A program's own generic enum and struct, at their arguments.
+    refused(
+        "enum Two[A, B] { L(A), R(B) }
+fn f(t: Two[Word, bool]) -> Word { match t { Two::L(_) => 0, Two::R(true) => 1 } }",
+        "Two::R(false) not covered",
+    );
+    refused(
+        "struct P[T] { v: T }
+fn f(p: P[bool]) -> Word { match p { P { v: true } => 1 } }",
+        "P { v: false } not covered",
+    );
+    // Inside a generic body a parameter's values are not known: only `_`
+    // or a binding covers them.
+    ok("fn f[T](o: Option[T]) -> Word { match o { Some(_) => 1, None => 0 } }");
+}
+
+#[test]
+fn tuple_patterns_are_checked_for_coverage() {
+    refused(
+        "fn f(a: bool, b: bool) -> Word { match (a, b) { (true, _) => 1, (false, true) => 2 } }",
+        "(false, false) not covered",
+    );
+    ok("fn f(a: bool, b: bool) -> Word { match (a, b) { (true, _) => 1, (false, _) => 2 } }");
+    // `..` stands for the elements it leaves out.
+    ok("fn f(t: (bool, Word, Trit)) -> Word { match t { (true, ..) => 1, (false, ..) => 2 } }");
+    refused(
+        "fn f(t: (bool, Word, Trit)) -> Word { match t { (true, ..) => 1 } }",
+        "(false, _, _) not covered",
+    );
+    // Tuples nest in variants and the other way round.
+    refused(
+        "fn f(o: Option[(bool, Trit)]) -> Word {
+    match o { Some((true, _)) => 1, Some((false, Trit::Neg)) => 2, None => 0, Some((_, Trit::Pos)) => 3 }
+}",
+        "Some((false, Trit::Zero)) not covered",
+    );
+    let w = warns(
+        "fn f(t: (bool, bool)) -> Word { match t { (_, _) => 1, (true, true) => 2 } }",
+        "this arm is unreachable",
+    );
+    assert_eq!(w.len(), 1, "{w:?}");
+}
+
+#[test]
+fn a_let_pattern_must_match_every_value() {
+    ok("fn f(t: (Word, (bool, Trit))) -> Word { let (a, (b, c)) = t; a }");
+    refused(
+        "fn f(t: (Word, bool)) -> Word { let (a, true) = t; a }",
+        "a `let` pattern must match every value: (_, false) is not covered",
+    );
+}
+
+#[test]
+fn a_trait_default_body_is_checked_generically() {
+    // The default body is checked once, in the trait's `Self`, whether or
+    // not any impl uses it.
+    refused(
+        "trait Pick { fn on(self) -> bool; fn pick(self) -> Word { match self.on() { true => 1 } } }",
+        "false not covered",
+    );
+    refused(
+        "trait Wrap { fn get(self) -> Option[Self]; fn at(self) -> Word { match self.get() { Some(_) => 1 } } }",
+        "None not covered",
+    );
+    ok(
+        "trait Pick { fn on(self) -> bool; fn pick(self) -> Word { match self.on() { true => 1, false => 0 } } }",
+    );
+}
+
+/// A match that covers every variant reached through an associated
+/// type is exhaustive, as the same match on the type itself is (#212).
+#[test]
+fn a_match_through_an_associated_type_field_covers_its_variants() {
+    let src = "
+        enum E { A, B, C }
+        trait Tr { type K; }
+        struct S {}
+        impl Tr for S { type K = E; }
+        struct W[T: Tr] { k: T::K, n: Word }
+        fn f(w: W[S]) -> Word {
+            match w {
+                W { k: E::A, n: _ } => 1,
+                W { k: E::B, n: _ } => 2,
+                W { k: E::C, n: _ } => 3,
+            }
+        }
+        fn main() -> Word { f(W { k: E::C, n: 0 }) }";
+    assert_eq!(exit(src), 3);
+}
+
+/// One that leaves a value of the associated type out is still refused,
+/// and the value left out is named as the type its own `impl` gives, not
+/// another's.
+#[test]
+fn a_match_through_an_associated_type_field_still_names_what_it_misses() {
+    let head = "
+        enum E { A, B, C }
+        trait Tr { type K; }
+        struct S {}
+        struct U {}
+        impl Tr for S { type K = E; }
+        impl Tr for U { type K = bool; }
+        struct W[T: Tr] { k: T::K, n: Word }
+";
+    refused(
+        &format!(
+            "{head}fn f(w: W[S]) -> Word {{
+                match w {{ W {{ k: E::A, n: _ }} => 1, W {{ k: E::B, n: _ }} => 2 }}
+            }}"
+        ),
+        "W { k: E::C, .. } not covered",
+    );
+    refused(
+        &format!("{head}fn f(w: W[U]) -> Word {{ match w {{ W {{ k: true, n: _ }} => 1 }} }}"),
+        "W { k: false, .. } not covered",
+    );
+    ok(&format!(
+        "{head}fn f(w: W[U]) -> Word {{ match w {{ W {{ k: true, n: _ }} => 1, W {{ k: false, n: _ }} => 0 }} }}"
+    ));
 }

@@ -1,15 +1,24 @@
 //! A static's data (docs/tryst.md section 6): its constant initialiser
 //! as assembler data under the static's symbol, laid out as abi.md 1
-//! says.
+//! says, unless it is all zeros, which the memory map reserves instead
+//! (section 9).
+
+use std::collections::HashMap;
 
 use super::{Data, symbol};
 use crate::Error;
 use crate::check::Typed;
-use crate::consts::{ConstEnv, eval_const, pow3, wrap};
+use crate::consts::{ConstEnv, const_fn, eval_const, pow3, wrap};
 use crate::lower;
-use crate::resolve::{Def, ItemId};
+use crate::resolve::{Def, ItemId, LocalId};
 use crate::syntax::*;
 use crate::types::{TRYTE_TRITS, Ty};
+
+/// The initialiser of a static the program defines, which an `extern
+/// static` is not.
+fn init(s: &StaticDef) -> &Expr {
+    s.init.as_ref().expect("a defined static has an initialiser")
+}
 
 /// A static's data: scalars, and arrays of them, as values under their
 /// directive; structs and enums, and arrays of them, as their trytes.
@@ -25,7 +34,7 @@ pub(super) fn static_data(
     while let Ty::Array(e, _) = scalar {
         scalar = e;
     }
-    if matches!(scalar, Ty::Struct(_) | Ty::Enum(_)) {
+    if matches!(scalar, Ty::Adt(..)) {
         return aggregate_data(t, id, s, data);
     }
     let directive = match scalar {
@@ -39,7 +48,7 @@ pub(super) fn static_data(
     let env = ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file };
     let mut values = Vec::new();
     // A worklist, so a long array literal costs no stack.
-    let mut work: Vec<(&Expr, usize)> = vec![(&s.init, 1)];
+    let mut work: Vec<(&Expr, usize)> = vec![(init(s), 1)];
     while let Some((e, times)) = work.pop() {
         match &e.kind {
             // A repeated array literal repeats as a whole, in order.
@@ -76,21 +85,94 @@ pub(super) fn static_data(
     Ok(())
 }
 
+/// A static of zeros stored as its own data, `.zero` trytes under its
+/// label, for a section: the host's memory map has no room reserved for
+/// it (section 28).
+pub(super) fn zero_data(t: &Typed, id: ItemId, data: &mut Data) {
+    let layout = t.layout(&t.statics[&id]);
+    let head = format!("{}:", symbol(t, Def::Static(id)));
+    // A tryte directive binds its label at the low tryte, and a word is
+    // named by its centre: a word-aligned static starts with a word.
+    if layout.word_aligned && layout.size >= 3 {
+        data.lines.push(format!("{head:<16}.word  0"));
+        if layout.size > 3 {
+            data.lines.push(format!("{:<16}.zero {}", "", layout.size - 3));
+        }
+    } else {
+        // A static of nothing still has a tryte for its symbol to name.
+        data.lines.push(format!("{head:<16}.zero {}", layout.size.max(1)));
+    }
+}
+
+/// Whether a static's initialiser is all zero trytes, so that it needs
+/// no data: the memory map reserves it in RAM, which starts zero. Only
+/// what is certainly zero counts; anything else is stored as written.
+pub(super) fn is_zero(t: &Typed, id: ItemId, s: &StaticDef) -> bool {
+    let file = &t.program.meta[id.0].file;
+    let env = ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file };
+    zero(t, &env, init(s), &t.statics[&id])
+}
+
+/// Whether `e`, a constant of `ty`, is all zero trytes, as `Image::put`
+/// would write it. A repeat is judged by its element, so a large array
+/// costs no more than one.
+fn zero(t: &Typed, env: &ConstEnv, e: &Expr, ty: &Ty) -> bool {
+    let variant = |e: &Expr| matches!(t.program.uses.get(&e.id), Some(Def::Variant(_, 0)));
+    match (&e.kind, ty) {
+        (ExprKind::Unit, _) => true,
+        (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => *n == 0 || zero(t, env, elem, et),
+        (ExprKind::Array(elems), Ty::Array(et, _)) => elems.iter().all(|x| zero(t, env, x, et)),
+        (ExprKind::Float(text), _) => detrytus_asm::float_literal(text) == Ok(0),
+        (ExprKind::Unary { op: UnOp::Neg, expr }, Ty::Float) => match &expr.kind {
+            ExprKind::Float(text) => detrytus_asm::float_literal(&format!("-{text}")) == Ok(0),
+            _ => false,
+        },
+        (ExprKind::StructLit { fields, .. }, _) => {
+            let (defs, _) = match t.program.uses[&e.id] {
+                Def::Struct(_) => lower::struct_fields(t, ty),
+                // A variant's tag is its index: only the first's is zero.
+                Def::Variant(_, 0) => lower::variant_fields(t, ty, 0),
+                _ => return false,
+            };
+            fields.iter().all(|init| {
+                let f = defs.iter().find(|f| f.name == init.name).expect("checked");
+                zero(t, env, &init.value, &f.ty)
+            })
+        }
+        (ExprKind::Call { callee, args }, Ty::Adt(..)) => {
+            variant(callee) && {
+                let (defs, _) = lower::variant_fields(t, ty, 0);
+                args.iter().zip(&defs).all(|(a, f)| zero(t, env, &a.expr, &f.ty))
+            }
+        }
+        (ExprKind::Path(_), Ty::Adt(..)) => variant(e),
+        (_, Ty::Adt(..)) => false,
+        _ => eval_const(e, env).is_ok_and(|v| v == 0),
+    }
+}
+
 /// A static that holds structs or enums: its trytes, worked out here, as
 /// words when it is word-aligned (its label then names the centre of its
 /// first word, its address) and as trytes otherwise.
-fn aggregate_data(t: &Typed, id: ItemId, s: &StaticDef, data: &mut Data) -> Result<(), Error> {
+fn aggregate_data<'a>(
+    t: &'a Typed,
+    id: ItemId,
+    s: &'a StaticDef,
+    data: &mut Data,
+) -> Result<(), Error> {
     let file = &t.program.meta[id.0].file;
     let ty = &t.statics[&id];
-    let layout = t.adts.layout(ty);
+    let layout = t.layout(ty);
     let mut image = Image {
         t,
         env: ConstEnv { uses: &t.program.uses, types: &t.types, consts: &t.consts, file },
         trytes: vec![0; layout.size as usize],
+        calls: vec![HashMap::new()],
+        call: 0,
     };
     // A word-aligned value begins a tryte below its address (abi.md 1.2).
     let address = usize::from(layout.word_aligned);
-    image.put(&s.init, ty, address)?;
+    image.put(init(s), ty, address)?;
     let values: Vec<String> = if layout.word_aligned {
         image.trytes.chunks(3).map(|w| join(w).to_string()).collect()
     } else {
@@ -107,16 +189,43 @@ struct Image<'a> {
     t: &'a Typed,
     env: ConstEnv<'a>,
     trytes: Vec<i128>,
+    /// The `const fn` calls being put in (section 22), the initialiser
+    /// itself first: each parameter's argument, and the call whose
+    /// expression it is.
+    calls: Vec<HashMap<LocalId, (&'a Expr, usize)>>,
+    /// The call the expression being put in belongs to.
+    call: usize,
 }
 
-impl Image<'_> {
+impl<'a> Image<'a> {
     /// Puts `e`, a constant of `ty`, at the tryte index `at`, which is
     /// its address: the centre of its first word when it is word-aligned.
-    fn put(&mut self, e: &Expr, ty: &Ty, at: usize) -> Result<(), Error> {
-        let adts = &self.t.adts;
+    fn put(&mut self, e: &'a Expr, ty: &Ty, at: usize) -> Result<(), Error> {
+        let uses = &self.t.program.uses;
+        // A `const fn`'s parameter is its argument, put in where the call
+        // was written.
+        if let Some(Def::Local(l)) = uses.get(&e.id) {
+            let (arg, caller) = self.calls[self.call][l];
+            let callee = std::mem::replace(&mut self.call, caller);
+            let r = self.put(arg, ty, at);
+            self.call = callee;
+            return r;
+        }
+        if let ExprKind::Call { callee, args } = &e.kind
+            && let Some(f) = const_fn(&self.t.program, uses[&callee.id])
+        {
+            let params = f.params.iter().map(|p| self.t.program.bindings[&p.id]);
+            let bound = params.zip(args.iter().map(|a| (&a.expr, self.call))).collect();
+            self.calls.push(bound);
+            let caller = std::mem::replace(&mut self.call, self.calls.len() - 1);
+            let body = f.body.tail.as_deref().expect("the checker's `const fn` body");
+            let r = self.put(body, ty, at);
+            self.call = caller;
+            return r;
+        }
         match (&e.kind, ty) {
             (ExprKind::Array(elems), Ty::Array(et, _)) => {
-                let size = adts.layout(et).size as usize;
+                let size = self.t.layout(et).size as usize;
                 for (k, x) in elems.iter().enumerate() {
                     self.put(x, et, at + k * size)?;
                 }
@@ -127,10 +236,10 @@ impl Image<'_> {
                 if *n == 0 {
                     return Ok(());
                 }
-                let size = adts.layout(et).size as usize;
+                let size = self.t.layout(et).size as usize;
                 self.put(elem, et, at)?;
                 // The first element's trytes, wherever it begins.
-                let start = at - usize::from(adts.layout(et).word_aligned);
+                let start = at - usize::from(self.t.layout(et).word_aligned);
                 let first = self.trytes[start..start + size].to_vec();
                 for k in 1..*n as usize {
                     self.trytes[start + k * size..start + (k + 1) * size].copy_from_slice(&first);
@@ -138,8 +247,11 @@ impl Image<'_> {
             }
             (ExprKind::StructLit { fields, .. }, _) => {
                 let (defs, offsets) = match self.t.program.uses[&e.id] {
-                    Def::Struct(s) => (adts.structs[&s].clone(), adts.struct_layout(s).0),
-                    Def::Variant(t, i) => (adts.enums[&t][i].clone(), self.tag(t, i, at)),
+                    Def::Struct(_) => lower::struct_fields(self.t, ty),
+                    Def::Variant(_, i) => {
+                        self.tag(ty, i, at);
+                        lower::variant_fields(self.t, ty, i)
+                    }
                     other => unreachable!("a struct or variant, not {other:?}"),
                 };
                 for init in fields {
@@ -147,21 +259,21 @@ impl Image<'_> {
                     self.put(&init.value, &defs[k].ty, offset(at, offsets[k]))?;
                 }
             }
-            (ExprKind::Call { callee, args }, Ty::Enum(_)) => {
-                let Def::Variant(t, i) = self.t.program.uses[&callee.id] else {
+            (ExprKind::Call { callee, args }, Ty::Adt(..)) => {
+                let Def::Variant(_, i) = self.t.program.uses[&callee.id] else {
                     unreachable!("the checker allows a variant's values in a static")
                 };
-                let offsets = self.tag(t, i, at);
-                let defs = adts.enums[&t][i].clone();
+                self.tag(ty, i, at);
+                let (defs, offsets) = lower::variant_fields(self.t, ty, i);
                 for ((a, f), off) in args.iter().zip(&defs).zip(offsets) {
                     self.put(&a.expr, &f.ty, offset(at, off))?;
                 }
             }
-            (ExprKind::Path(_), Ty::Enum(_)) => {
-                let Def::Variant(t, i) = self.t.program.uses[&e.id] else {
+            (ExprKind::Path(_), Ty::Adt(..)) => {
+                let Def::Variant(_, i) = self.t.program.uses[&e.id] else {
                     unreachable!("a unit variant")
                 };
-                self.tag(t, i, at);
+                self.tag(ty, i, at);
             }
             (ExprKind::Unit, _) => {}
             (ExprKind::Float(text), _) => self.word(at, float(text)),
@@ -183,17 +295,16 @@ impl Image<'_> {
         Ok(())
     }
 
-    /// Writes variant `i`'s tag into the enum `t` at `at`, and gives its
-    /// field offsets.
-    fn tag(&mut self, t: ItemId, i: usize, at: usize) -> Vec<i64> {
-        let mut l = self.t.adts.enum_layout(t);
+    /// Writes variant `i`'s tag into the enum `ty` at `at`.
+    fn tag(&mut self, ty: &Ty, i: usize, at: usize) {
+        let Ty::Adt(e, args) = ty else { unreachable!("an enum") };
+        let l = self.t.enum_layout(*e, args);
         let place = offset(at, l.tag_offset);
         if l.tag.word_aligned {
             self.word(place, i as i128);
         } else {
             self.trytes[place] = i as i128;
         }
-        std::mem::take(&mut l.payloads[i])
     }
 
     /// The word `v` centred on `at`, low trits first (isa.md 5.2).

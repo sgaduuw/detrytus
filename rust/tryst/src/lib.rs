@@ -1,7 +1,7 @@
 //! The Tryst compiler (docs/tryst.md): Tryst source to detrytus
 //! assembly that follows docs/abi.md.
 //!
-//! `compile` and `compile_tests` are the interface, and run every pass
+//! `compile`, `compile_tests` and `compile_with` are the interface, and run every pass
 //! on a stack large enough for the deepest expression. The public
 //! modules are public only so the integration tests (tests/) can run a
 //! pass on its own; they are internal and may change.
@@ -19,11 +19,12 @@ mod lower;
 pub mod moves;
 pub mod parse;
 pub mod resolve;
+mod strip;
 pub mod syntax;
 pub mod types;
 pub(crate) mod walk;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use emit::START;
 pub use error::Error;
@@ -59,33 +60,62 @@ impl From<Error> for Failure {
     }
 }
 
-/// The stack `compile` runs on. Every pass recurses on expression depth,
-/// which the parser caps at 1,000 (R30), and in a debug build that is
-/// more than the main thread's 8 MB holds (detrytus #164): a sum of
-/// 1,000 terms overflows 8 MB and passes in 16 MB. This is sixteen times
-/// that, address space reserved rather than memory committed, which the
-/// thread touches only as deep as it goes.
-const STACK: usize = 256 << 20;
+/// The stack `compile` runs on: the main thread's 8 MB (detrytus #164),
+/// which a debug build's passes fit an expression in as deep as the
+/// parser allows, 1,000 levels (R30), because the functions they recurse
+/// through keep their frames small (tests/deep.rs). Public for that test.
+pub const STACK: usize = 8 << 20;
+
+/// How to compile: a test image or a program, with or without its debug
+/// asserts, and (for a server's code, docs/tryst.md section 28) the
+/// section's prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The test image (section 11): its start runs each `#[test]`
+    /// function in source order and `main` is not needed. It runs the
+    /// debug asserts too, whatever `checks` says.
+    pub tests: bool,
+    /// `--checks`: run `debug_assert` and `debug_assert_eq` (section 9).
+    /// Without it they are checked, then left out of the output.
+    pub checks: bool,
+    /// `--section PREFIX`: the assembly as a section of a host program
+    /// (section 28): no start code, no test runner, every symbol the
+    /// program defines under the prefix and `$`.
+    pub section: Option<String>,
+}
 
 /// Compiles the program whose root module is the file at `path`, for
 /// the bare machine: load, check, exhaustiveness, moves, exclusivity,
 /// then lowering, on a thread with room for the deepest expression.
 pub fn compile(path: &Path) -> Result<Output, Failure> {
-    build(path, false)
+    compile_with(path, &[], &Options::default())
 }
 
-/// The same program as a test image (section 11): its start runs each
-/// `#[test]` function in source order and `main` is not needed.
+/// The same program as a test image (section 11).
 pub fn compile_tests(path: &Path) -> Result<Output, Failure> {
-    build(path, true)
+    compile_with(path, &[], &Options { tests: true, ..Options::default() })
 }
 
-fn build(path: &Path, tests: bool) -> Result<Output, Failure> {
+/// Compiles the program at `path` with the crates `crates` names (each
+/// a name and its root file, section 27), as `opts` asks.
+pub fn compile_with(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    opts: &Options,
+) -> Result<Output, Failure> {
+    let section = match &opts.section {
+        Some(prefix) => Some(section_prefix(path, prefix, opts.tests)?),
+        None => None,
+    };
     let owned = path.to_path_buf();
+    let crates = crates.to_vec();
+    let tests = opts.tests;
+    // A test image runs the debug asserts (section 11).
+    let checks = opts.checks || opts.tests;
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, tests))
+        .spawn(move || pipeline(&owned, &crates, tests, checks, section))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))
@@ -93,14 +123,51 @@ fn build(path: &Path, tests: bool) -> Result<Output, Failure> {
     worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn pipeline(path: &Path, tests: bool) -> Result<Output, Failure> {
-    let typed = check::check(load(path)?)?;
+/// The prefix of a section (section 28): a name, which a symbol can
+/// begin with, and no test image, which has start code.
+fn section_prefix(path: &Path, prefix: &str, tests: bool) -> Result<String, Failure> {
+    let file = path.display().to_string();
+    let fail = |message: String| Failure::from(Error::new(&file, 0, message));
+    let mut chars = prefix.chars();
+    let name = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !name {
+        return Err(fail(format!(
+            "--section needs a name (letters, digits and `_`, not starting with a digit), not `{prefix}`"
+        )));
+    }
+    if prefix == "tryst" {
+        return Err(fail(
+            "--section: `tryst` begins the compiler's own symbols (`tryst$ddiv`): a section may not take its name".into(),
+        ));
+    }
+    if tests {
+        return Err(fail(
+            "--section and --test do not go together: a test image needs start code".into(),
+        ));
+    }
+    Ok(prefix.to_string())
+}
+
+fn pipeline(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    tests: bool,
+    checks: bool,
+    section: Option<String>,
+) -> Result<Output, Failure> {
+    let mut typed = check::check(load::load_with(path, crates)?)?;
+    typed.section = section;
     let warnings = exhaust::check_matches(&typed)?;
-    let rest = || {
-        // Stage 1 has no drops, so lowering needs nothing from the move
-        // check but its verdict.
-        moves::check_moves(&typed)?;
+    let mut rest = || {
+        typed.moves = moves::check_moves(&typed)?;
         exclusive::check_exclusive(&typed)?;
+        // Every check has seen the debug asserts; a build that does not
+        // run them lowers a program without them. What is dropped where is
+        // then asked again: what an assert made or moved, it no longer does.
+        if !checks && strip::debug_asserts(&mut typed) {
+            typed.moves = moves::check_moves(&typed)?;
+        }
         emit::module(&typed, tests)
     };
     match rest() {

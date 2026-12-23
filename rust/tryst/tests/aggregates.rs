@@ -244,6 +244,49 @@ fn big_struct() {
     assert!(out.assembly.contains("tmove"), "{}", out.assembly);
 }
 
+/// A repeat of zeros, or of a tryte, is one `tfill` over its trytes:
+/// each word's from the tryte below its address, a `DWord`'s six, the
+/// fields beside it untouched, and nothing left of what a frame before
+/// held at the same place.
+#[test]
+fn a_repeat_of_zeros_or_trytes_is_filled() {
+    let src = "
+        struct S { a: Word, w: [Word; 7], b: Tryte, t: [Tryte; 5], d: [DWord; 3], c: Word }
+        fn dirty() -> Word {
+            let mut x = [7; 60];
+            x[59] = 8;
+            x[0] + x[59]
+        }
+        fn fresh(k: Tryte) -> Word {
+            let s = S { a: 11, w: [0; 7], b: 22, t: [k; 5], d: [0; 3], c: 33 };
+            let mut bad = 0;
+            for i in 0..7 { if s.w[i] != 0 { bad += 1; } }
+            for i in 0..5 { if s.t[i] != k { bad += 1; } }
+            for i in 0..3 { if s.d[i] != (0 as DWord) { bad += 1; } }
+            bad * 1000 + s.a + s.b as Word + s.c
+        }
+        fn main() -> Word { dirty() * 10000 + fresh(-5 as Tryte) }";
+    let asm = compiled(src).assembly;
+    let fresh = asm.split("\nfresh:\n").nth(1).unwrap().split("\n\n").next().unwrap();
+    let fills = fresh.lines().filter(|l| l.trim_start().starts_with("tfill ")).count();
+    assert_eq!(fills, 3, "{fresh}");
+    assert_eq!(exit(src), 15 * 10000 + 66);
+}
+
+/// A repeat of a tryte whose value is its own length (a name of 32
+/// spaces): the fill's tryte and count are one constant, and must still
+/// be two registers, since a block operation's three must differ
+/// (isa.md 7.14).
+#[test]
+fn a_tryte_repeat_whose_value_is_its_length_runs() {
+    let src = "
+        fn main() -> Word {
+            let name: [Tryte; 32] = [32; 32];
+            name[0] as Word + name[31] as Word
+        }";
+    assert_eq!(run(src), (64, String::new()));
+}
+
 /// A struct passed down and returned up through 1,000 calls.
 #[test]
 fn deep_recursion() {
@@ -543,4 +586,164 @@ fn trice_unit(src: &str) -> String {
         detrytus_tc::compile_unit(p, p.parent().unwrap()).unwrap_or_else(|e| panic!("{e}"))
     })
     .assembly
+}
+
+// --- stage 2: generic layouts and derived comparisons ---------------------------
+
+/// Review Focus: one generic enum at three layouts in one program, each
+/// built, returned and matched by code of its own.
+#[test]
+fn one_generic_enum_at_three_layouts() {
+    let src = "
+        struct Pair[A, B] { a: A, b: B }
+        fn opt_t(x: Word) -> Option[Tryte] { if x > 0 { Some(x as Tryte) } else { None } }
+        fn opt_a(x: Word) -> Option[[Word; 5]] {
+            if x > 0 { Some([x, x + 1, x + 2, x + 3, x + 4]) } else { None }
+        }
+        fn opt_p(x: Word) -> Option[Pair[Word, bool]] {
+            if x > 0 { Some(Pair { a: x, b: x > 5 }) } else { None }
+        }
+        fn main() -> Word {
+            let t = opt_t(7);
+            let a = opt_a(3);
+            let p = opt_p(9);
+            let x = match t { Some(v) => v as Word, None => -1 };
+            let y = match a { Some(arr) => arr[0] + arr[4], None => -1 };
+            let z = match p { Some(Pair { a, b: true }) => a, Some(_) => -2, None => -1 };
+            let n = match opt_a(0) { Some(_) => 1, None => 0 };
+            let d = opt_t(0).unwrap_or(4) as Word + opt_a(0).unwrap_or([5; 5])[2]
+                + opt_p(2).unwrap_or(Pair { a: 0, b: true }).a;
+            x + y * 10 + z * 1000 + n * 100000 + d * 1000000
+        }";
+    assert_eq!(exit(src), 7 + 10 * 10 + 9 * 1000 + (4 + 5 + 2) * 1_000_000);
+    // Three instances of `unwrap_or`, each its own function.
+    let asm = compiled(src).assembly;
+    let defined: Vec<&str> =
+        asm.lines().filter(|l| l.starts_with("# fn prelude.Option.unwrap_or$")).collect();
+    assert_eq!(defined.len(), 3, "{defined:?}");
+}
+
+#[test]
+fn derived_comparisons_on_structs_enums_tuples_and_arrays() {
+    let src = "
+        #[derive(Copy, Clone, Eq, Ord)]
+        struct Point { x: Word, y: Tryte }
+        #[derive(Copy, Clone, Eq, Ord)]
+        enum Level { Low, Mid(Word), High { tag: Tryte } }
+        #[derive(Eq)]
+        struct Flag { on: bool, at: *const Word }
+        fn bit(b: bool, n: Word) -> Word { if b { n } else { 0 } }
+        fn same[T: Eq](a: T, b: T) -> bool { a == b }
+        fn order[T: Ord](a: T, b: T) -> Word { (a <=> b) as Word }
+        fn main() -> Word {
+            let a = Point { x: 1, y: 2 };
+            let b = Point { x: 1, y: 3 };
+            let c = Point { x: 2, y: -5 };
+            let f = Flag { on: true, at: 0 as *const Word };
+            let g = Flag { on: false, at: 0 as *const Word };
+            bit(a == a, 1) + bit(a != b, 2) + bit(a < b, 4) + bit(c > b, 8)
+                + bit(Level::Low < Level::Mid(-9), 16)
+                + bit(Level::Mid(3) < Level::Mid(4), 32)
+                + bit(Level::Mid(9) <= Level::High { tag: 0 }, 64)
+                + bit(Level::High { tag: 2 } == Level::High { tag: 2 }, 128)
+                + bit(Level::Mid(3) != Level::Mid(4), 256)
+                + bit((1, 2) < (1, 3), 512)
+                + bit([1, 2, 3] == [1, 2, 3] && [1, 2, 3] != [1, 2, 4], 1024)
+                + bit(same(a, a) && !same(a, b) && same(4, 4), 2048)
+                + bit(f == f && f != g, 4096)
+                + bit(Option[Word]::None < Some(3) && Some(2) < Some(3), 8192)
+                + bit(!(Level::Mid(4) < Level::Mid(4)), 16384)
+                + order(a, b) * 100000 + order(c, b) * 1000000 + order(Level::Mid(1), Level::Mid(1)) * 10000000
+        }";
+    assert_eq!(exit(src), 32767 - 100_000 + 1_000_000);
+}
+
+#[test]
+fn a_comparison_goes_on_past_an_equal_enum_and_through_long_arrays() {
+    // An equal enum part decides nothing: the parts after it still count.
+    // An array past a few elements is compared in a loop.
+    let src = "
+        #[derive(Copy, Clone, Eq, Ord)]
+        struct Tagged { kind: Option[Word], n: Word }
+        fn bit(b: bool, n: Word) -> Word { if b { n } else { 0 } }
+        fn main() -> Word {
+            let a = Tagged { kind: Some(1), n: 1 };
+            let b = Tagged { kind: Some(1), n: 2 };
+            let mut x = [7; 20];
+            let y = [7; 20];
+            let eq = x == y;
+            x[19] = 8;
+            let mut z = [(1, Option[Word]::None); 12];
+            z[11] = (1, Some(0));
+            let w = [(1, Option[Word]::None); 12];
+            bit(a < b, 1) + bit(a != b, 2) + bit(eq, 4) + bit(x != y, 8) + bit(x > y, 16)
+                + bit(w < z, 32) + bit(w != z, 64)
+                + ((a <=> b) as Word) * 1000
+        }";
+    assert_eq!(exit(src), 127 - 1000);
+}
+
+#[test]
+fn clone_copies_a_value_field_by_field() {
+    let src = "
+        #[derive(Clone)]
+        struct Box3 { a: [Word; 3] }
+        fn dup[T: Clone](x: T) -> (T, T) { (x.clone(), x.clone()) }
+        fn main() -> Word {
+            let mut b = Box3 { a: [1, 2, 3] };
+            let c = b.clone();
+            b.a[0] = 9;
+            let (d, e) = dup(c.clone());
+            let w = 5.clone();
+            b.a[0] * 1000 + c.a[0] * 100 + d.a[1] * 10 + e.a[2] + w * 10000
+        }";
+    assert_eq!(exit(src), 9000 + 100 + 20 + 3 + 50000);
+}
+
+/// A value of no size has no frame slot, so its address must not come
+/// from a frame pointer the function may not have set up (#217): it
+/// would point into whatever frame the caller's `s0` names, and differ
+/// from caller to caller.
+#[test]
+fn an_empty_local_array_takes_no_frame() {
+    let src = "
+        extern fn base(s: [Word]) -> Word;
+        fn empty() -> Word {
+            let none: [Word; 0] = [];
+            unsafe { base(none[..]) }
+        }
+        fn deeper(n: Word) -> Word {
+            let pad = [n, n, n];
+            pad[0] - n + empty()
+        }
+        fn main() -> Word { if empty() == deeper(7) { 1 } else { 2 } }";
+    // The slice's address, which comes in a0.
+    let extra = "base:\n        ret\n";
+    let (_, assembly) = load_with(src, extra);
+    let functions = functions(&assembly);
+    assert!(functions.iter().any(|(name, _)| name == "empty"), "no `empty`:\n{assembly}");
+    for (name, lines) in &functions {
+        let uses = lines.iter().any(|l| l.contains("s0"));
+        // A frame past an immediate's reach sets s0 from t0.
+        let sets = lines.iter().any(|l| l.contains("addi  s0, sp,") || l.trim() == "mv    s0, t0");
+        assert!(!uses || sets, "`{name}` uses s0 without setting it up:\n{}", lines.join("\n"));
+    }
+    assert_eq!(run_with(src, extra), (1, String::new()));
+}
+
+/// The functions of `assembly`, by name: each runs from its label to the
+/// next label that is not one of its own (`name$...`).
+fn functions(assembly: &str) -> Vec<(String, Vec<&str>)> {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in assembly.lines() {
+        let label = line.strip_suffix(':').filter(|l| !l.starts_with(char::is_whitespace));
+        match (label, out.last_mut()) {
+            (Some(l), _) if !l.contains('$') && !l.starts_with('.') => {
+                out.push((l.to_string(), Vec::new()));
+            }
+            (_, Some((_, lines))) => lines.push(line),
+            _ => {}
+        }
+    }
+    out
 }

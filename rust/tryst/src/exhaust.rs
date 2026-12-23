@@ -1,8 +1,9 @@
-//! Match exhaustiveness (docs/tryst.md section 5): every `match` must
-//! cover every value of what it matches, and an arm no value can reach
-//! is a warning. The algorithm is in `usefulness`, the walk over bodies
-//! in `crate::walk`; this file turns patterns into the algorithm's form
-//! and words its answers.
+//! Match exhaustiveness (docs/tryst.md sections 5, 16 and 18): every
+//! `match` must cover every value of what it matches, and so must a
+//! `let`'s pattern; an arm no value can reach is a warning, and so is an
+//! `if let` or `while let` pattern that always matches. The algorithm is
+//! in `usefulness`, the walk over bodies in `crate::walk`; this file turns
+//! patterns into the algorithm's form and words its answers.
 //!
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
@@ -11,13 +12,15 @@ mod usefulness;
 
 use usefulness::{Ctor, Pat, Space};
 
+use std::collections::HashMap;
+
 use crate::Error;
 use crate::check::Typed;
 use crate::consts::TRUE;
-use crate::resolve::{Def, ItemId};
+use crate::resolve::{Def, ItemId, PRELUDE};
 use crate::syntax::*;
-use crate::types::{Ty, name};
-use crate::walk::walk_body;
+use crate::types::{Field, Ty, name};
+use crate::walk::{inner_blocks, walk_body};
 
 /// Checks every `match` in the program. The first one that misses a case
 /// is an error naming the case; the warnings, one per arm that can never
@@ -29,6 +32,16 @@ pub fn check_matches(t: &Typed) -> Result<Vec<String>, Error> {
         let bodies: Vec<&Block> = match item {
             Item::Fn(f) => vec![&f.body],
             Item::Impl(imp) => imp.methods.iter().map(|m| &m.body).collect(),
+            // A trait's default bodies, checked once in its `Self` as
+            // every generic body is.
+            Item::Trait(tr) => tr
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    TraitItem::Fn(m) => m.body.as_ref(),
+                    TraitItem::Type { .. } => None,
+                })
+                .collect(),
             _ => continue,
         };
         for body in bodies {
@@ -46,10 +59,61 @@ struct Matches<'a> {
 
 impl Matches<'_> {
     fn block(&mut self, body: &Block) -> Result<(), Error> {
-        walk_body(body, &mut |e| match &e.kind {
-            ExprKind::Match { scrutinee, arms } => self.one(e, scrutinee, arms),
-            _ => Ok(()),
+        // The `let` patterns of the blocks met so far, by their
+        // initialisers, which the walk reaches in source order.
+        let mut lets: HashMap<ExprId, (&Pattern, usize)> = HashMap::new();
+        note_lets(body, &mut lets);
+        walk_body(body, &mut |e| {
+            for b in inner_blocks(e) {
+                note_lets(b, &mut lets);
+            }
+            if let Some((pat, line)) = lets.get(&e.id) {
+                self.whole_let(pat, e, *line)?;
+            }
+            match &e.kind {
+                ExprKind::Match { scrutinee, arms } => self.one(e, scrutinee, arms),
+                ExprKind::IfLet { pat, scrutinee, .. } => {
+                    self.always(pat, scrutinee, e.line, "if let", "use `let`");
+                    Ok(())
+                }
+                ExprKind::WhileLet { pat, scrutinee, .. } => {
+                    let fix = "the loop ends only by `break` or `return`: use `loop` with a `let`";
+                    self.always(pat, scrutinee, e.line, "while let", fix);
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
         })
+    }
+
+    /// A `let` pattern must match every value of its initialiser `init`.
+    fn whole_let(&self, pat: &Pattern, init: &Expr, line: usize) -> Result<(), Error> {
+        let ty = &self.t.types[&init.id];
+        let space = Space { t: self.t };
+        let Some(mut w) =
+            space.useful(vec![vec![self.lower(pat)]], vec![Pat::Wild], vec![ty.clone()])
+        else {
+            return Ok(());
+        };
+        let w = w.pop().expect("a witness for the one column");
+        let message = format!(
+            "a `let` pattern must match every value: {} is not covered; use `match` or `if let`",
+            self.show(&w, ty)
+        );
+        Err(Error::new(self.file, line, message))
+    }
+
+    /// Warns when an `if let` or `while let` pattern matches every value
+    /// of its scrutinee: the test it makes is no test.
+    fn always(&mut self, pat: &Pattern, scrutinee: &Expr, line: usize, what: &str, fix: &str) {
+        let ty = &self.t.types[&scrutinee.id];
+        let space = Space { t: self.t };
+        if space.useful(vec![vec![self.lower(pat)]], vec![Pat::Wild], vec![ty.clone()]).is_none() {
+            self.warnings.push(format!(
+                "{}:{line}: warning: this `{what}` pattern always matches: {fix}",
+                self.file
+            ));
+        }
     }
 
     fn one(&mut self, m: &Expr, scrutinee: &Expr, arms: &[Arm]) -> Result<(), Error> {
@@ -93,6 +157,12 @@ impl Matches<'_> {
     fn lower(&self, p: &Pattern) -> Pat {
         let ty = &self.t.types[&p.id];
         match &p.kind {
+            PatKind::Elems { pats, .. } => {
+                let Ty::Tuple(elems) = ty else { unreachable!("the checker leaves a tuple") };
+                let mut subs: Vec<Pat> = pats.iter().map(|q| self.lower(q)).collect();
+                subs.resize(elems.len(), Pat::Wild);
+                Pat::Ctor(Ctor::Variant(0), subs)
+            }
             PatKind::Wild => Pat::Wild,
             PatKind::Bind(_) => match self.t.program.uses.get(&p.id) {
                 Some(Def::Const(c)) => self.value(self.t.consts[c], ty),
@@ -177,20 +247,31 @@ impl Matches<'_> {
         match ty {
             Ty::Bool => (if i == 1 { "true" } else { "false" }).into(),
             Ty::Trit => ["Trit::Neg", "Trit::Zero", "Trit::Pos"][i].into(),
-            Ty::Enum(id) => {
+            Ty::Adt(id, args) if self.t.adts.enums.contains_key(id) => {
                 let Item::Enum(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("an enum")
                 };
                 let v = &def.variants[i];
-                let fields = &self.t.adts.enums[id][i];
+                let fields = at(self.t, &self.t.adts.enums[id][i], args);
                 let named = matches!(v.kind, VariantKind::Struct(_));
-                format!("{}::{}{}", def.name, v.name, self.fields(subs, fields, named))
+                // The prelude's `Option` and `Result` have their variants
+                // in scope by their own names (section 17).
+                let path = &self.t.program.items[id.0].0;
+                let bare = path[0] == PRELUDE && ["Option", "Result"].contains(&def.name.as_str());
+                let enum_name = if bare { String::new() } else { format!("{}::", def.name) };
+                format!("{enum_name}{}{}", v.name, self.fields(subs, &fields, named))
             }
-            Ty::Struct(id) => {
+            Ty::Adt(id, args) => {
                 let Item::Struct(def) = &self.t.program.items[id.0].1 else {
                     unreachable!("a struct")
                 };
-                format!("{}{}", def.name, self.fields(subs, &self.t.adts.structs[id], true))
+                let fields = at(self.t, &self.t.adts.structs[id], args);
+                format!("{}{}", def.name, self.fields(subs, &fields, true))
+            }
+            Ty::Tuple(elems) => {
+                let shown: Vec<String> =
+                    subs.iter().zip(elems).map(|(s, t)| self.show(s, t)).collect();
+                format!("({})", shown.join(", "))
             }
             _ => "_".into(),
         }
@@ -198,7 +279,7 @@ impl Matches<'_> {
 
     /// What follows a constructor's name: nothing for no fields, `(..)`
     /// or ` { .. }` when none is told apart, else the fields that are.
-    fn fields(&self, subs: &[Pat], fields: &[crate::types::Field], named: bool) -> String {
+    fn fields(&self, subs: &[Pat], fields: &[Field], named: bool) -> String {
         if fields.is_empty() {
             return if named { " { .. }".into() } else { String::new() };
         }
@@ -225,4 +306,20 @@ impl Matches<'_> {
             }
         }
     }
+}
+
+/// Notes the `let` patterns of block `b` by their initialisers.
+fn note_lets<'a>(b: &'a Block, lets: &mut HashMap<ExprId, (&'a Pattern, usize)>) {
+    for s in &b.stmts {
+        if let Stmt::LetPat { pat, init, line, .. } = s {
+            lets.insert(init.id, (pat, *line));
+        }
+    }
+}
+
+/// A generic struct's or variant's fields at the type arguments `args`,
+/// typed as [`Space::fields`] types them.
+fn at(t: &Typed, fields: &[Field], args: &[Ty]) -> Vec<Field> {
+    let tys = t.field_types(fields, args);
+    fields.iter().zip(tys).map(|(f, ty)| Field { ty, ..f.clone() }).collect()
 }
