@@ -11248,3 +11248,9 @@ from RAM, so the rule shows only what a hart really cached.
   the price of a store of compiled code for each hart. Not built until a
   run is too slow without it.
 - `debug` does not take the flag.
+- **Measured: the default path costs nothing measurable.** trylobite's
+  `make benchmark` (0bcf694), rounds mode, laptop, detrytus 183b8ea
+  (base) against 7a67246: both 145,047,183 steps. Host instructions
+  (`/usr/bin/time -l`), six runs each, alternated on one disk: medians
+  594.4M base, 595.1M branch (+0.1%, inside the runs' spread of
+  590M to 598M, one base run at 637M).
