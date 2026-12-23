@@ -6,7 +6,6 @@
 mod common;
 use common::*;
 
-const STAGE_3: &str = "is not supported yet (stage 3)";
 const NO_STAGE: &str = "is not supported yet (no stage planned)";
 
 fn says(src: &str, want: &str) {
@@ -22,14 +21,6 @@ fn send_in_a_bound_or_an_impl() {
     ];
     for src in cases {
         says(src, &format!("`Send` {NO_STAGE}"));
-    }
-}
-
-#[test]
-fn the_heap_s_types() {
-    let cases = [("fn f(s: String) {} fn main() {}", "String")];
-    for (src, name) in cases {
-        says(src, &format!("`{name}`, which needs the heap, {STAGE_3}"));
     }
 }
 

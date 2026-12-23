@@ -18,7 +18,6 @@ impl Error {
 
 /// When the features tryst.md section 12 lists come: a stage, or what
 /// the design waits on where it names no stage.
-pub const STAGE_3: &str = "stage 3";
 pub const MACROS_LATER: &str = "whether macros come at all is a later decision";
 pub const NO_STAGE: &str = "no stage planned";
 
@@ -58,7 +57,6 @@ pub fn missing_name(name: &str) -> Option<String> {
     ];
     Some(match name {
         "Send" => not_yet("`Send`", NO_STAGE),
-        "String" => not_yet(&format!("`{name}`, which needs the heap,"), STAGE_3),
         _ if OPERATOR_TRAITS.contains(&name) => {
             not_yet(&format!("the operator trait `{name}`"), NO_STAGE)
         }

@@ -22,6 +22,8 @@ const LIBRARY: &[(&str, &str)] = &[
     ("library/heap.tst", include_str!("library/heap.tst")),
     ("library/vec.tst", include_str!("library/vec.tst")),
     ("library/boxed.tst", include_str!("library/boxed.tst")),
+    ("library/string.tst", include_str!("library/string.tst")),
+    ("library/sort.tst", include_str!("library/sort.tst")),
 ];
 
 /// Reads the root file and every file it reaches with `mod name;`, then

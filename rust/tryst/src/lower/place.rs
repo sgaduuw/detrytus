@@ -138,9 +138,10 @@ impl Lower<'_, '_> {
                 (elem.clone(), Row::Header(self.memory(base)?, ty.clone()))
             }
         };
+        let text = self.t.adts.is_string(&self.ty(base));
         let size = i128::from(self.t.layout(&elem).size);
         if let ExprKind::Range { lo, hi } = &index.kind {
-            return self.slice(row, size, lo.as_deref(), hi.as_deref());
+            return self.slice(row, size, text, lo.as_deref(), hi.as_deref());
         }
         if let (Some(k), Row::At((b, o), Len::Const(n))) = (constant_index(self.t, index), &row)
             && (0..*n).contains(&k)
@@ -162,6 +163,11 @@ impl Lower<'_, '_> {
     fn row(&mut self, row: Row) -> ((Reg, i128), Len) {
         match row {
             Row::At(at, len) => (at, len),
+            Row::Header((base, off), ty) if self.t.adts.is_string(&ty) => {
+                let (fields, offsets) = self.struct_fields(&ty);
+                let inner = (base, off + i128::from(offsets[0]));
+                self.row(Row::Header(inner, fields[0].ty.clone()))
+            }
             Row::Header(header, ty) => {
                 let at = self.header(header, &ty, "at");
                 let len = self.header(header, &ty, "len");
@@ -180,8 +186,17 @@ impl Lower<'_, '_> {
         r
     }
 
-    /// `[lo..hi]` of the elements of `row`, `size` trytes each.
-    fn slice(&mut self, row: Row, size: i128, lo: Option<&Expr>, hi: Option<&Expr>) -> R<Loc> {
+    /// `[lo..hi]` of the elements of `row`, `size` trytes each; of a
+    /// `String`'s, `text`, only between characters.
+    fn slice(
+        &mut self,
+        row: Row,
+        size: i128,
+        text: bool,
+        lo: Option<&Expr>,
+        hi: Option<&Expr>,
+    ) -> R<Loc> {
+        let cuts = [lo.is_some(), hi.is_some()];
         let lo = match lo {
             Some(x) => self.value_as(x, &Ty::Word)?[0],
             None => self.int(0),
@@ -203,9 +218,27 @@ impl Lower<'_, '_> {
         let first = self.vreg();
         self.emit(format!("addi  {first}, {b}, {o}"));
         let addr = self.offset(first, lo, size);
+        if text {
+            for (at, _) in [lo, hi].into_iter().zip(cuts).filter(|(_, cut)| *cut) {
+                self.between_characters(first, at);
+            }
+        }
         let count = self.vreg();
         self.emit(format!("sub   {count}, {hi}, {lo}"));
         Ok(Loc::Regs(vec![addr, count]))
+    }
+
+    /// Panics unless tryte `i` of the text at `first` starts a character,
+    /// or is its end: the one before it is no lead (section 10).
+    fn between_characters(&mut self, first: Reg, i: Reg) {
+        let bad = self.panic_label("cut", "not a character boundary");
+        let ok = self.new_label();
+        self.emit(format!("beqz  {i}, {ok}"));
+        let at = self.offset(first, i, 1);
+        let before = self.vreg();
+        self.emit(format!("lt    {before}, -1({at})"));
+        self.emit(format!("bltz  {before}, {bad}"));
+        self.label(&ok);
     }
 
     fn len_reg(&mut self, len: &Len) -> Reg {

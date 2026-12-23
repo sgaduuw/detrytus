@@ -154,6 +154,10 @@ impl Checker<'_> {
             }
             // A slice of a mutable place is one too: `f(inout a[1..3])`
             // (section 7). Assigning a whole slice is refused by `assign`.
+            ExprKind::Index { expr, .. } if self.adts.is_string(&self.types[&expr.id]) => self.err(
+                e.line,
+                format!("a part of a `String` cannot be {what}, so that it stays text: only its methods change it"),
+            ),
             ExprKind::Index { expr, .. } => self.mutable_place(expr, what),
             // A box's contents are part of it.
             ExprKind::Unary { op: UnOp::Deref, expr }
@@ -208,7 +212,11 @@ impl Checker<'_> {
             ExprKind::Field { expr, .. } | ExprKind::TupleField { expr, .. } => self.hold(expr),
             // Nothing moves out of an element (R33), so an element of an
             // owned array is held shared: Copy parts copy, the rest are
-            // read-only projections. Nor does anything out of a box.
+            // read-only projections. Nor does anything out of a box. A
+            // `String`'s are read and no more.
+            ExprKind::Index { expr, .. } if self.adts.is_string(&self.types[&expr.id]) => {
+                Hold::Shared
+            }
             ExprKind::Index { expr, .. } => match self.hold(expr) {
                 Hold::Owned => Hold::Shared,
                 h => h,

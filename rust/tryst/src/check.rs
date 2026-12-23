@@ -1245,6 +1245,9 @@ impl Checker<'_> {
             Ty::Param(..) | Ty::Assoc(..) if part == ty => {
                 format!("`{t}` has no {what}: bound it `{t}: {dn}`")
             }
+            _ if part == ty && !self.instead(ty, d).is_empty() => {
+                format!("`{t}` is not `{dn}`, so it has no {what}{}", self.instead(ty, d))
+            }
             Ty::Adt(..) if part == ty => format!(
                 "`{t}` is not `{dn}`, so it has no {what}: derive `{dn}` on it{}",
                 if d == Derived::Eq { ", or compare it by `match` or field by field" } else { "" }
@@ -1255,7 +1258,7 @@ impl Checker<'_> {
                 if matches!(part, Ty::Param(..) | Ty::Assoc(..)) {
                     format!(": bound it `{p}: {dn}`")
                 } else {
-                    String::new()
+                    self.instead(part, d).to_string()
                 }
             ),
         }

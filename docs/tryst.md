@@ -2320,7 +2320,8 @@ slice, or of a type that holds one, is refused.
 **A `String` stays text.** `s[i]` is a tryte to read and `s[a..b]` a
 `[Tryte]` to read; neither can be changed through. A cut inside a
 character of two trytes (section 10) panics with `not a character
-boundary`.
+boundary`, and `push` of a number that is no character (below 0, past
+U+10FFFF, or U+D800 to U+DFFF) with `not a character`.
 
 **Out of memory** panics with `out of memory`, and so does asking for
 more than an address reaches.

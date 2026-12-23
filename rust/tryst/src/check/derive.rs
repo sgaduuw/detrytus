@@ -7,7 +7,7 @@ use crate::types::{Derived, missing};
 
 impl Checker<'_> {
     /// Finds the prelude's compiler-known traits, `Drop`, `UnsafeCell`,
-    /// `Option`, `Result`, `Order`, `Vec` and `Box`.
+    /// `Option`, `Result`, `Order`, `Vec`, `Box` and `String`.
     pub(super) fn known_items(&mut self) {
         for (i, (path, item)) in self.p.items.iter().enumerate() {
             if path.len() != 2 || path[0] != PRELUDE {
@@ -25,6 +25,7 @@ impl Checker<'_> {
                 }
                 Item::Struct(_) if path[1] == "Vec" => self.adts.heap.vec = Some(ItemId(i)),
                 Item::Struct(_) if path[1] == "Box" => self.adts.heap.boxed = Some(ItemId(i)),
+                Item::Struct(_) if path[1] == "String" => self.adts.heap.string = Some(ItemId(i)),
                 Item::Struct(_) if path[1] == "UnsafeCell" => self.unsafe_cell = Some(ItemId(i)),
                 Item::Enum(_) if path[1] == "Option" => self.option = Some(ItemId(i)),
                 Item::Enum(_) if path[1] == "Result" => self.result = Some(ItemId(i)),
@@ -124,8 +125,9 @@ impl Checker<'_> {
                 return self.err(
                     line,
                     format!(
-                        "`{n}` cannot derive `{}`: field {what} is {a} `{shown}`, {why}",
-                        d.name()
+                        "`{n}` cannot derive `{}`: field {what} is {a} `{shown}`, {why}{}",
+                        d.name(),
+                        self.instead(&part, d)
                     ),
                 );
             }
