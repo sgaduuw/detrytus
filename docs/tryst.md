@@ -2308,7 +2308,9 @@ changes `v`, so nothing moves its elements. On a `Box`, `*b` is its
 contents, a place like a field of `b`, with no `unsafe`. This is for
 these types alone: a program's own type does not index (section 12).
 As with an array, nothing that is not `Copy` is moved out by `v[i]`,
-nor out of `*b`: `Box::into_inner` gives up the box.
+nor out of `*b`: `Box::into_inner` gives up the box. A box in a box is
+dropped by recursion (section 29), so a list of them long enough
+overflows a small stack.
 
 **A `Vec` is not a slice** until it is viewed: `f(v[..])`,
 `v[..].position(..)`, `for x in v[..]`. The compiler does not do it

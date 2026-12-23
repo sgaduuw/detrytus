@@ -11143,3 +11143,47 @@ Five faults found in review and in porting trylobite's servers (#211,
    would hide such a fault; and leaving out the last arm's tests, which
    would save a branch a match but is a larger change to how every
    match is lowered.
+
+### 2026-12-23 · Tryst stage 3, part 2: `Drop`, the heap and text (abi.md 0.5)
+
+abi.md goes to 0.5 with section 2.7, how a value is dropped, and
+`tryst_brk` and `tryst_write` in section 3. Nothing it said before
+changes. A program that uses none of this compiles to the same assembly.
+
+1. **The move check says what is dropped, and lowering writes it down.**
+   What is live at a scope's end is what the move check already works
+   out, so it lists the drops and lowering decides nothing. A second
+   answer in lowering would have to agree with the first on every path.
+2. **A flag is for a part, not for a local**, and only for a part moved
+   on some paths. Refused rather than built: a name an or-pattern binds
+   in different fields of one value that needs dropping, since which
+   part is left would then depend on the arm's alternative.
+3. **The allocator ships with the compiler.** The design had the
+   standard library supply `alloc`. A crate's functions carry its
+   prefix, so it cannot define that symbol; one that asks its target
+   only for more memory needs no way to. The bare machine and a guest
+   run the same one.
+4. **A block has a tryte to spare.** A word-aligned value's address is
+   its first word's middle tryte, so a block's bounds in words and in
+   trytes differ by one.
+5. **`v[i]` is a place for the library's types alone**, known by item.
+   A `Vec`'s pointer and length are read after the index is worked out,
+   since the index may grow the `Vec` through a pointer. `*b` is a place
+   only where `b` is: a view of a temporary box would outlive it.
+6. **An operand kept by address is held while later ones run.** On an
+   array `f(a[i], change(inout a))` saw the change; on a `Vec` that grew
+   it would read freed memory. It is refused on both.
+7. **What is not `pub` in the library is hidden from programs.** The
+   heap's functions would otherwise be names every program has, and
+   could hide a mistyped one.
+8. **A sort moves every value once a pass, whatever the comparison
+   says.** A comparison that contradicts itself gives a bad order and
+   loses nothing. It takes a block as large as the slice; a sort in
+   place that is stable is slower or much longer.
+9. **A form records its calls.** The checker settles each call that
+   `print` and the others make, and the instances and lowering read that
+   one list. Turning a form into syntax before the check would need the
+   values' types, which decide the calls: a `[Tryte]` cannot implement
+   `Show`, since a slice cannot be a type argument.
+10. **A print's buffer is never cut inside a character** of two trytes:
+    the bare machine's console takes each write as text.
