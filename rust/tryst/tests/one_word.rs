@@ -7,7 +7,6 @@
 mod common;
 
 use common::*;
-use detrytus_tryst::{Options, compile_with};
 
 const P: &str = "
 #[derive(Copy, Clone, Eq, Ord)]
@@ -27,10 +26,7 @@ fn add(inout n: Word, by: Word) { n += by; }
 /// The instructions of the function `name` in a section made of `src`,
 /// one a line, single-spaced.
 fn code(src: &str, name: &str) -> Vec<String> {
-    let options = Options { tests: false, checks: false, section: Some("k".into()) };
-    let asm = with_file(src, |p| compile_with(p, &[], &options))
-        .unwrap_or_else(|e| panic!("does not compile: {e}\n{src}"))
-        .assembly;
+    let asm = section(src);
     let start = format!("k${name}:");
     let lines: Vec<String> = asm
         .lines()

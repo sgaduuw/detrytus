@@ -6,15 +6,11 @@ mod common;
 
 use common::*;
 use detrytus_core::Outcome;
-use detrytus_tryst::{Options, compile_with};
 
 /// The instructions of a section made of `src`, one a line, single-spaced.
 fn code(src: &str) -> Vec<String> {
-    let options = Options { tests: false, checks: false, section: Some("k".into()) };
-    let asm = with_file(src, |p| compile_with(p, &[], &options))
-        .unwrap_or_else(|e| panic!("does not compile: {e}"))
-        .assembly;
-    asm.lines()
+    section(src)
+        .lines()
         .filter(|l| l.starts_with(' '))
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect()
@@ -112,6 +108,32 @@ fn every_access_through_a_raw_pointer_is_made() {
             assert_eq!(accesses(&twice), made.repeat(2), "{what}, {ty}, copied");
         }
     }
+}
+
+/// A `match` or an `if let` on `*p` reads it once to test it. A name bound
+/// through a `*mut` is the place itself, so each use is an access too;
+/// one bound through a `*const` is a copy.
+#[test]
+fn a_match_on_a_pointers_target_reads_it_once_to_test_it() {
+    let one = "#[derive(Copy, Clone)] struct P { at: Word }";
+    for (ty, body, through_mut) in [
+        ("P", "match *p { P { at } => at }", "rr"),
+        ("P", "if let P { at } = *p { at } else { 0 }", "rr"),
+        ("P", "match *p { x => x.at }", "rr"),
+        ("P", "match *p { P { at } => at + at }", "rrr"),
+        ("Word", "match *p { n => n }", "rr"),
+        ("Word", "match *p { 0 => 1, n => n }", "rr"),
+        ("Word", "match *p { 0 => 1, _ => 2 }", "r"),
+        ("Word", "let v = *p; match v { 0 => 1, n => n + n }", "r"),
+    ] {
+        let of = |ptr: &str| {
+            accesses(&format!("{one} pub fn f(p: *{ptr} {ty}) -> Word {{ unsafe {{ {body} }} }}"))
+        };
+        assert_eq!(of("const"), "r", "*const {ty}: {body}");
+        assert_eq!(of("mut"), through_mut, "*mut {ty}: {body}");
+    }
+    let write = "pub fn f(p: *mut Word) { unsafe { match *p { n => { n = 5; } } } }";
+    assert_eq!(accesses(write), "rw");
 }
 
 /// The place is read each time round: here it changes under the loop, as
