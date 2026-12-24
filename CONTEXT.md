@@ -11291,3 +11291,35 @@ approved it with both points below that it left to the owner.
   build the host's work for a send takes longer than its latency, so the
   buffer was never still given. The test counts both sides, and that
   count is what showed it.
+
+### 2026-12-24 · A Linux binary of each push to `main`
+
+`cargo install` was the only way to get the command (2026-11-20), with
+prebuilt binaries left for later. trylobite's CI now makes the case for
+them: it moved its pin 23 times in 14 days, and after each move every
+job built detrytus again, 100 to 136 s each (MEASURED on one run). Seven
+jobs that built one commit also got seven different binaries, and what
+trylobite caches is kept per binary. So `publish.yml` builds one, signs
+it and puts it in the prerelease `ci-builds`.
+
+- **One release for all of them**, a file per push, named by the commit it
+  left on `main`; commits before it in the same push get none. A release per
+  commit would bury any real one. A release holds at most 1000 files and
+  `main` had 79 commits in 14 days, so files older than 90 days (some
+  500 at that rate) are deleted; an older commit is built from source.
+- **It does not wait for the tests**, which take about 8 minutes, when a
+  pin may follow its commit within a minute. A binary says "built from
+  this commit", never "good".
+- **Signed with GitHub's attestation**, which names the commit and this
+  workflow, so that a user can check a file against the commit it asked
+  for: `gh attestation verify FILE --repo sgaduuw/detrytus
+  --signer-workflow sgaduuw/detrytus/.github/workflows/publish.yml
+  --source-digest COMMIT`.
+- **A workflow of its own**, not a job in `ci.yml`: only it may write to
+  the repository, and the signature names a file that does one thing.
+- **Built in one job, signed and uploaded in another.** A step in a job
+  that may sign can ask for a signature, and the build runs its
+  dependencies' code. What such code can still do is what it can do to
+  any build: change the binary itself.
+- **x86-64 Linux only**, which is what trylobite's CI runs on.
+  `cargo install` stays the way to install it anywhere else.

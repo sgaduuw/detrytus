@@ -1,0 +1,77 @@
+name: Publish
+
+# A Linux binary of what each push leaves on main, for the CI of what
+# pins one (trylobite), which would otherwise build it in each job. It is
+# signed as built here from its commit; that says nothing about the tests, which
+# run beside this and take longer (CONTEXT.md, 2026-12-24).
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ASSET: detrytus-${{ github.sha }}-x86_64-linux
+
+jobs:
+  # The build runs its dependencies' code (build scripts, macros), so it
+  # has a job of its own that can neither sign nor write.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --release -p detrytus-cli
+          mv target/release/detrytus "$ASSET"
+          "./$ASSET" --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release
+      id-token: write # the signature
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ASSET }}
+          # Apart from where gh and git run: the build chose what is in it.
+          path: dist
+      # Before the upload, so that no binary is there without it.
+      - name: Sign
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/${{ env.ASSET }}
+      - name: Upload
+        run: |
+          gh release view ci-builds > /dev/null ||
+            gh release create ci-builds --prerelease --target "$GITHUB_SHA" \
+              --title "CI builds" \
+              --notes "Linux binaries of the last 90 days' pushes to main, for other repositories' CI. Not releases: a commit's tests may have failed." ||
+            gh release view ci-builds > /dev/null # another push's run made it
+          gh release upload ci-builds "dist/$ASSET" --clobber
+      # A release holds at most 1000 files.
+      - name: Delete old ones
+        shell: bash # for pipefail
+        run: |
+          gh release view ci-builds --json assets \
+            --jq '.assets[] | select((.createdAt | fromdate) < now - 90 * 86400) | .name' |
+            while read -r name; do
+              gh release delete-asset ci-builds "$name" --yes
+            done
