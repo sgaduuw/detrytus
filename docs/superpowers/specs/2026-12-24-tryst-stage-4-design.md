@@ -1,8 +1,8 @@
 # Tryst stage 4: the kernel
 
-Status: proposed, 2026-12-24. The four decisions below are the owner's
-and still open; each has a recommendation. Input to two plans once
-agreed. Builds on the language design
+Status: design agreed with the owner, 2026-12-24: option A in each of the
+four decisions below. Input to two plans, one for each part. Builds on
+the language design
 (`2026-12-13-native-language-design.md`, "Staging", stage 4), the stage
 3 design (`2026-12-21-tryst-stage-3-design.md`), `docs/tryst.md`, and
 trylobite's roadmap, milestone 4 (trylobite#214).
@@ -69,7 +69,9 @@ does not:
 Room is not a constraint. The kernel's code takes 44,492 of its 117,854
 trytes (`tools/room.py`).
 
-## Decisions for the owner
+## The owner's decisions
+
+Each was settled as A. The others are kept for the reasons against them.
 
 ### 1. How a system call finds its routine
 
@@ -77,7 +79,7 @@ A `match` of 70 arms compiles to 70 tests, two instructions each: about
 140 for the last call, where the Rust's table takes a few.
 
 - **A. The compiler turns a dense `match` on a `Word` into a jump
-  table** (recommended, the long-lived fix). No new syntax. The servers'
+  table** (chosen, the long-lived fix). No new syntax. The servers'
   dispatch gains too. The back end has to learn a branch with many
   targets.
 - **B. The table stays in assembly**, in `kernel/syscall.s`, one label a
@@ -95,7 +97,7 @@ address with methods, that costs a store and a load at each use: 0.6% of
 the benchmark's steps, for two functions.
 
 - **A. A `Copy` struct whose only field is a `Word` or a raw pointer is
-  passed, returned and held as that word** (recommended, the long-lived
+  passed, returned and held as that word** (chosen, the long-lived
   fix). It makes wrapping a word in a type free, everywhere. It changes
   the ABI, so it comes with a version bump, and every section and
   program is rebuilt. `Copy` matters: a type with an `UnsafeCell` is not
@@ -114,19 +116,19 @@ the benchmark's steps, for two functions.
 own.
 
 - **A. `random.rs` stays Rust for now**, the kernel's last, behind two
-  functions: note an event, and give 32 random bits (recommended). The
+  functions: note an event, and give 32 random bits (chosen). The
   Tryst programs `login` and `passwd` already link audited Rust this
   way. ChaCha20 and SHA-256 move once, later, together with what `sshd`
   needs, as a design of their own with published test vectors.
 - **B. Write both in Tryst now.** The kernel is then free of Rust, at
   the price of new cryptographic code inside the kernel.
 
-With A, building the kernel still needs cargo, and stage 5 cannot finish
+Building the kernel still needs cargo, and stage 5 cannot finish
 until that later design is done.
 
 ### 4. How the port lands
 
-- **A. A subsystem at a time** (recommended), each a trylobite PR with
+- **A. A subsystem at a time** (chosen), each a trylobite PR with
   the whole suite passing, as the kernel moved from assembly to Rust.
   The trial shows the two can call each other.
 - **B. All at once**, as fsd did. No temporary boundary, but one PR of
@@ -145,7 +147,8 @@ until that later design is done.
   write through a raw pointer is performed once, whole and in program
   order, used or not. Tests pin it, so that a later optimisation cannot
   drop a device access.
-- Decision 1 and decision 2, as agreed.
+- **The jump table** of decision 1 and **the one-word struct** of
+  decision 2.
 
 Each is proven in detrytus alone, on the bare machine.
 
@@ -174,8 +177,8 @@ Each is proven in detrytus alone, on the bare machine.
 
 ## Goals
 
-- The four compiler items above, documented and tested.
-- Every module of `trykern` in Tryst, but `random` under decision 3 A.
+- The compiler items of part 1, documented and tested.
+- Every module of `trykern` in Tryst, but `random` (decision 3).
 - The system call interface, the records and every message unchanged.
 
 ## Non-goals
