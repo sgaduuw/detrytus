@@ -18,7 +18,7 @@ impl Lower<'_, '_> {
     /// an aggregate the address of a temporary of its own.
     pub(super) fn value(&mut self, e: &Expr) -> R<Vec<Reg>> {
         let ty = self.ty(e);
-        if width(&ty).is_none()
+        if width(self.t, &ty).is_none()
             && !matches!(
                 e.kind,
                 ExprKind::If { .. }
@@ -50,7 +50,7 @@ impl Lower<'_, '_> {
                 Some(part) => Ok(self.read(&part, &ty)),
                 None => Ok(Vec::new()),
             },
-            _ if width(&ty).is_none() => self.branch_value(e, &ty),
+            _ if width(self.t, &ty).is_none() => self.branch_value(e, &ty),
             _ => self.other_value(e, &ty),
         }
     }
@@ -108,8 +108,12 @@ impl Lower<'_, '_> {
                 Vec::new()
             }
             ExprKind::Range { .. } => unreachable!("the checker keeps ranges in indices and `for`"),
-            ExprKind::StructLit { .. }
-            | ExprKind::Closure { .. }
+            // Of one word: its field.
+            ExprKind::StructLit { fields, .. } => {
+                let field = self.struct_fields(&ty).0.swap_remove(0);
+                self.value_as(&fields[0].value, &field.ty)?
+            }
+            ExprKind::Closure { .. }
             | ExprKind::Array(_)
             | ExprKind::Repeat { .. }
             | ExprKind::Tuple(_)
@@ -165,7 +169,7 @@ impl Lower<'_, '_> {
     /// so the code after it, which never runs, has operands.
     pub(super) fn value_as(&mut self, e: &Expr, ty: &Ty) -> R<Vec<Reg>> {
         let mut v = self.value(e)?;
-        while v.len() < words(ty) {
+        while v.len() < words(self.t, ty) {
             v.push(self.int(0));
         }
         Ok(v)
@@ -288,7 +292,7 @@ impl Lower<'_, '_> {
             }
             BinOp::Cmp => {
                 let opty = self.operand_ty(lhs, rhs);
-                if width(&opty).is_none() {
+                if width(self.t, &opty).is_none() {
                     let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
                     return Ok(vec![self.three_way_at(&opty, a, b)]);
                 }
@@ -438,7 +442,7 @@ impl Lower<'_, '_> {
         let from = self.ty(x);
         let v = self.value_as(x, &from)?;
         if from == Ty::Never {
-            return Ok((0..words(to)).map(|_| self.int(0)).collect());
+            return Ok((0..words(self.t, to)).map(|_| self.int(0)).collect());
         }
         Ok(match (&from, to) {
             (Ty::Word, Ty::Float) => vec![self.op2("fcvt.f.i", v[0])],
@@ -456,7 +460,7 @@ impl Lower<'_, '_> {
 
     fn assign(&mut self, e: &Expr, op: Option<BinOp>, target: &Expr, value: &Expr) -> R<()> {
         let ty = self.ty(target);
-        if width(&ty).is_none() {
+        if width(self.t, &ty).is_none() {
             // The whole value first, in a temporary, since it may read
             // the target (R37 M6).
             let v = self.value(value)?;
@@ -506,7 +510,7 @@ impl Lower<'_, '_> {
             }
             ExprKind::Binary { op, lhs, rhs } if op.is_comparison() => {
                 let opty = self.operand_ty(lhs, rhs);
-                if width(&opty).is_none() {
+                if width(self.t, &opty).is_none() {
                     let (a, b) = (self.memory(lhs)?, self.memory(rhs)?);
                     self.compare_at(*op, &opty, a, b, to, when);
                     return Ok(());

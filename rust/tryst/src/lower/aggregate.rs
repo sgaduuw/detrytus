@@ -73,7 +73,7 @@ impl Lower<'_, '_> {
             self.value(e)?;
             return Ok(());
         }
-        if width(ty).is_some() {
+        if width(self.t, ty).is_some() {
             let v = self.value_as(e, ty)?;
             self.write(loc, ty, &v);
             return Ok(());
@@ -113,7 +113,7 @@ impl Lower<'_, '_> {
                 }
             }
             (ExprKind::Repeat { elem, .. }, Ty::Array(et, n)) => {
-                if width(et).is_some() {
+                if width(self.t, et).is_some() {
                     let v = self.value_as(elem, et)?;
                     let zero = matches!(elem.kind, ExprKind::Int(0));
                     self.fill(base, off, et, &v, *n, zero);

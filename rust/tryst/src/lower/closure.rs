@@ -32,7 +32,7 @@ impl Lower<'_, '_> {
             if held_by_address(k, &field) {
                 let a = self.address_of(&src);
                 self.write(&dst, &field, &[a]);
-            } else if width(&field).is_some() {
+            } else if width(self.t, &field).is_some() {
                 let v = self.read(&src, &field);
                 self.write(&dst, &field, &v);
             } else {

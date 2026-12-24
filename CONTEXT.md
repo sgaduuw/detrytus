@@ -11345,6 +11345,16 @@ the first option in each of its four questions.
   `Word` (151,831,357 against 150,952,197), so a kernel would have been
   written with bare numbers. Only `Word` and raw pointers count: the
   trial asked for no more.
+  With the rule the two compile to the same instructions, and the
+  kernel takes 151,098,815 steps, 2.6% fewer than in Rust (155,123,003).
+  That total moves by 0.15% either way with a `nop` or two in `due`, as
+  the timer's ticks land elsewhere, so it is the bare `Word`'s. All
+  MEASURED. trylobite's network server is the only one of its programs
+  that has such structs: its tests take 9.3% fewer steps (635,710 to
+  576,531). Its code is 1.3% smaller (12,144 instructions to 11,988),
+  though `Frame.get_n`, which no longer needs memory, is now small
+  enough to be copied into its callers (`INLINE_MAX`); without those
+  copies it would be 6.8% smaller.
 - **That a struct has one field shows in what its callers may write**
   (Eelco): `see(p, change(inout p))` is accepted for one, as for a
   `Word`, so a second field added later can break a caller. Refusing it
@@ -11355,11 +11365,14 @@ the first option in each of its four questions.
   likely, table against chain, in steps a call: 3 more at 6 arms, 1 more
   at 8, the same at 9, 1 fewer at 10, 7 fewer at 16 and 61 fewer at 70.
   How far apart the numbers lie changes the table's size and not its
-  steps. The bound counts what the source writes, not the values it
-  covers: counting those, one `0..=1000000000` asked for a table of all
-  of them. Rejected: binary search for the sparse ones, which nothing
-  needs yet. Four functions of trylobite's programs gained one (`say`
-  for its errors went from 188 instructions to 141), its servers none.
+  steps. A `match` on the 70 numbers of trylobite's system calls reaches
+  the routine in 15 instructions for the first call and the last, where
+  its Rust table takes 24 (COUNTED in the assembly). The bound counts
+  what the source writes, not the values it covers: counting those, one
+  `0..=1000000000` asked for a table of all of them. Rejected: binary
+  search for the sparse ones, which nothing needs yet. Four functions of
+  trylobite's programs gained one (`say` for its errors went from 188
+  instructions to 141), its servers none.
 - **A table stands in the code, straight after its jump**, one line of
   the back end's (`jtab`) with the labels on it, so that whatever reads
   the flow of control reads the table's too. trylobite's stack check

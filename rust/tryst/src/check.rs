@@ -281,6 +281,20 @@ impl Typed {
         crate::types::is_copy(ty, &self.derives, &bounded)
     }
 
+    /// Whether `ty` is a `Copy` struct whose one field is a `Word`, a raw
+    /// pointer or another such struct: it is held as that word is
+    /// (section 7). In generic code a field of a parameter's type is none
+    /// of these.
+    pub(crate) fn is_one_word(&self, ty: &Ty) -> bool {
+        let Ty::Adt(id, args) = ty else { return false };
+        let Some([field]) = self.adts.structs.get(id).map(Vec::as_slice) else { return false };
+        crate::types::is_copy(ty, &self.derives, &|_, _| false)
+            && match &self.field_types(std::slice::from_ref(field), args)[0] {
+                Ty::Word | Ty::Ptr(..) => true,
+                inner => self.is_one_word(inner),
+            }
+    }
+
     /// Whether a value of `ty` holds a borrow (section 26).
     pub fn holds_borrow(&self, ty: &Ty) -> bool {
         let i = self.impls();

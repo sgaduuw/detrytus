@@ -26,7 +26,7 @@ impl Lower<'_, '_> {
     pub(super) fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
         self.drops(scrutinee.id, When::Open);
-        if width(&ty).is_none() {
+        if width(self.t, &ty).is_none() {
             return self.match_memory(e, scrutinee, arms);
         }
         // Bindings from an `inout` place are projections that write
@@ -40,7 +40,7 @@ impl Lower<'_, '_> {
             let v = self.value_as(scrutinee, &ty)?;
             (v.clone(), Loc::Regs(v))
         };
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         if ty == Ty::Never {
             return Ok(out);
         }
@@ -272,9 +272,11 @@ impl Lower<'_, '_> {
                 self.test(last, ty, v, fail);
                 self.label(&ok);
             }
-            PatKind::Tuple { .. } | PatKind::Struct { .. } => {
-                unreachable!("a scalar has no variants or fields")
+            PatKind::Struct { fields, .. } => {
+                let field = self.struct_fields(ty).0.swap_remove(0);
+                fields.iter().for_each(|f| self.test(&f.pat, &field.ty, v, fail));
             }
+            PatKind::Tuple { .. } => unreachable!("a scalar has no variants"),
         }
     }
 
@@ -288,6 +290,9 @@ impl Lower<'_, '_> {
                 }
             }
             PatKind::Or(alts) => alts.iter().for_each(|a| self.bind(a, bound)),
+            PatKind::Struct { fields, .. } => {
+                fields.iter().for_each(|f| self.bind(&f.pat, bound));
+            }
             _ => {}
         }
     }
@@ -317,6 +322,7 @@ impl Lower<'_, '_> {
                 self.t.locals[l.0 as usize].kind == LocalKind::Pattern(Hold::Exclusive)
             }),
             PatKind::Or(alts) => alts.iter().any(|a| self.binds_exclusive(a)),
+            PatKind::Struct { fields, .. } => fields.iter().any(|f| self.binds_exclusive(&f.pat)),
             _ => false,
         }
     }
@@ -328,7 +334,7 @@ impl Lower<'_, '_> {
     fn match_memory(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
         let (b, o) = self.memory(scrutinee)?;
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         let end = self.new_label();
         for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
@@ -373,7 +379,7 @@ impl Lower<'_, '_> {
                 self.test_at(last, ty, b, o, fail);
                 self.label(&ok);
             }
-            _ if width(ty).is_some() => {
+            _ if width(self.t, ty).is_some() && !matches!(p.kind, PatKind::Struct { .. }) => {
                 let v = self.read(&Loc::Mem(b, o), ty);
                 self.test(p, ty, &v, fail);
             }
@@ -435,7 +441,7 @@ impl Lower<'_, '_> {
         let home = match self.locals.get(&l) {
             Some(home) => home.clone(),
             None => {
-                let home = match (hold, width(ty)) {
+                let home = match (hold, width(self.t, ty)) {
                     (Hold::Exclusive, _) | (Hold::Shared, None) => Loc::Mem(self.vreg(), 0),
                     // A copy whose address is taken lives in memory.
                     (_, Some(_)) if self.addressed.contains(&l) => self.allocate(ty),
@@ -447,7 +453,7 @@ impl Lower<'_, '_> {
             }
         };
         let part = Loc::Mem(b, o);
-        match (&home, hold, width(ty)) {
+        match (&home, hold, width(self.t, ty)) {
             (Loc::Mem(ptr, 0), Hold::Exclusive, _) | (Loc::Mem(ptr, 0), Hold::Shared, None) => {
                 self.emit(format!("addi  {ptr}, {b}, {o}"));
             }
@@ -479,7 +485,7 @@ impl Lower<'_, '_> {
             self.value(scrutinee)?;
             return Ok(());
         }
-        if width(&ty).is_none() {
+        if width(self.t, &ty).is_none() {
             let (b, o) = self.memory(scrutinee)?;
             self.test_at(p, &ty, b, o, fail);
             return Ok(());
@@ -516,7 +522,7 @@ impl Lower<'_, '_> {
         then: &Block,
         otherwise: Option<&Block>,
     ) -> R<Vec<Reg>> {
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         let (next, end) = (self.new_label(), self.new_label());
         self.drops(scrutinee.id, When::Open);
         self.test_scrutinee(p, scrutinee, &next)?;

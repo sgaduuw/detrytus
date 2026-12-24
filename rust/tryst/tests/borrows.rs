@@ -989,7 +989,7 @@ fn a_comparison_reads_under_an_inout_borrow() {
 // --- a place stays borrowed until it is used -----------------------------------
 
 /// `P` is `Copy` and passed by its address; `change` writes the array.
-const KEPT: &str = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+const KEPT: &str = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word, w: Word }\n\
                     struct W { v: [P], n: Word }\nstruct Q { p: P, n: Word }\n\
                     struct G { v: [[P; 2]; 2] }\n\
                     impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
@@ -1072,17 +1072,17 @@ fn a_path_is_kept_while_its_index_runs() {
     kept("see(g.v[0][grow(inout g)], 1);", "g", "g.v[0]");
     kept("let v = g.v[0][..grow(inout g)];", "g", "g.v[0]");
     kept("let v = g.v[0][grow(inout g)..];", "g", "g.v[0]");
-    kept("g.v[0][grow(inout g)] = P { v: 1 };", "g", "g.v[0]");
+    kept("g.v[0][grow(inout g)] = P { v: 1, w: 0 };", "g", "g.v[0]");
 }
 
 /// The same of a `Vec`'s elements: here the change can also move them.
 #[test]
 fn every_kept_place_is_refused_on_a_vec_too() {
-    let v = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+    let v = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word, w: Word }\n\
              struct W { v: [P], n: Word }\nstruct G { v: Vec[Vec[P]] }\n\
              impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
              fn see(p: P, n: Word) -> Word { p.v + n }\n\
-             fn change(inout a: Vec[P]) -> Word { a.push(P { v: 1 }); 1 }\n\
+             fn change(inout a: Vec[P]) -> Word { a.push(P { v: 1, w: 0 }); 1 }\n\
              fn grow(inout g: G) -> Word { 0 }\n\
              fn other(inout a: Vec[P]) -> P { a[0] }\n";
     for (body, change, place) in [
@@ -1094,7 +1094,7 @@ fn every_kept_place_is_refused_on_a_vec_too() {
         ("let w = W { v: a[..], n: change(inout a) };", "a", "a[..]"),
         ("see(g.v[0][grow(inout g)], 1);", "g", "g.v[0]"),
         ("let v = g.v[0][..grow(inout g)];", "g", "g.v[0]"),
-        ("g.v[0][grow(inout g)] = P { v: 1 };", "g", "g.v[0]"),
+        ("g.v[0][grow(inout g)] = P { v: 1, w: 0 };", "g", "g.v[0]"),
     ] {
         let src = format!("{v}fn f(inout a: Vec[P], inout g: G, i: Word) {{\n {body}\n}}");
         let msg = format!("cannot pass `{change}` `inout`: `{place}` is borrowed by this");
@@ -1105,11 +1105,11 @@ fn every_kept_place_is_refused_on_a_vec_too() {
 /// And of what a `Box` holds: here the change can free it.
 #[test]
 fn and_on_a_box() {
-    let b = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word }\n\
+    let b = "#[derive(Copy, Clone, Eq)]\nstruct P { v: Word, w: Word }\n\
              struct W { v: [Word], n: Word }\n\
              impl P { fn see(self, n: Word) -> Word { self.v + n } }\n\
              fn see(p: P, n: Word) -> Word { p.v + n }\n\
-             fn change(inout b: Box[P]) -> Word { b = Box::new(P { v: 1 }); 1 }\n\
+             fn change(inout b: Box[P]) -> Word { b = Box::new(P { v: 1, w: 0 }); 1 }\n\
              fn other(inout b: Box[P]) -> P { *b }\n\
              fn grow(inout r: Box[[Word; 2]]) -> Word { r = Box::new([1, 2]); 1 }\n";
     for (body, change, place) in [
