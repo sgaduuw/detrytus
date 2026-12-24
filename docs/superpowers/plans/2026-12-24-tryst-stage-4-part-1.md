@@ -15,7 +15,7 @@
 Approving this plan accepts these. Each settles something the design left open and visible to users.
 
 1. **The servers gain nothing from jump tables yet.** The design said their dispatch would. It does not: each picks its operation with a chain of `if op == ...` (23 in fsd), and no server has a `match` on five or more constants. The design is corrected. Turning those chains into a `match` is trylobite work, wanted or not on its own merits, and not in this plan.
-2. **A table is used when the chain would make at least 8 tests** (a constant is one, a range two) **and the span is at most three words a test.** The source then bounds the table's size, and a wide range alone never makes one. Both numbers are starting points; Task 3 measures them and the pull request gives the result.
+2. **A table is used when the chain would make at least 8 tests** **and the span is at most three words a test.** Each constant counts one and each range two, those joined by `|` separately; `_` or a name counts none. The span is every number from the lowest named to the highest, a table word each. The source then bounds the table's size, and a wide range alone never makes one. Both numbers are starting points; Task 3 measures them and the pull request gives the result.
 3. **The one-word rule takes `Word` and raw pointers only**, as the design has it. A struct of one `Tryte`, `bool` or `Float` stays in memory.
 4. **The number of a struct's fields shows in what its callers may write**, a private field's too. `see(p, change(inout p))` is refused today and accepted for a one-word struct, as for a `Word`, so a library that later adds a second field can break such a caller. Generic code is held to the stricter rule. The alternative is to refuse it for these types too, which keeps today's rule and costs one more exception in the borrow rules. This plan accepts it.
 5. **One kind of `unsafe` code breaks silently.** A `from self` function that builds its view with `builtin::slice(builtin::addr(self.at), 1)` on a one-word struct works today, and would read a dead frame. trylobite is searched for it before the change is made.
@@ -80,13 +80,14 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 ### Task 1: The documents, `csrr` and the pointer promise
 
-**Files:** Modify `docs/tryst.md` (0.7: sections 6, 7, 9, 22, 30), `docs/abi.md` (0.6: 2.2, 2.3, 2.6), `CONTEXT.md`, `rust/tryst/src/{resolve,check}.rs`, `rust/tryst/src/lower/call.rs`, `rust/asm/src/lib.rs` (a way through to `csr_name`); Create `rust/tryst/tests/machine.rs`; Modify `AGENTS.md` (the test's line).
+**Files:** Modify `docs/tryst.md` (0.7: sections 5, 6, 7, 9, 22, 30), `docs/abi.md` (0.6: 2.2, 2.3, 2.6), `CONTEXT.md`, `rust/tryst/src/{resolve,check}.rs`, `rust/tryst/src/lower/call.rs`, `rust/asm/src/lib.rs` (a way through to `csr_name`); Create `rust/tryst/tests/machine.rs`; Modify `AGENTS.md` (the test's line).
 
-- [ ] **Step 1:** Write the tables above into the documents.
-- [ ] **Step 2: Failing tests:** `csrr_reads_a_csr` (`cycle` twice, the second larger; `hartid` is 0), `csrr_needs_unsafe`, `csrr_takes_a_constant`, `a_number_that_is_no_csr_is_refused`, `reads_are_neither_merged_nor_dropped` (two of one CSR, and one whose result is unused, counted in the assembly).
-- [ ] **Step 3: Tests of the promise,** which pass today and are each watched failing by breaking the pass they guard, then restoring it: two reads through one pointer; a read not used; two writes of one value; a read after a write of the same place; a loop that polls; each of them in a function copied into its caller. All count `lw` and `sw` in the assembly.
-- [ ] **Step 4: Run** `cargo test -p detrytus-tryst --test machine`: FAIL for Step 2's. **Step 5: Implement;** the CSR is written by its number, as `ll` does, since a name could be taken for a function's. **Step 6: Run**: PASS.
-- [ ] **Step 7: Commit** `docs: tryst.md 0.7 and abi.md 0.6` and `feat: tryst reads CSRs`.
+- [ ] **Step 1:** Compile every golden, and trylobite's Tryst trees, with the compiler before any change, and keep the output outside the repository.
+- [ ] **Step 2:** Write the tables above into the documents.
+- [ ] **Step 3: Failing tests:** `csrr_reads_a_csr` (`cycle` twice, the second larger; `hartid` is 0), `csrr_needs_unsafe`, `csrr_takes_a_constant`, `a_number_that_is_no_csr_is_refused`, `reads_are_neither_merged_nor_dropped` (two of one CSR, and one whose result is unused, counted in the assembly).
+- [ ] **Step 4: Tests of the promise,** which pass today and are each watched failing by breaking the pass they guard, then restoring it: two reads through one pointer; a read not used; two writes of one value; a read after a write of the same place; a loop that polls; each of them in a function copied into its caller. All count `lw` and `sw` in the assembly.
+- [ ] **Step 5: Run** `cargo test -p detrytus-tryst --test machine`: FAIL for Step 3's. **Step 6: Implement;** the CSR is written by its number, as `ll` does, since a name could be taken for a function's. **Step 7: Run**: PASS.
+- [ ] **Step 8: Commit** `docs: tryst.md 0.7 and abi.md 0.6` and `feat: tryst reads CSRs`.
 
 ### Task 2: A jump table in the back end
 
@@ -94,7 +95,7 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 **Interfaces:** the line `jtab %r, TABLE, L0, L1, ...`: control goes to the address in `%r`, one of the `L`s, and never on. It prints as `jalr zero, 0(r)`, then `TABLE:` and its `.word`s, always directly after. Loading the address is ordinary lines before it.
 
-- [ ] **Step 1: Failing tests:** a value live into one arm only keeps its register; a label only the table names stays; a jump to a jump is shortened in the table too; code after the line is dropped as unreachable; a panic-only arm goes after the return; every entry the label that follows, which keeps its table; copied twice into one caller, and through a second function that is itself copied and also stands alone: each label is defined once and the program runs; a small function with a large table is not copied, since its entries count towards the cost of a copy; a table of 100 labels.
+- [ ] **Step 1: Failing tests:** a value live into one arm only keeps its register; a label only the table names stays; a jump to a jump is shortened in the table too; code after the line is dropped as unreachable; a panic-only arm goes after the return; every entry the label that follows, which keeps its table; copied twice into one caller, and through a second function that is itself copied and also stands alone: each label is defined once and the program runs; a table's entries count towards the cost `inline_candidate` gives; a table of 100 labels.
 - [ ] **Step 2: Run** `cargo test -p detrytus-tc`: FAIL. **Step 3: Implement.** **Step 4: Run**: PASS, with every golden unchanged.
 - [ ] **Step 5: Commit** `feat: the back end has jump tables`.
 
@@ -102,22 +103,22 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 **Files:** Modify `rust/tryst/src/lower/matching.rs`; Create `rust/tryst/tests/jump_tables.rs`.
 
-- [ ] **Step 1: Failing tests:** `seventy_arms_take_one_jump` (the assembly has one `jalr zero` and no chain; with arms of equal bodies, the first and the last take equal steps); `every_value_finds_its_arm`: a family generated from a fixed seed (values, ranges, `|`, overlaps, gaps, negative values, with and without a name in the last arm), each compiled as a `match` and as `if`s and compared at every value of the span and two past each end; the two ends of `Word` and of `Tryte`; `match inout`; an arm with a drop; a `match` inside an arm; `a_sparse_match_keeps_its_chain`; `seven_values_keep_their_chain`; `a_wide_range_keeps_its_chain`; `ranges_over_all_of_word_keep_their_chain`; `empty_arms_take_a_table`.
+- [ ] **Step 1: Failing tests:** `seventy_arms_take_one_jump` (the assembly has one `jalr zero` and no chain; with arms of equal bodies, the first and the last take equal steps); `every_value_finds_its_arm`: a family generated from a fixed seed (values, ranges, `|`, overlaps, gaps, negative values, with and without a name in the last arm), each compiled as a `match` and as `if`s and compared at every value of the span and two past each end; the two ends of `Word` and of `Tryte`; `match inout`; an arm with a drop; a `match` inside an arm; `a_sparse_match_keeps_its_chain`; `seven_values_keep_their_chain`; `a_wide_range_keeps_its_chain` (eight constants and `100..=100000`) and `ranges_over_all_of_word_keep_their_chain` (eight constants, and ranges that cover the rest of `Word`), where only the span refuses a table; `empty_arms_assemble`; `a_small_function_with_a_large_table_is_not_copied`, called from two places, since one with a single call always is.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement:** one function says whether the arms are dense, and each value's arm is found with `matches_value`, as for a `Trit`. **Step 4: Run**: PASS.
 - [ ] **Step 5: Measure** steps and trytes, table against chain, at 4, 8, 16 and 70 arms, uniform values. Set the two numbers from it, and write it in CONTEXT.md.
-- [ ] **Step 6: Commit** `feat: a dense match is a jump table`.
+- [ ] **Step 6:** Compare with Task 1's output: byte-identical but for a `match` that takes a table, each named in the report. Keep this output for Task 4.
+- [ ] **Step 7: Commit** `feat: a dense match is a jump table`.
 
 ### Task 4: One-word structs in registers
 
 **Files:** Modify `rust/tryst/src/types.rs` (the rule), `rust/tryst/src/lower.rs` (`width`, `words`, `by_address`, `kept`, `addressed`), `lower/{place,matching,aggregate,compare,call,closure,expr,memory,drop}.rs`, `flow/lower.rs`, `flow/lower/keep.rs`; Create `rust/tryst/tests/one_word.rs`; Modify `rust/tryst/tests/borrows.rs`.
 
 - [ ] **Step 1:** Read trylobite's 60 lines with `builtin::addr` (main at `8edff09`) for one that takes a `let` parameter of such a type, above all one that builds a `from` view. Its `U32`, in `tryst/octets`, and `Ring` and `Frame`, in ipd, are such types. One that breaks is reported and goes to the owner before the change is made.
-- [ ] **Step 2:** Compile every golden, and trylobite's Tryst trees, with this branch's compiler as it is now, and keep the output outside the repository.
-- [ ] **Step 3: Failing tests.** The crate's tests today pass with the rule in and the `inout` patterns broken, so they show nothing here. In the assembly: `a_method_on_one_has_no_frame_and_no_load`, `it_returns_in_a0`, `an_extern_fn_takes_it_in_a_register`, `a_nested_one_too`, `a_generic_one_at_word` and `not_at_tryte`. Run and compared with the same program on a bare `Word`: fields read, assigned and `+=`; every shape in Review Focus; in a struct, an array, a static, an `Option` through `?` and `match`, a closure's capture by copy and by borrow; as the seventh argument, on the stack; derived `Eq` and `Ord`; through a generic function and a trait method; `builtin::addr` of a local, written through and read back. Unchanged: `UnsafeCell`, `AtomicWord`, a struct that is not `Copy`, one with two fields.
-- [ ] **Step 4: Run:** FAIL. **Step 5: Implement**, the rule first, then each place the tests stop at. **Step 6: Run**: PASS.
-- [ ] **Step 7:** Step 2's comparison again. Expected: byte-identical but for a `match` that takes a table and a type the rule covers; each difference is named in the task's report.
-- [ ] **Step 8:** ipd before and after: its test image passes, with its steps and its size in the report. A prototype ran it in fewer steps (576,531 against 635,710) and made it larger (270,679 bytes against 248,201): the growth is explained, and removed if it is the compiler's doing.
-- [ ] **Step 9: Commit** `feat: a Copy struct of one word is that word`.
+- [ ] **Step 2: Failing tests.** The crate's tests today pass with the rule in and the `inout` patterns broken, so they show nothing here. In the assembly: `a_method_on_one_has_no_frame_and_no_load`, `it_returns_in_a0`, `an_extern_fn_takes_it_in_a_register`, `a_nested_one_too`, `a_generic_one_at_word` and `not_at_tryte`. Run and compared with the same program on a bare `Word`: fields read, assigned and `+=`; every shape in Review Focus; in a struct, an array, a static, an `Option` through `?` and `match`, a closure's capture by copy and by borrow; as the seventh argument, on the stack; derived `Eq` and `Ord`; through a generic function and a trait method; `builtin::addr` of a local, written through and read back. Unchanged: `UnsafeCell`, `AtomicWord`, a struct that is not `Copy`, one with two fields.
+- [ ] **Step 3: Run:** FAIL. **Step 4: Implement**, the rule first, then each place the tests stop at. **Step 5: Run**: PASS.
+- [ ] **Step 6:** Compare with Task 3's output. Expected: byte-identical but for a type the rule covers; each difference is named in the task's report.
+- [ ] **Step 7:** ipd before and after: its test image passes, with its steps and its size in the report. A prototype ran it in fewer steps (576,531 against 635,710) and made it larger (270,679 bytes against 248,201): the growth is explained, and removed if it is the compiler's doing.
+- [ ] **Step 8: Commit** `feat: a Copy struct of one word is that word`.
 
 ### Task 5: The kernel trial again, and the pull request
 
