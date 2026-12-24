@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use detrytus_asm::assemble;
-use detrytus_core::block::MemoryDisk;
+use detrytus_core::block::{Disk, MemoryDisk};
 use detrytus_core::latency::DeviceLatency;
 use detrytus_core::machine::Hotplug;
 use detrytus_core::net::{Loopback, Ready};
@@ -674,6 +674,80 @@ fail:   li    t6, POWER
     assert!(given > 0 && filled > 0, "{given} given, {filled} filled");
 }
 
+/// The same for a disk read: each round hart 0 reads block 0 (nines) into
+/// a page, waits 0 to 59 microseconds of the 30 the read takes, resets,
+/// and at once stores a word of its own there. 80 microseconds on, past
+/// the read's time, the word is still there and nothing has finished.
+/// DATA + 3 and DATA + 6 count the reads dropped and done at the reset.
+fn a_reset_drops_a_disk_read_whenever_it_comes() {
+    const N: i64 = 600;
+    let program = format!(
+        r#"{BLOCK}
+        .equ  RESET, 21
+        .equ  PENDING2, 15
+        li    s1, BLK
+        li    s0, DATA
+        li    s2, 0               # the round
+        li    s3, 1
+        li    s4, DATA + 19683    # the page the read fills
+        li    s5, IRQ
+        li    s6, 12345           # not what the block holds
+round:  sw    zero, 0(s4)
+        la    t0, list
+        sw    t0, LIST(s1)
+        fence rw, o
+        sw    s3, COMMAND(s1)
+        li    t0, 60
+        rem   t0, s2, t0
+        csrr  t1, time
+        add   t1, t1, t0
+1:      csrr  t2, time
+        blt   t2, t1, 1b
+        sw    zero, RESET(s1)
+        lw    t0, RESET(s1)
+        bnez  t0, fail
+        fence i, rw
+        lw    t0, 0(s4)           # 0 if the read was dropped
+        sw    s6, 0(s4)           # the page is hart 0's again
+        li    t3, 3
+        beqz  t0, 2f
+        li    t3, 6
+2:      add   t3, t3, s0
+        lw    t0, 0(t3)
+        addi  t0, t0, 1
+        sw    t0, 0(t3)
+        csrr  t1, time
+        addi  t1, t1, 80
+3:      csrr  t2, time
+        blt   t2, t1, 3b
+        lw    t0, STATUS(s1)
+        bnez  t0, fail
+        lw    t0, PENDING2(s5)
+        bnez  t0, fail
+        lw    t0, 0(s4)
+        bne   t0, s6, fail
+        addi  s2, s2, 1
+        li    t1, {N}
+        blt   s2, t1, round
+        li    t6, POWER
+        sw    zero, 0(t6)
+fail:   li    t6, POWER
+        li    a0, 1
+        sw    a0, 0(t6)
+list:   .word 2
+"#
+    );
+    let (report, _, mut m) = run_on(&program, 1, |m| {
+        let mut disk = MemoryDisk::new(1);
+        disk.write(0, &[9; 19683]);
+        m.bus().block.disk = Some(Box::new(disk));
+    });
+    assert_eq!(report.ended, Ended::Exit(0));
+    let (dropped, done) = (word(&mut m, 19686), word(&mut m, 19689));
+    assert_eq!(dropped + done, N);
+    assert!(dropped > 0 && done > 0, "{dropped} dropped, {done} done");
+}
+
 /// Hot-plug at host times (#175 included): hart 1 is plugged in at
 /// 0, hart 0 starts it, its removal is asked for at 0.5 s while it runs,
 /// and it is plugged in again at 1 s, which is announced only when it
@@ -1254,6 +1328,7 @@ both!(
     a_block_command_wakes_a_hart_in_wfi_at_realistic_latency,
     a_frame_that_waits_is_delivered_when_a_buffer_is_armed,
     a_reset_takes_a_buffer_back_whenever_it_comes,
+    a_reset_drops_a_disk_read_whenever_it_comes,
     hot_plug_keeps_a_hart_plugged_in_again_while_its_removal_waits,
     a_hot_plug_event_wakes_a_hart_in_wfi,
     console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi,

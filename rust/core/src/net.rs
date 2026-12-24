@@ -282,15 +282,14 @@ impl NetDevice {
     }
 
     /// As at machine reset, but for what the program did not set: the
-    /// link, the address, and what the emulator knows of the link
-    /// (`announces` is asked for once, before the run, and a `look` that
-    /// is due is for a frame still on the link).
+    /// link, the address, and whether the link announces its frames, which
+    /// is asked once, before the run. `look` needs no keeping: a round
+    /// takes it before any hart runs (`Bus::advance`).
     fn reset(&mut self) {
         *self = NetDevice {
             link: self.link.take(),
             mac: self.mac,
             announces: self.announces,
-            look: self.look,
             ..NetDevice::default()
         };
     }
@@ -426,14 +425,13 @@ mod tests {
 
     #[test]
     fn a_reset_keeps_what_the_program_did_not_set() {
-        let mut d = NetDevice { mac: 5, announces: true, look: true, ..NetDevice::default() };
+        let mut d = NetDevice { mac: 5, announces: true, ..NetDevice::default() };
         d.link = Some(Box::new(Loopback::default()));
         d.arm(Buffer { addr: 19683, size: 20 });
         assert!(matches!(d.write(net_addr(RESET), 0), Request::Nothing));
         assert!(d.armed.is_none(), "it was reset");
         assert!(d.link.is_some() && d.mac == 5, "the wire and the address");
         assert!(d.announces, "the link was asked once, before the run");
-        assert!(d.look, "a frame was announced and has not been looked for");
     }
 
     #[test]

@@ -904,8 +904,8 @@ Page −14 is centred on `D = −275562`.
   failed command moves nothing, takes no time, and is finished at once,
   so it still raises source 2.
 - **Finished state.** A command that finishes, by success or failure,
-  sets the finished state; source 2 is pending until ACK. STATUS keeps
-  the outcome until the next command.
+  sets the finished state; source 2 is pending until ACK or a
+  reset. STATUS keeps the outcome until the next command or a reset.
 - **Ordering.** The registers are MMIO, so a driver orders RAM against
   them with fences (isa.md 5.5). Before the COMMAND store, of either
   kind, it runs `fence rw, o`: the device reads LIST, and a write
@@ -954,7 +954,9 @@ the interface's address.
   command happens entirely or not at all.
 - **The source stops being pending** with the finished state. ENABLE,
   ROUTE and a source in service are the interrupt controller's, and stay:
-  a handler that has claimed the source still completes it.
+  a handler that has claimed the source still completes it. If a driver
+  that claims its own source dies before it completes it, the kernel must
+  write COMPLETE for it, or the source never interrupts again.
 - **Frames still on the link stay there**, and arrive as usual.
 - **Ordering.** A read of RESET after the write shows every command given
   before it done, in the sense of isa.md 5.5. So a kernel stores to
@@ -1198,7 +1200,7 @@ Page −16 is centred on `N = −314928`. Every register is one word.
 - **Finished state.** A send or receive that finishes, by success or
   failure, sets its channel's finished state; source 3 is pending while
   either channel's is set. The status keeps the outcome until the
-  channel's next command.
+  channel's next command or a reset. A reset ends the finished state too.
 - **Ordering.** The registers are MMIO (isa.md 5.5). A driver runs
   `fence rw, o` before RX_COMMAND or TX_COMMAND, so the device reads a
   frame to send after the stores that wrote it, and a buffer given back

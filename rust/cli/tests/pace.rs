@@ -673,3 +673,19 @@ fn a_frame_waiting_before_the_link_is_asked_is_looked_at() {
         assert_eq!(idle, 0);
     }
 }
+
+#[test]
+fn a_device_reset_in_a_live_run_plans_no_look_on_a_schedule() {
+    on_both!(body);
+    fn body<R: Layout>() {
+        // The link was asked once, before the run, so the device must
+        // still know after a reset that it announces its frames.
+        let program = format!("li s0, -314928\n sw zero, 21(s0)\n{RECEIVER}");
+        let mut m = loaded::<R>(&program);
+        m.bus.net.link = Some(Box::new(Announcing::default()));
+        assert!(m.bus.listen(nobody()));
+        m.set_real_time(true);
+        m.run_until_stalled(1000);
+        assert_eq!(m.idle(), Some(Idle::Outside));
+    }
+}

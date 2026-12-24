@@ -117,10 +117,10 @@ already happens under one lock, so no DMA can overlap a reset.
 
 - `block.rs`, `net.rs`: the register, and a `reset` that starts from
   `Default` and carries over `disk`, or `link` and `mac`.
-- **`net.rs` must also carry over `announces` and `look`.** They are the
-  emulator's, not the program's: `announces` is set once, when the run
-  begins, and `look` says that a frame has been announced. Losing either
-  can leave a frame unseen in a live run.
+- **`net.rs` must also carry over `announces`.** It is the emulator's,
+  not the program's, and is set once, when the run begins. Losing it
+  would leave a live run that waits planning looks at the link on a
+  schedule.
 - `bus.rs` and `rust/parallel`: no change expected. The device thread may
   wake once for dropped work and find nothing to do.
 - `docs/platform.md` and a CONTEXT.md entry.
@@ -150,10 +150,11 @@ Each is first seen to fail.
 - Conformance, network, on loopback: a buffer given before a reset stays
   unwritten when a frame comes, and a buffer given after it gets the
   frame. A send in flight and frames waiting are dropped.
-- Unit: `link`, `mac`, `announces` and `look` survive a reset.
+- Unit: `link`, `mac` and `announces` survive a reset. A live run that
+  resets still plans no scheduled look.
 - Parallel mode: while a link brings frames on its own, a guest gives a
   buffer, resets at varying moments, reuses the memory at once and finds
-  it untouched by the frames that follow.
+  it untouched by the frames that follow. The same for a disk read.
 
 **trylobite**
 
