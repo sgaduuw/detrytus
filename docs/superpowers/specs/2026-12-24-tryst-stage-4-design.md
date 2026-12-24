@@ -9,10 +9,9 @@ trylobite's roadmap, milestone 4 (trylobite#214).
 
 ## Intent
 
-Stage 3 made all of trylobite's servers Tryst but `init`, which is under
-way. Stage 4 makes its kernel Tryst: the crate `kernel/rust/trykern`, 24
-files and 6,066 lines (`wc -l`, trylobite `4fd9c5c`), which the assembly
-kernel enters at 16 functions.
+Stage 3 made trylobite's servers Tryst. Stage 4 makes its kernel Tryst:
+the crate `kernel/rust/trykern`, 24 files and 6,066 lines (`wc -l`,
+trylobite `4fd9c5c`), which the assembly kernel enters at 16 functions.
 
 What success looks like: the guest boots and passes its whole suite with
 a kernel whose compiled part is Tryst, all but the entropy pool (decision
@@ -244,8 +243,9 @@ Each is proven in detrytus alone, on the bare machine.
   again for each field of one slot (detrytus#234). Measured per PR; the
   issue is worth fixing first if `ipc` shows it.
 - **Walks of the process table.** An iterator gives an `Option`, so a
-  call and a result in memory for each slot. The hot walks (`rk_pick`,
-  the idle check) are `while` loops over addresses instead.
+  call and a result in memory for each slot. The walks that run often
+  (the idle check `rk_stuck`, a futex wake, a process's end) are `while`
+  loops over addresses instead, as `receive`'s already is.
 - **Two languages for a while.** The boundary rule above is the guard,
   and a test calls across it with the values at its edges.
 
