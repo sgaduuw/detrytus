@@ -11323,3 +11323,44 @@ it and puts it in the prerelease `ci-builds`.
   any build: change the binary itself.
 - **x86-64 Linux only**, which is what trylobite's CI runs on.
   `cargo install` stays the way to install it anywhere else.
+
+### 2026-12-24 · Tryst stage 4, part 1: what a kernel needs (abi.md 0.6)
+
+Stage 4 writes trylobite's kernel in Tryst. The design is
+`docs/superpowers/specs/2026-12-24-tryst-stage-4-design.md`; Eelco chose
+the first option in each of its four questions.
+
+- **`builtin::csrr(N)`**, and nothing that writes a CSR: a trial of the
+  Rust kernel's hottest functions in Tryst read `hartid` and `cycle` and
+  wrote none; assembly keeps the writes. `N` is a constant, since the
+  instruction holds it, and one that names no CSR is refused with
+  `isa::csr_name`, the assembler's own table.
+- **Accesses through raw pointers are promised, not changed.** The
+  compiler already made each one, once and in order. Written down and
+  tested, so that a later optimisation cannot take it away unseen.
+  Rejected: a `volatile` form beside `*p`, a second way to write what
+  every use so far means.
+- **A `Copy` struct of one word is passed as that word.** In the trial,
+  `Proc` as a struct cost 0.6% of all the kernel's steps against a bare
+  `Word` (151,831,357 against 150,952,197), so a kernel would have been
+  written with bare numbers. Only `Word` and raw pointers count: the
+  trial asked for no more.
+- **That a struct has one field shows in what its callers may write**
+  (Eelco): `see(p, change(inout p))` is accepted for one, as for a
+  `Word`, so a second field added later can break a caller. Refusing it
+  would have been one more exception in the borrow rules.
+- **A `match` on many numbers close together is a jump table**, from ten
+  tests on, and of at most three words a test. A test is one arm of a
+  chain: a constant is one, a range two. MEASURED with every arm as
+  likely, table against chain, in steps a call: 3 more at 6 arms, 1 more
+  at 8, the same at 9, 1 fewer at 10, 7 fewer at 16 and 61 fewer at 70.
+  How far apart the numbers lie changes the table's size and not its
+  steps. The bound counts what the source writes, not the values it
+  covers: counting those, one `0..=1000000000` asked for a table of all
+  of them. Rejected: binary search for the sparse ones, which nothing
+  needs yet. Four functions of trylobite's programs gained one (`say`
+  for its errors went from 188 instructions to 141), its servers none.
+- **A table stands in the code, straight after its jump**, one line of
+  the back end's (`jtab`) with the labels on it, so that whatever reads
+  the flow of control reads the table's too. trylobite's stack check
+  reads assembly, and finds the table where the jump is.

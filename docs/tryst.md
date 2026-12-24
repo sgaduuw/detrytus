@@ -1,6 +1,6 @@
 # Tryst
 
-Version 0.6, **draft**. Sections 1 to 11 are stage 1 of the language,
+Version 0.7, **draft**. Sections 1 to 11 are stage 1 of the language,
 sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
 overflow traps in test builds, atomics and a thread-safety rule, and
@@ -13,7 +13,9 @@ must: `for` takes slices and iterators, a struct may hold a slice
 is new (section 28), and a method may have a register's name (section
 2). 0.6 changes 0.5 where a place is used in one expression with
 something that changes it (section 7), and where a temporary ends
-(sections 7 and 29). The compiler builds and checks all of them.
+(sections 7 and 29). 0.7 adds `builtin::csrr` and a promise about raw
+pointers (section 9), and passes a `Copy` struct of one word by value
+(section 7). The compiler builds and checks all of them.
 Section 12 says what is still missing. Later stages add to the language
 and may change it as the compiler meets real programs.
 
@@ -337,7 +339,8 @@ slice) cannot move out of it, and its bindings are projections
 - from a `let` place, a binding to a non-`Copy` part is a read-only
   projection, and a binding to a `Copy` part is a copy. An array or a
   struct is not copied until it has to be, so the place it is a part of
-  does not change while such a binding is used.
+  does not change while such a binding is used; a one-word struct
+  (section 7) is copied at once, as a `Word` is.
 
 ```rust
 fn bump(inout s: Point) {
@@ -356,6 +359,9 @@ can reach is a warning. Arms are tried in order. A `match` on a `Trit`
 with its three arms compiles to one `br3`, which reaches 3,280 words
 either way (isa.md 7.10): an arm further off fails to assemble, with an
 error naming the match's file and line. Move a long arm into a function.
+A `match` on a `Word` or a `Tryte` with many arms on numbers close
+together compiles to one jump through a table, so its last arm is
+reached as fast as its first; any other tries its arms one by one.
 
 ## 6. Items and modules
 
@@ -442,9 +448,9 @@ A parameter says how the callee holds its argument:
 | `inout` | `inout name: T` | reads and changes it; an exclusive borrow | `f(inout x)` |
 | `sink` | `sink name: T` | owns it; the argument moves in | `f(x)` |
 
-A `let` argument of a `Copy` primitive or raw pointer (section 8) is
-simply passed by value. A `let` or `inout` argument of any other type,
-a `Copy` array included, is a borrow of the
+A `let` argument of a `Copy` primitive, a raw pointer or a one-word
+struct (below) is simply passed by value. A `let` or `inout` argument of
+any other type, a `Copy` array included, is a borrow of the
 caller's place: between Tryst functions the callee works on it where
 it is, given its address, and the borrow ends when the call returns.
 (An `extern fn` gets abi.md's copy instead, section 6.) `inout place`
@@ -463,6 +469,29 @@ long as that call: `two(mk(1).words(), mk(50).words())` reads both
 (section 19). Bound by `let`, `let w = mk(1).words();`, the view would
 outlive its temporary, and is an error that asks for the value in a
 local first.
+
+**A one-word struct is passed as its word.** That is a struct that is
+`Copy` (section 8) and has exactly one field, whose type is `Word`, a
+raw pointer or another one-word struct, once its type arguments are
+filled in. A tuple, an array, an enum or a closure is never one, nor is
+a struct of one `Tryte`. It is copied where it is read, as a `Word` is,
+so `struct Page { at: Word }` costs no more than the bare number:
+
+```rust
+#[derive(Copy, Clone)]
+struct Page { at: Word }
+
+fn next(inout p: Page) -> Word { p.at += 1; p.at }
+fn two(p: Page, n: Word) -> Word { p.at * 100 + n }
+
+two(p, next(inout p))     // `two` gets `p` as it was before `next`
+```
+
+For a larger struct that call is an error, since `p` is borrowed while
+`next` changes it. So a second field, a private one too, can make such a
+caller stop compiling. Code generic over `T` is held to the stricter
+rule. In memory, as a field, an element or a static, a one-word struct
+is laid out as any struct is.
 
 **References cannot be stored.** There are no reference types. A
 borrow exists only as a parameter for the length of a call, or as a
@@ -519,12 +548,13 @@ g(inout a);                      // v is no longer used
 **A place stays borrowed until it is used.** The parts of an expression
 are worked out left to right, and some of them are kept as an address or
 a view while the later ones run: an argument, a receiver or an operand
-of a comparison that is not a primitive, a slice expression, and the
-part of a path before an index. Such a place is borrowed from there
-until the expression uses it, so a later part cannot change it:
+of a comparison that is neither a primitive nor a one-word struct, a
+slice expression, and the part of a path before an index. Such a place
+is borrowed from there until the expression uses it, so a later part
+cannot change it:
 
 ```rust
-see(s, change(inout s));         // s is a struct: borrowed for see
+see(s, change(inout s));         // s, two words: borrowed for see
 W { rows: a[..], n: change(inout a) };   // the view is kept
 s.v[0][grow(inout s)];           // s.v[0] is kept while grow runs
 ```
@@ -597,7 +627,8 @@ is needed for:
 - dereferencing a raw pointer, `*p`, to read or (through `*mut T`)
   write;
 - reading or writing a `static mut` or an `extern static`;
-- builtins that reach memory, CSRs or the system (`builtin::sys`);
+- builtins that reach memory, CSRs or the system (`builtin::csrr` and
+  `sys`);
 - calling an `extern fn`;
 - taking the address of a place, `builtin::addr` and `addr_mut`, and the
   atomic builtins (section 22);
@@ -621,7 +652,23 @@ overloaded. Those for integers and trits take and give `Word`s:
 | `tex(x, pos, len)`, `tins(x, v, pos, len)` | a trit field, and `x` with one replaced; `pos` and `len` constant (7.3) |
 | `lzt(x)`, `tzt(x)`, `nzt(x)` | trit counts (7.4) |
 | `band(a, b)`, `bor(a, b)`, `bxor(a, b)`, `bsh(a, n)` | binary operations for binary data (7.6) |
+| `csrr(N)` | the CSR numbered `N`, a constant (8.2); `unsafe` |
 | `sys(a0, ...)` | up to six arguments in `a0` onward, `sys`, the result from `a0`; `unsafe` |
+
+A number that names no CSR is an error. Every `csrr` in a program is one
+instruction, made in program order with the others and with the accesses
+to memory around it, whether its result is used or not: two reads of
+`cycle` are two reads.
+
+**Accesses through raw pointers are all made**, for the same reason: a
+device's register may be behind one. A read or write of `*p`, where it
+is a one-word struct or a primitive of a word or less, is exactly one
+load or store, used or not, in program order with the others and with
+`csrr`. The compiler never merges, drops, repeats or moves one. A
+`DWord`, or a larger struct or an array, takes several, in an order that
+is not promised. This is about the instructions a hart runs: the order
+in which another hart or a device sees them is the memory model's
+(isa.md 5.5), and takes a fence or an atomic.
 
 The float builtins round to nearest (7.11):
 
@@ -1461,7 +1508,9 @@ and `builtin::addr_mut(place)` a `*mut T`, the address of a local, a
 field, an element or a `static`. Both need `unsafe`, and `addr_mut`
 needs a place that is `mut` (section 5). The pointer is a raw pointer
 (section 3): it is not tracked, and using it is the program's own
-responsibility.
+responsibility. A `let` parameter of a primitive, a raw pointer or a
+one-word struct (section 7) is the callee's own copy, so its address is
+good only until the callee returns.
 
 **Atomic builtins** act on a word in memory, `p: *mut Word`, with
 the address word aligned, and each is one instruction (the ordered load
@@ -2433,6 +2482,10 @@ value where the exclusivity check does not follow its borrows. So
 `replace`, `swap` and `Option::take` do not take such a value either.
 Other `unsafe` code that copies a `T` through a pointer has the same
 duty, and there nothing checks it.
+
+A view that `slice` makes of `builtin::addr` of a parameter's field must
+not outlive a parameter that was passed by value (section 22): a
+`from self` method of a one-word struct cannot give a view of `self`.
 
 **The allocator** is part of the library: free blocks in a list by
 address, joined to their neighbours, over memory that only grows. It is
