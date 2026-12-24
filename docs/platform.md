@@ -797,8 +797,8 @@ because no device is source 0.
 | Source | Device | Pending while |
 |--------|--------|---------------|
 | 1 | console input | a read of console in would not return `CONSOLE_EMPTY` |
-| 2 | block device | a finished command has not been acknowledged |
-| 3 | network device | a finished send or receive has not been acknowledged |
+| 2 | block device | a command has finished, with no ACK or reset since |
+| 3 | network device | a send or receive has finished, with no ACK or reset since |
 
 Page −13 is centred on `I = −255879`. Source `s` has a three-word group
 centred on `I + 9·s`; group 0, at `I`, holds the per-hart registers.

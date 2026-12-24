@@ -11286,7 +11286,7 @@ approved it with both points below that it left to the owner.
 - **A reset keeps `announces`** (net.rs), which is the emulator's: it is
   asked for once, before the run, so losing it would leave a live run
   that waits planning looks at the link on a schedule.
-- **The parallel test takes its frames from a link of its own.** A frame
+- **The parallel network test takes its frames from a link of its own.** A frame
   a hart sent itself had always come back before the reset: in a debug
   build the host's work for a send takes longer than its latency, so the
   buffer was never still given. The test counts both sides, and that

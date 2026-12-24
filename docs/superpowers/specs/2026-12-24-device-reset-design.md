@@ -150,8 +150,8 @@ Each is first seen to fail.
 - Conformance, network, on loopback: a buffer given before a reset stays
   unwritten when a frame comes, and a buffer given after it gets the
   frame. A send in flight and frames waiting are dropped.
-- Unit: `link`, `mac` and `announces` survive a reset. A live run that
-  resets still plans no scheduled look.
+- Unit: `link`, `mac` and `announces` survive a reset.
+- Live run: one that waits after a reset still plans no scheduled look.
 - Parallel mode: while a link brings frames on its own, a guest gives a
   buffer, resets at varying moments, reuses the memory at once and finds
   it untouched by the frames that follow. The same for a disk read.

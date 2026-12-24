@@ -675,7 +675,7 @@ fail:   li    t6, POWER
 }
 
 /// The same for a disk read: each round hart 0 reads block 0 (nines) into
-/// a page, waits 0 to 59 microseconds of the 30 the read takes, resets,
+/// a page, waits 0 to 59 microseconds (the read takes 30), resets,
 /// and at once stores a word of its own there. 80 microseconds on, past
 /// the read's time, the word is still there and nothing has finished.
 /// DATA + 3 and DATA + 6 count the reads dropped and done at the reset.
