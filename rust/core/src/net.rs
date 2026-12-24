@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::bus::PAGE;
+use crate::bus::{DEVICE_RESET, PAGE};
 
 pub const NET_PAGE: i64 = -16;
 const CENTRE: i64 = NET_PAGE * PAGE;
@@ -32,9 +32,10 @@ const RX_COMMAND: i64 = 9;
 const RX_STATUS: i64 = 12;
 const RX_LEN: i64 = 15;
 const RX_ACK: i64 = 18;
+const RESET: i64 = DEVICE_RESET;
 
 /// What PRESENT reads: the device's version.
-pub const NET_VERSION: i64 = 1;
+pub const NET_VERSION: i64 = 2;
 
 /// The command each channel takes.
 pub const NET_SEND: i64 = 1;
@@ -268,6 +269,7 @@ impl NetDevice {
             RX_ADDR => self.rx_addr = value,
             RX_SIZE => self.rx_size = value,
             RX_ACK => self.rx_finished = false,
+            RESET => self.reset(),
             TX_COMMAND if value == NET_SEND && self.sending.is_none() => {
                 return Request::Send { addr: self.tx_addr, len: self.tx_len };
             }
@@ -277,6 +279,20 @@ impl NetDevice {
             _ => {}
         }
         Request::Nothing
+    }
+
+    /// As at machine reset, but for what the program did not set: the
+    /// link, the address, and what the emulator knows of the link
+    /// (`announces` is asked for once, before the run, and a `look` that
+    /// is due is for a frame still on the link).
+    fn reset(&mut self) {
+        *self = NetDevice {
+            link: self.link.take(),
+            mac: self.mac,
+            announces: self.announces,
+            look: self.look,
+            ..NetDevice::default()
+        };
     }
 
     pub fn fail_send(&mut self) {
@@ -406,6 +422,18 @@ mod tests {
         let (_, frame) = d.next_delivery().unwrap();
         assert_eq!(frame, vec![2; 16]);
         assert_eq!(d.dropped, 1);
+    }
+
+    #[test]
+    fn a_reset_keeps_what_the_program_did_not_set() {
+        let mut d = NetDevice { mac: 5, announces: true, look: true, ..NetDevice::default() };
+        d.link = Some(Box::new(Loopback::default()));
+        d.arm(Buffer { addr: 19683, size: 20 });
+        assert!(matches!(d.write(net_addr(RESET), 0), Request::Nothing));
+        assert!(d.armed.is_none(), "it was reset");
+        assert!(d.link.is_some() && d.mac == 5, "the wire and the address");
+        assert!(d.announces, "the link was asked once, before the run");
+        assert!(d.look, "a frame was announced and has not been looked for");
     }
 
     #[test]

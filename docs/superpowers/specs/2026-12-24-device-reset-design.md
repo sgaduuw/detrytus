@@ -1,7 +1,7 @@
 # Device reset: a driver's end takes its buffers back
 
-Date: 2026-12-24. Status: proposed. The platform change is the owner's
-to accept.
+Date: 2026-12-24. Status: accepted by Eelco, 2026-12-24, with both
+recommendations at the end.
 
 ## The problem
 
@@ -151,8 +151,9 @@ Each is first seen to fail.
   unwritten when a frame comes, and a buffer given after it gets the
   frame. A send in flight and frames waiting are dropped.
 - Unit: `link`, `mac`, `announces` and `look` survive a reset.
-- Parallel mode: a guest gives a buffer, sends itself a frame, resets at
-  varying moments, reuses the page at once and finds it untouched.
+- Parallel mode: while a link brings frames on its own, a guest gives a
+  buffer, resets at varying moments, reuses the memory at once and finds
+  it untouched by the frames that follow.
 
 **trylobite**
 
@@ -175,6 +176,8 @@ Each is first seen to fail.
   new `netd` still loses its first frame. A stopgap.
 
 ## Decisions for the owner
+
+Both accepted as recommended.
 
 1. **A disk write in flight is dropped.** Recommended: it keeps one rule
    for both devices, and is what a crash at that moment does. `diskd`

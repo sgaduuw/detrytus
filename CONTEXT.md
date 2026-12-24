@@ -11254,3 +11254,41 @@ from RAM, so the rule shows only what a hart really cached.
   (`/usr/bin/time -l`), six runs each, alternated on one disk: medians
   594.4M base, 595.1M branch (+0.1%, inside the runs' spread of
   590M to 598M, one base run at 637M).
+
+### 2026-12-24 · A RESET register on the block and network devices
+
+Nothing could tell a device to let go of a driver's memory. trylobite's
+network server nearly always has a receive buffer given, so when it was
+killed the next frame went into a page the kernel had freed: it
+overwrote a free-list link, and the kernel panicked (MEASURED, 1 and 3
+harts). A server started again had its first buffer ignored. The disk
+has the same gap, but its damage was never reproduced. The design, with
+what was measured, is
+`docs/superpowers/specs/2026-12-24-device-reset-design.md`; Eelco
+approved it with both points below that it left to the owner.
+
+- **One register, at one offset, on every device that writes RAM.** A
+  kernel resets a dead driver's device without knowing its commands.
+  Rejected: an RX_COMMAND value that withdraws the buffer, which leaves
+  the kernel to learn each device's protocol and to wait for the disk
+  under its lock; and a reset per source in the interrupt controller,
+  which would have to reach into other devices.
+- **A disk write in flight is dropped** (Eelco), as a crash at that
+  moment would. A driver that answers only when its command finishes has
+  told nobody that the write succeeded.
+- **Frames waiting in the device are dropped** (Eelco), up to the nine
+  that fit: they were meant for the driver that died.
+- **A read of RESET shows the earlier commands done**, which puts the
+  reset under isa.md 5.5's existing rule for devices. The ISA does not
+  change.
+- **`NET_VERSION` is 2.** On an older machine the store is ignored and
+  RESET still reads 0, so only the version tells.
+- **A reset keeps `announces` and `look`** (net.rs), which are the
+  emulator's: `announces` is asked for once, before the run, so losing it
+  would leave a live run looking at the link on a schedule, and losing
+  `look` would delay a frame already announced.
+- **The parallel test takes its frames from a link of its own.** A frame
+  a hart sent itself had always come back before the reset: in a debug
+  build the host's work for a send takes longer than its latency, so the
+  buffer was never still given. The test counts both sides, and that
+  count is what showed it.

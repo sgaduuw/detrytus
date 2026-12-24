@@ -878,6 +878,7 @@ Page −14 is centred on `D = −275562`.
 | D+3 | COMMAND | wo | `BLOCK_READ` (+1) copies the blocks into the pages, `BLOCK_WRITE` (−1) copies the pages to the blocks; ignored while busy, and other values are ignored |
 | D+6 | STATUS | ro | `BLOCK_BUSY` (+1), `BLOCK_DONE` (0) or `BLOCK_FAILED` (−1) |
 | D+9 | ACK | wo | any write clears the finished state, which ends source 2's interrupt |
+| D+21 | RESET | rw | any write resets the device (Resetting a device, below); reads 0 |
 
 - **The sign of COMMAND is the direction**, as the sign of a cause is
   its kind.
@@ -926,6 +927,41 @@ zeros, and writes extend it. A run refuses a file holding a value that
 is not a tryte. A command's blocks reach the file in one host write
 when it finishes, so a crash keeps whole commands, never half of one.
 The debugger's `restart` does not undo writes already made to the file.
+
+### Resetting a device
+
+The block device and the network device write RAM on their own, so a
+kernel must be able to take back what a driver gave them: when a driver
+dies, its pages may be reused only once no device will write them. Each
+has a RESET register for this, **21 past its page's centre on both**, so
+one store resets the device of either source and a kernel needs to know
+nothing else about it. A later device that writes RAM keeps its RESET
+there too. The console has none, and ignores a store there.
+
+Any write to RESET puts the device back as it was at machine reset,
+except for what is outside it: the disk and its blocks, the link, and
+the interface's address.
+
+| | Block device | Network device |
+|---|---|---|
+| In flight | the command is dropped whole: no page and no block changes | the send is dropped, and its frame never reaches the link |
+| Given | the page list is forgotten | the receive buffer is taken back, unwritten |
+| Waiting | | the frames that wait, up to nine, are dropped |
+| Registers | BLOCK 0, COUNT 1, LIST 0, STATUS `BLOCK_DONE` | addresses, sizes, RX_LEN and DROPPED 0, both statuses `NET_DONE` |
+| Finished state | cleared | cleared on both channels |
+
+- **What was due by the time of the write has already happened**, so a
+  command happens entirely or not at all.
+- **The source stops being pending** with the finished state. ENABLE,
+  ROUTE and a source in service are the interrupt controller's, and stay:
+  a handler that has claimed the source still completes it.
+- **Frames still on the link stay there**, and arrive as usual.
+- **Ordering.** A read of RESET after the write shows every command given
+  before it done, in the sense of isa.md 5.5. So a kernel stores to
+  RESET, loads it, and runs `fence i, rw`; after that the pages are its
+  own again. The dead driver's last command must come before the store
+  to RESET: a lock that orders the driver's hart before the kernel's does
+  that.
 
 ## Booting from a disk
 
@@ -1108,10 +1144,10 @@ Page −16 is centred on `N = −314928`. Every register is one word.
 
 | Address | Register | Access | Behaviour |
 |---------|----------|--------|-----------|
-| N−27 | PRESENT | ro | `NET_VERSION`, 1: the device is here |
+| N−27 | PRESENT | ro | `NET_VERSION`, 2: the device is here (1 had no RESET) |
 | N−24 | LINK | ro | +1 with a link attached (`--net`), 0 without |
 | N−21, N−18 | MAC_HI, MAC_LO | ro | the interface's address, 24 bits each, high half first: `02:00:00:00:00:01` (MAC_HI 131072, MAC_LO 1) unless `--mac` sets another |
-| N−15 | DROPPED | ro | frames dropped on arrival since reset (below) |
+| N−15 | DROPPED | ro | frames dropped on arrival since the machine or the device was reset (below) |
 | N−12 | TX_ADDR | rw | the physical address of the frame to send |
 | N−9 | TX_LEN | rw | its length in octets |
 | N−6 | TX_COMMAND | wo | `NET_SEND` (+1) sends the frame; ignored while a send is busy, and other values are ignored |
@@ -1123,6 +1159,7 @@ Page −16 is centred on `N = −314928`. Every register is one word.
 | N+12 | RX_STATUS | ro | `NET_BUSY` (+1) while the buffer waits for a frame, `NET_DONE` (0) once one is in it, `NET_FAILED` (−1) |
 | N+15 | RX_LEN | ro | the length of the frame received |
 | N+18 | RX_ACK | wo | any write clears the receive's finished state |
+| N+21 | RESET | rw | any write resets the device (Resetting a device, above); reads 0 |
 
 - **Two channels.** Sending and receiving are independent, each with
   its own command, status and finished state, so a driver keeps a

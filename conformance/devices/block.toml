@@ -2,7 +2,8 @@
 # centred on BLK. A block is one page; one command moves COUNT blocks from
 # BLOCK through a list of page numbers at LIST. A command takes
 # 1000 + 100*COUNT rounds by default; with `device_latency = "none"` it takes
-# one. `disk_blocks` attaches a disk of zeros.
+# one. `disk_blocks` attaches a disk of zeros. A write to RESET puts the
+# device back as at machine reset, with its disk kept.
 # RAM page p is centred on p*19683.
 
 [defaults]
@@ -17,6 +18,7 @@ prelude = '''
         .equ  COMMAND, 3
         .equ  STATUS, 6
         .equ  ACK, 9
+        .equ  RESET, 21
         .equ  BLOCK_READ, 1
         .equ  BLOCK_WRITE, -1
         .equ  BLOCK_BUSY, 1
@@ -272,3 +274,112 @@ end:
 '''
 expect.exit_code = 0
 expect.registers = { s2 = 2, s3 = 0, s4 = 0 }
+
+[[case]]
+name = "a reset drops a read in flight: its page stays as it was, and the next command works"
+program = '''
+        li    s1, BLK
+        li    s0, PAGE            # page 1, written to block 4
+        li    t0, 12345
+        sw    t0, 0(s0)
+        la    t0, one
+        sw    t0, LIST(s1)
+        li    t0, 4
+        sw    t0, BLOCK(s1)
+        li    t0, BLOCK_WRITE
+        sw    t0, COMMAND(s1)
+1:      lw    t0, STATUS(s1)
+        bgtz  t0, 1b
+        sw    zero, ACK(s1)
+        li    s0, PAGE * 3        # page 3, which a read would overwrite
+        li    t0, 777
+        sw    t0, 0(s0)
+        la    t0, three
+        sw    t0, LIST(s1)
+        li    t0, BLOCK_READ
+        sw    t0, COMMAND(s1)
+        lw    s2, STATUS(s1)      # busy
+        sw    zero, RESET(s1)
+        lw    s3, RESET(s1)
+        lw    s4, STATUS(s1)      # not any more
+        li    t1, 1500            # past the 1,100 rounds it would have taken
+2:      addi  t1, t1, -1
+        bnez  t1, 2b
+        lw    s5, 0(s0)           # still 777
+        li    t2, IRQ
+        lw    s6, PENDING2(t2)    # nothing finished
+        la    t0, three
+        sw    t0, LIST(s1)
+        li    t0, 4
+        sw    t0, BLOCK(s1)
+        li    t0, BLOCK_READ
+        sw    t0, COMMAND(s1)
+3:      lw    t0, STATUS(s1)
+        bgtz  t0, 3b
+        lw    s7, 0(s0)           # 12345: this one was not dropped
+        li    a0, 0
+        j     end
+one:    .word 1
+three:  .word 3
+end:
+'''
+expect.exit_code = 0
+expect.registers = { s2 = 1, s3 = 0, s4 = 0, s5 = 777, s6 = 0, s7 = 12345 }
+
+[[case]]
+name = "a reset drops a write in flight: its block stays as it was"
+program = '''
+        li    s1, BLK
+        li    s0, PAGE
+        li    t0, 12345
+        sw    t0, 0(s0)
+        la    t0, one
+        sw    t0, LIST(s1)
+        li    t0, BLOCK_WRITE     # to block 0
+        sw    t0, COMMAND(s1)
+        lw    s2, STATUS(s1)      # busy
+        li    t0, 1               # any value resets
+        sw    t0, RESET(s1)
+        li    t1, 1500
+1:      addi  t1, t1, -1
+        bnez  t1, 1b
+        la    t0, one
+        sw    t0, LIST(s1)
+        li    t0, BLOCK_READ
+        sw    t0, COMMAND(s1)
+2:      lw    t0, STATUS(s1)
+        bgtz  t0, 2b
+        lw    s3, 0(s0)           # the block's zeros
+        li    a0, 0
+        j     end
+one:    .word 1
+end:
+'''
+expect.exit_code = 0
+expect.registers = { s2 = 1, s3 = 0 }
+
+[[case]]
+name = "a reset puts the registers back and ends the interrupt, and keeps the disk"
+program = '''
+        li    s1, BLK
+        li    s0, IRQ
+        li    t0, 5
+        sw    t0, BLOCK(s1)
+        sw    t0, LIST(s1)        # not aligned: the command fails
+        li    t0, 2
+        sw    t0, COUNT(s1)
+        li    t0, BLOCK_READ
+        sw    t0, COMMAND(s1)
+        lw    s2, STATUS(s1)
+        lw    s3, PENDING2(s0)
+        sw    zero, RESET(s1)
+        lw    s4, STATUS(s1)
+        lw    s5, PENDING2(s0)
+        lw    s6, BLOCK(s1)
+        lw    s7, COUNT(s1)
+        lw    s8, LIST(s1)
+        lw    a5, BLOCKS(s1)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { s2 = -1, s3 = 1, s4 = 0, s5 = 0, s6 = 0, s7 = 1, s8 = 0, a5 = 9 }
