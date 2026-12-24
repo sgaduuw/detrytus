@@ -666,12 +666,18 @@ is a one-word struct or a primitive of a word or less, is exactly one
 load or store, used or not, in program order with the others and with
 `csrr`. The compiler never merges, drops, repeats or moves one. A
 `DWord`, or a larger struct or an array, takes several, in an order that
-is not promised. A `match` or an `if let` on `*p` reads it once to test
-it. Through a `*mut` a name its pattern binds is the place itself
-(section 5), so each use of the name is one more access; to work on what
-was tested, read it first: `let v = *p;`. This is about the instructions
-a hart runs: the order in which another hart or a device sees them is
-the memory model's (isa.md 5.5), and takes a fence or an atomic.
+is not promised.
+
+A pattern on `*p` (`match`, `if let`, each round of `while let`) reads
+such a struct or primitive once to test it. Of an enum or a larger
+struct it reads the parts its patterns name, as often as they are
+tested. A name bound through a `*mut` is the place itself (section 5),
+so each read or write of the name is one more access. To work on what
+was tested, read it first: `let v = *p;`.
+
+This is about the instructions a hart runs: the order in which another
+hart or a device sees them is the memory model's (isa.md 5.5), and takes
+a fence or an atomic.
 
 The float builtins round to nearest (7.11):
 

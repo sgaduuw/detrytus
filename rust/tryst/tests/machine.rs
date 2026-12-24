@@ -136,6 +136,25 @@ fn a_match_on_a_pointers_target_reads_it_once_to_test_it() {
     assert_eq!(accesses(write), "rw");
 }
 
+/// Of an enum or a larger struct, each test reads the part it names.
+#[test]
+fn a_match_on_a_larger_target_reads_a_part_for_each_test() {
+    let types = "#[derive(Copy, Clone)] struct S { n: Word, m: Word }
+        #[derive(Copy, Clone)] enum E { A, B, C }";
+    for (ty, body, made) in [
+        ("E", "match *p { E::A => 1, E::B => 2, E::C => 3 }", "rrr"),
+        ("S", "match *p { S { n: 1, .. } => 1, S { n: 2, .. } => 2, _ => 3 }", "rr"),
+        ("S", "match *p { S { n: 1 | 2 | 3, .. } => 1, _ => 2 }", "rrr"),
+        ("S", "match *p { _ => 1 }", ""),
+        ("S", "let v = *p; match v { S { n: 1 | 2 | 3, .. } => 1, _ => 2 }", "rr"),
+    ] {
+        for ptr in ["const", "mut"] {
+            let src = format!("{types} pub fn f(p: *{ptr} {ty}) -> Word {{ unsafe {{ {body} }} }}");
+            assert_eq!(accesses(&src), made, "*{ptr} {ty}: {body}");
+        }
+    }
+}
+
 /// The place is read each time round: here it changes under the loop, as
 /// a device's register would, once the loop has run for a while.
 #[test]
