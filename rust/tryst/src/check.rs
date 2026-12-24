@@ -12,6 +12,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use detrytus_asm::csr_name;
+
 use crate::Error;
 use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
@@ -1379,17 +1381,18 @@ impl Checker<'_> {
             return self.memory((b, shown), params, args, line);
         }
         // Positions that must be constants: tlut's table, tex's and
-        // tins's position and length.
+        // tins's position and length, csrr's CSR.
         let (arity, constant): (std::ops::RangeInclusive<usize>, &[usize]) = match b {
             "abs" | "tabs" | "lzt" | "tzt" | "nzt" => (1..=1, &[]),
             "tlut" => (3..=3, &[2]),
             "tex" => (3..=3, &[1, 2]),
             "tins" => (4..=4, &[2, 3]),
             "sys" => (1..=6, &[]),
+            "csrr" => (1..=1, &[0]),
             _ => (2..=2, &[]),
         };
-        if b == "sys" {
-            self.need_unsafe(line, "`builtin::sys`")?;
+        if let "sys" | "csrr" = b {
+            self.need_unsafe(line, format!("`{shown}`"))?;
         }
         if !arity.contains(&args.len()) {
             let n = if arity.start() == arity.end() {
@@ -1418,6 +1421,12 @@ impl Checker<'_> {
                         "`{shown}` takes a nine-trit table, from {} to {TABLE_MAX} (isa.md 7.5), not {}",
                         -TABLE_MAX, consts[0]
                     ),
+                );
+            }
+            "csrr" if i64::try_from(consts[0]).ok().and_then(csr_name).is_none() => {
+                return self.err(
+                    line,
+                    format!("`{shown}` takes the number of a CSR, and {} is none", consts[0]),
                 );
             }
             "tex" | "tins" => {

@@ -322,6 +322,7 @@ impl Lower<'_, '_> {
             "tlut" => &[2],
             "tex" => &[1, 2],
             "tins" => &[2, 3],
+            "csrr" => &[0],
             _ => &[],
         };
         let mut consts = Vec::new();
@@ -365,6 +366,12 @@ impl Lower<'_, '_> {
                 let r = self.vreg();
                 self.emit(format!("mv    {r}, {}", vals[0]));
                 self.emit(format!("tins  {r}, {}, {}, {}", vals[1], consts[0], consts[1]));
+                r
+            }
+            // By number: a name could be taken for a function's.
+            "csrr" => {
+                let r = self.vreg();
+                self.emit(format!("csrr  {r}, {}", consts[0]));
                 r
             }
             "sys" => {
