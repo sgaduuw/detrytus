@@ -34,7 +34,7 @@ impl Lower<'_, '_> {
             "put" => {
                 // Worked out before the store: it may read what is there.
                 let v = self.value_as(&args[1].expr, &ty)?;
-                match width(&ty) {
+                match width(self.t, &ty) {
                     Some(_) => self.write(&at, &ty, &v),
                     None => self.copy(&at, &Loc::Mem(v[0], 0), &ty),
                 }

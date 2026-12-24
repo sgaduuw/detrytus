@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use detrytus_core::{Machine, Outcome};
-use detrytus_tryst::{Output, compile};
+use detrytus_tryst::{Options, Output, compile, compile_with};
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -202,4 +202,12 @@ pub fn run_tests_with(files: &[(&str, &str)], extra: &str, max_steps: u64) -> (i
         // (over 100 KB for trynum's model) would bury it.
         other => panic!("{other:?}\nconsole:\n{}", machine.bus.console.text()),
     }
+}
+
+/// The assembly of a server section, its symbols under `k$`, made of `src`.
+pub fn section(src: &str) -> String {
+    let options = Options { tests: false, checks: false, section: Some("k".into()) };
+    with_file(src, |p| compile_with(p, &[], &options))
+        .unwrap_or_else(|e| panic!("does not compile: {e}\n{src}"))
+        .assembly
 }

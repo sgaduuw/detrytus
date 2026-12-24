@@ -1236,7 +1236,7 @@ impl Lower<'_> {
         // to, unless it is read at once.
         let borrow = match usage {
             Usage::Value(_) => None,
-            Usage::Borrow => kept(self.ty(e)).then_some(ProjKind::Shared),
+            Usage::Borrow => kept(self.t, self.ty(e)).then_some(ProjKind::Shared),
             Usage::Exclusive(kind) => Some(kind),
         };
         let slice = matches!(self.ty(e), Ty::Slice(_));
@@ -1298,7 +1298,7 @@ impl Lower<'_> {
             }
             // A primitive goes by value; anything else, a Copy array or
             // struct included, is borrowed for the call (section 7).
-            (Usage::Borrow, Root::Local(place)) if !kept(&ty) => {
+            (Usage::Borrow, Root::Local(place)) if !kept(self.t, &ty) => {
                 self.emit(Event::Use { place, how: Use::Read, line: e.line });
             }
             (Usage::Borrow, Root::Local(place)) => self.arg_borrow(Held::shared(place), e.line),
@@ -1933,7 +1933,7 @@ impl Lower<'_> {
         // is, so it is borrowed; but the name is a value of its own, as a
         // copy is, and no view of it is one of what it came from.
         let is_copy = self.t.is_copy(&local.ty, self.def);
-        let copy = is_copy && (owned || !kept(&local.ty));
+        let copy = is_copy && (owned || !kept(self.t, &local.ty));
         if (m.of_temp || is_copy) && !owned && !copy {
             self.of_temps.insert(l);
         }

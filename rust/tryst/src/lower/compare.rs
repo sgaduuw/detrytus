@@ -52,7 +52,7 @@ impl Lower<'_, '_> {
     /// Jumps to `differ` unless the values of `ty` at `a` and `b` are
     /// equal; falls through when they are.
     fn differ_at(&mut self, ty: &Ty, a: At, b: At, differ: &str) {
-        if let Some(n) = width(ty) {
+        if let Some(n) = width(self.t, ty) {
             if n > 0 {
                 let x = self.read(&Loc::Mem(a.0, a.1), ty);
                 let y = self.read(&Loc::Mem(b.0, b.1), ty);
@@ -85,7 +85,7 @@ impl Lower<'_, '_> {
     /// that differs, jumping to `done` once it is found; leaves `r` zero
     /// and falls through when all are equal.
     fn order_parts(&mut self, ty: &Ty, a: At, b: At, r: Reg, done: &str) {
-        if let Some(n) = width(ty) {
+        if let Some(n) = width(self.t, ty) {
             if n > 0 {
                 let x = self.read(&Loc::Mem(a.0, a.1), ty);
                 let y = self.read(&Loc::Mem(b.0, b.1), ty);

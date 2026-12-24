@@ -36,6 +36,14 @@ impl Lower<'_, '_> {
                 let p = self.value_as(expr, &self.ty(expr))?[0];
                 Ok(Loc::Mem(p, 0))
             }
+            // The struct is its field, in a register or in memory.
+            ExprKind::Field { expr, .. } if self.t.is_one_word(&self.ty(expr)) => {
+                if is_there(self.t, expr) {
+                    self.place(expr)
+                } else {
+                    Ok(Loc::Regs(self.value(expr)?))
+                }
+            }
             ExprKind::Field { expr, name } => {
                 let (b, o) = self.memory(expr)?;
                 let (fields, offsets) = self.struct_fields(&self.ty(expr));
@@ -66,7 +74,7 @@ impl Lower<'_, '_> {
     /// Reads a value of `ty`, a scalar, from `loc`: a copy, so a later
     /// write to the place does not change it.
     pub(super) fn read(&mut self, loc: &Loc, ty: &Ty) -> Vec<Reg> {
-        let n = width(ty).expect("an aggregate is copied, not read into registers");
+        let n = width(self.t, ty).expect("an aggregate is copied, not read into registers");
         let out = self.vregs(n);
         match loc {
             Loc::Regs(rs) => {

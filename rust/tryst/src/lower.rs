@@ -71,8 +71,9 @@ pub(crate) enum Loc {
 
 /// The registers a value of `ty` takes, or `None` for an aggregate,
 /// which lives in memory and is handled by its address.
-pub(crate) fn width(ty: &Ty) -> Option<usize> {
+pub(crate) fn width(t: &Typed, ty: &Ty) -> Option<usize> {
     match ty {
+        Ty::Adt(..) if t.is_one_word(ty) => Some(1),
         Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::Float | Ty::Ptr(..) => Some(1),
         Ty::DWord | Ty::Slice(_) => Some(2),
         // A function passed as a closure keeps nothing (abi.md 2.6).
@@ -86,8 +87,8 @@ pub(crate) fn width(ty: &Ty) -> Option<usize> {
 
 /// The registers a value of `ty` is handled in: an aggregate's one,
 /// its address.
-pub(crate) fn words(ty: &Ty) -> usize {
-    width(ty).unwrap_or(1)
+pub(crate) fn words(t: &Typed, ty: &Ty) -> usize {
+    width(t, ty).unwrap_or(1)
 }
 
 /// Whether an argument for a parameter of mode `mode` and type `ty`
@@ -95,11 +96,11 @@ pub(crate) fn words(ty: &Ty) -> usize {
 /// `inout` one, and an aggregate. A slice always travels as itself, its
 /// address and length, `inout` or not: it is never assigned as a whole,
 /// so its elements are all a callee can change.
-pub(crate) fn by_address(mode: Mode, ty: &Ty) -> bool {
+pub(crate) fn by_address(t: &Typed, mode: Mode, ty: &Ty) -> bool {
     match ty {
         Ty::Slice(_) => false,
         _ if mode == Mode::Inout => true,
-        _ => width(ty).is_none(),
+        _ => width(t, ty).is_none(),
     }
 }
 
@@ -107,8 +108,8 @@ pub(crate) fn by_address(mode: Mode, ty: &Ty) -> bool {
 /// or a view while later operands run (docs/tryst.md section 7), rather
 /// than read into registers at once. A type parameter may be either, so
 /// generic code is held to the first.
-pub(crate) fn kept(ty: &Ty) -> bool {
-    matches!(ty, Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..)) || by_address(Mode::Let, ty)
+pub(crate) fn kept(t: &Typed, ty: &Ty) -> bool {
+    matches!(ty, Ty::Slice(_) | Ty::Param(..) | Ty::Assoc(..)) || by_address(t, Mode::Let, ty)
 }
 
 /// Where each word of an argument goes (abi.md 2.2).
@@ -339,7 +340,7 @@ impl<'a, 'm> Lower<'a, 'm> {
         main: bool,
         line: usize,
     ) -> R<Vec<String>> {
-        let results = if self.unit_main { 1 } else { words(&self.ret) };
+        let results = if self.unit_main { 1 } else { words(self.t, &self.ret) };
         self.set_results(&v);
         if !self.panics.is_empty() {
             self.emit(format!("j     {}$ret", self.sym));
@@ -415,10 +416,26 @@ enum Code<'a> {
     Closure(&'a Expr),
 }
 
-/// The locals of `code` that need an address: those passed `inout` by
-/// name, as an argument or a receiver, those a place given to `builtin::addr` or `addr_mut` starts from
-/// (section 22), and those a closure borrows other than a slice, which it
-/// holds by address (abi.md 2.6).
+/// The local that place `e` is, or is a part of, unless it is a slice,
+/// whose elements are elsewhere.
+fn local_at_root(t: &Typed, mut e: &Expr) -> Option<LocalId> {
+    while let ExprKind::Field { expr, .. }
+    | ExprKind::TupleField { expr, .. }
+    | ExprKind::Index { expr, .. } = &e.kind
+    {
+        e = expr;
+    }
+    match t.program.uses.get(&e.id) {
+        Some(Def::Local(l)) if !matches!(t.types[&e.id], Ty::Slice(_)) => Some(*l),
+        _ => None,
+    }
+}
+
+/// The locals of `code` that need an address: those passed `inout`, whole
+/// or in part, as an argument or a receiver, those a place given to
+/// `builtin::addr` or `addr_mut` starts from (section 22), and those a
+/// closure borrows other than a slice, which it holds by address (abi.md
+/// 2.6). A part counts too: a struct held in a register has one.
 fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
     let mut out = HashSet::new();
     let mut f = |e: &Expr| -> Result<(), ()> {
@@ -432,13 +449,11 @@ fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
             return Ok(());
         }
         if let ExprKind::MethodCall { recv, .. } = &e.kind
-            && let ExprKind::Path(_) = recv.kind
-            && let Some(Def::Local(l)) = t.program.uses.get(&recv.id)
-            && !matches!(t.types[&recv.id], Ty::Slice(_))
+            && let Some(l) = local_at_root(t, recv)
             && let Some(sig) = t.methods.get(&e.id).and_then(|d| t.sigs.get(d))
             && sig.receiver.is_some_and(|(m, _)| m == Mode::Inout)
         {
-            out.insert(*l);
+            out.insert(l);
         }
         let (args, taken) = match &e.kind {
             ExprKind::Call { callee, args } => {
@@ -448,22 +463,8 @@ fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
             ExprKind::MethodCall { args, .. } => (args, false),
             _ => return Ok(()),
         };
-        for a in args.iter().filter(|a| a.inout || taken) {
-            let mut root = &a.expr;
-            while let ExprKind::Field { expr, .. }
-            | ExprKind::TupleField { expr, .. }
-            | ExprKind::Index { expr, .. } = &root.kind
-            {
-                root = expr;
-            }
-            if let ExprKind::Path(_) = root.kind
-                && let Some(Def::Local(l)) = t.program.uses.get(&root.id)
-                && !matches!(t.types[&root.id], Ty::Slice(_))
-                && (taken || std::ptr::eq(root, &a.expr))
-            {
-                out.insert(*l);
-            }
-        }
+        let given = args.iter().filter(|a| a.inout || taken);
+        out.extend(given.filter_map(|a| local_at_root(t, &a.expr)));
         Ok(())
     };
     let _ = match code {
@@ -572,10 +573,14 @@ impl<'a> Lower<'a, '_> {
     /// result and, for a closure's code (`env`), the address of the
     /// closure's value, which it gives; and whether any came on the stack.
     fn params(&mut self, params: Vec<(ExprId, Mode, Ty)>, env: bool) -> (bool, Option<Reg>) {
-        let hidden = usize::from(width(&self.ret).is_none());
+        let hidden = usize::from(width(self.t, &self.ret).is_none());
         let widths: Vec<usize> = std::iter::repeat_n(1, hidden + usize::from(env))
             .chain(params.iter().map(|(_, mode, ty)| {
-                if by_address(*mode, ty) { 1 } else { width(ty).expect("by value: a scalar") }
+                if by_address(self.t, *mode, ty) {
+                    1
+                } else {
+                    width(self.t, ty).expect("by value: a scalar")
+                }
             }))
             .collect();
         let mut slots = arg_slots(&widths).into_iter();
@@ -607,7 +612,7 @@ impl<'a> Lower<'a, '_> {
                 }
             }
             let local = self.t.program.bindings[&id];
-            let loc = if by_address(mode, &ty) {
+            let loc = if by_address(self.t, mode, &ty) {
                 Loc::Mem(regs[0], 0)
             } else if self.addressed.contains(&local) {
                 let loc = self.allocate(&ty);
@@ -633,7 +638,7 @@ impl<'a> Lower<'a, '_> {
             self.emit(format!("mv    a0, {slot}"));
             return;
         }
-        if width(&self.ret) == Some(v.len()) {
+        if width(self.t, &self.ret) == Some(v.len()) {
             for (i, r) in v.iter().enumerate() {
                 self.emit(format!("mv    {}, {r}", ARGS[i]));
             }
@@ -700,7 +705,7 @@ impl<'a> Lower<'a, '_> {
     fn let_stmt(&mut self, id: ExprId, init: Option<&Expr>) -> R<()> {
         let local = self.t.program.bindings[&id];
         let ty = self.local_ty(local);
-        let loc = match width(&ty) {
+        let loc = match width(self.t, &ty) {
             None => {
                 let loc = self.allocate(&ty);
                 if let Some(e) = init {
@@ -728,7 +733,7 @@ impl<'a> Lower<'a, '_> {
     // --- control flow ----------------------------------------------------------
 
     fn if_chain(&mut self, e: &Expr, links: &[IfLink], otherwise: Option<&Block>) -> R<Vec<Reg>> {
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         let end = self.new_label();
         for link in links {
             let next = self.new_label();
@@ -819,7 +824,7 @@ impl<'a> Lower<'a, '_> {
         let size = i128::from(self.t.layout(elem).size);
         let local = self.t.program.bindings[&var];
         let exclusive = self.t.locals[local.0 as usize].kind == LocalKind::For(Hold::Exclusive);
-        let copied = match width(elem) {
+        let copied = match width(self.t, elem) {
             Some(n) if !exclusive && !self.addressed.contains(&local) => Some(self.vregs(n)),
             _ => None,
         };
@@ -862,7 +867,7 @@ impl<'a> Lower<'a, '_> {
         let some = self.variant_index(&opt, "Some");
         let at = i128::from(self.variant_fields(&opt, some).1[0]);
         let local = self.t.program.bindings[&var];
-        let home = match width(&item) {
+        let home = match width(self.t, &item) {
             Some(n) if !self.addressed.contains(&local) => Loc::Regs(self.vregs(n)),
             _ => self.allocate(&item),
         };

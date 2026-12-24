@@ -266,7 +266,7 @@ impl<'a> Lower<'a, '_> {
             };
             walk_expr(e, &mut f).is_err()
         };
-        if width(&ty).is_none() && self.t.needs_drop(&ty) && leaves() {
+        if width(self.t, &ty).is_none() && self.t.needs_drop(&ty) && leaves() {
             let v = self.value(e)?;
             if let Some(&at) = v.first() {
                 self.copy(&slot, &Loc::Mem(at, 0), &ty);

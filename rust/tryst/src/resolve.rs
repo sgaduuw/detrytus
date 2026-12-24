@@ -240,7 +240,7 @@ const BUILTINS: &[&str] = &[
     "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
     "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
     "amomax", "amotlut", "load", "store", "addr", "addr_mut", "take", "put", "copy", "size",
-    "slice", "bsum",
+    "slice", "bsum", "csrr",
 ];
 
 /// The refusal of a register name where a name goes (section 2): a root

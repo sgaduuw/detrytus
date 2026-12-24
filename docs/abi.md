@@ -1,6 +1,6 @@
 # detrytus ABI
 
-Version 0.5, **draft**. How compiled code lays out data and calls
+Version 0.6, **draft**. How compiled code lays out data and calls
 functions, so that code from different compilers (Trice first,
 [`trice.md`](trice.md); a Rust backend later) and hand-written assembly
 call each other with no glue. It builds on the register roles of
@@ -138,6 +138,13 @@ then the length. It never splits between `a5` and the stack: when only
 A struct, enum or array argument is passed as a pointer to a copy the
 caller makes; the callee may change the copy.
 
+Tryst has one exception. A **one-word struct**, which is a `Copy` struct
+whose only field is a word, a raw pointer or another one-word struct
+(tryst.md section 7), is passed as that word, in the next argument
+place. Other compilers have no such type: where an `extern fn` in Tryst
+takes one, the other side declares a word. In memory its layout is
+section 1's, as for any struct.
+
 ### 2.3 Results
 
 A result of one word or smaller is in `a0`. A result of two words is in
@@ -150,13 +157,14 @@ which moves the visible arguments along by one. The callee need not
 hand that address back: after the call `a0` holds nothing the caller
 may rely on.
 
-A struct, enum or array result, whatever its size, is returned the
-same way, in memory the caller provides, never in registers: the
-one-word and two-word rules are for scalars, double words and slices.
-So an aggregate has one form wherever it goes, the layout of section 1
-in memory, as it does as an argument (2.2), and neither side packs its
-trytes into a register or unpacks them. A Tryst method's receiver is a
-visible argument: the hidden address comes before it.
+A struct, enum or array result, whatever its size, is returned the same
+way (except Tryst's one-word struct, 2.2, which comes back in `a0`): in
+memory the caller provides, never in registers: the one-word and
+two-word rules are for scalars, double words and slices. So an aggregate
+has one form wherever it goes, the layout of section 1 in memory, as it
+does as an argument (2.2), and neither side packs its trytes into a
+register or unpacks them. A Tryst method's receiver is a visible
+argument: the hidden address comes before it.
 
 This rule is for an aggregate the function returns as one. A compiler
 that has already split a value into scalars returns those scalars by
@@ -197,7 +205,7 @@ A closure (tryst.md section 24) is a value laid out as a struct
 (1.2) of what it keeps of each name it captures, in the order its body
 first uses them:
 
-- a value it copies or moves in is that value;
+- a value it copies or moves in is that value, laid out as in memory;
 - a name it borrows, `let` or `inout`, is a pointer to the borrowed
   place, except a slice, which is a view already and is kept as its
   address and length.

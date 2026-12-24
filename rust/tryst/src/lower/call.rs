@@ -165,8 +165,12 @@ impl Lower<'_, '_> {
         args: &[Vec<Reg>],
         dest: Option<Reg>,
     ) -> Vec<Reg> {
-        debug_assert_eq!(dest.is_some(), width(ret).is_none(), "a result address for an aggregate");
-        let results = if dest.is_some() { 0 } else { words(ret) };
+        debug_assert_eq!(
+            dest.is_some(),
+            width(self.t, ret).is_none(),
+            "a result address for an aggregate"
+        );
+        let results = if dest.is_some() { 0 } else { words(self.t, ret) };
         let out = self.emit_call(sym, args, results);
         dest.map_or(out, |d| vec![d])
     }
@@ -178,7 +182,7 @@ impl Lower<'_, '_> {
     /// `extern fn` takes, gets a copy the callee may change (abi.md 2.2):
     /// a value that is not a place is already a temporary of its own.
     pub(super) fn arg(&mut self, mode: Mode, ty: &Ty, e: &Expr, external: bool) -> R<Vec<Reg>> {
-        if !by_address(mode, ty) {
+        if !by_address(self.t, mode, ty) {
             return self.value_as(e, ty);
         }
         if mode == Mode::Inout {
@@ -322,6 +326,7 @@ impl Lower<'_, '_> {
             "tlut" => &[2],
             "tex" => &[1, 2],
             "tins" => &[2, 3],
+            "csrr" => &[0],
             _ => &[],
         };
         let mut consts = Vec::new();
@@ -365,6 +370,12 @@ impl Lower<'_, '_> {
                 let r = self.vreg();
                 self.emit(format!("mv    {r}, {}", vals[0]));
                 self.emit(format!("tins  {r}, {}, {}, {}", vals[1], consts[0], consts[1]));
+                r
+            }
+            // By number: a name could be taken for a function's.
+            "csrr" => {
+                let r = self.vreg();
+                self.emit(format!("csrr  {r}, {}", consts[0]));
                 r
             }
             "sys" => {

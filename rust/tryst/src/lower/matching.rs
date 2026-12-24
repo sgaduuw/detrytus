@@ -1,7 +1,9 @@
 //! `match` (docs/tryst.md section 5), and its one-pattern forms: a `let`
 //! pattern, `if let`, `while let` and `?` (sections 16 and 18). A `Trit`
 //! goes to its arm with one `br3` and a `bool` with one branch, each
-//! value's arm known at compile time; other scalars try the arms in order.
+//! value's arm known at compile time, and so does a `Word` or a `Tryte`
+//! with many arms on numbers close together, through a table; other
+//! scalars try the arms in order.
 //! An enum, a struct or a tuple is matched where it lies in memory, arm by
 //! arm, an enum by its tag first, then each part a pattern names.
 
@@ -13,11 +15,18 @@ use crate::resolve::{Def, LocalId};
 use crate::syntax::*;
 use crate::types::{Field, Ty};
 
+/// A `match` goes through a table where trying its arms in order would
+/// make at least this many tests, the fewest at which a table takes
+/// fewer steps when every arm is as likely (CONTEXT.md), and the table
+/// holds at most `SPREAD` words for each, so the source bounds its size.
+const TABLE_TESTS: i128 = 10;
+const SPREAD: i128 = 3;
+
 impl Lower<'_, '_> {
     pub(super) fn match_expr(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
         self.drops(scrutinee.id, When::Open);
-        if width(&ty).is_none() {
+        if width(self.t, &ty).is_none() {
             return self.match_memory(e, scrutinee, arms);
         }
         // Bindings from an `inout` place are projections that write
@@ -31,7 +40,7 @@ impl Lower<'_, '_> {
             let v = self.value_as(scrutinee, &ty)?;
             (v.clone(), Loc::Regs(v))
         };
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         if ty == Ty::Never {
             return Ok(out);
         }
@@ -45,14 +54,42 @@ impl Lower<'_, '_> {
                 }
                 self.by_value(&ty, v[0], arms, &bound, &out, &end)?
             }
+            Ty::Word | Ty::Tryte if self.dense(arms).is_some() => {
+                self.by_value(&ty, v[0], arms, &bound, &out, &end)?
+            }
             _ => self.in_order(&ty, &v, arms, &bound, &out, &end)?,
         }
         self.label(&end);
         Ok(out)
     }
 
-    /// A `Trit` or `bool`: every value's arm is known, so one `br3` (or
-    /// one branch) reaches it.
+    /// The numbers a table for `arms` covers, first and last, if they are
+    /// to go through one ([`TABLE_TESTS`]).
+    fn dense(&self, arms: &[Arm]) -> Option<(i128, i128)> {
+        let mut ends = Vec::new();
+        arms.iter().for_each(|a| self.ends(&a.pat, &mut ends));
+        let (lo, hi) = (*ends.iter().min()?, *ends.iter().max()?);
+        let tests = ends.len() as i128;
+        (tests >= TABLE_TESTS && hi - lo < SPREAD * tests).then_some((lo, hi))
+    }
+
+    /// The numbers `p` is tested against, added to `ends`: a constant,
+    /// and both ends of a range.
+    fn ends(&self, p: &Pattern, ends: &mut Vec<i128>) {
+        match &p.kind {
+            PatKind::Int(i) => ends.push(*i),
+            PatKind::Range { lo, hi } => ends.extend([*lo, *hi]),
+            PatKind::Or(alts) => alts.iter().for_each(|a| self.ends(a, ends)),
+            PatKind::Bind(_) => {
+                if let Some(Def::Const(c)) = self.t.program.uses.get(&p.id) {
+                    ends.push(self.t.consts[c]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A match where every value's arm is known, so one jump reaches it.
     fn by_value(
         &mut self,
         ty: &Ty,
@@ -63,22 +100,7 @@ impl Lower<'_, '_> {
         end: &str,
     ) -> R<()> {
         let labels: Vec<String> = arms.iter().map(|_| self.new_label()).collect();
-        let pick = |x: i128| {
-            arms.iter()
-                .position(|a| self.matches_value(&a.pat, x))
-                .expect("the exhaustiveness check covers every value")
-        };
-        let used: Vec<usize> = if *ty == Ty::Trit {
-            let (neg, zero, pos) = (pick(-1), pick(0), pick(1));
-            self.emit(format!("br3   {v}, {}, {}", labels[neg], labels[pos]));
-            self.emit(format!("j     {}", labels[zero]));
-            vec![neg, zero, pos]
-        } else {
-            let (t, f) = (pick(TRUE), pick(FALSE));
-            self.emit(format!("bgtz  {v}, {}", labels[t]));
-            self.emit(format!("j     {}", labels[f]));
-            vec![t, f]
-        };
+        let used = self.jump_to_arm(ty, v, arms, &labels);
         for (i, arm) in arms.iter().enumerate() {
             if used.contains(&i) {
                 self.label(&labels[i]);
@@ -86,6 +108,54 @@ impl Lower<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Jumps to the label of the arm that takes `v`, and gives the arms
+    /// some value reaches: with a `br3` for a `Trit`, a branch for a
+    /// `bool`, and a table for a `Word` or a `Tryte` ([`Self::dense`]).
+    fn jump_to_arm(&mut self, ty: &Ty, v: Reg, arms: &[Arm], labels: &[String]) -> Vec<usize> {
+        let find = |x: i128| arms.iter().position(|a| self.matches_value(&a.pat, x));
+        let pick = |x| find(x).expect("the exhaustiveness check covers every value");
+        match ty {
+            Ty::Trit => {
+                let (neg, zero, pos) = (pick(-1), pick(0), pick(1));
+                self.emit(format!("br3   {v}, {}, {}", labels[neg], labels[pos]));
+                self.emit(format!("j     {}", labels[zero]));
+                vec![neg, zero, pos]
+            }
+            Ty::Bool => {
+                let (t, f) = (pick(TRUE), pick(FALSE));
+                self.emit(format!("bgtz  {v}, {}", labels[t]));
+                self.emit(format!("j     {}", labels[f]));
+                vec![t, f]
+            }
+            _ => {
+                let (lo, hi) = self.dense(arms).expect("a match that takes a table");
+                let mut used: Vec<usize> = (lo..=hi).map(pick).collect();
+                // The numbers outside the table all have one arm. There
+                // is none only if there are no such numbers, the arms'
+                // ranges covering all of `Tryte`.
+                let other = find(hi + 1);
+                let entries: Vec<&str> = used.iter().map(|&i| labels[i].as_str()).collect();
+                let (table, entries) = (self.new_label(), entries.join(", "));
+                let first = self.int(lo);
+                let at = self.op3("sub", v, first);
+                if let Some(i) = other {
+                    // One that wraps round is outside too, whichever way.
+                    self.emit(format!("bltz  {at}, {}", labels[i]));
+                    let count = self.int(hi - lo + 1);
+                    self.emit(format!("bge   {at}, {count}, {}", labels[i]));
+                    used.push(i);
+                }
+                let (base, by, to) = (self.vreg(), self.vreg(), self.vreg());
+                self.emit(format!("la    {base}, {table}"));
+                self.emit(format!("shi   {by}, {at}, 1"));
+                let entry = self.op3("add", base, by);
+                self.emit(format!("lw    {to}, 0({entry})"));
+                self.emit(format!("jtab  {to}, {table}, {entries}"));
+                used
+            }
+        }
     }
 
     /// Any other scalar: each arm's pattern is tested in turn.
@@ -202,9 +272,11 @@ impl Lower<'_, '_> {
                 self.test(last, ty, v, fail);
                 self.label(&ok);
             }
-            PatKind::Tuple { .. } | PatKind::Struct { .. } => {
-                unreachable!("a scalar has no variants or fields")
+            PatKind::Struct { fields, .. } => {
+                let field = self.struct_fields(ty).0.swap_remove(0);
+                fields.iter().for_each(|f| self.test(&f.pat, &field.ty, v, fail));
             }
+            PatKind::Tuple { .. } => unreachable!("a scalar has no variants"),
         }
     }
 
@@ -218,6 +290,9 @@ impl Lower<'_, '_> {
                 }
             }
             PatKind::Or(alts) => alts.iter().for_each(|a| self.bind(a, bound)),
+            PatKind::Struct { fields, .. } => {
+                fields.iter().for_each(|f| self.bind(&f.pat, bound));
+            }
             _ => {}
         }
     }
@@ -247,6 +322,7 @@ impl Lower<'_, '_> {
                 self.t.locals[l.0 as usize].kind == LocalKind::Pattern(Hold::Exclusive)
             }),
             PatKind::Or(alts) => alts.iter().any(|a| self.binds_exclusive(a)),
+            PatKind::Struct { fields, .. } => fields.iter().any(|f| self.binds_exclusive(&f.pat)),
             _ => false,
         }
     }
@@ -258,7 +334,7 @@ impl Lower<'_, '_> {
     fn match_memory(&mut self, e: &Expr, scrutinee: &Expr, arms: &[Arm]) -> R<Vec<Reg>> {
         let ty = self.ty(scrutinee);
         let (b, o) = self.memory(scrutinee)?;
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         let end = self.new_label();
         for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
@@ -303,7 +379,7 @@ impl Lower<'_, '_> {
                 self.test_at(last, ty, b, o, fail);
                 self.label(&ok);
             }
-            _ if width(ty).is_some() => {
+            _ if width(self.t, ty).is_some() && !matches!(p.kind, PatKind::Struct { .. }) => {
                 let v = self.read(&Loc::Mem(b, o), ty);
                 self.test(p, ty, &v, fail);
             }
@@ -365,7 +441,7 @@ impl Lower<'_, '_> {
         let home = match self.locals.get(&l) {
             Some(home) => home.clone(),
             None => {
-                let home = match (hold, width(ty)) {
+                let home = match (hold, width(self.t, ty)) {
                     (Hold::Exclusive, _) | (Hold::Shared, None) => Loc::Mem(self.vreg(), 0),
                     // A copy whose address is taken lives in memory.
                     (_, Some(_)) if self.addressed.contains(&l) => self.allocate(ty),
@@ -377,7 +453,7 @@ impl Lower<'_, '_> {
             }
         };
         let part = Loc::Mem(b, o);
-        match (&home, hold, width(ty)) {
+        match (&home, hold, width(self.t, ty)) {
             (Loc::Mem(ptr, 0), Hold::Exclusive, _) | (Loc::Mem(ptr, 0), Hold::Shared, None) => {
                 self.emit(format!("addi  {ptr}, {b}, {o}"));
             }
@@ -409,7 +485,7 @@ impl Lower<'_, '_> {
             self.value(scrutinee)?;
             return Ok(());
         }
-        if width(&ty).is_none() {
+        if width(self.t, &ty).is_none() {
             let (b, o) = self.memory(scrutinee)?;
             self.test_at(p, &ty, b, o, fail);
             return Ok(());
@@ -446,7 +522,7 @@ impl Lower<'_, '_> {
         then: &Block,
         otherwise: Option<&Block>,
     ) -> R<Vec<Reg>> {
-        let out = self.vregs(words(&self.ty(e)));
+        let out = self.vregs(words(self.t, &self.ty(e)));
         let (next, end) = (self.new_label(), self.new_label());
         self.drops(scrutinee.id, When::Open);
         self.test_scrutinee(p, scrutinee, &next)?;

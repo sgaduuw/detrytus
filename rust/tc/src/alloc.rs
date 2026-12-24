@@ -245,6 +245,14 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.targets.push(arg(0));
                 e.falls = false;
                 e.keep = true;
+            } else if op == "jtab" {
+                // `jtab reg, TABLE, L0, L1, ...`: a jump to the address in
+                // reg, which is one of the labels', read from the table of
+                // them that [`render`] puts after it, at TABLE.
+                e.uses.extend(reg(arg(0)));
+                e.targets.extend(args[2..].iter().map(String::as_str));
+                e.falls = false;
+                e.keep = true;
             } else if op == "csrr" {
                 // The machine's own instructions, from detrytus ll's
                 // builtins (docs/rust.md, Words and the machine).
@@ -351,6 +359,10 @@ fn render(line: &Line) -> String {
         Line::Label(l) => format!("{l}:"),
         Line::Raw(r) => r.clone(),
         Line::Op { op, args } if op == "callr" => format!("        jalr  ra, 0({})", args[0]),
+        Line::Op { op, args } if op == "jtab" => {
+            let words = args[2..].chunks(8).map(|c| format!("\n        .word {}", c.join(", ")));
+            format!("        jalr  zero, 0({})\n{}:{}", args[0], args[1], words.collect::<String>())
+        }
         Line::Op { op, args } if op == "hload" || op == "hstore" || op == "hcall" => {
             format!("        jal   t6, {}", args[0])
         }
@@ -1556,8 +1568,10 @@ fn tidy(lines: &mut Vec<Line>) {
                         changed = true;
                         continue;
                     }
+                    // A table stays: the `la` before it names it.
                     let e = effects(line);
                     if !e.targets.is_empty()
+                        && op != "jtab"
                         && e.targets.iter().all(|t| next_label(lines, i).as_deref() == Some(*t))
                     {
                         changed = true;
@@ -1978,9 +1992,14 @@ fn returning_cost(lines: Vec<Line>, name: &str, results: usize) -> usize {
         }
     }
     let hot = |b: usize| entered[b] && returns[b];
-    let ops = |&(s, e): &(usize, usize)| {
-        lines[s..e].iter().filter(|l| matches!(l, Line::Op { op, .. } if op != "mv")).count()
+    // A table's entries are words of the copy too.
+    let size = |l: &Line| match l {
+        Line::Op { op, .. } if op == "mv" => 0,
+        Line::Op { op, args } if op == "jtab" => args.len() - 1,
+        Line::Op { .. } => 1,
+        _ => 0,
     };
+    let ops = |&(s, e): &(usize, usize)| lines[s..e].iter().map(size).sum::<usize>();
     flow.blocks.iter().enumerate().filter(|&(b, _)| hot(b)).map(|(_, r)| ops(r)).sum()
 }
 
@@ -2111,8 +2130,10 @@ pub fn inline(
         let defined: BTreeSet<&str> = callee
             .body
             .iter()
-            .filter(|l| !l.starts_with(' '))
-            .filter_map(|l| l.strip_suffix(':'))
+            .filter_map(|l| match l.trim_start().strip_prefix("jtab") {
+                Some(args) => args.split(',').nth(1).map(str::trim),
+                None => l.strip_suffix(':').filter(|l| !l.starts_with(' ')),
+            })
             .collect();
         let mut regs: BTreeMap<String, &'static str> = BTreeMap::new();
         let mut params = true;
@@ -2762,5 +2783,167 @@ mod tests {
         ] {
             assert_eq!(third(between), "lw    %6, G", "{between}");
         }
+    }
+
+    /// A function `f` of one argument that jumps through a table to
+    /// `arms`, given `a0` from 0 up to their number less one; `rest` is
+    /// its arms' code, which leaves its result in `a0`.
+    fn table(arms: &[&str], rest: &[&str]) -> Vec<String> {
+        let mut body: Vec<String> = [
+            "        mv    %v, a0",
+            "        la    %b, f$tab",
+            "        shi   %i, %v, 1",
+            "        add   %i, %i, %b",
+            "        lw    %t, 0(%i)",
+        ]
+        .map(String::from)
+        .to_vec();
+        body.push(format!("        jtab  %t, f$tab, {}", arms.join(", ")));
+        body.extend(rest.iter().map(|l| l.to_string()));
+        body
+    }
+
+    fn made(body: Vec<String>) -> Vec<String> {
+        finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body }).unwrap()
+    }
+
+    /// The exit status of a program that calls `f`, made of `code`, with `arg`.
+    fn result(code: &[String], arg: i64) -> i64 {
+        let start = format!(
+            "_start:\n        li    a0, {arg}\n        call  f\n        li    t1, -39366\n        sw    a0, 0(t1)\n"
+        );
+        let source = format!("{start}f:\n{}\n", code.join("\n"));
+        let image = detrytus_asm::assemble(&source, Some("f.s"))
+            .unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let mut machine = detrytus_core::Machine::with_harts(3, 1, 1);
+        for (addr, tryte) in image.trytes {
+            machine.bus.poke(addr, tryte);
+        }
+        match machine.run(10_000) {
+            detrytus_core::Outcome::Exit { code, .. } => code,
+            other => panic!("{other:?}\n{source}"),
+        }
+    }
+
+    /// Each arm is reached, a value only one of them reads is kept for it,
+    /// and code after the jump that nothing names is dropped.
+    #[test]
+    fn a_table_reaches_every_arm() {
+        let mut body = table(
+            &["f$1", "f$2", "f$1", "f$3"],
+            &[
+                "        li    a0, 99",
+                "f$1:",
+                "        li    a0, 5",
+                "        j     f$ret",
+                "f$2:",
+                "        addi  a0, %k, 0",
+                "        j     f$ret",
+                "f$3:",
+                "        li    a0, 7",
+            ],
+        );
+        body.insert(1, "        shi   %k, a0, 2".into());
+        let code = made(body);
+        assert!(!code.iter().any(|l| l.contains("99")), "{code:#?}");
+        assert_eq!([0, 1, 2, 3].map(|a| result(&code, a)), [5, 9, 5, 7], "{code:#?}");
+    }
+
+    /// A jump to a jump is shortened in the table too, and an arm that
+    /// only panics goes after the return and is shared.
+    #[test]
+    fn a_tables_entries_follow_their_blocks() {
+        let code = made(table(
+            &["f$1", "f$2", "f$3", "f$4"],
+            &[
+                "f$1:",
+                "        j     f$4",
+                "f$2:",
+                "        li    a0, 1",
+                "        callnr stop, 1",
+                "f$3:",
+                "        li    a0, 1",
+                "        callnr stop, 1",
+                "f$4:",
+                "        li    a0, 7",
+            ],
+        ));
+        let words = code.iter().find(|l| l.contains(".word")).unwrap();
+        assert!(words.ends_with(".word f$4, f$2, f$2, f$4"), "{code:#?}");
+        let at = |s: &str| code.iter().position(|l| l.trim() == s).unwrap();
+        assert!(at("ret") < at("f$2:"), "{code:#?}");
+        assert_eq!(code.iter().filter(|l| l.contains("call  stop")).count(), 1);
+    }
+
+    /// Arms with no code leave a jump to the next line, which goes, but
+    /// not one through a table: the `la` before it names the table.
+    #[test]
+    fn a_table_of_empty_arms_stays() {
+        let on = "        j     f$3";
+        let rest = ["f$1:", on, "f$2:", on, "f$3:", "        li    a0, 7"];
+        let code = made(table(&["f$1", "f$2"], &rest));
+        assert!(code.iter().any(|l| l.ends_with(".word f$3, f$3")), "{code:#?}");
+        assert_eq!([0, 1].map(|a| result(&code, a)), [7, 7], "{code:#?}");
+    }
+
+    #[test]
+    fn a_table_of_a_hundred_arms() {
+        let labels: Vec<String> = (0..100).map(|i| format!("f${i}")).collect();
+        let arms: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut body = table(&arms, &[]);
+        for (i, l) in labels.iter().enumerate() {
+            body.extend([
+                format!("{l}:"),
+                format!("        li    a0, {}", 1000 - i),
+                "        j     f$ret".into(),
+            ]);
+        }
+        let code = made(body);
+        for i in 0..100 {
+            assert_eq!(result(&code, i), 1000 - i);
+        }
+    }
+
+    /// `f` copied twice into `g`, and `g` twice into `h`: each table is
+    /// defined once, and named by the `la` and the jump of its own copy.
+    #[test]
+    fn a_copied_table_is_its_copys_own() {
+        let arms =
+            ["f$1:", "        li    a0, 5", "        j     f$ret", "f$2:", "        li    a0, 7"];
+        let twice = |name: &str| {
+            let call = format!("        call  {name}, 1");
+            vec![call.clone(), "        addi  a0, a0, -5".into(), call]
+        };
+        let (mut count, mut n) = (0, 0);
+        let mut fresh = || {
+            n += 1;
+            vreg(n)
+        };
+        let f = BTreeMap::from([("f".to_string(), Inline { body: table(&["f$1", "f$2"], &arms) })]);
+        let g = inline(twice("f"), &f, &mut count, &mut fresh);
+        let g = BTreeMap::from([("g".to_string(), Inline { body: g })]);
+        let h = inline(twice("g"), &g, &mut count, &mut fresh);
+        let code = made(h);
+        let tables: BTreeSet<&String> = code.iter().filter(|l| l.contains(".word")).collect();
+        assert_eq!(tables.len(), 4, "{code:#?}");
+        // 0 gives 5, less 5 is 0, and so on through all four.
+        assert_eq!(result(&code, 0), 5, "{code:#?}");
+    }
+
+    /// A copy carries its table, so the entries count.
+    #[test]
+    fn a_tables_entries_are_part_of_a_copys_cost() {
+        let cost = |entries: usize| {
+            let arms: Vec<&str> = ["f$1", "f$2"].into_iter().cycle().take(entries).collect();
+            let rest = [
+                "f$1:",
+                "        li    a0, 5",
+                "        j     f$ret",
+                "f$2:",
+                "        li    a0, 7",
+            ];
+            inline_candidate("f", &table(&arms, &rest), 1, 0, false).unwrap().1
+        };
+        assert_eq!(cost(90) - cost(10), 80);
     }
 }

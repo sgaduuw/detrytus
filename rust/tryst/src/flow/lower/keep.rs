@@ -59,7 +59,7 @@ impl Lower<'_> {
     pub(super) fn compared(&mut self, lhs: &Expr, rhs: &Expr) -> R<()> {
         let (root, _) = self.scrutinee(lhs)?;
         let srcs = match root {
-            _ if !kept(self.ty(lhs)) => Vec::new(),
+            _ if !kept(self.t, self.ty(lhs)) => Vec::new(),
             Root::Local(place) => vec![Held::shared(place)],
             Root::Temp => self.reaches(lhs)?,
             Root::Static(_) | Root::Deref => Vec::new(),

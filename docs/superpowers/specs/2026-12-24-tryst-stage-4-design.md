@@ -86,9 +86,9 @@ A `match` of 70 arms compiles to 70 tests, two instructions each: about
 140 for the last call, where the Rust's table takes a few.
 
 - **A. The compiler turns a dense `match` on a `Word` into a jump
-  table** (chosen, the long-lived fix). No new syntax. The servers'
-  dispatch gains too. The back end has to learn a branch with many
-  targets.
+  table** (chosen, the long-lived fix). No new syntax. A server
+  gains too once its chain of `if`s on the operation is a `match`; none
+  is today. The back end has to learn a branch with many targets.
 - **B. The table stays in assembly**, in `kernel/syscall.s`, one label a
   call. Quick, and no compiler work; but the list of calls and their
   routines are then in two languages, with nothing checking one against
@@ -192,8 +192,8 @@ Each is proven in detrytus alone, on the bare machine.
   trytes set aside (`KSTACK_ROOM`) and no such check. `tools/server.py`
   has to learn four things for it:
   - a jump table's branch, which it now takes for a call through a
-    pointer and refuses. This one affects the servers, so it lands with
-    the detrytus version that brings jump tables;
+    pointer and refuses. It would refuse a server with one too, so this
+    lands with the detrytus version that brings jump tables;
   - several entries, not one;
   - a bound for the signal code's cycle (`post`, `act_on`, `stop`,
     `stopped`), since it refuses recursion between functions;

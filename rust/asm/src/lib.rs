@@ -20,4 +20,5 @@ pub mod text;
 pub use assembler::{
     Image, Listing, Relax, assemble, assemble_object, assemble_object_relaxed, float_literal,
 };
+pub use detrytus_core::isa::csr_name;
 pub use error::AsmError;
