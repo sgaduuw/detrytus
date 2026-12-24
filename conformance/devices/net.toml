@@ -4,7 +4,8 @@
 # `device_latency = "none"`); a receive
 # buffer (RX_ADDR, RX_SIZE) is filled by the next frame. The link is looked
 # at every 1,000 rounds. `net_loopback` attaches a link that hands every
-# frame sent straight back. RAM page p is centred on p*19683.
+# frame sent straight back. A write to RESET puts the device back as at
+# machine reset, with its link and address kept. RAM page p is centred on p*19683.
 
 [defaults]
 ram_pages = 20
@@ -26,6 +27,7 @@ prelude = '''
         .equ  RX_STATUS, 12
         .equ  RX_LEN, 15
         .equ  RX_ACK, 18
+        .equ  RESET, 21
         .equ  NET_SEND, 1
         .equ  NET_RECEIVE, 1
         .equ  NET_BUSY, 1
@@ -67,7 +69,7 @@ program = '''
         li    a0, 0
 '''
 expect.exit_code = 0
-expect.registers = { s2 = 1, s3 = 0, s4 = 131072, s5 = 1, s6 = -1, s7 = 1, s8 = 0 }
+expect.registers = { s2 = 2, s3 = 0, s4 = 131072, s5 = 1, s6 = -1, s7 = 1, s8 = 0 }
 
 [[case]]
 name = "a frame sent on a loopback link comes back into the receive buffer"
@@ -265,3 +267,129 @@ end:
 '''
 expect.exit_code = 0
 expect.registers = { s2 = 0, s4 = 3, s5 = 60 }
+
+[[case]]
+name = "a reset takes the receive buffer back: a later frame goes to the next buffer given, not to it"
+net_loopback = true
+max_steps = 20000
+program = '''
+        li    s1, NET
+        li    a1, PAGE            # the frame: its first octet is 7
+        li    t0, 7
+        st    t0, 0(a1)
+        li    a2, PAGE * 2        # the buffer the reset takes back
+        sw    a2, RX_ADDR(s1)
+        li    t0, FRAME_MAX
+        sw    t0, RX_SIZE(s1)
+        li    t0, NET_RECEIVE
+        sw    t0, RX_COMMAND(s1)
+        lw    s2, RX_STATUS(s1)   # busy: given
+        sw    zero, RESET(s1)
+        lw    s3, RESET(s1)
+        lw    s4, RX_STATUS(s1)   # not any more
+        sw    a1, TX_ADDR(s1)
+        li    t0, 20
+        sw    t0, TX_LEN(s1)
+        li    t0, NET_SEND
+        sw    t0, TX_COMMAND(s1)
+        li    t1, 2000            # the frame is back, and waits
+1:      addi  t1, t1, -1
+        bnez  t1, 1b
+        lt    s5, 0(a2)           # untouched
+        li    a3, PAGE * 3
+        sw    a3, RX_ADDR(s1)
+        li    t0, FRAME_MAX
+        sw    t0, RX_SIZE(s1)
+        li    t0, NET_RECEIVE
+        sw    t0, RX_COMMAND(s1)
+2:      lw    t0, RX_STATUS(s1)
+        bnez  t0, 2b
+        lw    s6, RX_LEN(s1)
+        lt    s7, 0(a3)
+        lt    s8, 0(a2)           # still untouched
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { s2 = 1, s3 = 0, s4 = 0, s5 = 0, s6 = 20, s7 = 7, s8 = 0 }
+
+[[case]]
+name = "a reset drops a send in flight and the frames that wait"
+net_loopback = true
+max_steps = 20000
+program = '''
+        li    s1, NET
+        li    t0, PAGE
+        sw    t0, TX_ADDR(s1)
+        li    t0, 14
+        sw    t0, TX_LEN(s1)
+        li    t2, NET_SEND
+        sw    t2, TX_COMMAND(s1)
+        li    t1, 2000            # the first frame is back, and waits
+1:      addi  t1, t1, -1
+        bnez  t1, 1b
+        sw    t2, TX_COMMAND(s1)
+        lw    s2, TX_STATUS(s1)   # the second is in flight
+        sw    zero, RESET(s1)
+        lw    s3, TX_STATUS(s1)
+        li    t0, PAGE * 2
+        sw    t0, RX_ADDR(s1)
+        li    t0, FRAME_MAX
+        sw    t0, RX_SIZE(s1)
+        li    t0, NET_RECEIVE
+        sw    t0, RX_COMMAND(s1)
+        li    t1, 2000
+2:      addi  t1, t1, -1
+        bnez  t1, 2b
+        lw    s4, RX_STATUS(s1)   # neither came: the buffer still waits
+        lw    s5, RX_LEN(s1)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { s2 = 1, s3 = 0, s4 = 1, s5 = 0 }
+
+[[case]]
+name = "a reset puts the registers back and ends the interrupt, and keeps the link and the address"
+net_loopback = true
+max_steps = 30000
+program = '''
+        li    s1, NET
+        li    s0, IRQ
+        li    t0, PAGE
+        sw    t0, TX_ADDR(s1)
+        li    t0, 14
+        sw    t0, TX_LEN(s1)
+        li    s2, 11              # nine wait, two are dropped
+        li    t2, NET_SEND
+1:      sw    t2, TX_COMMAND(s1)
+2:      lw    t0, TX_STATUS(s1)
+        bnez  t0, 2b
+        addi  s2, s2, -1
+        bnez  s2, 1b
+        li    t1, 2000
+3:      addi  t1, t1, -1
+        bnez  t1, 3b
+        li    t0, PAGE * 2
+        sw    t0, RX_ADDR(s1)
+        li    t0, 14
+        sw    t0, RX_SIZE(s1)
+        li    t0, NET_RECEIVE
+        sw    t0, RX_COMMAND(s1)
+4:      lw    t0, RX_STATUS(s1)
+        bnez  t0, 4b
+        lw    s2, DROPPED(s1)     # 2
+        lw    s3, RX_LEN(s1)      # 14
+        lw    s4, PENDING3(s0)    # both channels have finished
+        sw    zero, RESET(s1)
+        lw    s5, PENDING3(s0)
+        lw    s6, DROPPED(s1)
+        lw    s7, RX_LEN(s1)
+        lw    a1, TX_ADDR(s1)
+        lw    a2, TX_LEN(s1)
+        lw    a3, RX_ADDR(s1)
+        lw    a4, RX_SIZE(s1)
+        lw    s8, LINK(s1)
+        lw    a5, MAC_HI(s1)
+        li    a0, 0
+'''
+expect.exit_code = 0
+expect.registers = { s2 = 2, s3 = 14, s4 = 1, s5 = 0, s6 = 0, s7 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, s8 = 1, a5 = 131072 }

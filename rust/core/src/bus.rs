@@ -33,6 +33,10 @@ pub const PAGE_TRITS: u32 = 9;
 pub const PAGE: i64 = 19683;
 pub(crate) const HALF_PAGE: i64 = PAGE / 2;
 
+/// Where a device that writes RAM has its RESET register, from its page's
+/// centre: the same on each, so a kernel resets any with one store.
+pub const DEVICE_RESET: i64 = 21;
+
 pub const CONSOLE_PAGE: i64 = -1;
 pub const POWER_PAGE: i64 = -2;
 pub const CONSOLE_OUT: i64 = CONSOLE_PAGE * PAGE;

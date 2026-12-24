@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use detrytus_asm::assemble;
-use detrytus_core::block::MemoryDisk;
+use detrytus_core::block::{Disk, MemoryDisk};
 use detrytus_core::latency::DeviceLatency;
 use detrytus_core::machine::Hotplug;
 use detrytus_core::net::{Loopback, Ready};
@@ -563,6 +563,189 @@ fail:   li    t6, POWER
     assert_eq!(report.ended, Ended::Exit(20));
     let frame: Vec<i64> = (0..20).map(|i| m.bus().peek(2 * 19683 + i, 1).unwrap()).collect();
     assert_eq!(frame, (1..=20).collect::<Vec<i64>>());
+}
+
+/// A link with one frame for every look, 20 octets of 7, that does not
+/// announce them: the machine looks every 1,000 microseconds.
+#[derive(Default)]
+struct Steady {
+    gave: bool,
+}
+
+impl detrytus_core::net::Link for Steady {
+    fn send(&mut self, _frame: &[u8]) {}
+
+    fn receive(&mut self) -> Option<Vec<u8>> {
+        self.gave = !self.gave;
+        self.gave.then(|| vec![7; 20])
+    }
+
+    fn may_receive(&self) -> bool {
+        true
+    }
+}
+
+/// A reset takes a receive buffer back for good, whenever it comes. Each
+/// round hart 0 gives a buffer, waits 0 to 1,900 microseconds while the
+/// link brings a frame every 1,000, resets, and at once uses the
+/// buffer's memory for a word of its own, as a kernel does with a page it
+/// freed. Then it gives a second buffer: the next frame must go there,
+/// and leave the word alone. DATA + 3 and DATA + 6 count the rounds whose
+/// buffer was still given, and already filled, at the reset: both must
+/// have happened, or the waits covered one side only.
+fn a_reset_takes_a_buffer_back_whenever_it_comes() {
+    const N: i64 = 100;
+    let program = format!(
+        r#"
+        .equ  NET, -314928
+        .equ  RX_ADDR, 3
+        .equ  RX_SIZE, 6
+        .equ  RX_COMMAND, 9
+        .equ  RX_STATUS, 12
+        .equ  RESET, 21
+        .equ  FIRST, DATA + 19683
+        .equ  SECOND, DATA + 2 * 19683
+        li    s1, NET
+        li    s0, DATA
+        li    s2, 0               # the round
+        li    s3, 1
+        li    s4, FIRST
+        li    s5, SECOND
+        li    s6, -5000000        # no frame holds this
+        li    t0, 100
+round:  sw    zero, RESET(s1)     # no frame waits from the last round
+        sw    t0, RX_SIZE(s1)
+        sw    s4, RX_ADDR(s1)
+        sw    s3, RX_COMMAND(s1)
+        li    t0, 20
+        rem   t0, s2, t0
+        li    t1, 100
+        mul   t0, t0, t1
+        csrr  t1, time
+        add   t1, t1, t0
+1:      csrr  t2, time
+        blt   t2, t1, 1b
+        li    t3, 3               # still given: DATA + 3
+        lw    t0, RX_STATUS(s1)
+        bgtz  t0, 2f
+        bnez  t0, fail
+        li    t3, 6               # filled: DATA + 6
+2:      add   t3, t3, s0
+        lw    t0, 0(t3)
+        addi  t0, t0, 1
+        sw    t0, 0(t3)
+        sw    zero, RESET(s1)
+        lw    t0, RESET(s1)
+        bnez  t0, fail
+        fence i, rw
+        sw    s6, 3(s4)           # the memory is hart 0's again
+        st    zero, 0(s5)
+        li    t0, 100
+        sw    t0, RX_SIZE(s1)
+        sw    s5, RX_ADDR(s1)
+        fence rw, o
+        sw    s3, RX_COMMAND(s1)
+3:      lw    t0, RX_STATUS(s1)
+        bgtz  t0, 3b
+        bnez  t0, fail
+        fence i, rw
+        lw    t0, 3(s4)
+        bne   t0, s6, fail
+        lt    t0, 0(s5)
+        li    t1, 7
+        bne   t0, t1, fail
+        li    t0, 100
+        addi  s2, s2, 1
+        li    t1, {N}
+        blt   s2, t1, round
+        li    t6, POWER
+        sw    zero, 0(t6)
+fail:   li    t6, POWER
+        li    a0, 1
+        sw    a0, 0(t6)
+"#
+    );
+    let (report, _, mut m) = run_on(&program, 1, |m| {
+        m.bus().net.link = Some(Box::new(Steady::default()));
+    });
+    assert_eq!(report.ended, Ended::Exit(0));
+    let (given, filled) = (word(&mut m, 19686), word(&mut m, 19689));
+    assert_eq!(given + filled, N);
+    assert!(given > 0 && filled > 0, "{given} given, {filled} filled");
+}
+
+/// The same for a disk read: each round hart 0 reads block 0 (nines) into
+/// a page, waits 0 to 59 microseconds (the read takes 30), resets,
+/// and at once stores a word of its own there. 80 microseconds on, past
+/// the read's time, the word is still there and nothing has finished.
+/// DATA + 3 and DATA + 6 count the reads dropped and done at the reset.
+fn a_reset_drops_a_disk_read_whenever_it_comes() {
+    const N: i64 = 600;
+    let program = format!(
+        r#"{BLOCK}
+        .equ  RESET, 21
+        .equ  PENDING2, 15
+        li    s1, BLK
+        li    s0, DATA
+        li    s2, 0               # the round
+        li    s3, 1
+        li    s4, DATA + 19683    # the page the read fills
+        li    s5, IRQ
+        li    s6, 12345           # not what the block holds
+round:  sw    zero, 0(s4)
+        la    t0, list
+        sw    t0, LIST(s1)
+        fence rw, o
+        sw    s3, COMMAND(s1)
+        li    t0, 60
+        rem   t0, s2, t0
+        csrr  t1, time
+        add   t1, t1, t0
+1:      csrr  t2, time
+        blt   t2, t1, 1b
+        sw    zero, RESET(s1)
+        lw    t0, RESET(s1)
+        bnez  t0, fail
+        fence i, rw
+        lw    t0, 0(s4)           # 0 if the read was dropped
+        sw    s6, 0(s4)           # the page is hart 0's again
+        li    t3, 3
+        beqz  t0, 2f
+        li    t3, 6
+2:      add   t3, t3, s0
+        lw    t0, 0(t3)
+        addi  t0, t0, 1
+        sw    t0, 0(t3)
+        csrr  t1, time
+        addi  t1, t1, 80
+3:      csrr  t2, time
+        blt   t2, t1, 3b
+        lw    t0, STATUS(s1)
+        bnez  t0, fail
+        lw    t0, PENDING2(s5)
+        bnez  t0, fail
+        lw    t0, 0(s4)
+        bne   t0, s6, fail
+        addi  s2, s2, 1
+        li    t1, {N}
+        blt   s2, t1, round
+        li    t6, POWER
+        sw    zero, 0(t6)
+fail:   li    t6, POWER
+        li    a0, 1
+        sw    a0, 0(t6)
+list:   .word 2
+"#
+    );
+    let (report, _, mut m) = run_on(&program, 1, |m| {
+        let mut disk = MemoryDisk::new(1);
+        disk.write(0, &[9; 19683]);
+        m.bus().block.disk = Some(Box::new(disk));
+    });
+    assert_eq!(report.ended, Ended::Exit(0));
+    let (dropped, done) = (word(&mut m, 19686), word(&mut m, 19689));
+    assert_eq!(dropped + done, N);
+    assert!(dropped > 0 && done > 0, "{dropped} dropped, {done} done");
 }
 
 /// Hot-plug at host times (#175 included): hart 1 is plugged in at
@@ -1144,6 +1327,8 @@ both!(
     a_block_command_wakes_a_hart_in_wfi_with_no_device_latency,
     a_block_command_wakes_a_hart_in_wfi_at_realistic_latency,
     a_frame_that_waits_is_delivered_when_a_buffer_is_armed,
+    a_reset_takes_a_buffer_back_whenever_it_comes,
+    a_reset_drops_a_disk_read_whenever_it_comes,
     hot_plug_keeps_a_hart_plugged_in_again_while_its_removal_waits,
     a_hot_plug_event_wakes_a_hart_in_wfi,
     console_input_fed_by_the_running_thread_wakes_a_hart_in_wfi,

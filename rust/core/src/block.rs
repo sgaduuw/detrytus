@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::bus::PAGE;
+use crate::bus::{DEVICE_RESET, PAGE};
 
 pub const BLOCK_PAGE: i64 = -14;
 const CENTRE: i64 = BLOCK_PAGE * PAGE;
@@ -25,6 +25,7 @@ const LIST: i64 = 0;
 const COMMAND: i64 = 3;
 const STATUS: i64 = 6;
 const ACK: i64 = 9;
+const RESET: i64 = DEVICE_RESET;
 
 /// COMMAND values: the sign is the direction.
 pub const BLOCK_READ: i64 = 1;
@@ -164,6 +165,7 @@ impl BlockDevice {
             COUNT => self.count = value,
             LIST => self.list = value,
             ACK => self.finished = false,
+            RESET => self.reset(),
             COMMAND if self.transfer.is_none() && (value == BLOCK_READ || value == BLOCK_WRITE) => {
                 return Request::Start {
                     command: value,
@@ -175,6 +177,12 @@ impl BlockDevice {
             _ => {}
         }
         Request::Nothing
+    }
+
+    /// As at machine reset, with the disk still attached. A command in
+    /// flight has moved nothing yet, so dropping it drops it whole.
+    fn reset(&mut self) {
+        *self = BlockDevice { disk: self.disk.take(), ..BlockDevice::default() };
     }
 
     /// Whether a run of `count` blocks from `first` is on the disk.
