@@ -1790,9 +1790,12 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
             out.push(ret.clone());
         }
         saves(&mut out, "lw");
+        // Both read before sp rises past them: nothing below sp is safe
+        // (abi.md 2.4).
+        emit(&mut out, "lw    ra, -3(s0)".into());
+        emit(&mut out, "lw    t0, -6(s0)".into());
         emit(&mut out, "mv    sp, s0".into());
-        emit(&mut out, "lw    ra, -3(sp)".into());
-        emit(&mut out, "lw    s0, -6(sp)".into());
+        emit(&mut out, "mv    s0, t0".into());
         emit(&mut out, "ret".into());
     }
     // Past the return, in the frame the body made: none of them returns.
@@ -2471,6 +2474,19 @@ mod tests {
         let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body }).unwrap();
         let first_save = out.iter().position(|l| l.contains("sw    ra")).unwrap();
         out[..first_save].iter().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// A return reads ra and the caller's s0 before sp rises past them:
+    /// memory below sp may change at any time (abi.md 2.4), as when a
+    /// kernel puts a signal's frame there.
+    #[test]
+    fn a_return_reads_nothing_below_sp() {
+        let body = ["call  g, 0", "li    a0, 1"].map(|l| format!("        {l}")).to_vec();
+        let out =
+            finish(Func { name: "f", results: 1, slots: 9, stack_params: false, body }).unwrap();
+        let end: Vec<&str> = out[out.len() - 5..].iter().map(|l| l.trim()).collect();
+        let want = ["lw    ra, -3(s0)", "lw    t0, -6(s0)", "mv    sp, s0", "mv    s0, t0", "ret"];
+        assert_eq!(end, want);
     }
 
     /// A frame of a page or more is probed before sp moves: a store just
