@@ -1790,9 +1790,12 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
             out.push(ret.clone());
         }
         saves(&mut out, "lw");
+        // Both read before sp rises past them: nothing below sp is safe
+        // (abi.md 2.4).
+        emit(&mut out, "lw    ra, -3(s0)".into());
+        emit(&mut out, "lw    t0, -6(s0)".into());
         emit(&mut out, "mv    sp, s0".into());
-        emit(&mut out, "lw    ra, -3(sp)".into());
-        emit(&mut out, "lw    s0, -6(sp)".into());
+        emit(&mut out, "mv    s0, t0".into());
         emit(&mut out, "ret".into());
     }
     // Past the return, in the frame the body made: none of them returns.
@@ -2471,6 +2474,23 @@ mod tests {
         let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body }).unwrap();
         let first_save = out.iter().position(|l| l.contains("sw    ra")).unwrap();
         out[..first_save].iter().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// A return reads ra, the caller's s0 and the saved registers before sp
+    /// rises past them: memory below sp may change at any time (abi.md
+    /// 2.4), as when a kernel puts a signal's frame there. In a near frame
+    /// and in one past an immediate's reach.
+    #[test]
+    fn nothing_is_loaded_after_sp_rises() {
+        for slots in [9, 16_777_000] {
+            let body = ["mv %1, a0", "call  g, 0", "add   a0, a0, %1"];
+            let body = body.map(|l| format!("        {l}")).to_vec();
+            let out = finish(Func { name: "f", results: 1, slots, stack_params: false, body });
+            let out = out.unwrap();
+            assert!(out.iter().any(|l| l.contains("lw    s")), "no saved register: {out:#?}");
+            let up = out.iter().position(|l| l.trim() == "mv    sp, s0").unwrap();
+            assert!(out[up..].iter().all(|l| !l.contains('(')), "{:#?}", &out[up..]);
+        }
     }
 
     /// A frame of a page or more is probed before sp moves: a store just
