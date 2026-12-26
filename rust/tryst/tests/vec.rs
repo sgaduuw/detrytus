@@ -214,7 +214,12 @@ fn try_reserve_says_no_and_changes_nothing() {
 fn try_reserve_of_what_needs_no_memory() {
     // None asked for, less than none, what there is room for, and values
     // of no size.
-    assert_eq!(main_of("let mut v = upto(2); if v.try_reserve(0) && v.try_reserve(-5) { v.len() } else { 9 }"), 2);
+    assert_eq!(
+        main_of(
+            "let mut v = upto(2); if v.try_reserve(0) && v.try_reserve(-5) { v.len() } else { 9 }"
+        ),
+        2
+    );
     let none = "struct Nothing {}
         fn main() -> Word { let mut v: Vec[Nothing] = Vec::new(); if v.try_reserve(1000000) { 1 } else { 0 } }";
     assert_eq!(exit(none), 1);
