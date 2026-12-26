@@ -11390,6 +11390,8 @@ that ended by itself. Its Rust version uses `Vec::try_reserve`.
 - **It is how a `Vec` grows,** so it asks for what a push would, twice
   what there was at least, and the two cannot differ. A refusal can so
   come while there is memory for `n` and not for twice as many.
+- **`capacity` with it:** the server keeps some memory free for what
+  cannot fail, so it has to know whether a push would ask for any.
 - **`Vec` only.** `Box::new`, `String` and `sort_by` still panic: nothing
   needs more yet.
 - **A push that has room makes no call.** MEASURED on 20 rows of 2,000

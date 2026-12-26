@@ -225,6 +225,26 @@ fn try_reserve_of_what_needs_no_memory() {
     assert_eq!(exit(none), 1);
 }
 
+#[test]
+fn capacity_is_what_needs_no_more_memory() {
+    // None at first; then what was asked for at least, and unmoved by the
+    // pushes that fill it and by a `truncate`.
+    let src = "let mut v: Vec[Word] = Vec::new();
+        assert_eq(v.capacity(), 0);
+        assert(v.try_reserve(5));
+        let had = v.capacity();
+        assert(had >= 5);
+        for i in 0..had { v.push(i); }
+        assert_eq(v.capacity(), had);
+        v.push(9);
+        assert(v.capacity() > had);
+        let had = v.capacity();
+        v.truncate(0);
+        assert_eq(v.capacity(), had);
+        v.len()";
+    assert_eq!(main_of(src), 0);
+}
+
 /// What a refused one looked at is free again for the next.
 #[test]
 fn a_refused_try_reserve_keeps_no_memory() {

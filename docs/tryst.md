@@ -2431,6 +2431,7 @@ first: `v.try_reserve(n)` makes memory for `n` more values, or gives
 | `Vec::new()` | an empty one, with no memory |
 | `Vec::of(s: [T])` | a copy of a slice, `T: Copy` |
 | `len(self)`, `is_empty(self)` | how many it holds |
+| `capacity(self) -> Word` | how many it has memory for |
 | `last(self) -> Option[T]` | a copy of the last, `T: Copy` |
 | `try_reserve(inout self, n: Word) -> bool` | makes memory for `n` more, or gives `false` |
 | `push(inout self, sink x: T)` | adds one at the end |
