@@ -32,7 +32,8 @@ pub(crate) struct Instance {
     pub def: Def,
     /// One type for each type parameter of the item that declares `def`
     /// (in a trait, `Self` last). A parameter of another method of the
-    /// item is `()`, so it never tells two instances apart.
+    /// item is `()`, so it never tells two instances apart; none at all
+    /// where every one is, as `plain` has it.
     pub types: Vec<Ty>,
     /// The value of each of its `Order` parameters (ruling E), an index
     /// into `check::atomic::ORDERS`, in the order `order_params` gives.
@@ -47,8 +48,12 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// `def` at `types`, the parameters out of its scope made `()`.
+    /// `def` at `types`, the parameters out of its scope made `()`: `plain`
+    /// if none is in it.
     pub fn new(t: &Typed, def: Def, mut types: Vec<Ty>) -> Instance {
+        if !(0..types.len()).any(|i| in_scope(t, def, i)) {
+            types.clear();
+        }
         for (i, ty) in types.iter_mut().enumerate() {
             if !in_scope(t, def, i) {
                 *ty = Ty::Unit;

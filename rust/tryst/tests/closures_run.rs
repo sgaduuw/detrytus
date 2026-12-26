@@ -219,3 +219,23 @@ fn a_closure_called_by_its_own_name() {
         }";
     assert_eq!(exit(src), 10);
 }
+
+#[test]
+fn a_method_beside_a_generic_one_is_made_once() {
+    // `new` is code as it is not generic, and by the calls of it: one
+    // instance, though `each` gives the impl a type parameter. It was two,
+    // of one symbol, too large for a call of either to be copied in.
+    let src = "
+        struct S { a: Word, b: Word, c: Word, d: Word }
+        impl S {
+            fn new() -> S { S { a: 1, b: 2, c: 3, d: 4 } }
+            fn each[F: FnMut(Word)](self, inout out: F) { out(self.a); out(self.d); }
+        }
+        fn main() -> Word {
+            let mut t = S::new().b;
+            let s = S::new();
+            s.each(fn(n) t += n);
+            t
+        }";
+    assert_eq!(exit(src), 7);
+}
