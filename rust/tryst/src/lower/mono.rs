@@ -32,8 +32,7 @@ pub(crate) struct Instance {
     pub def: Def,
     /// One type for each type parameter of the item that declares `def`
     /// (in a trait, `Self` last). A parameter of another method of the
-    /// item is `()`, so it never tells two instances apart; none at all
-    /// where every one is, as `plain` has it.
+    /// item is `()`, so it never tells two instances apart.
     pub types: Vec<Ty>,
     /// The value of each of its `Order` parameters (ruling E), an index
     /// into `check::atomic::ORDERS`, in the order `order_params` gives.
@@ -48,12 +47,8 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    /// `def` at `types`, the parameters out of its scope made `()`: `plain`
-    /// if none is in it.
+    /// `def` at `types`, the parameters out of its scope made `()`.
     pub fn new(t: &Typed, def: Def, mut types: Vec<Ty>) -> Instance {
-        if !(0..types.len()).any(|i| in_scope(t, def, i)) {
-            types.clear();
-        }
         for (i, ty) in types.iter_mut().enumerate() {
             if !in_scope(t, def, i) {
                 *ty = Ty::Unit;
@@ -68,15 +63,17 @@ impl Instance {
         Instance { closure: Some(c), ..Instance::new(t, within, args) }
     }
 
-    /// `def` where it is not generic.
-    pub fn plain(def: Def) -> Instance {
-        Instance { types: Vec::new(), orders: Vec::new(), closure: None, drops: false, def }
+    /// `def` where it is not generic: what a call of it makes too, with a
+    /// `()` for each parameter of its item, all another method's.
+    pub fn plain(t: &Typed, def: Def) -> Instance {
+        let others = t.program.type_params.get(&item_of(def)).map_or(0, |ps| ps.len());
+        Instance::new(t, def, vec![Ty::Unit; others])
     }
 
     /// The function that drops a value of `ty`, which needs it.
     pub fn drops(t: &Typed, ty: Ty) -> Instance {
         let tr = t.drop.expect("the prelude declares `Drop`");
-        Instance { drops: true, types: vec![ty], ..Instance::plain(Def::TraitMethod(tr, 0)) }
+        Instance { drops: true, types: vec![ty], ..Instance::plain(t, Def::TraitMethod(tr, 0)) }
     }
 }
 
@@ -810,7 +807,7 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
         // `Order`s never grow, so the holes are in the types alone.
-        let mut at = Instance { types: shape.clone(), ..Instance::plain(from.def) };
+        let mut at = Instance { types: shape.clone(), ..Instance::plain(t, from.def) };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

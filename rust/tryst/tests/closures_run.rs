@@ -239,3 +239,18 @@ fn a_method_beside_a_generic_one_is_made_once() {
         }";
     assert_eq!(exit(src), 7);
 }
+
+#[test]
+fn a_closure_in_a_method_beside_a_generic_one() {
+    // The closure's type has the impl's parameters, that of `each` too,
+    // which `sum` has no type for: as a root and by a call alike.
+    let src = "
+        struct S { n: Word }
+        impl S {
+            fn each[F: FnMut(Word)](self, inout out: F) { out(self.n); out(self.n + 1); }
+            fn sum(self) -> Word { let mut t = 0; self.each(fn(n) t += n); t }
+            fn unused(self) -> Word { let mut t = 0; self.each(fn(n) t -= n); t }
+        }
+        fn main() -> Word { let s = S { n: 3 }; s.sum() }";
+    assert_eq!(exit(src), 7);
+}

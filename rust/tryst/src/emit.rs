@@ -155,16 +155,16 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
                 }
                 if entry {
                     entries += 1;
-                    roots.push(Instance::plain(Def::Fn(id)));
+                    roots.push(Instance::plain(t, Def::Fn(id)));
                 }
             }
             Item::Impl(_) if section => {}
             Item::Fn(f) if own && as_written(t, Def::Fn(id)) && (tests || !f.test) => {
-                roots.push(Instance::plain(Def::Fn(id)));
+                roots.push(Instance::plain(t, Def::Fn(id)));
             }
             Item::Impl(imp) if own => {
                 let defs = (0..imp.methods.len()).map(|k| Def::Method(id, k));
-                roots.extend(defs.filter(|&d| as_written(t, d)).map(Instance::plain));
+                roots.extend(defs.filter(|&d| as_written(t, d)).map(|d| Instance::plain(t, d)));
             }
             // An `extern static` is the host's: no data here.
             Item::Static(s) if s.init.is_some() => statics.push((id, s, own)),
