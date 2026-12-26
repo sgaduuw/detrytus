@@ -2421,14 +2421,21 @@ U+10FFFF, or U+D800 to U+DFFF) with `not a character`. What `of` and
 `append` are given is taken to be text, as any `[Tryte]` is.
 
 **Out of memory** panics with `out of memory`, and so does asking for
-more than an address reaches.
+more than an address reaches. A program that has to outlive that asks
+first: `v.try_reserve(n)` makes memory for `n` more values, or gives
+`false` and leaves `v` as it was. After `true`, `n` pushes or an
+`append` of `n` need no more memory. It asks for what a push would, twice
+what there was at least, so `false` can come while there is memory for
+`n` and not for twice as many.
 
 | `Vec[T]` | Does |
 |----------|------|
 | `Vec::new()` | an empty one, with no memory |
 | `Vec::of(s: [T])` | a copy of a slice, `T: Copy` |
 | `len(self)`, `is_empty(self)` | how many it holds |
+| `capacity(self) -> Word` | how many it has memory for |
 | `last(self) -> Option[T]` | a copy of the last, `T: Copy` |
+| `try_reserve(inout self, n: Word) -> bool` | makes memory for `n` more, or gives `false` |
 | `push(inout self, sink x: T)` | adds one at the end |
 | `pop(inout self) -> Option[T]` | takes the last |
 | `insert(inout self, i: Word, sink x: T)` | puts one at `i`, moving the rest up |

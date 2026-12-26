@@ -23,6 +23,32 @@ impl[T] Vec[T] {
 
     pub fn is_empty(self) -> bool { self.len == 0 }
 
+    // How many it has memory for, those it holds among them: values of no
+    // size need none, so more of those than there can be.
+    pub fn capacity(self) -> Word { if self.size() == 0 { HEAP_MOST } else { self.cap } }
+
+    // Makes memory for `n` more values, as many `push`es or an `append` of
+    // them will want, or gives false and changes nothing if there is not
+    // enough. It asks for what those would, twice what there was at least,
+    // so that N pushes copy N values and not N * N.
+    pub fn try_reserve(inout self, n: Word) -> bool {
+        let size = self.size();
+        if size == 0 || self.cap - self.len >= n { return true; }
+        // Before the sums, so that they stay in a Word.
+        if n > HEAP_MOST { return false; }
+        let cap = (self.len + n).max(self.cap * 2).max(4);
+        if cap > HEAP_MOST / size { return false; }
+        let at = if self.cap == 0 {
+            heap_try_alloc(cap * size)
+        } else {
+            heap_grow(self.at as Word, self.cap * size, cap * size)
+        };
+        if at == 0 { return false; }
+        self.at = at as *mut T;
+        self.cap = cap;
+        true
+    }
+
     pub fn push(inout self, sink x: T) {
         self.room(1);
         // SAFETY: `room` made it, and nothing is there.
@@ -98,20 +124,10 @@ impl[T] Vec[T] {
         unsafe { builtin::size(self.at as *const T) }
     }
 
-    // Makes memory for `more` values past `len`, twice what there was at
-    // least, so that N pushes copy N values and not N * N. More than an
-    // address reaches is `heap_alloc`'s to refuse.
+    // `try_reserve`, for what cannot go on without. The first test is only
+    // so that a push with room makes no call.
     fn room(inout self, more: Word) {
-        let size = self.size();
-        if size == 0 || self.cap - self.len >= more { return; }
-        let cap = (self.len + more).max(self.cap * 2).max(4);
-        let at = if self.cap == 0 {
-            heap_alloc(cap * size)
-        } else {
-            heap_grow(self.at as Word, self.cap * size, cap * size)
-        };
-        self.at = at as *mut T;
-        self.cap = cap;
+        if self.cap - self.len < more && !self.try_reserve(more) { panic("out of memory"); }
     }
 }
 

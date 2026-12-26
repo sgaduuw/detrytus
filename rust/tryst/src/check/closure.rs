@@ -422,7 +422,14 @@ impl<'p> Checker<'p> {
             }
             self.unify(&have.ret, &hint.ret);
         }
-        let args = self.finish(inst, e.line)?;
+        let mut args = self.finish(inst, e.line)?;
+        // Another method's parameter is `()`, as in an instance of `def`:
+        // nothing outside its item can give it a type.
+        for (a, p) in args.iter_mut().zip(self.p.type_params.get(&item).into_iter().flatten()) {
+            if p.method.is_some() && p.method != method {
+                *a = Ty::Unit;
+            }
+        }
         Ok(Ty::FnItem(def, args))
     }
 

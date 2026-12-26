@@ -34,6 +34,13 @@ static mut HEAP_TOP: Word = 0;
 // `size` trytes, at an address any value may have. What they hold is
 // whatever was there.
 fn heap_alloc(size: Word) -> Word {
+    let at = heap_try_alloc(size);
+    if at == 0 { panic("out of memory"); }
+    at
+}
+
+// The same, or 0 if there is no memory for it.
+fn heap_try_alloc(size: Word) -> Word {
     let want = heap_size(size);
     heap_lock();
     let at = heap_new(want);
@@ -51,8 +58,10 @@ fn heap_free(at: Word, size: Word) {
 }
 
 // The block at `at`, given for `old` trytes, made to hold `new`: there
-// when it can be, else elsewhere with its contents. Shrinking gives the
-// tail back. A block that ends the heap grows where it is.
+// when it can be, else elsewhere with its contents; or 0 if there is no
+// memory for that, the block as it was. Shrinking gives the tail back. A
+// block that ends the heap, or has only free memory after it, grows where it
+// is.
 fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     let had = heap_size(old);
     let want = heap_size(new);
@@ -61,14 +70,20 @@ fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     if want < had {
         heap_give(at + want, had - want);
     } else if want > had {
+        heap_settle();
+        let spare = heap_spare();
         // SAFETY: the lock is held.
-        if at + had == unsafe { HEAP_TOP } { heap_more(want - had); }
+        if at + had + spare == unsafe { HEAP_TOP } && spare < want - had {
+            heap_more(want - had - spare);
+        }
         if !heap_take_at(at + had, want - had) {
             to = heap_new(want);
-            // SAFETY: the new block is `had` trytes or more, none of them
-            // the old one's.
-            unsafe { builtin::copy(to as *mut Word, at as *const Word, had / 3); }
-            heap_give(at, had);
+            if to != 0 {
+                // SAFETY: the new block is `had` trytes or more, none of
+                // them the old one's.
+                unsafe { builtin::copy(to as *mut Word, at as *const Word, had / 3); }
+                heap_give(at, had);
+            }
         }
     }
     heap_unlock();
@@ -126,11 +141,11 @@ fn heap_give(at: Word, size: Word) {
     }
 }
 
-// `size` trytes from the free list, or from more memory.
+// `size` trytes from the free list, or from more memory; 0 if there is
+// not as much.
 fn heap_new(size: Word) -> Word {
     let mut at = heap_take(size);
     if at == 0 && heap_more(size - heap_spare()) { at = heap_take(size); }
-    if at == 0 { panic("out of memory"); }
     at
 }
 

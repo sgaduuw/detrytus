@@ -63,15 +63,17 @@ impl Instance {
         Instance { closure: Some(c), ..Instance::new(t, within, args) }
     }
 
-    /// `def` where it is not generic.
-    pub fn plain(def: Def) -> Instance {
-        Instance { types: Vec::new(), orders: Vec::new(), closure: None, drops: false, def }
+    /// `def` where it is not generic: what a call of it makes too, with a
+    /// `()` for each parameter of its item, all another method's.
+    pub fn plain(t: &Typed, def: Def) -> Instance {
+        let others = t.program.type_params.get(&item_of(def)).map_or(0, |ps| ps.len());
+        Instance::new(t, def, vec![Ty::Unit; others])
     }
 
     /// The function that drops a value of `ty`, which needs it.
     pub fn drops(t: &Typed, ty: Ty) -> Instance {
         let tr = t.drop.expect("the prelude declares `Drop`");
-        Instance { drops: true, types: vec![ty], ..Instance::plain(Def::TraitMethod(tr, 0)) }
+        Instance { drops: true, types: vec![ty], ..Instance::plain(t, Def::TraitMethod(tr, 0)) }
     }
 }
 
@@ -805,7 +807,7 @@ fn repeats(t: &Typed, from: &Instance, path: &[(&Callee, Def)]) -> bool {
     let mut shape: Vec<Ty> = (0..known.len()).map(hole).collect();
     'again: loop {
         // `Order`s never grow, so the holes are in the types alone.
-        let mut at = Instance { types: shape.clone(), ..Instance::plain(from.def) };
+        let mut at = Instance { types: shape.clone(), ..Instance::plain(t, from.def) };
         for &(callee, def) in path {
             let open = match try_resolve(t, &at, callee) {
                 Ok(Some(next)) if next.def == def => {

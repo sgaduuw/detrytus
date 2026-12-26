@@ -238,7 +238,6 @@ fn out_of_memory_panics() {
             false,
         ),
         ("loop { heap_alloc(1000); }", true),
-        ("let a = heap_alloc(10); let b = heap_alloc(10); heap_grow(a, 10, 80000);", true),
         // Past what an address reaches, and what a size worked out past
         // a Word may come to.
         ("heap_alloc(3812798742493);", true),
@@ -249,6 +248,20 @@ fn out_of_memory_panics() {
         let want = if panics { (1, "panicked: out of memory\n") } else { (0, "") };
         assert_eq!((code, out.as_str()), want, "{body}");
     }
+}
+
+#[test]
+fn what_cannot_be_had_is_0_when_tried() {
+    // The block stays as it was, and the heap goes on.
+    let work = "
+        let a = heap_alloc(10);
+        let wall = heap_alloc(10);
+        unsafe { *(a as *mut Word) = 77; }
+        assert_eq(heap_grow(a, 10, 80000), 0);
+        assert_eq(heap_try_alloc(80000), 0);
+        assert_eq(heap_alloc(10), wall + wall - a);
+        unsafe { *(a as *const Word) }";
+    assert_eq!(heap(work), 77);
 }
 
 #[test]
@@ -335,4 +348,40 @@ fn a_target_symbol_is_only_declared() {
     let (line, message) = refused_at(src);
     assert_eq!(line, 2);
     assert!(message.contains("different signature"), "{message}");
+}
+
+#[test]
+fn growing_over_free_memory_takes_all_there_is_and_no_more() {
+    // The most `a` can grow to is the same however much of the memory
+    // after it was given and freed before; and once that reaches the end
+    // of RAM, growing into it asks for none past it.
+    let most = |freed: i64| {
+        let src = format!(
+            "{HEAP}fn main() -> Word {{
+                 let a = heap_alloc(20000);
+                 let b = heap_alloc({freed});
+                 heap_free(b, {freed});
+                 let mut n = 90000;
+                 while heap_grow(a, 20000, n) == 0 {{ n -= 6; }}
+                 n
+             }}"
+        );
+        let (n, out) = run_on(&src, 3, 50_000_000);
+        assert_eq!(out, "");
+        n
+    };
+    let n = most(15000);
+    assert!(n > 50000 && n < 90000, "{n}");
+    assert_eq!(most(25000), n);
+    let src = format!(
+        "{HEAP}fn main() -> Word {{
+             let a = heap_alloc(10);
+             let mut n = 90000;
+             let mut b = 0;
+             while b == 0 {{ n -= 6; b = heap_try_alloc(n); }}
+             heap_free(b, n);
+             if heap_grow(a, 10, 100) == a {{ 1 }} else {{ 0 }}
+         }}"
+    );
+    assert_eq!(run_on(&src, 3, 50_000_000), (1, String::new()));
 }

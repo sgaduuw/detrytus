@@ -219,3 +219,73 @@ fn a_closure_called_by_its_own_name() {
         }";
     assert_eq!(exit(src), 10);
 }
+
+#[test]
+fn a_method_beside_a_generic_one_is_made_once() {
+    // `new` is code as it is not generic, and by the calls of it: one
+    // instance, though `each` gives the impl a type parameter. It was two,
+    // of one symbol, too large for a call of either to be copied in.
+    let src = "
+        struct S { a: Word, b: Word, c: Word, d: Word }
+        impl S {
+            fn new() -> S { S { a: 1, b: 2, c: 3, d: 4 } }
+            fn each[F: FnMut(Word)](self, inout out: F) { out(self.a); out(self.d); }
+        }
+        fn main() -> Word {
+            let mut t = S::new().b;
+            let s = S::new();
+            s.each(fn(n) t += n);
+            t
+        }";
+    assert_eq!(exit(src), 7);
+}
+
+#[test]
+fn a_closure_in_a_method_beside_a_generic_one() {
+    // The closure's type has the impl's parameters, that of `each` too,
+    // which `sum` has no type for: as a root and by a call alike.
+    let src = "
+        struct S { n: Word }
+        impl S {
+            fn each[F: FnMut(Word)](self, inout out: F) { out(self.n); out(self.n + 1); }
+            fn sum(self) -> Word { let mut t = 0; self.each(fn(n) t += n); t }
+            fn unused(self) -> Word { let mut t = 0; self.each(fn(n) t -= n); t }
+        }
+        fn main() -> Word { let s = S { n: 3 }; s.sum() }";
+    assert_eq!(exit(src), 7);
+}
+
+#[test]
+fn a_method_beside_a_generic_one_is_passed_as_a_value() {
+    let src = "
+        struct S { a: Word }
+        impl S {
+            fn twice(x: Word) -> Word { x * 2 }
+            fn each[F: FnMut(Word)](self, inout f: F) { f(self.a); }
+        }
+        fn apply[F: Fn(Word) -> Word](f: F, x: Word) -> Word { f(x) }
+        fn main() -> Word { apply(S::twice, 4) }";
+    assert_eq!(exit(src), 8);
+}
+
+#[test]
+fn a_trait_method_beside_a_generic_one_is_made_once() {
+    let src = "
+        struct S { a: Word, b: Word, c: Word, d: Word }
+        trait Tr {
+            fn whole(self) -> Self;
+            fn each[F: FnMut(Word)](self, inout out: F);
+        }
+        impl Tr for S {
+            fn whole(self) -> S { S { a: self.a, b: 2, c: 3, d: 4 } }
+            fn each[F: FnMut(Word)](self, inout out: F) { out(self.a); out(self.d); }
+        }
+        fn main() -> Word {
+            let s = S { a: 1, b: 0, c: 0, d: 0 };
+            let mut t = s.whole().b;
+            let s = s.whole();
+            s.each(fn(n) t += n);
+            t
+        }";
+    assert_eq!(exit(src), 7);
+}
