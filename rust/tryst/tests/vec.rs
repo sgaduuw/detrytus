@@ -150,6 +150,91 @@ fn more_than_memory_panics() {
     assert!(out.contains("out of memory"), "{out:?}");
 }
 
+#[test]
+fn try_reserve_makes_room_for_what_is_pushed() {
+    // With no memory left for anything else, what was asked for is there:
+    // `n` pushes, and an `append` of as many.
+    for (before, n) in [(0, 1), (0, 300), (3, 1), (3, 300)] {
+        for add in ["for i in 0..N { v.push(i); }", "v.append(more[..]);"] {
+            let src = format!(
+                "const N: Word = {n};
+                 fn main() -> Word {{
+                     let more = [1; N];
+                     let mut v: Vec[Word] = Vec::new();
+                     for i in 0..{before} {{ v.push(i); }}
+                     assert(v.try_reserve(N));
+                     assert_eq(v.len(), {before});
+                     let mut all: Vec[Tryte] = Vec::new();
+                     let mut kept: Vec[Vec[Tryte]] = Vec::new();
+                     assert(kept.try_reserve(40));
+                     let mut size = 60000;
+                     while size > 0 {{
+                         let mut w: Vec[Tryte] = Vec::new();
+                         if w.try_reserve(size) {{ kept.push(w); }} else {{ size /= 2; }}
+                     }}
+                     assert(!all.try_reserve(1));
+                     {add}
+                     v.len()
+                 }}"
+            );
+            assert_eq!(run_on(&src, 3, STEPS), (before + n, String::new()), "{before} {n} {add}");
+        }
+    }
+}
+
+#[test]
+fn try_reserve_says_no_and_changes_nothing() {
+    // More than there is, more than an address reaches, and as many as
+    // take more than a Word to count in trytes: from an empty one and from
+    // one that would have to move.
+    for ty in ["Word", "Tryte"] {
+        for n in ["100000", "1900000000000", "1900000000001", "3812798742493"] {
+            let src = format!(
+                "fn main() -> Word {{
+                     let mut none: Vec[{ty}] = Vec::new();
+                     assert(!none.try_reserve({n}));
+                     let mut v: Vec[{ty}] = Vec::new();
+                     for i in 1..6 {{ v.push(i as {ty}); }}
+                     let wall = Box::new(9);
+                     assert(!v.try_reserve({n}));
+                     // The heap still works, and v is what it was.
+                     none.push(7);
+                     v.push(6);
+                     let mut t = none[0] as Word;
+                     for x in v[..] {{ t = t * 10 + x as Word; }}
+                     t + *wall
+                 }}"
+            );
+            assert_eq!(run_on(&src, 3, STEPS), (7_123_465, String::new()), "{ty} {n}");
+        }
+    }
+}
+
+#[test]
+fn try_reserve_of_what_needs_no_memory() {
+    // None asked for, less than none, what there is room for, and values
+    // of no size.
+    assert_eq!(main_of("let mut v = upto(2); if v.try_reserve(0) && v.try_reserve(-5) { v.len() } else { 9 }"), 2);
+    let none = "struct Nothing {}
+        fn main() -> Word { let mut v: Vec[Nothing] = Vec::new(); if v.try_reserve(1000000) { 1 } else { 0 } }";
+    assert_eq!(exit(none), 1);
+}
+
+/// What a refused one looked at is free again for the next.
+#[test]
+fn a_refused_try_reserve_keeps_no_memory() {
+    let src = "fn main() -> Word {
+            let mut n = 0;
+            for i in 0..200 {
+                let mut v: Vec[Tryte] = Vec::new();
+                if v.try_reserve(40000) { n += 1; }
+                if v.try_reserve(90000) { n += 1000; }
+            }
+            n
+        }";
+    assert_eq!(run_on(src, 3, STEPS), (200, String::new()));
+}
+
 // --- drops --------------------------------------------------------------------
 
 #[test]

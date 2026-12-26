@@ -238,7 +238,6 @@ fn out_of_memory_panics() {
             false,
         ),
         ("loop { heap_alloc(1000); }", true),
-        ("let a = heap_alloc(10); let b = heap_alloc(10); heap_grow(a, 10, 80000);", true),
         // Past what an address reaches, and what a size worked out past
         // a Word may come to.
         ("heap_alloc(3812798742493);", true),
@@ -249,6 +248,20 @@ fn out_of_memory_panics() {
         let want = if panics { (1, "panicked: out of memory\n") } else { (0, "") };
         assert_eq!((code, out.as_str()), want, "{body}");
     }
+}
+
+#[test]
+fn what_cannot_be_had_is_0_when_tried() {
+    // The block stays as it was, and the heap goes on.
+    let work = "
+        let a = heap_alloc(10);
+        let wall = heap_alloc(10);
+        unsafe { *(a as *mut Word) = 77; }
+        assert_eq(heap_grow(a, 10, 80000), 0);
+        assert_eq(heap_try_alloc(80000), 0);
+        assert_eq(heap_alloc(10), wall + wall - a);
+        unsafe { *(a as *const Word) }";
+    assert_eq!(heap(work), 77);
 }
 
 #[test]

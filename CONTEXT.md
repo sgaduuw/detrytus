@@ -11377,3 +11377,23 @@ the first option in each of its four questions.
   the back end's (`jtab`) with the labels on it, so that whatever reads
   the flow of control reads the table's too. trylobite's stack check
   reads assembly, and finds the table where the jump is.
+
+### 2026-12-26 · `Vec::try_reserve`: asking for memory that may not be there
+
+A Tryst program that found no memory panicked, with no way to ask first.
+trylobite's log server has to outlive a machine that is out of memory:
+it drops lines and counts them, and init does not start a program again
+that ended by itself. Its Rust version uses `Vec::try_reserve`.
+
+- **It gives a `bool`,** as there is one reason to refuse: no memory for
+  as many. `false` leaves the `Vec` as it was.
+- **It is how a `Vec` grows,** so it asks for what a push would, twice
+  what there was at least, and the two cannot differ. A refusal can so
+  come while there is memory for `n` and not for twice as many.
+- **`Vec` only.** `Box::new`, `String` and `sort_by` still panic: nothing
+  needs more yet.
+- **A push that has room makes no call.** MEASURED on 20 rows of 2,000
+  pushes and 500 appends: 3,050,193 steps before, 3,502,813 with every
+  push calling `try_reserve`, 2,660,793 with the test for room in front
+  of it. trylobite's 57 Tryst programs grow from 494,638 to 500,350
+  trytes, and none takes a page more.
