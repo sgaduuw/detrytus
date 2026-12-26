@@ -349,3 +349,39 @@ fn a_target_symbol_is_only_declared() {
     assert_eq!(line, 2);
     assert!(message.contains("different signature"), "{message}");
 }
+
+#[test]
+fn growing_over_free_memory_takes_all_there_is_and_no_more() {
+    // The most `a` can grow to is the same however much of the memory
+    // after it was given and freed before; and once that reaches the end
+    // of RAM, growing into it asks for none past it.
+    let most = |freed: i64| {
+        let src = format!(
+            "{HEAP}fn main() -> Word {{
+                 let a = heap_alloc(20000);
+                 let b = heap_alloc({freed});
+                 heap_free(b, {freed});
+                 let mut n = 90000;
+                 while heap_grow(a, 20000, n) == 0 {{ n -= 6; }}
+                 n
+             }}"
+        );
+        let (n, out) = run_on(&src, 3, 50_000_000);
+        assert_eq!(out, "");
+        n
+    };
+    let n = most(15000);
+    assert!(n > 50000 && n < 90000, "{n}");
+    assert_eq!(most(25000), n);
+    let src = format!(
+        "{HEAP}fn main() -> Word {{
+             let a = heap_alloc(10);
+             let mut n = 90000;
+             let mut b = 0;
+             while b == 0 {{ n -= 6; b = heap_try_alloc(n); }}
+             heap_free(b, n);
+             if heap_grow(a, 10, 100) == a {{ 1 }} else {{ 0 }}
+         }}"
+    );
+    assert_eq!(run_on(&src, 3, 50_000_000), (1, String::new()));
+}
