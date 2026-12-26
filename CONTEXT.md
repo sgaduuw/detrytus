@@ -11385,8 +11385,8 @@ trylobite's log server has to outlive a machine that is out of memory:
 it drops lines and counts them, and init does not start a program again
 that ended by itself. Its Rust version uses `Vec::try_reserve`.
 
-- **It gives a `bool`,** as there is one reason to refuse: no memory for
-  as many. `false` leaves the `Vec` as it was.
+- **It gives a `bool`,** as there is one reason to refuse: no memory.
+  `false` leaves the `Vec` as it was.
 - **It is how a `Vec` grows,** so it asks for what a push would, twice
   what there was at least, and the two cannot differ. A refusal can so
   come while there is memory for `n` and not for twice as many.

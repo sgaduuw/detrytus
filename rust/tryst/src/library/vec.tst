@@ -23,8 +23,9 @@ impl[T] Vec[T] {
 
     pub fn is_empty(self) -> bool { self.len == 0 }
 
-    // How many it has memory for, those it holds among them.
-    pub fn capacity(self) -> Word { self.cap }
+    // How many it has memory for, those it holds among them: values of no
+    // size need none, so more of those than there can be.
+    pub fn capacity(self) -> Word { if self.size() == 0 { HEAP_MOST } else { self.cap } }
 
     // Makes memory for `n` more values, as many `push`es or an `append` of
     // them will want, or gives false and changes nothing if there is not

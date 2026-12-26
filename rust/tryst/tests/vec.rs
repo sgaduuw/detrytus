@@ -245,6 +245,50 @@ fn capacity_is_what_needs_no_more_memory() {
     assert_eq!(main_of(src), 0);
 }
 
+#[test]
+fn capacity_of_values_of_no_size_is_never_less_than_len() {
+    let src = "fn main() -> Word {
+            let mut v: Vec[()] = Vec::new();
+            for i in 0..50 { v.push(()); }
+            if v.capacity() - v.len() >= 1 { 1 } else { v.capacity() - v.len() }
+        }";
+    assert_eq!(run_on(src, 3, STEPS), (1, String::new()));
+}
+
+#[test]
+fn growing_by_one_makes_room_for_twice_as_many() {
+    let src = "fn main() -> Word {
+            let mut v: Vec[Word] = Vec::new();
+            assert(v.try_reserve(100));
+            let had = v.capacity();
+            for i in 0..had { v.push(i); }
+            assert(v.try_reserve(1));
+            assert(v.capacity() >= 2 * had);
+            for i in had..v.capacity() { v.push(i); }
+            let had = v.capacity();
+            v.push(1);
+            assert(v.capacity() >= 2 * had);
+            1
+        }";
+    assert_eq!(run_on(src, 3, STEPS), (1, String::new()));
+}
+
+#[test]
+fn a_block_grows_over_free_memory_that_ends_the_heap() {
+    // The same memory is there, in one piece, whether or not `w` ever was.
+    for other in ["", "{ let mut w: Vec[Tryte] = Vec::new(); assert(w.try_reserve(10000)); }"] {
+        let src = format!(
+            "fn main() -> Word {{
+                 let mut v: Vec[Tryte] = Vec::new();
+                 assert(v.try_reserve(26000));
+                 {other}
+                 if v.try_reserve(52000) {{ 1 }} else {{ 0 }}
+             }}"
+        );
+        assert_eq!(run_on(&src, 3, STEPS), (1, String::new()), "{other}");
+    }
+}
+
 /// What a refused one looked at is free again for the next.
 #[test]
 fn a_refused_try_reserve_keeps_no_memory() {

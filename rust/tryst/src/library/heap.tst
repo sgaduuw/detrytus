@@ -60,7 +60,8 @@ fn heap_free(at: Word, size: Word) {
 // The block at `at`, given for `old` trytes, made to hold `new`: there
 // when it can be, else elsewhere with its contents; or 0 if there is no
 // memory for that, the block as it was. Shrinking gives the tail back. A
-// block that ends the heap grows where it is.
+// block that ends the heap, or has only free memory after it, grows where it
+// is.
 fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     let had = heap_size(old);
     let want = heap_size(new);
@@ -69,8 +70,12 @@ fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     if want < had {
         heap_give(at + want, had - want);
     } else if want > had {
+        heap_settle();
+        let spare = heap_spare();
         // SAFETY: the lock is held.
-        if at + had == unsafe { HEAP_TOP } { heap_more(want - had); }
+        if at + had + spare == unsafe { HEAP_TOP } && spare < want - had {
+            heap_more(want - had - spare);
+        }
         if !heap_take_at(at + had, want - had) {
             to = heap_new(want);
             if to != 0 {

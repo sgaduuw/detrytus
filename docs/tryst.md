@@ -2424,7 +2424,9 @@ U+10FFFF, or U+D800 to U+DFFF) with `not a character`. What `of` and
 more than an address reaches. A program that has to outlive that asks
 first: `v.try_reserve(n)` makes memory for `n` more values, or gives
 `false` and leaves `v` as it was. After `true`, `n` pushes or an
-`append` of `n` need no more memory.
+`append` of `n` need no more memory. It asks for what a push would, twice
+what there was at least, so `false` can come while there is memory for
+`n` and not for twice as many.
 
 | `Vec[T]` | Does |
 |----------|------|
