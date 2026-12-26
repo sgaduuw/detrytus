@@ -11396,6 +11396,9 @@ that ended by itself. Its Rust version uses `Vec::try_reserve`.
   needs more yet.
 - **A push that has room makes no call.** MEASURED on 20 rows of 2,000
   pushes and 500 appends: 3,050,193 steps before, 3,502,813 with every
-  push calling `try_reserve`, 2,660,793 with the test for room in front
-  of it. trylobite's 57 Tryst programs grow from 494,638 to 500,350
-  trytes, and none takes a page more.
+  push calling `try_reserve`, 2,674,325 with the test for room in front
+  of it. trylobite's 57 Tryst programs grow from 494,638 to 501,724
+  trytes, and two of them, `sh` and `sort`, take a page more.
+- **A block grows over what is free after it to the heap's end,** not
+  only when it ends the heap itself: else the answer hung on whether
+  something above the `Vec` had ever been given and freed.
