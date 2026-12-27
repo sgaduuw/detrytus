@@ -4,8 +4,9 @@
 # Hart 0 starts hart +1, which turns paging on and loads, in ring 0, from
 # page 50, which nothing maps yet. Its handler counts each load page fault
 # in DATA and returns to the load, running no fence.vm. Once hart +1 has
-# faulted at least once, hart 0 makes page 50's leaf entry valid with a
-# plain store, and no hart runs fence.vm. Hart +1's load must then succeed:
+# faulted at least once, hart 0 writes 7 into page 60, orders it with
+# fence w, w, and makes page 50's leaf entry, mapping page 60, valid with a
+# plain store; no hart runs fence.vm. Hart +1's load must then succeed:
 # its sys hands its handler the word it read, and the handler powers off
 # with it, 7. An implementation that kept a walk that faulted, or never
 # let the store reach the walker, would leave hart +1 faulting forever.
@@ -30,6 +31,10 @@
         li    s1, DATA
 1:      lw    t0, 0(s1)                  # until it has faulted
         beqz  t0, 1b
+        li    t1, 60 * PAGE
+        li    t2, 7
+        sw    t2, 0(t1)                  # the page, before its entry
+        fence w, w
         li    t1, LEAF0 + 3 * 50
         li    t2, LEAF + R + W + A + D + 60 * PAGE
         sw    t2, 0(t1)                  # valid now, and no fence.vm
@@ -63,5 +68,3 @@ said:   li    t6, POWER
         li    t0, 50 * PAGE
         lw    a2, 0(t0)
         sys
-        .org  60 * PAGE
-        .word 7

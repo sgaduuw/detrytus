@@ -11405,12 +11405,32 @@ that ended by itself. Its Rust version uses `Vec::try_reserve`.
 
 ### 2026-12-27 · ISA 0.19: an entry made valid reaches walks with no fence
 
-One rule, approved by Eelco. A store that makes valid a page-table
-entry whose `V` trit was 0, at any level, reaches every hart's page
-walks within the time the progress axiom allows any store, with no
-`fence.vm` (isa.md 5.5 and 9.7). Every other change to an entry still
+One rule, approved by Eelco. A word store that makes valid a
+page-table entry whose `V` trit was 0, at any level, reaches every
+hart's page walks with no `fence.vm`, and brings the stores before it
+along (isa.md 5.5 and 9.7). Every other change to an entry still
 needs `fence.vm`, a permission added to a valid leaf among them, since
 a translation that succeeded may be cached without it.
+
+Three parts of the rule came from the review of its first draft, and
+Eelco approved each:
+- **Ordering.** A walk that sees the store also sees every store before
+  it in global memory order, and the accesses through the translation
+  come after them, as a dependency would order them. Without this the
+  letter allowed a walk to follow a new pointer into a table not yet
+  cleared, or a thread to read a recycled page's old contents through
+  its new entry: under 0.18 the shootdown's own fences gave that order,
+  and 0.19 removed the shootdown. A kernel now needs `fence w, w` or
+  `.rl` before the entry's store.
+- **Whole words.** Only a single-copy atomic word store counts (`sw`,
+  an AMO, `cas`, an `sc` that succeeds). A tryte store or `tmove` could
+  show `V` set before the page number, and an invalid entry may hold a
+  kernel's own data.
+- **Finitely many misses, not a time.** The progress axiom speaks of
+  global memory order, which walks are not in, so the rule says what it
+  can check: only finitely many of each hart's walks miss the store, and
+  once a hart's walk has seen it, its later walks do too (or see a later
+  store).
 
 **Why.** trylobite splits its kernel lock (its issue #234). A thread
 that touches a page another thread of its process has just mapped
