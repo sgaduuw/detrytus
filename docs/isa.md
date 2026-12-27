@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.18, **draft**. Everything here may change until the emulator
+Version 0.19, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -271,9 +271,25 @@ see some trytes of a unit written and not others, and a word that
 to it. Until 0.17 `wsum` read each word as one access.
 
 Instruction fetch and page-table walks are separate observers. Fetch is
-guaranteed to see a store, by any hart or device, only after a
-`fence.i` that the store is ordered before (7.12), and walks are
-guaranteed to see earlier stores only after `fence.vm`.
+guaranteed to see a store, by any hart or device, only after a `fence.i`
+that the store is ordered before (7.12), and walks are guaranteed to see
+a store only after a `fence.vm` that the store is ordered before, in the
+same sense, with one exception. A single-copy atomic word store (such as
+`sw`, `swm`, an AMO, `cas` or an `sc` that succeeds) that makes valid a
+page-table entry whose `V` trit was 0, at any level, needs no fence:
+only finitely many of each hart's walks miss it, and once a walk on a
+hart has seen it, that hart's later walks see it or a later store to the
+entry. A walk's read of such an entry, once it sees the store, acts as a
+load placed after the store in global memory order. The walk's later
+reads, of the table the entry points to and below, and the walking
+hart's loads and stores through the translation it finds, come after
+that read, as if by a dependency (rule 7); the load value axiom then has
+them see each store that precedes the entry's, or a later one to the
+same trytes. So stores ordered before the entry's, by `fence w, w` or by
+the entry's store carrying `rl` (rule 4), are published with it: a table
+the entry points to, and a page it maps (9.7). Fetch through the
+translation is not covered: it still needs `fence.i` (7.12). Until 0.19
+that store too needed `fence.vm`.
 
 Sequential consistency is one legal outcome, so an emulator that runs
 harts one instruction at a time with no store buffering conforms
@@ -1454,8 +1470,28 @@ there.
 An implementation may cache the leaf entry of any translation that
 succeeded, tagged with the current ASID, or with no ASID when `G = +`,
 and may keep it until `fence.vm` removes it. It never caches a walk that
-faulted. So after changing an entry the kernel runs `fence.vm`, and
-switching `ptbr` to a different ASID needs none.
+faulted. So after changing an entry that a translation may have
+succeeded through, a permission added to a valid leaf among them, the
+kernel runs `fence.vm` on every hart that may hold it (5.6, Remote
+flushes), and switching `ptbr` to a different ASID needs none.
+
+Making valid an entry whose `V` trit was 0, with one single-copy atomic
+word store, needs no fence on any hart (5.5). The kernel fills the page
+or table the entry maps first and orders those stores before the
+entry's, with `fence w, w` (`fence wi, w` after the read that shows the
+command done, for a page a device filled) or by giving the entry's store
+`rl`; a walk that finds the entry then finds them too, and so do the
+loads and stores through it. Fetch from the page still needs `fence.i`
+on each hart that may run it (7.12). Until the store reaches a hart's
+walks, a walk there, the storing hart's own included, may still fault on
+the address. That walk is not kept, so a kernel treats a page fault on
+an address whose entry is valid by then as spurious and returns to the
+access, which walks again; the walks that miss the store are finitely
+many. A store of less than a word to an entry a walk can reach gives
+walks no guarantee: a walk may see the entry torn, valid with part of
+its page number, and use it before any fence, so a kernel makes such an
+entry valid with one word store. A table no walk reaches yet may be
+written any way; the store that links it in publishes it.
 
 `fence.vm rs1, rs2` removes cached translations:
 

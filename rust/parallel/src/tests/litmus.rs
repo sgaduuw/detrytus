@@ -356,18 +356,28 @@ static CASES: &[Case] = &[
         twin: Some(&[&[St(X, 1), Fence(W, W), St(Y, 1)], &[Await(Y), Ld(X)]]),
         forbidden: |o| o.r[1][1] == 0,
     },
-    // A page walk that finds an entry another hart stored after a fence
-    // sees the table it points to. The ISA does not promise this: walks
-    // are separate observers, sure to see earlier stores only after
-    // `fence.vm` (isa.md 5.5), and rule 7 is not theirs. It pins the
-    // emulator's own walk, whose load is Acquire (`PackedRam::walk_load`).
+    // A page walk that finds an entry another hart made valid after a
+    // fence sees the table it points to (isa.md 5.5, since 0.19). The
+    // emulator gives it by its walk's Acquire load (`PackedRam::walk_load`).
     Case {
         name: "MP+fence w,w+page walk",
-        rule: "emulator: walk_load is Acquire",
+        rule: "5.5 walks, 0.19",
         miri: true,
         tries: 200_000,
         reset: &[&[St(Y, 0)], &[St(X, 0)]],
         harts: &[&[St(X, 1), Fence(W, W), St(Y, 1)], &[WalkAwait(Y), Walk(X)]],
+        twin: Some(&[&[St(X, 1), Fence(W, W), St(Y, 1)], &[Await(Y), Ld(X)]]),
+        forbidden: |o| o.r[1][1] == 0,
+    },
+    // The same, then a load through the translation the walk found: it
+    // sees the page filled before the entry (isa.md 5.5, since 0.19).
+    Case {
+        name: "MP+fence w,w+page walk+load",
+        rule: "5.5 walks, 0.19, LV",
+        miri: true,
+        tries: 200_000,
+        reset: &[&[St(Y, 0)], &[St(X, 0)]],
+        harts: &[&[St(X, 1), Fence(W, W), St(Y, 1)], &[WalkAwait(Y), Ld(X)]],
         twin: Some(&[&[St(X, 1), Fence(W, W), St(Y, 1)], &[Await(Y), Ld(X)]]),
         forbidden: |o| o.r[1][1] == 0,
     },

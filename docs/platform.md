@@ -326,6 +326,7 @@ parts below say what to rely on instead.
 | `sc` after the hart's own store to the reserved word | can succeed | may fail |
 | `sc` after its address moved to another physical word | stores to the new word | fails |
 | Code another hart wrote | seen at once (under `--strict-fence-i`, a word a hart decoded is seen only after its `fence.i`) | seen after `fence.i`; sooner only as a best effort |
+| A page-table entry another hart made valid (isa.md 9.7) | seen by the next walk | seen once the host's memory shows the store: each walk reads each entry afresh, an acquire load of the word |
 | `time` | the round count | microseconds of the host's monotonic clock |
 | Block and network commands | finish after their stated rounds (by default; `--device-latency`, Options) | finish after parallel mode's own figures, in microseconds of host time (by default; Time and devices) |
 | `wfi`, `wrs` | sit rounds out; time skips when every hart waits | the host thread sleeps until woken |
@@ -421,8 +422,9 @@ code's loads, stores and fences, as a program makes them under
 measured: the interpreter's work between two accesses hides it. Each
 case also checks that its harts ran next to nothing interpreted: at most
 one instruction per 100 tries, where a shape not compiled would cost
-several a try. `fence.i` and a page walk have no guest form, so those two
-cases run at the Port only (CONTEXT.md, #114 stage 5, PR 5).
+several a try. `fence.i` and a page walk have no guest form, so the
+`fence.i` case and the two page walk cases run at the Port only
+(CONTEXT.md, #114 stage 5, PR 5).
 
 Device accesses are over-ordered in parallel mode. Every access to a
 device takes one lock, the device reads a command's RAM under it, and
@@ -1291,5 +1293,7 @@ The TLB keeps every successful translation until `fence.vm` removes it
 and never evicts one on its own, the strictest behaviour `isa.md` 9.7
 allows. A kernel that forgets a `fence.vm` after changing an entry sees
 the stale translation at once, rather than on a machine whose TLB
-happens to evict sooner. `examples/paging.s` builds a page table and
+happens to evict sooner. A walk that faulted is never kept, so an
+entry made valid from `V` 0 needs no `fence.vm` (isa.md 9.7, since
+0.19). `examples/paging.s` builds a page table and
 runs a user program through it.

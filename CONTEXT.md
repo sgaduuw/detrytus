@@ -6808,7 +6808,8 @@ core is that rare, so the reader-side cases are not validated here
 | tfill beside an st | atomicity, 7.14 | yes | 155,578 to 164,587 |
 
 Two rows need a word (Granny's review):
-- **The page walk case pins the emulator, not the ISA.** isa.md 5.5
+- **The page walk case pins the emulator, not the ISA** (until ISA
+  0.19, which promises it: see the entry "ISA 0.19" below). isa.md 5.5
   makes walks separate observers, sure to see earlier stores only
   after `fence.vm`, and rule 7 does not cover them. The case pins that
   `PackedRam::walk_load` is Acquire, so a walk that finds an entry
@@ -11402,3 +11403,77 @@ that ended by itself. Its Rust version uses `Vec::try_reserve`.
 - **A block grows over what is free after it to the heap's end,** not
   only when it ends the heap itself: else the answer hung on whether
   something above the `Vec` had ever been given and freed.
+
+### 2026-12-27 · ISA 0.19: an entry made valid reaches walks with no fence
+
+One rule, approved by Eelco. A word store that makes valid a
+page-table entry whose `V` trit was 0, at any level, reaches every
+hart's page walks with no `fence.vm`, and brings the stores before it
+along (isa.md 5.5 and 9.7). Every other change to an entry still
+needs `fence.vm`, a permission added to a valid leaf among them, since
+a translation that succeeded may be cached without it.
+
+Three parts of the rule came from the review of its first draft, and
+Eelco approved each:
+- **Ordering.** A walk, and the accesses through the translation it
+  finds, see the stores before the entry's (isa.md 5.5). Without this
+  the letter allowed a walk to follow a new pointer into a table not yet
+  cleared, or a thread to read a recycled page's old contents through
+  its new entry: under 0.18 the shootdown's own fences gave that order,
+  and 0.19 removed the shootdown. A kernel now needs `fence w, w` before
+  the entry's store (`fence wi, w` for a page a device filled), or `rl`
+  on it, which covers both. Fetch is not covered: a new executable page
+  still needs `fence.i` (7.12), as before.
+- **Whole words.** Only a single-copy atomic word store counts (such as
+  `sw`, `swm`, an AMO, `cas`, an `sc` that succeeds). A tryte store or
+  `tmove` could show `V` set before the page number, and an invalid
+  entry may hold a kernel's own data.
+- **Finitely many misses, not a time.** The progress axiom speaks of
+  global memory order, which walks are not in (only the read that sees
+  the store, and the walk's reads after it, are placed in it, by the
+  ordering part), so the rule says what it can check: only finitely many
+  of each hart's walks miss the store, and once a hart's walk has seen
+  it, its later walks do too (or see a later store).
+
+**Why.** trylobite splits its kernel lock (its issue #234). A thread
+that touches a page another thread of its process has just mapped
+walks to that entry, and under 0.18 nothing promised the walk would
+see it until the walking hart ran `fence.vm`: the hart faults, and a
+kernel that took the fault as real ends the process. The kernel
+lock never helped, since it orders nothing for a walk. The
+alternative is a shootdown, or `fence.vm` on every fault retry, on
+every map. RISC-V met the same problem and added the guarantee as an
+optional extension (Svvptc, from memory, not checked); here it is a
+base rule, because section 7 keeps one profile, and because it adds no
+instruction, only a promise the emulator already kept.
+
+**A fault can still happen** until the store reaches the walker, on the
+storing hart too; the kernel retries it as spurious (9.7). The retries
+are finite, not bounded in time.
+
+**The emulator already conformed** (TRACED: mmu.rs `translate` and
+`walk`, packed.rs `walk_load`, hart.rs's decoded-code window; the
+JIT's page slots from their doc comments and the threads test, not
+read through). Walks read RAM directly, in parallel mode as an
+acquire load of each entry's word, afresh at every walk; the TLB, the cache of checks passed,
+the decoded-code window and the JIT's page slots hold only
+translations that succeeded. Rounds mode shows the store to the next
+walk; parallel mode as soon as the host's memory does
+(docs/platform.md's table now says so).
+
+**Tests** (MEASURED, red first against a core whose TLB kept a walk
+that faulted, as an entry with no permissions):
+conformance/paging/walks.toml, a handler on one hart that makes the
+entry valid and returns to the load (one fault, then the word), and
+conformance/paging/valid_seen.s, hart 0 making valid the entry hart +1
+keeps faulting on: both failed against that core, the second at its
+step limit on both RAM layouts, and no other case changed.
+rust/cli/tests/threads.rs runs the second under `--threads`, compiled
+and interpreted; against that core it ran past its 30 s limit.
+
+The litmus case "MP+fence w,w+page walk+load" has not been seen to fail
+(MEASURED: natively on arm64 a Relaxed `walk_load` left both walk cases
+at 0 forbidden outcomes). Natively the mutant could show only rarely,
+if ever (REASONED: arm64 may reorder the two loads); Miri caught it for
+the older walk case, and was not run for this change.
+

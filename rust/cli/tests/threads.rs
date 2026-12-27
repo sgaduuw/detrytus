@@ -348,3 +348,21 @@ fn an_unhandled_trap_is_told_as_in_rounds_mode() {
     assert!(rounds.2.contains("detrytus: unhandled trap: "), "{:?}", rounds.2);
     assert_eq!((threads.0, &threads.2), (rounds.0, &rounds.2));
 }
+
+/// A leaf entry made valid on one hart reaches another hart's walks with
+/// no `fence.vm` (isa.md 5.5 and 9.7), on host threads as in rounds:
+/// conformance/paging/valid_seen.s, whose hart +1 faults until it sees
+/// the store and powers off with the word it then reads. A walker that
+/// never saw the store would run past `GIVE_UP`.
+#[test]
+fn a_newly_valid_entry_reaches_another_harts_walks() {
+    let file = "conformance/paging/valid_seen.s";
+    for jit in [true, false] {
+        let mut args = vec!["run", file, "--harts", "3", "--threads"];
+        if !jit {
+            args.push("--no-jit");
+        }
+        let (status, _, stderr) = detrytus(&args);
+        assert_eq!(status, 7, "{args:?}: {stderr:?}");
+    }
+}
