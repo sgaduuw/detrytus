@@ -11420,10 +11420,12 @@ Eelco approved each:
   letter allowed a walk to follow a new pointer into a table not yet
   cleared, or a thread to read a recycled page's old contents through
   its new entry: under 0.18 the shootdown's own fences gave that order,
-  and 0.19 removed the shootdown. A kernel now needs `fence w, w` or
-  `.rl` before the entry's store.
-- **Whole words.** Only a single-copy atomic word store counts (`sw`,
-  an AMO, `cas`, an `sc` that succeeds). A tryte store or `tmove` could
+  and 0.19 removed the shootdown. A kernel now needs `fence w, w` before
+  the entry's store, or `rl` on it (`fence i, w` too for a page a
+  device filled). Fetch is not covered: a new executable page still
+  needs `fence.i` (7.12), as before.
+- **Whole words.** Only a single-copy atomic word store counts (such
+  as `sw`, `swm`, an AMO, `cas`, an `sc` that succeeds). A tryte store or `tmove` could
   show `V` set before the page number, and an invalid entry may hold a
   kernel's own data.
 - **Finitely many misses, not a time.** The progress axiom speaks of
