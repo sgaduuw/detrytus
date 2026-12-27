@@ -11415,19 +11415,15 @@ a translation that succeeded may be cached without it.
 
 Three parts of the rule came from the review of its first draft, and
 Eelco approved each:
-- **Ordering.** The walk's read that sees the store acts as a load
-  after it in global memory order; the walk's later reads (of the
-  table a new pointer points to) and the accesses through the
-  translation follow that read as a dependency would, so the load value
-  axiom has them see each store before the entry's, or a later one to
-  the same trytes. Without this the letter allowed a walk to follow a
-  new pointer into a table not yet cleared, or a thread to read a
-  recycled page's old contents through its new entry: under 0.18 the
-  shootdown's own fences gave that order, and 0.19 removed the
-  shootdown. A kernel now needs `fence w, w` before the entry's store
-  (`fence wi, w` for a page a device filled), or `rl` on it, which
-  covers both. Fetch is not covered: a new executable page still needs
-  `fence.i` (7.12), as before.
+- **Ordering.** A walk, and the accesses through the translation it
+  finds, see the stores before the entry's (isa.md 5.5). Without this
+  the letter allowed a walk to follow a new pointer into a table not yet
+  cleared, or a thread to read a recycled page's old contents through
+  its new entry: under 0.18 the shootdown's own fences gave that order,
+  and 0.19 removed the shootdown. A kernel now needs `fence w, w` before
+  the entry's store (`fence wi, w` for a page a device filled), or `rl`
+  on it, which covers both. Fetch is not covered: a new executable page
+  still needs `fence.i` (7.12), as before.
 - **Whole words.** Only a single-copy atomic word store counts (such as
   `sw`, `swm`, an AMO, `cas`, an `sc` that succeeds). A tryte store or
   `tmove` could show `V` set before the page number, and an invalid
@@ -11451,12 +11447,9 @@ optional extension (Svvptc, from memory, not checked); here it is a
 base rule, because section 7 keeps one profile, and because it adds no
 instruction, only a promise the emulator already kept.
 
-**A fault can still happen.** Until the store reaches the walker, a
-walk may fault, on the storing hart too. A walk that faulted is never
-kept (9.7, unchanged), so the kernel's part is to treat a page fault on
-an address whose entry is valid by then as spurious and retry the
-access. The rule makes the retries finite; it does not remove them
-or bound them in time.
+**A fault can still happen** until the store reaches the walker, on the
+storing hart too; the kernel retries it as spurious (9.7). The retries
+are finite, not bounded in time.
 
 **The emulator already conformed** (TRACED: mmu.rs `translate` and
 `walk`, packed.rs `walk_load`, hart.rs's decoded-code window; the

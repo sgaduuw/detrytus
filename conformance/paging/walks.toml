@@ -2,11 +2,12 @@
 # faulted is not kept, and a store that makes an entry valid, a leaf or a
 # pointer, reaches walks with no fence.vm: on the hart that stored it
 # (a leaf and a pointer) and on another (a leaf).
+#
+# s1 = 1 in the one-hart cases pins detrytus, whose own walks see its
+# store at once; the ISA allows finitely many misses.
 
 [[case]]
 name = "a newly valid entry is seen on the faulting hart's retry"
-# s1 = 1 pins detrytus, whose own walks see its store at once; the
-# ISA allows finitely many misses.
 # The handler makes page 50's entry valid with a plain store and returns
 # to the load, with no fence.vm: the load runs again and succeeds, after
 # one fault.
@@ -55,8 +56,6 @@ expect.exit_code = 7
 
 [[case]]
 name = "a newly valid pointer entry is seen on the faulting hart's retry"
-# s1 = 1 pins detrytus, whose own walks see its store at once; the
-# ISA allows finitely many misses.
 # Mid entry 1 starts invalid; LEAF1 already maps page SUPER + 5. The
 # handler makes mid entry 1 a pointer to LEAF1 with a plain store and
 # returns to the load, with no fence.vm: one fault, then the word.
