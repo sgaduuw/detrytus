@@ -1,0 +1,51 @@
+# What page-table walks see (docs/isa.md 5.5 and 9.7): a walk that
+# faulted is not kept, and a store that makes a leaf entry valid reaches
+# walks with no fence.vm, on the hart that stored it and on another.
+
+[[case]]
+name = "a newly valid entry is seen on the faulting hart's retry"
+# The handler makes page 50's entry valid with a plain store and returns
+# to the load, with no fence.vm: the load runs again and succeeds, after
+# one fault.
+program = '''
+        .include "tables.s"
+        .equ  PTBR, 1 + ROOT * PAGE
+        li    t0, PTBR
+        csrw  ptbr, t0
+        la    t0, handler
+        csrw  mtvec, t0
+        li    t0, CODE * PAGE
+        csrw  mtpc, t0
+        li    t0, 0
+        csrw  mtstatus, t0
+        li    s1, 0
+        tret
+handler:
+        csrr  a0, mtcause
+        li    t3, 7                      # a load page fault
+        bne   a0, t3, 1f
+        addi  s1, s1, 1
+        li    t3, LEAF0 + 3 * 50
+        li    t4, LEAF + R + W + A + D + 60 * PAGE
+        sw    t4, 0(t3)                  # valid now, and no fence.vm
+        tret
+1:      li    t6, -39366
+        sw    a0, 0(t6)
+
+        .org  LEAF0 + 3 * CODE
+        .word LEAF + R + X + A + CODE * PAGE
+        .org  CODE * PAGE
+        li    t0, 50 * PAGE
+        lw    a2, 0(t0)
+        sys
+        .org  60 * PAGE
+        .word 7
+'''
+expect.exit_code = 4
+expect.registers = { a2 = 7, s1 = 1 }
+
+[[case]]
+name = "a newly valid entry is seen by another hart's walks"
+source = "valid_seen.s"
+harts = 3
+expect.exit_code = 7

@@ -11402,3 +11402,51 @@ that ended by itself. Its Rust version uses `Vec::try_reserve`.
 - **A block grows over what is free after it to the heap's end,** not
   only when it ends the heap itself: else the answer hung on whether
   something above the `Vec` had ever been given and freed.
+
+### 2026-12-27 · ISA 0.19: an entry made valid reaches walks with no fence
+
+One rule, approved by Eelco. A store that makes valid a page-table
+entry whose `V` trit was 0, at any level, reaches every hart's page
+walks within the time the progress axiom allows any store, with no
+`fence.vm` (isa.md 5.5 and 9.7). Every other change to an entry still
+needs `fence.vm`, a permission added to a valid leaf among them, since
+a translation that succeeded may be cached without it.
+
+**Why.** trylobite splits its kernel lock (its issue #234). A thread
+that touches a page another thread of its process has just mapped
+walks to that entry, and under 0.18 nothing promised the walk would
+see it until the walking hart ran `fence.vm`: the hart faults, and a
+kernel that took the fault as real ends the process. The kernel
+lock never helped, since it orders nothing for a walk. The
+alternative is a shootdown, or `fence.vm` on every fault retry, on
+every map. RISC-V met the same problem and added the guarantee as an
+optional extension (Svvptc, from memory, not checked); here it is a
+base rule, because section 7 keeps one profile, and because it adds no
+instruction, only a promise the emulator already kept.
+
+**A fault can still happen.** Until the store reaches the walker, a
+walk may fault, on the storing hart too. A walk that faulted is never
+kept (9.7, unchanged), so the kernel's part is to treat a page fault on
+an address whose entry is valid by then as spurious and retry the
+access. The rule bounds the retries; it does not remove them.
+
+**The emulator already conformed** (TRACED: mmu.rs `translate` and
+`walk`, packed.rs `shared_word`, hart.rs's decoded-code window; the
+JIT's page slots from their doc comments and the threads test, not
+read through). Walks read RAM directly, in parallel mode as a
+relaxed atomic load of the word; the TLB, the cache of checks passed,
+the decoded-code window and the JIT's page slots hold only
+translations that succeeded. Rounds mode shows the store to the next
+walk; parallel mode as soon as the host's memory does
+(docs/platform.md's table now says so).
+
+**Tests** (MEASURED, red first against a core whose TLB kept a walk
+that faulted, as an entry with no permissions):
+conformance/paging/walks.toml, a handler on one hart that makes the
+entry valid and returns to the load (one fault, then the word), and
+conformance/paging/valid_seen.s, hart 0 making valid the entry hart +1
+keeps faulting on: both failed against that core, the second at its
+step limit on both RAM layouts, and no other case changed.
+rust/cli/tests/threads.rs runs the second under `--threads`, compiled
+and interpreted; against that core it ran past its 30 s limit.
+

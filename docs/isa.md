@@ -1,6 +1,6 @@
 # detrytus ISA
 
-Version 0.18, **draft**. Everything here may change until the emulator
+Version 0.19, **draft**. Everything here may change until the emulator
 has run real programs against it. Sections marked *sketch* record a
 direction, not a rule.
 
@@ -271,9 +271,13 @@ see some trytes of a unit written and not others, and a word that
 to it. Until 0.17 `wsum` read each word as one access.
 
 Instruction fetch and page-table walks are separate observers. Fetch is
-guaranteed to see a store, by any hart or device, only after a
-`fence.i` that the store is ordered before (7.12), and walks are
-guaranteed to see earlier stores only after `fence.vm`.
+guaranteed to see a store, by any hart or device, only after a `fence.i`
+that the store is ordered before (7.12), and walks are guaranteed to see
+a store only after a `fence.vm` that the store is ordered before, with
+one exception: a store that makes valid a page-table entry whose `V`
+trit was 0, at any level, reaches every hart's walks with no fence,
+within the time the progress axiom allows any store (9.7). Until 0.19
+that store too needed `fence.vm`.
 
 Sequential consistency is one legal outcome, so an emulator that runs
 harts one instruction at a time with no store buffering conforms
@@ -1454,8 +1458,17 @@ there.
 An implementation may cache the leaf entry of any translation that
 succeeded, tagged with the current ASID, or with no ASID when `G = +`,
 and may keep it until `fence.vm` removes it. It never caches a walk that
-faulted. So after changing an entry the kernel runs `fence.vm`, and
-switching `ptbr` to a different ASID needs none.
+faulted. So after changing an entry that a walk may have succeeded on,
+the kernel runs `fence.vm` on every hart that may hold it (5.5, Remote
+flushes), and switching `ptbr` to a different ASID needs none.
+
+Making valid an entry whose `V` trit was 0 needs no fence: the store
+reaches every hart's walks on its own (5.5). Until it does, a walk on
+any hart, the storing hart's own included, may still fault on the
+address. That walk is not kept, so a kernel treats a page fault on an
+address whose entry is valid by then as spurious and returns to the
+access, which walks again. Any other change, a permission added to a
+valid leaf among them, still needs `fence.vm`.
 
 `fence.vm rs1, rs2` removes cached translations:
 
