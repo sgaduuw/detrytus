@@ -422,8 +422,9 @@ code's loads, stores and fences, as a program makes them under
 measured: the interpreter's work between two accesses hides it. Each
 case also checks that its harts ran next to nothing interpreted: at most
 one instruction per 100 tries, where a shape not compiled would cost
-several a try. `fence.i` and a page walk have no guest form, so those three
-cases run at the Port only (CONTEXT.md, #114 stage 5, PR 5).
+several a try. `fence.i` and a page walk have no guest form, so the
+`fence.i` case and the two page walk cases run at the Port only
+(CONTEXT.md, #114 stage 5, PR 5).
 
 Device accesses are over-ordered in parallel mode. Every access to a
 device takes one lock, the device reads a command's RAM under it, and

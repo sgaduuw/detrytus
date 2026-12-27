@@ -11425,7 +11425,7 @@ Eelco approved each:
   recycled page's old contents through its new entry: under 0.18 the
   shootdown's own fences gave that order, and 0.19 removed the
   shootdown. A kernel now needs `fence w, w` before the entry's store
-  (`fence iw, w` for a page a device filled), or `rl` on it, which
+  (`fence wi, w` for a page a device filled), or `rl` on it, which
   covers both. Fetch is not covered: a new executable page still needs
   `fence.i` (7.12), as before.
 - **Whole words.** Only a single-copy atomic word store counts (such as
@@ -11434,10 +11434,10 @@ Eelco approved each:
   entry may hold a kernel's own data.
 - **Finitely many misses, not a time.** The progress axiom speaks of
   global memory order, which walks are not in (only the read that sees
-  the store is placed in it, by the ordering part), so the rule says
-  what it can check: only finitely many of each hart's walks miss the
-  store, and once a hart's walk has seen it, its later walks do too (or
-  see a later store).
+  the store, and the walk's reads after it, are placed in it, by the
+  ordering part), so the rule says what it can check: only finitely many
+  of each hart's walks miss the store, and once a hart's walk has seen
+  it, its later walks do too (or see a later store).
 
 **Why.** trylobite splits its kernel lock (its issue #234). A thread
 that touches a page another thread of its process has just mapped
@@ -11480,6 +11480,7 @@ and interpreted; against that core it ran past its 30 s limit.
 
 The litmus case "MP+fence w,w+page walk+load" has not been seen to fail
 (MEASURED: natively on arm64 a Relaxed `walk_load` left both walk cases
-at 0 forbidden outcomes). Like the older walk case, only Miri can catch
-that mutant, and Miri was not run for this change (REASONED: it should).
+at 0 forbidden outcomes). Natively the mutant could show only rarely,
+if ever (REASONED: arm64 may reorder the two loads); Miri caught it for
+the older walk case, and was not run for this change.
 

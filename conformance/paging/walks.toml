@@ -1,7 +1,7 @@
 # What page-table walks see (docs/isa.md 5.5 and 9.7): a walk that
 # faulted is not kept, and a store that makes an entry valid, a leaf or a
-# pointer, reaches walks with no fence.vm, on the hart that stored it
-# and on another.
+# pointer, reaches walks with no fence.vm: on the hart that stored it
+# (a leaf and a pointer) and on another (a leaf).
 
 [[case]]
 name = "a newly valid entry is seen on the faulting hart's retry"

@@ -288,7 +288,7 @@ them see each store that precedes the entry's, or a later one to the
 same trytes. So stores ordered before the entry's, by `fence w, w` or by
 the entry's store carrying `rl` (rule 4), are published with it: a table
 the entry points to, and a page it maps. A page a device filled is
-ordered by `rl` too, or by `fence iw, w` after the read that shows the
+ordered by `rl` too, or by `fence wi, w` after the read that shows the
 command done (9.7). Fetch through the translation is not covered: it
 still needs `fence.i` (7.12). Until 0.19 that store too needed
 `fence.vm`.
@@ -1480,22 +1480,22 @@ needs none.
 Making valid an entry whose `V` trit was 0, with one single-copy atomic
 word store, needs no fence on any hart (5.5). The kernel fills the page
 or table the entry maps first and orders those stores before the
-entry's, with `fence w, w` (`fence iw, w` for a page a device filled) or
-by giving the entry's store `rl`; a walk that finds the entry then finds
-them too, and so do the loads and stores through it. Fetch from the page
-still needs `fence.i` on each hart that may run it (7.12). Until the
-store reaches a hart's walks, a walk there, the storing hart's own
-included, may still fault on the address. That walk is not kept, so a
-kernel treats a page fault on an address whose entry is valid by then as
-spurious and returns to the access, which walks again; the walks that
-miss the store are finitely many. Any other change to an entry that a
-translation may have succeeded through, a permission added to a valid
-leaf among them, still needs `fence.vm`. A store of less than a word to
-an entry a walk can reach gives walks no guarantee: a walk may see the
-entry torn, valid with part of its page number, and use it before any
-fence, so a kernel makes such an entry valid with one word store. A
-table no walk reaches yet may be written any way; the store that links
-it in publishes it.
+entry's, with `fence w, w` (`fence wi, w` after the read that shows the
+command done, for a page a device filled) or by giving the entry's store
+`rl`; a walk that finds the entry then finds them too, and so do the
+loads and stores through it. Fetch from the page still needs `fence.i`
+on each hart that may run it (7.12). Until the store reaches a hart's
+walks, a walk there, the storing hart's own included, may still fault on
+the address. That walk is not kept, so a kernel treats a page fault on
+an address whose entry is valid by then as spurious and returns to the
+access, which walks again; the walks that miss the store are finitely
+many. Any other change to an entry that a translation may have succeeded
+through, a permission added to a valid leaf among them, still needs
+`fence.vm`. A store of less than a word to an entry a walk can reach
+gives walks no guarantee: a walk may see the entry torn, valid with part
+of its page number, and use it before any fence, so a kernel makes such
+an entry valid with one word store. A table no walk reaches yet may be
+written any way; the store that links it in publishes it.
 
 `fence.vm rs1, rs2` removes cached translations:
 
