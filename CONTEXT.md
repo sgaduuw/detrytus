@@ -6808,7 +6808,8 @@ core is that rare, so the reader-side cases are not validated here
 | tfill beside an st | atomicity, 7.14 | yes | 155,578 to 164,587 |
 
 Two rows need a word (Granny's review):
-- **The page walk case pins the emulator, not the ISA.** isa.md 5.5
+- **The page walk case pins the emulator, not the ISA** (until ISA
+  0.19, which promises it: see the entry "ISA 0.19" below). isa.md 5.5
   makes walks separate observers, sure to see earlier stores only
   after `fence.vm`, and rule 7 does not cover them. The case pins that
   `PackedRam::walk_load` is Acquire, so a walk that finds an entry
@@ -11414,25 +11415,29 @@ a translation that succeeded may be cached without it.
 
 Three parts of the rule came from the review of its first draft, and
 Eelco approved each:
-- **Ordering.** A walk that sees the store also sees every store before
-  it in global memory order, and the accesses through the translation
-  come after them, as a dependency would order them. Without this the
-  letter allowed a walk to follow a new pointer into a table not yet
-  cleared, or a thread to read a recycled page's old contents through
-  its new entry: under 0.18 the shootdown's own fences gave that order,
-  and 0.19 removed the shootdown. A kernel now needs `fence w, w` before
-  the entry's store, or `rl` on it (`fence i, w` too for a page a
-  device filled). Fetch is not covered: a new executable page still
-  needs `fence.i` (7.12), as before.
-- **Whole words.** Only a single-copy atomic word store counts (such
-  as `sw`, `swm`, an AMO, `cas`, an `sc` that succeeds). A tryte store or `tmove` could
-  show `V` set before the page number, and an invalid entry may hold a
-  kernel's own data.
+- **Ordering.** The walk's read that sees the store acts as a load
+  after it in global memory order; the walk's later reads (of the
+  table a new pointer points to) and the accesses through the
+  translation follow that read as a dependency would, so the load value
+  axiom has them see each store before the entry's, or a later one to
+  the same trytes. Without this the letter allowed a walk to follow a
+  new pointer into a table not yet cleared, or a thread to read a
+  recycled page's old contents through its new entry: under 0.18 the
+  shootdown's own fences gave that order, and 0.19 removed the
+  shootdown. A kernel now needs `fence w, w` before the entry's store
+  (`fence iw, w` for a page a device filled), or `rl` on it, which
+  covers both. Fetch is not covered: a new executable page still needs
+  `fence.i` (7.12), as before.
+- **Whole words.** Only a single-copy atomic word store counts (such as
+  `sw`, `swm`, an AMO, `cas`, an `sc` that succeeds). A tryte store or
+  `tmove` could show `V` set before the page number, and an invalid
+  entry may hold a kernel's own data.
 - **Finitely many misses, not a time.** The progress axiom speaks of
-  global memory order, which walks are not in, so the rule says what it
-  can check: only finitely many of each hart's walks miss the store, and
-  once a hart's walk has seen it, its later walks do too (or see a later
-  store).
+  global memory order, which walks are not in (only the read that sees
+  the store is placed in it, by the ordering part), so the rule says
+  what it can check: only finitely many of each hart's walks miss the
+  store, and once a hart's walk has seen it, its later walks do too (or
+  see a later store).
 
 **Why.** trylobite splits its kernel lock (its issue #234). A thread
 that touches a page another thread of its process has just mapped
@@ -11472,4 +11477,9 @@ keeps faulting on: both failed against that core, the second at its
 step limit on both RAM layouts, and no other case changed.
 rust/cli/tests/threads.rs runs the second under `--threads`, compiled
 and interpreted; against that core it ran past its 30 s limit.
+
+The litmus case "MP+fence w,w+page walk+load" has not been seen to fail
+(MEASURED: natively on arm64 a Relaxed `walk_load` left both walk cases
+at 0 forbidden outcomes). Like the older walk case, only Miri can catch
+that mutant, and Miri was not run for this change (REASONED: it should).
 

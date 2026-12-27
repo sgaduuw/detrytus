@@ -33,9 +33,8 @@
 //!
 //! What the guest forms leave out or change:
 //! - `fence.i`, a fetch and a page walk's load have no guest form, so
-//!   "MP+fence w,w+fence.i" and "MP+fence w,w+page walk" run at the Port
-//!   only: `fence.i` is never compiled, and a walk needs paging, for an
-//!   emulator property the Port case pins.
+//!   "MP+fence w,w+fence.i" and the two page walk cases run at the Port
+//!   only: `fence.i` is never compiled, and a walk needs paging.
 //! - A twin's `fence` with empty sets is a raw word: the assembler
 //!   refuses empty sets. Compiled, it still calls the memory's `fence`,
 //!   which does nothing for it, so the twin makes the calls a build
