@@ -11428,13 +11428,14 @@ instruction, only a promise the emulator already kept.
 walk may fault, on the storing hart too. A walk that faulted is never
 kept (9.7, unchanged), so the kernel's part is to treat a page fault on
 an address whose entry is valid by then as spurious and retry the
-access. The rule bounds the retries; it does not remove them.
+access. The rule makes the retries finite; it does not remove them
+or bound them in time.
 
 **The emulator already conformed** (TRACED: mmu.rs `translate` and
-`walk`, packed.rs `shared_word`, hart.rs's decoded-code window; the
+`walk`, packed.rs `walk_load`, hart.rs's decoded-code window; the
 JIT's page slots from their doc comments and the threads test, not
-read through). Walks read RAM directly, in parallel mode as a
-relaxed atomic load of the word; the TLB, the cache of checks passed,
+read through). Walks read RAM directly, in parallel mode as an
+acquire load of each entry's word, afresh at every walk; the TLB, the cache of checks passed,
 the decoded-code window and the JIT's page slots hold only
 translations that succeeded. Rounds mode shows the store to the next
 walk; parallel mode as soon as the host's memory does

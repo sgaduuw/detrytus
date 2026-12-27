@@ -49,3 +49,48 @@ name = "a newly valid entry is seen by another hart's walks"
 source = "valid_seen.s"
 harts = 3
 expect.exit_code = 7
+
+[[case]]
+name = "a newly valid pointer entry is seen on the faulting hart's retry"
+# Mid entry 1 starts invalid; LEAF1 already maps page SUPER + 5. The
+# handler makes mid entry 1 a pointer to LEAF1 with a plain store and
+# returns to the load, with no fence.vm: one fault, then the word.
+program = '''
+        .include "tables.s"
+        .equ  PTBR, 1 + ROOT * PAGE
+        li    t0, PTBR
+        csrw  ptbr, t0
+        la    t0, handler
+        csrw  mtvec, t0
+        li    t0, CODE * PAGE
+        csrw  mtpc, t0
+        li    t0, 0
+        csrw  mtstatus, t0
+        li    s1, 0
+        tret
+handler:
+        csrr  a0, mtcause
+        li    t3, 7                      # a load page fault
+        bne   a0, t3, 1f
+        addi  s1, s1, 1
+        li    t3, MID1
+        li    t4, PTR + LEAF1
+        sw    t4, 0(t3)                  # valid now, and no fence.vm
+        tret
+1:      li    t6, -39366
+        sw    a0, 0(t6)
+
+        .org  LEAF0 + 3 * CODE
+        .word LEAF + R + X + A + CODE * PAGE
+        .org  LEAF1 + 3 * 5
+        .word LEAF + R + W + A + D + 60 * PAGE
+        .org  CODE * PAGE
+        li    t0, (SUPER + 5) * PAGE
+        lw    a2, 0(t0)
+        sys
+        .org  60 * PAGE
+        .word 7
+'''
+expect.exit_code = 4
+expect.registers = { a2 = 7, s1 = 1 }
+

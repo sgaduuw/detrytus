@@ -6,10 +6,9 @@
 # in DATA and returns to the load, running no fence.vm. Once hart +1 has
 # faulted at least once, hart 0 makes page 50's leaf entry valid with a
 # plain store, and no hart runs fence.vm. Hart +1's load must then succeed:
-# its sys hands its handler the word it read, which the handler keeps and
-# stops the hart, and hart 0 powers off with it, 7. An implementation that
-# kept a walk that faulted, or never let the store reach the walker, would
-# leave hart +1 faulting forever.
+# its sys hands its handler the word it read, and the handler powers off
+# with it, 7. An implementation that kept a walk that faulted, or never
+# let the store reach the walker, would leave hart +1 faulting forever.
 #
 # The run's harts are 0 and +1 at --harts 3 (numbered outward from 0).
 # Hart 0 runs untranslated in ring +1 throughout, as does each handler.
@@ -17,13 +16,11 @@
         .include "tables.s"
         .equ  PTBR, 1 + ROOT * PAGE
         .equ  SLOTS, -59049
-        .equ  LOCAL, -78732
-        .equ  STATE, -12
         .equ  START_PC, -9
         .equ  CONTROL, -3
         .equ  POWER, -39366
         .equ  LOAD_PAGE_FAULT, 7
-        .equ  DATA, 200 * PAGE           # physical: hart +1's faults, then the word
+        .equ  DATA, 200 * PAGE           # physical: hart +1's faults
 
         li    s0, SLOTS + 27             # hart +1
         la    t0, second
@@ -36,11 +33,7 @@
         li    t1, LEAF0 + 3 * 50
         li    t2, LEAF + R + W + A + D + 60 * PAGE
         sw    t2, 0(t1)                  # valid now, and no fence.vm
-2:      lw    t0, STATE(s0)              # until it has stopped
-        bnez  t0, 2b
-        lw    a0, 3(s1)
-        li    t6, POWER
-        sw    a0, 0(t6)
+2:      j     2b                         # hart +1 powers off
 
 # Hart +1: paging on, a handler, then ring 0 at CODE.
 second: li    t0, PTBR
@@ -61,11 +54,8 @@ handler:
         addi  t5, t5, 1
         sw    t5, 0(t4)
         tret                             # the load again, with no fence.vm
-said:   sw    a2, 3(t4)
-        li    t0, -1
-        li    t1, LOCAL
-        sw    t0, CONTROL(t1)            # stop
-        brk                              # a stopped hart runs nothing more
+said:   li    t6, POWER
+        sw    a2, 0(t6)
 
         .org  LEAF0 + 3 * CODE
         .word LEAF + R + X + A + CODE * PAGE
