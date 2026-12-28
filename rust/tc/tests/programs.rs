@@ -622,7 +622,9 @@ fn small_functions_are_copied_into_their_callers() {
     assert_eq!(exit(src), 14);
     let out = compile(src).unwrap();
     assert!(!out.assembly.contains("twice:"), "{}", out.assembly);
-    assert!(!out.assembly.contains("call"), "{}", out.assembly);
+    // By instruction: the `.include` line's path may hold the word.
+    let calls = out.assembly.lines().any(|l| l.trim_start().starts_with("call"));
+    assert!(!calls, "{}", out.assembly);
     // One called from a single place, whatever its size; labels and
     // registers of each copy are its own.
     let src = "
@@ -637,6 +639,28 @@ fn small_functions_are_copied_into_their_callers() {
                int main() { return fact(4); }";
     assert_eq!(exit(src), 24);
     assert!(compile(src).unwrap().assembly.contains("fact:"));
+}
+
+/// A function that returns what a call returns jumps to the callee, with
+/// no frame, unless it has `asm`, which may rely on the frame.
+#[test]
+fn a_returned_call_is_a_jump_but_not_beside_asm() {
+    let src = "
+        int g(int a) { if (a < 1) return 0; return a + g(a - 1); }
+        int f(int a) { return g(a); }
+        int h(int a) { asm {\n mv t0, t0\n} return g(a); }
+        int main() { return f(3) * 100 + h(4); }";
+    assert_eq!(exit(src), 6 * 100 + 10);
+    let asm = compile(src).unwrap().assembly;
+    let code = |sym: &str| -> Vec<String> {
+        let body = asm.split(&format!("\n{sym}:\n")).nth(1).expect("the function");
+        body.split("\n\n").next().unwrap().lines().map(|l| l.trim().to_string()).collect()
+    };
+    let words = |l: &String| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (f, h) = (code("f"), code("h"));
+    assert_eq!(f.iter().filter(|l| !l.starts_with('#')).map(words).collect::<Vec<_>>(), ["j g"]);
+    assert!(h.iter().any(|l| words(l) == "call g"), "{}", h.join("\n"));
+    assert!(!h.iter().any(|l| words(l) == "j g"), "{}", h.join("\n"));
 }
 
 /// A copy of `big` brings the labels of the copies of `mx` that `big`

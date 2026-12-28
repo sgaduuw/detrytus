@@ -2544,16 +2544,18 @@ fn a_guarded_add_of_a_value_held_in_limbs_and_past_32_bits() {
 
 // --- a word argument to a local function (#123) ----------------------------
 
-/// For each `call sym` in `body`, the argument registers written since
-/// the call before it (or the start), as the highest one plus one, and
-/// the words made room for on the stack. The allocator drops the count of
-/// `call sym, n`, so this is what shows how many a call passes.
+/// For each `call sym` in `body`, or `j sym` (a tail call), the
+/// argument registers written since the call before it (or the start), as
+/// the highest one plus one, and the words made room for on the stack.
+/// The allocator drops the count of `call sym, n`, so this is what shows
+/// how many a call passes.
 fn call_widths(body: &[&str], sym: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let (mut regs, mut stack) = (0, 0);
     for (i, l) in body.iter().enumerate() {
         let (l, first) = (l.trim(), i == 0);
-        if l.starts_with("call ") {
+        let tail = l.starts_with("j ") && l.split_whitespace().nth(1) == Some(sym);
+        if l.starts_with("call ") || tail {
             if l.split_whitespace().nth(1) == Some(sym) {
                 out.push((regs, stack));
             }

@@ -185,6 +185,15 @@ then `sw x, 0(sp)`. A function that needs a frame lowers `sp` once on
 entry by a multiple of 3 and raises it by the same amount before it
 returns. There is no red zone: memory below `sp` may change at any time.
 
+A function may end in a tail call: it restores what it saved and gives
+its frame back, so `sp`, `ra` and the saved registers are as it found
+them, then jumps to the callee, which returns to the function's
+caller. A return address therefore names the caller's caller's call
+site, not a call of the function on the way. Nothing the callee is
+handed may point into the frame given back, and its stack arguments
+would be in it, so a function makes a tail call only to a callee whose
+arguments all go in registers.
+
 A frame holds, from the top: the saved `ra` (functions that make calls),
 the saved `s` registers it uses, then its locals. Placing the most used
 locals nearest `sp` lets `c.lwsp` and `c.swsp` (isa.md 6.1) reach them.

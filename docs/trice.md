@@ -315,6 +315,12 @@ each function as assembly over those registers:
 - **Frames.** A function with nothing to keep has no frame; one that
   calls, or uses saved registers, keeps them from `sp`; only one with
   memory locals or more than six parameters keeps a frame pointer.
+- **Tail calls.** A call the return follows with nothing between, in a
+  function with no frame pointer and no `asm`, is a jump: the function
+  gives back `ra` and its saved registers, raises `sp`, and jumps to the
+  callee, which returns to its caller. A function whose only call is such
+  a one needs no frame. A call with arguments on the stack is not one,
+  since freeing them follows it.
 
 Sizes of trylobite's programs, in trytes, the buffers included:
 
