@@ -218,3 +218,30 @@ fn tail_calls_return_to_the_callers_caller() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Run, a function with a frame whose other arm is a value still gives
+/// its `ra` back on that arm: only a function with no frame returns in
+/// place, where a jump to the return was.
+#[test]
+fn a_framed_value_arm_restores_before_it_returns() {
+    let src = format!(
+        "{DECLS}
+        fn sel(c: Word, x: Word) -> Word {{
+            let a = unsafe {{ kpget(x) }};
+            if c <= 0 {{ a + c }} else {{ unsafe {{ kpget(a) }} }}
+        }}
+        fn main() -> Word {{ sel(1, 3) * 100 + sel(-1, 3) }}"
+    );
+    let assembly = compiled(&src).assembly;
+    // The preconditions: `sel` keeps a frame, has a tail call, and its
+    // value arm reaches the return by a jump, the line an in-place
+    // `ret` would replace.
+    let sel = code_of(&assembly, "sel");
+    let to_ret = words(&sel).iter().any(|w| w.len() > 1 && w[0] == "j" && w[1].starts_with("sel$"));
+    assert!(has(&sel, "sw", "ra") && has(&sel, "j", "kpget") && to_ret, "{}", sel.join("\n"));
+    let (mut machine, _) = load_with(&src, CALLEES);
+    match machine.run(1_000_000) {
+        detrytus_core::Outcome::Exit { code, .. } => assert_eq!(code, 1307),
+        other => panic!("{other:?}"),
+    }
+}
