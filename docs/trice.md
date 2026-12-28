@@ -319,8 +319,9 @@ each function as assembly over those registers:
   function with no frame pointer and no `asm`, is a jump: the function
   gives back `ra` and its saved registers, raises `sp`, and jumps to the
   callee, which returns to its caller. A function whose only call is such
-  a one needs no frame. A call with arguments on the stack is not one,
-  since freeing them follows it.
+  a one needs no frame, and there a jump to the return is a `ret`. A
+  call with arguments on the stack is not one, since freeing them
+  follows it.
 
 Sizes of trylobite's programs, in trytes, the buffers included:
 

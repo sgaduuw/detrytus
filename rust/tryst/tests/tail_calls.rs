@@ -30,7 +30,7 @@ fn has(code: &[&str], op: &str, arg: &str) -> bool {
 }
 
 /// Hand-written callees: `kptake` stores its argument where `KEPT` is,
-/// `kpget` gives its argument plus 5, `seven` the sum of its seven.
+/// `kpget` gives its argument plus 5.
 const CALLEES: &str = "
 kptake:
         la    t0, KEPT
@@ -38,15 +38,6 @@ kptake:
         ret
 kpget:
         addi  a0, a0, 5
-        ret
-seven:
-        lw    t0, 0(sp)
-        add   a0, a0, a1
-        add   a0, a0, a2
-        add   a0, a0, a3
-        add   a0, a0, a4
-        add   a0, a0, a5
-        add   a0, a0, t0
         ret
         .align 3
 KEPT:   .word 0
@@ -123,7 +114,8 @@ fn a_call_with_anything_after_it_stays_a_call() {
 
 /// A call in tail position on one path of several is a jump there, the
 /// other path's frame left alone; and a function that also makes a call
-/// that returns gives its `ra` back before the jump.
+/// that returns gives its `ra` back before the jump, with nothing left
+/// after the jump that went to the return.
 #[test]
 fn a_tail_call_among_other_paths_and_calls() {
     let src = format!(
@@ -132,9 +124,17 @@ fn a_tail_call_among_other_paths_and_calls() {
             if c > 0 {{ unsafe {{ kpget(x) }} }} else {{ unsafe {{ kpget(c) }} }}
         }}
         fn chain(x: Word) -> Word {{ let a = unsafe {{ kpget(x) }}; unsafe {{ kpget(a * 2) }} }}
+        fn sel(c: Word, x: Word) -> Word {{
+            let a = unsafe {{ kpget(x) }};
+            if c > 0 {{ unsafe {{ kpget(a) }} }} else {{ a + c }}
+        }}
         fn main() -> Word {{ 0 }}"
     );
     let assembly = compiled(&src).assembly;
+    let sel = code_of(&assembly, "sel");
+    let w = words(&sel);
+    let jump = w.iter().position(|l| l[..] == ["j", "kpget"]).expect("a tail call");
+    assert!(w.get(jump + 1).is_none_or(|l| l[0].ends_with(':')), "{}", sel.join("\n"));
     let pick = code_of(&assembly, "pick");
     let jumps = words(&pick).iter().filter(|w| w[..] == ["j", "kpget"]).count();
     assert_eq!(jumps, 2, "{}", pick.join("\n"));
@@ -146,6 +146,32 @@ fn a_tail_call_among_other_paths_and_calls() {
         (at(&["call", "kpget"]), at(&["lw", "ra", "0(sp)"]), at(&["j", "kpget"]));
     assert!(call < back && back < jump && call.is_some(), "{}", chain.join("\n"));
     assert!(!chain.iter().any(|l| l.trim() == "ret"), "{}", chain.join("\n"));
+}
+
+/// With no frame left, the arm that is a value returns where it is,
+/// rather than jumping to a `ret` at the end: the tail calls are the
+/// only calls, so nothing else needed one.
+#[test]
+fn a_frameless_arm_returns_in_place() {
+    let src = format!(
+        "{DECLS}
+        fn even(n: Word) -> bool {{ if n == 0 {{ true }} else {{ odd(n - 1) }} }}
+        fn odd(n: Word) -> bool {{ if n == 0 {{ false }} else {{ even(n - 1) }} }}
+        fn down(n: Word) -> Word {{ if n == 0 {{ 7 }} else {{ down(n - 1) }} }}
+        fn maybe(c: Word) -> Word {{ if c > 0 {{ return 3; }} unsafe {{ kpget(c) }} }}
+        fn main() -> Word {{ 0 }}"
+    );
+    let assembly = compiled(&src).assembly;
+    for (sym, callee) in [("even", "odd"), ("odd", "even"), ("down", "down"), ("maybe", "kpget")] {
+        let code = code_of(&assembly, sym);
+        let w = words(&code);
+        let listing = code.join("\n");
+        // One return, in the arm, and the body ends in the tail call.
+        assert_eq!(w.iter().filter(|l| l[..] == ["ret"]).count(), 1, "{sym}:\n{listing}");
+        assert_eq!(w.last().map(|l| &l[..]), Some(&["j", callee][..]), "{sym}:\n{listing}");
+        let jumps = w.iter().filter(|l| l[0] == "j" && l[1] != callee).count();
+        assert_eq!(jumps, 0, "{sym}:\n{listing}");
+    }
 }
 
 /// Run, each gives what its callee gives, to the right caller: a

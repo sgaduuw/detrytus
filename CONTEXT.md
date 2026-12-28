@@ -11487,6 +11487,7 @@ whose only call is such a one has no frame at all, so trylobite's
 kernel wrapper `pub fn lock(self) { unsafe { kptake(self.at) } }` is
 now `j kptake` alone (MEASURED, trylobite 65775548's kernel-tryst.s),
 where it was six instructions: a frame for `ra`, the `call` and a `ret`.
+Where tail calls leave no frame, a jump to the return is a `ret` in place.
 
 **Why not inline instead.** The inliner refuses a body with a `call`
 (previous entries), and that stays: the compiler cannot know what a
@@ -11495,31 +11496,20 @@ live across it. A tail call needs no such knowledge, since nothing of
 the function runs after the callee.
 
 **Where it applies.** Any call in tail position, not only a body that
-is one call: falling into the return, or followed by a `j` to the
-return or to a label with only the return after it (an `if` whose arms
-both return a call). The general case was a few lines more than the
-narrow one, and the narrow one alone missed that join. Only in a frame
-with no frame pointer, which holds nothing but `ra` and saved
-registers: then nothing the callee is handed can point into the frame
-given back. A function with locals in memory, spills or parameters on
-the stack keeps its calls. A call with stack arguments is followed by
-the `addi` that frees them, so it is never in tail position. Not a
-`callr` (the register holding the target may be one the restores
-change), a `callnr`, `sys` or helper call, and nothing in a function
-with `asm`, which may rely on the frame.
+is one call: the general case cost a few lines more, and the narrow one
+missed the join of an `if` whose arms both return a call. Only in a
+frame with no frame pointer, which holds nothing but `ra` and saved
+registers, so nothing the callee is handed points into what is given back.
 
-**What it changes for readers of the code.** abi.md 2.4 now says a
-return address may name the caller's caller's call site. Nothing in
-the repository walks frames: the profile counts self steps by pc
-(docs/profile.md), the debugger's `next` stops at the instruction
-after the call it stepped over (TRACED, `debug/engine.rs`), which a
-tail call further on still returns to, and abi.md's frame-pointer chain is
-kept only by functions with a frame pointer, which make no tail calls.
-trylobite's `tools/stack.py` already counts a `j` to a function as a
-call (TRACED, its `calls` table), so its stack bound only grows
-looser. The bare machine's stack guard (docs/tryst.md section 9)
-holds: the callee's first save is within a word of the `sp` it was
-jumped to with, as for any call.
+**What it changes for readers.** Nothing in the repository, nor
+trylobite's `tools/stack.py`, relies on a frame chain through a tail
+call (TRACED), and the stack guard (docs/tryst.md section 9) holds as
+for any call.
+
+- The debugger's `next` on a tail `j` steps into the callee (`rd` 0 is
+  not a call), and stepping out of it lands in the caller's caller.
+- The restores are copied at every tail site, so a `br3` arm could
+  outgrow its reach; `br3_reach`'s `.assert` catches that at build time.
 
 **Not covered** (MEASURED on the tests' programs): a result that comes
 back through another register, as when a join keeps its value in `a1`
@@ -11534,7 +11524,5 @@ are the previous toolchain's, eaed8c1, measured by Eelco):
 | tree | per call (plain / checked) | per notice | idle rouse | benchmark steps |
 |---|---|---|---|---|
 | main 515e2746, before | 1,778 / 2,436 | 2,972 / 3,770 | 2,281 / 2,838 | 81,401,275 |
-| main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,470 |
-| 65775548, before | 2,144 / 3,003 | 3,371 / 4,394 | 2,449 / 3,126 | 83,655,313 |
-| 65775548, after | 1,947 / 2,817 | 3,133 / 4,167 | 2,286 / 2,966 | 80,971,802 |
+| main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,458 |
 
