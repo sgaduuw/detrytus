@@ -23,8 +23,10 @@
 //!    allocation runs again.
 //! 4. Peepholes: branches over jumps, jumps to jumps, copies undone or
 //!    to themselves, unreachable code and unused labels; then the frame
-//!    is built around what was used, and the code that only ends in a
-//!    call that never returns (a panic) goes after the return.
+//!    is built around what was used, a call the return follows is made a
+//!    jump that gives the frame back first (a tail call, [`tail_calls`]),
+//!    and the code that only ends in a call that never returns (a panic)
+//!    goes after the return.
 //!
 //! Small functions that make no `call` (a panic's `callnr` aside) are
 //! copied into their callers before all this ([`inline`]); constants are
@@ -241,6 +243,11 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.targets.push(arg(1));
                 e.targets.push(arg(2));
                 e.keep = true;
+            } else if op == "ret" {
+                // Written only once registers are given, where a jump to
+                // the return of a function with no frame was ([`finish`]).
+                e.falls = false;
+                e.keep = true;
             } else if op == "j" {
                 e.targets.push(arg(0));
                 e.falls = false;
@@ -294,11 +301,12 @@ fn effects(line: &Line) -> Effects<'_> {
                 e.uses.extend(reg(arg(0)));
                 e.defs = clobbered();
                 e.keep = true;
-            } else if op == "callnr" {
+            } else if op == "callnr" || op == TAIL {
                 // `callnr SYM, n`: a call of a function that never returns
                 // (Tryst's `tryst_panic`): it reads its arguments, and
                 // control goes nowhere after it, so nothing is live across
-                // it and it needs no `ra` kept. It becomes `call SYM`.
+                // it and it needs no `ra` kept. It becomes `call SYM`. A
+                // tail call ([`tail_calls`]) is the same to this function.
                 let n: usize = args.last().and_then(|a| a.parse().ok()).unwrap_or(ARGS.len());
                 e.uses = ARGS[..n.min(ARGS.len())].to_vec();
                 e.falls = false;
@@ -1688,11 +1696,14 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     // jumps to it.
     lines.push(Line::Label(ret_label.clone()));
     tidy(&mut lines);
-    let jumped = matches!(lines.last(), Some(Line::Label(l)) if *l == ret_label);
-    if jumped {
-        lines.pop();
+    let memory = f.slots + spills;
+    let fp = memory > 0 || f.stack_params;
+    // Tidied again, a tail call's jump to the return goes, and so do
+    // labels only that jump named.
+    let marked = !fp && tail_calls(&mut lines, &cold);
+    if marked {
+        tidy(&mut lines);
     }
-
     let saved: Vec<&str> =
         SAVED.iter().copied().filter(|s| colours.values().any(|c| c == s)).collect();
     let calls = lines.iter().chain(&cold).any(|l| match l {
@@ -1710,19 +1721,56 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         }
         _ => false,
     });
-    let memory = f.slots + spills;
-    let fp = memory > 0 || f.stack_params;
+    let frameless = !fp && !calls && saved.is_empty();
+    // With no frame left, a jump to the return is the return: what the
+    // tail calls leave of an `if` whose other arm is a value.
+    if marked && frameless {
+        let end = end_labels(&lines);
+        for l in lines.iter_mut() {
+            if matches!(l, Line::Op { op, args } if op == "j" && end.contains(&args[0])) {
+                *l = Line::Op { op: "ret".into(), args: Vec::new() };
+            }
+        }
+        tidy(&mut lines);
+    }
+    let jumped = matches!(lines.last(), Some(Line::Label(l)) if *l == ret_label);
+    if jumped {
+        lines.pop();
+    }
+    // Whether control reaches the epilogue at the end: not when the
+    // body's last line is a tail call (no label after it, which a jump
+    // could reach) and nothing jumps to the return.
+    let ends_in_tail = matches!(
+        lines.iter().rev().find(|l| !matches!(l, Line::Text(_))),
+        Some(Line::Op { op, .. }) if op == TAIL
+    );
+    let epilogue = jumped || !ends_in_tail;
     let ret = format!("{ret_label}:");
     let mut out = Vec::new();
     let emit = |out: &mut Vec<String>, s: String| out.push(format!("        {s}"));
-    let body: Vec<String> = lines.iter().map(render).collect();
-    if !fp && !calls && saved.is_empty() {
+    // The body, each tail call as the frame's restores, then a jump.
+    let body = |restores: &[String]| -> Vec<String> {
+        let mut body = Vec::new();
+        for l in &lines {
+            match l {
+                Line::Op { op, args } if op == TAIL => {
+                    body.extend(restores.iter().cloned());
+                    body.push(format!("        j     {}", args[0]));
+                }
+                _ => body.push(render(l)),
+            }
+        }
+        body
+    };
+    if frameless {
         // Nothing to keep: no frame (abi.md 2.4).
-        out.extend(body);
+        out.extend(body(&[]));
         if jumped {
             out.push(ret.clone());
         }
-        emit(&mut out, "ret".into());
+        if epilogue {
+            emit(&mut out, "ret".into());
+        }
     } else if !fp {
         // Nothing in memory: ra (if calls change it) and the saved
         // registers, reached from sp, with no frame pointer.
@@ -1736,15 +1784,19 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         for (k, r) in keep.iter().enumerate() {
             emit(&mut out, format!("sw    {r}, {}(sp)", frame - 3 - 3 * k as i128));
         }
-        out.extend(body);
+        let mut restores = Vec::new();
+        for (k, r) in keep.iter().enumerate().rev() {
+            emit(&mut restores, format!("lw    {r}, {}(sp)", frame - 3 - 3 * k as i128));
+        }
+        emit(&mut restores, format!("addi  sp, sp, {frame}"));
+        out.extend(body(&restores));
         if jumped {
             out.push(ret.clone());
         }
-        for (k, r) in keep.iter().enumerate().rev() {
-            emit(&mut out, format!("lw    {r}, {}(sp)", frame - 3 - 3 * k as i128));
+        if epilogue {
+            out.extend(restores);
+            emit(&mut out, "ret".into());
         }
-        emit(&mut out, format!("addi  sp, sp, {frame}"));
-        emit(&mut out, "ret".into());
     } else {
         // A frame pointer: ra at -3(s0), the caller's s0 at -6, the
         // locals and spills below, then the saved registers.
@@ -1785,7 +1837,7 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
             emit(&mut out, "mv    s0, t0".into());
         }
         saves(&mut out, "sw");
-        out.extend(body);
+        out.extend(body(&[]));
         if jumped {
             out.push(ret.clone());
         }
@@ -1801,6 +1853,57 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     // Past the return, in the frame the body made: none of them returns.
     out.extend(cold.iter().map(render));
     Ok(out)
+}
+
+/// A tail call, as [`tail_calls`] marks it: `tail SYM, n`.
+const TAIL: &str = "tail";
+
+/// Mark the calls in tail position in `lines`, a function's body that
+/// ends in its return label, as [`TAIL`]: a `call` that falls into the
+/// return or is followed by a `j` to a label with only labels after it.
+/// [`finish`] writes each as the frame's restores and a jump to the
+/// callee, which then returns to this function's caller.
+///
+/// Only in a frame with no frame pointer, which holds nothing but ra and
+/// saved registers, so nothing the callee is handed points into what is
+/// given back; and not in a function with `asm`, which may rely on the
+/// frame. Not marked: `callr` (a restore may change its register),
+/// `callnr`, `sys` and the helper calls. Returns whether it marked any.
+fn tail_calls(lines: &mut [Line], cold: &[Line]) -> bool {
+    if lines.iter().chain(cold).any(|l| matches!(l, Line::Raw(_))) {
+        return false;
+    }
+    let at_end = end_labels(lines);
+    let mut marked = false;
+    for i in 0..lines.len() {
+        if !matches!(&lines[i], Line::Op { op, .. } if op == "call") {
+            continue;
+        }
+        let next = lines[i + 1..].iter().find(|l| matches!(l, Line::Op { .. }));
+        let tail = next.is_none_or(|l| {
+            matches!(l, Line::Op { op, args }
+                if op == "j" && args.first().is_some_and(|a| at_end.contains(a)))
+        });
+        if tail && let Line::Op { op, .. } = &mut lines[i] {
+            *op = TAIL.into();
+            marked = true;
+        }
+    }
+    marked
+}
+
+/// The labels at the end of `lines`, which only the return follows (the
+/// join of an `if` whose arms both return a call, say).
+fn end_labels(lines: &[Line]) -> HashSet<String> {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !matches!(l, Line::Text(_)))
+        .map_while(|l| match l {
+            Line::Label(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `lines` without their cold blocks, and those blocks. A cold block
@@ -2169,6 +2272,20 @@ pub fn inline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tail call before a label that a branch reaches is a jump, and
+    /// the label still leads to a return: the body does not end there.
+    #[test]
+    fn a_tail_call_before_a_reached_label_keeps_the_return() {
+        let body = vec![
+            "        beqz  a0, f$1".to_string(),
+            "        call  g, 1".to_string(),
+            "f$1:".to_string(),
+        ];
+        let out = finish(Func { name: "f", results: 1, slots: 0, stack_params: false, body });
+        let out: Vec<String> = out.unwrap().iter().map(|l| l.trim().to_string()).collect();
+        assert_eq!(out, ["beqz  a0, f$1", "j     g", "f$1:", "ret"]);
+    }
 
     /// A callee whose symbol has dots keeps its labels its own when it is
     /// copied in: `num.abs$1` becomes `num.abs$1_1`, and the other

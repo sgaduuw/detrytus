@@ -145,23 +145,18 @@ args = ["tc", "-c", "{here}/programs/link/main.tc"]
 name = "an imported Trice file is only declared"
 status = 0
 stderr = ""
-stdout = """
+stdout = '''
 # Compiled by detrytus tc from {here}/programs/link/main.tc: docs/trice.md, docs/abi.md.
         .global main
         .compress
 
 # int main(...), {here}/programs/link/main.tc:4
 main:
-        addi  sp, sp, -3
-        sw    ra, 0(sp)
 # {here}/programs/link/main.tc:4
         li    a0, 21
-        call  twice
-        lw    ra, 0(sp)
-        addi  sp, sp, 3
-        ret
+        j     twice
         .nocompress
-"""
+'''
 
 [[case]]
 args = ["run", "{tmp}/p.dti"]
@@ -185,17 +180,17 @@ args = ["link", "--map", "{here}/programs/link/start.s", "{here}/programs/link/m
 name = "the map lists the functions nothing calls"
 status = 0
 stderr = ""
-stdout = """
+stdout = '''
 section text
             -1 .. 11            {here}/programs/link/start.s
-            11 .. 23            {here}/programs/link/main.tc main
-            23 .. 26            {here}/programs/link/sum.tc twice
+            11 .. 14            {here}/programs/link/main.tc main
+            14 .. 17            {here}/programs/link/sum.tc twice
 left out, unused
   {here}/programs/link/sum.tc thrice
 globals
             12  main  ({here}/programs/link/main.tc)
-            24  twice  ({here}/programs/link/sum.tc)
-"""
+            15  twice  ({here}/programs/link/sum.tc)
+'''
 
 [[case]]
 args = ["tc", "-c", "{here}/programs/link/helper.tc"]

@@ -11477,3 +11477,52 @@ at 0 forbidden outcomes). Natively the mutant could show only rarely,
 if ever (REASONED: arm64 may reorder the two loads); Miri caught it for
 the older walk case, and was not run for this change.
 
+### 2026-12-28 · The back end makes tail calls
+
+A call that the return follows with nothing between is a jump to the
+callee (`alloc::tail_calls`, written out by `alloc::finish`): the
+function gives back `ra` and its saved registers, raises `sp`, and
+jumps, and the callee returns to the function's caller. A function
+whose only call is such a one has no frame at all, so trylobite's
+kernel wrapper `pub fn lock(self) { unsafe { kptake(self.at) } }` is
+now `j kptake` alone (MEASURED, trylobite 65775548's kernel-tryst.s),
+where it was six instructions: a frame for `ra`, the `call` and a `ret`.
+Where tail calls leave no frame, a jump to the return is a `ret` in place.
+
+**Why not inline instead.** The inliner refuses a body with a `call`
+(previous entries), and that stays: the compiler cannot know what a
+callee changes, so a copy that keeps a call makes the caller's values
+live across it. A tail call needs no such knowledge, since nothing of
+the function runs after the callee.
+
+**Where it applies.** Any call in tail position, not only a body that
+is one call: the general case cost a few lines more, and the narrow one
+missed the join of an `if` whose arms both return a call. Only in a
+frame with no frame pointer, which holds nothing but `ra` and saved
+registers, so nothing the callee is handed points into what is given back.
+
+**What it changes for readers.** Nothing in the repository, nor
+trylobite's `tools/stack.py`, relies on a frame chain through a tail
+call (TRACED), and the stack guard (docs/tryst.md section 9) holds as
+for any call.
+
+- The debugger's `next` on a tail `j` steps into the callee (`rd` 0 is
+  not a call), and stepping out of it lands in the caller's caller.
+- The restores are copied at every tail site, so a `br3` arm could
+  outgrow its reach; `br3_reach`'s `.assert` catches that at build time.
+
+**Not covered** (MEASURED on the tests' programs): a result that comes
+back through another register, as when a join keeps its value in `a1`
+(`if n == 0 { acc } else { down(n - 1, acc + 1) }` moves `a0` to `a1`
+after the call and back), stays a call. Coalescing chose that
+register; changing it is a separate question.
+
+MEASURED (trylobite, built with this toolchain in release, steps from
+the probe of its IPC path and `make benchmark`; the reference figures
+are the previous toolchain's, eaed8c1, measured by Eelco):
+
+| tree | per call (plain / checked) | per notice | idle rouse | benchmark steps |
+|---|---|---|---|---|
+| main 515e2746, before | 1,778 / 2,436 | 2,972 / 3,770 | 2,281 / 2,838 | 81,401,275 |
+| main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,458 |
+
