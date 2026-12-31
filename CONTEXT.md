@@ -11540,12 +11540,13 @@ in to trylobite's `sshd` compiled 3,337 pieces, 3,120 of them in one
 page of cryptography, and spent 6.8 s of its 8.4 s there; with
 `--no-jit` it took 1.4 s.
 
-Now it asks, after the eight steps, only where a jump lands or the pc
-comes to another line of 729 trytes (`accel::Declined`, for rounds and
-`--threads` alike). Both are the same places each time round. Jumps
+Now it asks only where a jump lands or the pc comes to another line of
+729 trytes (`accel::asks_again`, for rounds and `--threads` alike). Both are the same places each time round. Jumps
 alone would do for the compiles, but then a slice that starts in the
 middle of a long run interprets it to its end: the test in
 `rust/jit/tests/asks.rs` has such a run and fails without either half.
+Waiting eight steps first as well changed the counts below by less than
+1%, so it went.
 
 MEASURED, each side built alike, on a laptop that was also doing other
 work:

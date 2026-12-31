@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::accel::{Accelerator, Declined};
+use crate::accel::{Accelerator, asks_again};
 use crate::bus::Bus;
 use crate::entropy::Entropy;
 use crate::hart::{Event, Hart, Stop};
@@ -319,10 +319,10 @@ impl<R: Ram> Machine<R> {
         let mut done = 0;
         hart.context.touched_device = false;
         let broken = hart.context.broken;
-        let mut declined = Declined::default();
+        let mut ask = true; // false once the accelerator declined
         while done < max && !reached(advance(self.time, 1), until) {
             if let Some(accel) = &mut self.accel
-                && !declined.waits()
+                && ask
             {
                 let budget =
                     (max - done).min((until - 1 - self.time) as u64).min(hart.quiet_steps());
@@ -339,7 +339,7 @@ impl<R: Ram> Machine<R> {
                         }
                         continue;
                     }
-                    declined.declined();
+                    ask = false;
                 }
             }
             self.time = advance(self.time, 1);
@@ -348,7 +348,7 @@ impl<R: Ram> Machine<R> {
             done += 1;
             let pc = hart.pc;
             let stepped = R::step(hart, &mut self.bus);
-            declined.stepped(pc, hart.pc);
+            ask = ask || asks_again(pc, hart.pc);
             if let Err(stop) = stepped {
                 self.sat_out(&order, h);
                 self.order = order;

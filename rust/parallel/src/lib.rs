@@ -61,7 +61,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use detrytus_core::accel::{Accelerator, Declined};
+use detrytus_core::accel::{Accelerator, asks_again};
 use detrytus_core::advance;
 use detrytus_core::block::BLOCK_READ;
 use detrytus_core::bus::Bus;
@@ -491,7 +491,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     let mut jit = shared.jit.as_ref().map(|store| Jit::sharing(Arc::clone(store)));
     // Steps since the clock was read.
     let mut steps: u64 = 0;
-    let mut declined = Declined::default();
+    let mut ask = true; // false once the accelerator declined
     // Instructions compiled code ran: the JIT's own count of each run,
     // summed once a run, for the report.
     let mut compiled: u64 = 0;
@@ -506,7 +506,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
             steps = 0;
         }
         if let Some(jit) = &mut jit
-            && !declined.waits()
+            && ask
         {
             let budget = hart.quiet_steps().min(RUN_STEPS);
             if budget > 1 {
@@ -517,13 +517,13 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
                     compiled += ran;
                     continue;
                 }
-                declined.declined();
+                ask = false;
             }
         }
         steps += 1;
         let (retired, pc) = (hart.instret, hart.pc);
         let stepped = hart.step(&mut port);
-        declined.stepped(pc, hart.pc);
+        ask = ask || asks_again(pc, hart.pc);
         if let Err(stop) = stepped {
             shared.end(Ended::of(h, stop));
             break;
