@@ -59,3 +59,18 @@ pub fn parse_word(s: [Tryte]) -> Option[Word] {
     }
     Some(if minus { -n } else { n })
 }
+
+pub fn trim(s: [Tryte]) -> [Tryte] from s {
+    let mut start = 0;
+    let mut end = s.len();
+    while start < end && blank(s[start]) { start += 1; }
+    // The second tryte of a character may be any number a blank is. What
+    // is at `start` is no blank, so a blank has a tryte before it to ask.
+    while start < end && blank(s[end - 1]) && s[end - 2] >= 0 { end -= 1; }
+    s[start..end]
+}
+
+fn blank(c: Tryte) -> bool {
+    // 13 is a carriage return, which has no escape.
+    c == ' ' || c == '\t' || c == '\n' || c == 13
+}

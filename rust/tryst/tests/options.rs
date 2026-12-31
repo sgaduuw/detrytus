@@ -81,9 +81,12 @@ fn let_ty(t: &Typed, f: &str, n: usize) -> Ty {
     }
 }
 
-/// The type of the local named `name` (the only one so named).
+/// The type of the program's local named `name` (the only one so named).
 fn local_ty(t: &Typed, name: &str) -> Ty {
-    let mut found = t.program.locals.iter().enumerate().filter(|(_, l)| l.name == name);
+    // The library is loaded last, so its locals come after the program's.
+    let own = t.program.locals.len() - checked("").program.locals.len();
+    let locals = &t.program.locals[..own];
+    let mut found = locals.iter().enumerate().filter(|(_, l)| l.name == name);
     let (i, _) = found.next().unwrap_or_else(|| panic!("no local {name}"));
     assert!(found.next().is_none(), "two locals named {name}");
     t.locals[i].ty.clone()

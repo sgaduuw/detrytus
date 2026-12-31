@@ -190,3 +190,72 @@ fn parse_word_takes_the_range_and_no_more() {
         assert_eq!(exit(&src), 77, "{bad:?}");
     }
 }
+
+/// `c`s pushed one by one: a literal has no `\r`.
+fn string_of(name: &str, s: &str) -> String {
+    let pushes: String = s.chars().map(|c| format!("{name}.push({});", c as u32)).collect();
+    format!("let mut {name} = String::new(); {pushes}")
+}
+
+#[test]
+fn trim_takes_blanks_from_the_ends_and_nothing_else() {
+    // The second trytes of U+267B, U+267C, U+267F and U+2692 are 9, 10,
+    // 13 and 32: a tab, a newline, a return and a space on their own.
+    for s in [
+        "",
+        " ",
+        " \t\r\n ",
+        "a",
+        "  a b\t c\r\n",
+        "\u{B}a\u{A0}",
+        "\u{267B}",
+        "\u{267C} ",
+        " \u{267F}",
+        "\u{2692}\u{2692}  ",
+        "\u{2692} \u{2692}",
+    ] {
+        let want = s.trim_matches([' ', '\t', '\n', '\r']);
+        let src = format!(
+            "fn main() -> Word {{
+                 {} {}
+                 let t = trim(s[..]);
+                 if t.same(w[..]) {{ 7 }} else {{ t.len() }}
+             }}",
+            string_of("s", s),
+            string_of("w", want)
+        );
+        assert_eq!(exit(&src), 7, "{s:?}");
+    }
+}
+
+#[test]
+fn starts_with_ends_with_and_find_are_rusts() {
+    let trytes = |s: &str| s.chars().map(|c| if c as u32 > 9841 { 2 } else { 1 }).sum::<i64>();
+    let mut lines = String::new();
+    for s in ["", "a", "aab", "aaab", "abababc", "a𝄞é𝄞b", "𝄞"] {
+        for p in ["", "a", "b", "ab", "aab", "ababc", "abababcd", "𝄞", "é𝄞b", "x"] {
+            let at = s.find(p).map_or(-1, |i| trytes(&s[..i]));
+            lines += &format!(
+                "if \"{s}\".starts_with(\"{p}\") != {} || \"{s}\".ends_with(\"{p}\") != {}
+                     || \"{s}\".find(\"{p}\").unwrap_or(-1) != {at} {{ return {}; }}\n",
+                s.starts_with(p),
+                s.ends_with(p),
+                lines.lines().count() + 1
+            );
+        }
+    }
+    assert_eq!(exit(&format!("fn main() -> Word {{ {lines} 0 }}")), 0);
+    // On any slice whose elements are `Eq`, a `Vec`'s view and a `String`'s.
+    let src = "
+        #[derive(Eq)] struct P { x: Word, y: Word }
+        fn main() -> Word {
+            let v = [1, 1, 2, 1, 1, 2, 3];
+            let w = Vec::of([1, 1, 2, 3][..]);
+            let p = [P { x: 1, y: 2 }, P { x: 1, y: 3 }];
+            let s = String::of(\"xyz\");
+            assert(v[..].ends_with(w[..]) && !v[..].starts_with(w[..]));
+            assert(s[..].starts_with(\"xy\"));
+            v[..].find(w[..]).unwrap() * 10 + p[..].find(p[1..]).unwrap()
+        }";
+    assert_eq!(exit(src), 31);
+}

@@ -1337,8 +1337,10 @@ What it holds:
   are `const fn`s, so a `static` can be made with them.
 - **`Drop`** and `drop(x)` (section 29).
 - **`Vec[T]`, `String` and `Box[T]`**, and with them `replace`, `swap`,
-  `compare_text`, `parse_word` and more methods on slices and `Option`
-  (section 30).
+  `compare_text`, `parse_word`, `trim` and more methods on slices and
+  `Option` (section 30).
+- **`OrdMap[K, V]`**, a map in the order of its keys, and **`Key`**, the
+  trait that says the order (section 30).
 - **`Show`, `Writer`**, and the forms `format`, `write`, `print`,
   `println`, `eprint` and `eprintln` (section 31).
 - **The compiler-known traits** `Copy`, `Clone`, `Eq`, `Ord` and
@@ -1943,8 +1945,9 @@ no `inout` written.
 | `for_each(f)` | `()`: calls `f` on each element |
 | `for_each_mut(f)` | `()`: calls `f` with each element `inout` |
 
-There is no `find` on a slice: with no reference to one element to
-hand back, it would give what `position` gives.
+No method gives the element itself, as an iterator's `find` does: there
+is no reference to one to hand back, so `position` gives where it is. A
+slice's own `find` looks for a run of elements (section 30).
 
 ```rust
 struct Dev { id: Word, free: bool }
@@ -2518,6 +2521,15 @@ what there was at least, so `false` can come while there is memory for
 | `swap(inout self, i: Word, j: Word)` | exchanges two |
 | `reverse(inout self)` | the last first |
 | `same(self, other: [T]) -> bool` | equal length and elements, `T: Eq` |
+| `starts_with(self, p: [T]) -> bool`, `ends_with` | whether it begins, or ends, with `p`, `T: Eq` |
+| `find(self, p: [T]) -> Option[Word]` | where `p` first is, `T: Eq`; 0 for an empty one |
+
+These compare elements, and in a text those are trytes. The second tryte
+of a character of two (section 10) can be the number of a character of
+one: the text `"⚒"` ends with a space and has one at 1. So on text a
+`p` that begins with a character of one tryte can be found inside one of
+two; a `p` that begins with a character of two is found only where that
+character is.
 
 | `String` | Does |
 |----------|------|
@@ -2536,10 +2548,65 @@ what there was at least, so `false` can come while there is memory for
 | Function | Does |
 |----------|------|
 | `compare_text(a: [Tryte], b: [Tryte]) -> Trit` | orders two texts by code point |
+| `trim(s: [Tryte]) -> [Tryte] from s` | a text without the spaces, tabs, newlines and carriage returns (13: there is no `'\r'`) at its ends |
 | `parse_word(s: [Tryte]) -> Option[Word]` | a whole decimal number, with `-` or not; `None` for anything else, or past a `Word` |
 | `replace(inout at: T, sink x: T) -> T` | stores `x`, gives what was there |
 | `swap(inout a: T, inout b: T)` | exchanges two values |
 | `take(inout self) -> Option[T]`, on `Option[T]` | gives what was there, leaves `None` |
+
+**A map** holds values, each found by its key, and keeps them in the
+order of the keys. An index from one of its functions is one into
+`keys()` and into `values()`, until a key is put in or taken out:
+
+```text
+let mut uses: OrdMap[String, Word] = OrdMap::new();
+...
+let i = uses.slot(String::of(name), 0);  // there, or put in at 0
+let n = uses.values_mut();
+n[i] += 1;
+```
+
+| `OrdMap[K, V]`, `K: Key` | Does |
+|----------|------|
+| `OrdMap::new()` | an empty one, with no memory |
+| `len(self)`, `is_empty(self)` | how many it holds |
+| `find(self, k: K) -> Option[Word]` | the index of `k` |
+| `find_text(self, k: [Tryte]) -> Option[Word]` | the same on `OrdMap[String, V]`, with no `String` made |
+| `search(self, inout f) -> Result[Word, Word]` | the index of the key `f(key)` is `Trit::Zero` for, or where one would go; `f` says how a key lies to the one looked for, as `key.order(k)` does |
+| `insert(inout self, sink k: K, sink v: V) -> Option[V]` | puts `v` at `k`, gives what was there |
+| `slot(inout self, sink k: K, sink v: V) -> Word` | the index of `k`, put in with `v` if it was not there |
+| `remove(inout self, k: K) -> Option[V]` | takes it out |
+| `keys(self) -> [K] from self`, `values(self) -> [V] from self` | all of them, in the order of the keys |
+| `values_mut(inout self) -> [V] from self` | the values, to change |
+
+`Key` is a trait with one method, how a key lies to another:
+
+```text
+trait Key { fn order(self, other: Self) -> Trit; }
+```
+
+It is implemented for `Word`, `Tryte`, `String` (as `compare_text` has
+it) and a pair of keys, the first deciding first. A program implements
+it for its own types:
+
+```text
+impl Key for Label {
+    fn order(self, other: Label) -> Trit {
+        match self.file <=> other.file {
+            Trit::Zero => compare_text(self.name[..], other.name[..]),
+            t => t,
+        }
+    }
+}
+```
+
+Where a key is there already, `insert` and `slot` keep that one and drop
+the one they are given. The keys cannot be changed in place, since their
+order could then be wrong. A set is an `OrdMap[K, ()]`: `()` needs no
+memory.
+
+A lookup in a map of N takes about log N comparisons, base 2. Putting a
+key in or taking one out also moves every key and value after it.
 
 The comparisons of section 15 are not for these types: `==` on a slice,
 a `Vec` or a `String` is refused, and so is `#[derive(Eq)]` on a type
