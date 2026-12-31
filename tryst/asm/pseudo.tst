@@ -23,7 +23,7 @@ use operands::Arg;
 use operands::Operand;
 use operands::Operands;
 
-const ADDI: Word = 34;
+pub const ADDI: Word = 34;
 const LUI: Word = 36;
 const AUIPC: Word = 37;
 const SUB: Word = 2;
@@ -88,7 +88,7 @@ pub fn expand(
         SGN => one(CMP, [a, b, none][..], 0, pc),
         J => one(JAL, [none, a][..], 0, pc),
         CALL => one(JAL, [Arg::Reg(RA), a][..], 0, pc),
-        RET => one(JALR, [none, Arg::Memory(RA)][..], 0, pc),
+        RET => one(JALR, [none, Arg::Memory(0, RA)][..], 0, pc),
         CSRR => one(CSRRW, [a, b, none][..], 0, pc),
         CSRW => {
             // From r0 it would only read (isa.md 7.12).

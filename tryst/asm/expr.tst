@@ -61,9 +61,10 @@ pub enum Wrong {
 struct Parser { at: Word, depth: Word, here: Option[DWord], check: bool }
 
 // The value of `items`, with `here` for '.' if it has an address. In a
-// `check`, an .assert's, there is defined(NAME).
-pub fn value(items: [Word], symbols: Symbols, here: Option[DWord], check: bool) -> Result[DWord, Wrong] {
-    let mut p = Parser { at: 0, depth: 0, here: here, check: check };
+// `check`, an .assert's, there is defined(NAME). It is itself `depth`
+// deep.
+pub fn value(items: [Word], symbols: Symbols, here: Option[DWord], check: bool, depth: Word) -> Result[DWord, Wrong] {
+    let mut p = Parser { at: 0, depth: depth, here: here, check: check };
     let v = p.all(items, symbols);
     if v.is_err() {
         // What cannot be read comes before anything else.

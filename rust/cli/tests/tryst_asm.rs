@@ -303,7 +303,7 @@ fn agree(case: &Case, what: &str, got: &str, want: &str) {
 }
 
 /// What the assembler in Tryst does not do yet: one of these is refused.
-const LATER: &[&str] = &[".gp", ".nogp", ".compress", ".nocompress", ".float", "c."];
+const LATER: &[&str] = &[".compress", ".nocompress", "c."];
 
 /// Both assemblers on one source. None if this one refuses it for what
 /// it does not do yet.
@@ -990,6 +990,337 @@ fn every_instruction() {
     each(&cases, |text| same(None, text, Task::Image).is_some());
 }
 
+/// What a load or store may name under a .gp, and what it may not.
+const NEAR: &[&str] = &[
+    "near",
+    "near",
+    "near + 3",
+    "near + 21523360",
+    "near + 21523361",
+    "near - 21523361",
+    ".",
+    "x1",
+    "x2 - 1",
+    "far",
+    "4(sp)",
+    "(a0)",
+    "(near)",
+    "4(near)",
+    "none",
+    "near < 5",
+    "1 +",
+];
+
+/// Statements under a .gp, each on its own.
+const POINTED: &[&str] = &[
+    // What it changes, and what it does not.
+    "la a0, x\n la gp, x\n la GP, x\n la r-10, x\n la r-9, x\n",
+    "lw a0, x\n lt a0, x\n sw a0, x\n st a0, x\n LW A0, x\n La A0, x\n",
+    "bld a0, x\n",
+    "lwm a0, x, a1\n",
+    "li a0, x\n call x\n j x\n .word x\n",
+    "la.p a0, x\n",
+    ".assert y - x == 9, \"size\"\n la.p a0, x\ny: nop\n",
+    "lw.p a0, x\n",
+    "la a0\n",
+    "la a0, x, x\n",
+    "lw a0\n",
+    "lw a0, x, x\n",
+    // Whether an operand has a base.
+    "lw a0, 4(sp)\n lw a0, (r-1)\n lw a0, 4 ( Sp )\n lw a0, 4(r-1)\n sw a0, (x)\n sw a0, (x) \n",
+    "lw a0, 4(r - 1)\n",
+    "lw a0, (x) + (1)\n lw a0, 3 * (x)\n",
+    "lw a0, 4(x)\n",
+    "lw a0, @(sp)\n",
+    "lw a0, @(x)\n",
+    "lw a0, \"(sp)\n",
+    "lw a0, \"x\"\n",
+    "lw a0, ')'\n lw a0, '('\n",
+    "lw a0, )sp)\n",
+    "lw a0, (spx\n",
+    "lw a0, x)\n",
+    "lw a0, ⚒(sp)\n",
+    "lw a0, ⚒\n",
+    // What is wrong, and in which words.
+    "la a0, none\n",
+    "la none, none\n",
+    "la none, x\n",
+    "lw none, x\n",
+    "la none, 1 <\n",
+    "la a0, x == x == x\n la none, 1\n",
+    "la a0, 1 / 0\n",
+    "la a0, x + 21523360\n la a0, x - 21523360\n",
+    "la a0, x + 21523361\n",
+    "sw a0, x - 21523361\n",
+    "la none, x + 21523361\n",
+    "la a0, defined(x)\n",
+    "la a0,\n",
+    "la , x\n",
+    // Where it is.
+    "la a0, .\n lw a0, . + 3\n",
+    "1: la a0, 1b\n lw a0, 1f\n1: nop\n",
+    // Another section, back again, and its end.
+    " .section b, 900\n la a0, x\n lw a0, x(sp)\n .section text\n la a0, x\n",
+    " .section b, 900\n lw a0, x\n",
+    " .section b, 900\n .gp 900\n la a0, 903\n .section text\n la a0, x\n .section b\n la a0, 903\n",
+    " .nogp\n la a0, x\n nop\n",
+    " .nogp\n lw a0, x\n",
+    " .nogp\n .nogp\n .gp x + 3\n la a0, x\n",
+    " .section  b , 900\n .gp 900\n .section b\n la a0, 903\n",
+    // An operand too many or too few comes before anything else is wrong.
+    " x\n .gp\n",
+    " .org 1\n .nogp 1\n .gp\n",
+    " .gp 1, 2\n",
+    " .gp ,\n la a0, x\n",
+    " .gp none\n nop\n",
+    " .gp none\n la a0, x\n",
+    " .gp none + 1\n lw none, x\n",
+    " .gp \"x\"\n la a0, x\n",
+    " .gp x @\n la a0, x\n",
+    " .gp .\n la a0, x\n la a0, . + 3\n",
+    "1: .gp 1b\n1: la a0, 1b\n lw a0, 1b\n",
+    "1: .gp 1b 1\n1: la a0, 1b\n",
+    "1: .gp 1b + 100000000\n1: la a0, 1b\n",
+    " .gp gp\ngp: la a0, gp\n",
+    // The difference passes what a value may be.
+    " .gp -29074868501520029845195084\n la a0, 1\n",
+    " .gp -29074868501520029845195084\n lw a0, 1\n",
+    " .gp -29074868501520029845195084\n lw none, 1\n",
+    " .gp -29074868501520029845195084\n la a0, 0\n",
+];
+
+#[test]
+fn the_global_pointer() {
+    let mut cases: Vec<String> =
+        POINTED.iter().map(|t| format!(" .gp x\n nop\nx: nop\n{t}")).collect();
+    // It puts parentheses around both.
+    for n in [98, 99, 100, 101] {
+        let deep = format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        for (e, to) in [("0", &deep[..]), (&deep[..], "0"), (&deep[..], "99999999")] {
+            for line in ["la a0,", "lw a0,", "la none,", "lw none,"] {
+                cases.push(format!(" .gp {e}\n {line} {to}\n"));
+            }
+        }
+    }
+    let (open, close) = ("(".repeat(99), ")".repeat(99));
+    let least = "-29074868501520029845195084";
+    cases.push(format!(" .gp {open}{least}{close}\n la a0, 1\n"));
+    cases.push(format!(" .gp {open}0{close}\n la a0, 3\n lw a0, 3\n"));
+    let compared = each(&cases, |text| same(None, text, Task::Both).is_some());
+    assert_eq!(compared, cases.len());
+}
+
+/// A number by its digits, divided. What is left is dropped.
+fn divide(digits: &mut [u32], by: u32) {
+    let mut left = 0;
+    for d in digits {
+        let v = left * 10 + *d;
+        *d = v / by;
+        left = v % by;
+    }
+}
+
+/// `digits`, a number, times or by 3 as often as `n` says, and by 2.
+fn half_scaled(digits: &str, n: i32) -> String {
+    let mut digits: Vec<u32> = digits.bytes().map(|b| u32::from(b - b'0')).collect();
+    for _ in 0..-n {
+        divide(&mut digits, 3);
+    }
+    for _ in 0..n {
+        let mut carry = 0;
+        for d in digits.iter_mut().rev() {
+            let v = *d * 3 + carry;
+            *d = v % 10;
+            carry = v / 10;
+        }
+        assert_eq!(carry, 0);
+    }
+    divide(&mut digits, 2);
+    digits.iter().map(|d| char::from_digit(*d, 10).unwrap()).collect()
+}
+
+/// n / 2 x 3^q, with `after` digits past the point, and how many are before
+/// it: as many as 3^343 needs.
+fn halves(n: usize, q: i32, after: usize) -> (String, usize) {
+    let n = n.to_string();
+    (half_scaled(&format!("{}{n}{}", "0".repeat(170), "0".repeat(after)), q), 170 + n.len())
+}
+
+/// A literal for .float: of any size, or on or beside the middle between
+/// two floats.
+fn float_literal(random: &mut impl FnMut(usize) -> usize) -> String {
+    let sign = pick(random, &["", "", "-", "+"]);
+    if random(2) == 0 {
+        let mut digits: String =
+            (0..random(30)).map(|_| char::from_digit(random(10) as u32, 10).unwrap()).collect();
+        if random(4) != 0 {
+            digits.insert(random(digits.len() + 1), '.');
+        }
+        let power = match random(4) {
+            0 => String::new(),
+            1 => format!("e{}", random(400) as i32 - 200),
+            2 => format!("E{:+}", random(20) as i32 - 10),
+            _ => format!("e-{}", 170 + random(25)),
+        };
+        return format!("{sign}{digits}{power}");
+    }
+    // Significands at both ends of their range, or within it.
+    let (least, most) = (1743392201, 5230176601);
+    let m = match random(6) {
+        0 => least + random(2),
+        1 => most - random(2),
+        2 => random(least),
+        _ => least + random(most - least),
+    };
+    let q = match random(6) {
+        0 => -383 + random(2) as i32,
+        1 => 343 - random(2) as i32,
+        2 => random(20) as i32 - 10,
+        _ => random(727) as i32 - 383,
+    };
+    let after = if q < 0 { [10, 30, 230, 460][random(4)] } else { 1 };
+    let (mut digits, whole) = halves(2 * m + 1 + random(2), q, after);
+    match random(4) {
+        0 => digits.push('1'),
+        1 => digits.push_str("000"),
+        // One less in the last place that is not 0.
+        2 => {
+            let at = digits.rfind(|c| c != '0').unwrap_or(0);
+            let less = digits.as_bytes()[at].saturating_sub(1).max(b'0');
+            digits.replace_range(at.., &format!("{}9", less as char));
+        }
+        _ => {}
+    }
+    if digits.len() >= whole && random(2) == 0 {
+        digits.insert(whole, '.');
+        return format!("{sign}{digits}");
+    }
+    format!("{sign}{}e{}", digits.trim_start_matches('0'), whole as i64 - digits.len() as i64)
+}
+
+/// Literals of floats, each on its own.
+const FLOATS: &[&str] = &[
+    "0",
+    "-0",
+    "0.0e99",
+    "1",
+    "+1.",
+    ".5",
+    "-1.25e-3",
+    "00012.500",
+    "1E5",
+    "1e+5",
+    "1e-005",
+    "inf",
+    "+inf",
+    "-inf",
+    "nan",
+    "+nan",
+    "-nan",
+    "Inf",
+    "infinity",
+    "NaN",
+    ".",
+    "-",
+    "+",
+    "e5",
+    ".e5",
+    "1e",
+    "1e+",
+    "1e-",
+    "1e--5",
+    "1e5.0",
+    "1e5e5",
+    "1.2.3",
+    "--1",
+    "+-1",
+    "1_0",
+    "0x10",
+    "1 5",
+    "1 .5",
+    "x",
+    "'1'",
+    "\"1\"",
+    "⚒",
+    "1⚒",
+    "1e⚒",
+    "⚔",
+    "1f",
+    "1b",
+    "1.1b",
+    ", 1",
+    // An exponent is an i64, and past the places of the digits it is too.
+    "1e5000000000000",
+    "-1e5000000000000",
+    "1e-5000000000000",
+    "1e9223372036854775807",
+    "1e9223372036854775808",
+    "1e-9223372036854775808",
+    "1.5e-9223372036854775808",
+    "0.0e-9223372036854775808",
+    "1e-9223372036854775809",
+    "0e99999999999999999999",
+    "1e000000000000000000000000000000000000005",
+    // About the ends of the range.
+    "1e173",
+    "2.3e173",
+    "2.4e173",
+    "9.9e173",
+    "1e300",
+    "1e-300",
+    "1e1000",
+    "1e-1000",
+    "1e174",
+    "9e174",
+    "0.00000001e182",
+    "1e-182",
+    "1e-183",
+    "9e-184",
+    "9.2e-184",
+    "9.9e-184",
+    "1e-184",
+    "100000000000000000000000000000e-213",
+];
+
+#[test]
+fn floats() {
+    let count = by_hand().unwrap_or(600);
+    let mut random = random(count as u64);
+    let mut literals: Vec<String> = (0..count).map(|_| float_literal(&mut random)).collect();
+    // The floats at the ends of a significand's and an exponent's range,
+    // and half a place from them.
+    for m in [0, 1, 1743392200, 1743392201, 5230176600, 5230176601] {
+        for q in [-383, -382, 0, 342, 343] {
+            for n in [2 * m, 2 * m + 1] {
+                let (digits, whole) = halves(n, q, 400);
+                literals.push(format!("{}.{}", &digits[..whole], &digits[whole..]));
+            }
+        }
+    }
+    let read = |t: &String| detrytus_asm::float_literal(t).is_ok();
+    let (good, bad): (Vec<_>, Vec<_>) = literals.into_iter().partition(read);
+    assert!(good.len() * 10 > count * 9 && bad.len() * 100 > count / 2, "{} wrong", bad.len());
+    let line = |t: &str| format!("1: .float {t}\n1:\n");
+    let mut cases: Vec<String> =
+        good.chunks(60).map(|c| format!(" .float {}\n", c.join("\n .float 1, "))).collect();
+    cases.extend(bad.iter().take(10).map(|t| line(t)));
+    let (right, wrong): (Vec<&str>, Vec<&str>) =
+        FLOATS.iter().partition(|t| detrytus_asm::float_literal(t).is_ok());
+    cases.push(right.iter().map(|t| line(t)).collect());
+    cases.extend(wrong.iter().map(|t| line(t)));
+    // Every digit counts, however many there are: exactly half way, and
+    // just past it.
+    for more in ["", "0", "1", "00001"] {
+        cases.push(line(&format!("1743392203.5{}{more}", "0".repeat(600))));
+    }
+    // The first digits put these in the wrong place if they are only 11.
+    for near in ["10000000010999999e-179", "10000000071999999e19"] {
+        cases.push(line(near));
+    }
+    let compared = each(&cases, |text| same(None, text, Task::Image).is_some());
+    assert_eq!(compared, cases.len());
+}
+
 /// Whole programs of random statements, most of them right.
 #[test]
 fn random_programs() {
@@ -999,13 +1330,20 @@ fn random_programs() {
     let small = ["0", "1", "2", "3", "9", "one", "one + 2", "-1", "-3", "near - near + 4", "x1"];
     let mut cases = Vec::new();
     for _ in 0..count {
-        let mut text =
-            String::from(".equ one, 1\n.section data, 9000, 90000\n.section text\nnear:\n");
+        let mut text = String::from(
+            ".equ one, 1\n.equ far, 100000002\n.section data, 9000, 90000\n.section text\nnear:\n",
+        );
         for i in 0..pick(&mut random, &["2", "5", "9", "20"]).parse().unwrap() {
             if pick(&mut random, &["", "", "l"]) == "l" {
                 text.push_str(&format!("x{i}: "));
             }
-            let line = match pick(&mut random, &["i", "i", "i", "i", "d", "d", "p"]).as_str() {
+            let line = match pick(&mut random, &["i", "i", "i", "g", "d", "d", "p"]).as_str() {
+                "g" => format!(
+                    "{} {}, {}",
+                    pick(&mut random, &["la", "la", "lw", "lt", "sw", "st"]),
+                    pick(&mut random, &["a0", "a0", "t3", "gp", "none"]),
+                    pick(&mut random, NEAR),
+                ),
                 "i" => {
                     let (name, letters) = &all[random(all.len())];
                     let operands: Vec<String> = letters
@@ -1029,7 +1367,7 @@ fn random_programs() {
                 "d" => {
                     let what = pick(
                         &mut random,
-                        &[".tryte", ".word", ".zero", ".words", ".string", ".ascii"],
+                        &[".tryte", ".word", ".zero", ".words", ".string", ".ascii", ".float"],
                     );
                     match what.as_str() {
                         ".string" | ".ascii" => {
@@ -1038,6 +1376,7 @@ fn random_programs() {
                                 pick(&mut random, &["\"\"", "\"a⚒\"", "\"\\n b\"", "\"⚔\""])
                             )
                         }
+                        ".float" => format!("{what} {}", float_literal(&mut random)),
                         ".zero" | ".words" => format!("{what} {}", pick(&mut random, &small)),
                         _ => format!(
                             "{what} {}, {}",
@@ -1063,6 +1402,11 @@ fn random_programs() {
                         ".assert near == 0, \"moved\"",
                         ".assert defined(x1), \"no x1\"",
                         ".equ two, one + one",
+                        ".gp near",
+                        ".gp near",
+                        ".gp x1 + 9",
+                        ".gp far",
+                        ".nogp",
                         "near:",
                     ],
                 ),
@@ -1194,7 +1538,7 @@ fn many_lines_take_no_square_of_their_number() {
 /// What is not done yet is refused, never passed over.
 #[test]
 fn what_is_for_later_is_refused() {
-    for text in [".float 1.5\n", ".gp 5\n", ".nogp\n", ".compress\n", ".nocompress\n", "c.nop\n"] {
+    for text in [".compress\n", ".nocompress\n", "c.nop\n"] {
         assert!(same(None, text, Task::Both).is_none(), "{text}");
     }
 }

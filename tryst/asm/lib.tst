@@ -2,6 +2,7 @@
 // is the reference: this gives the same for every input, errors
 // included. A file names the Rust file it follows, if there is one.
 
+pub mod decimal;
 pub mod emit;
 pub mod expr;
 pub mod fault;
@@ -10,6 +11,7 @@ pub mod isa;
 pub mod layout;
 pub mod names;
 pub mod operands;
+pub mod pointer;
 pub mod pseudo;
 pub mod source;
 pub mod text;
@@ -30,7 +32,7 @@ pub fn assemble[F: Files](inout disk: F, sink text: String, name: [Tryte]) -> Re
 pub fn build(sink source: Source) -> Result[Image, Fault] {
     later(source)?;
     let mut l = Layout::new(source);
-    match l.run() {
+    match pointer::check(l.ops).and_then(fn(_) l.run()) {
         Ok(_) => {}
         Err(bad) => return Err(l.ops.source.fault(bad)),
     }
@@ -41,7 +43,7 @@ pub fn build(sink source: Source) -> Result[Image, Fault] {
 fn later(s: Source) -> Result[(), Fault] {
     for i in 0..s.stmts.len() {
         let m = s.stmts[i].mnemonic;
-        if m >= names::GP && m <= names::NOCOMPRESS || m == names::FLOAT || starts_with(s.names.text(m), "c.") {
+        if m == names::COMPRESS || m == names::NOCOMPRESS || starts_with(s.names.text(m), "c.") {
             let message = format("{} is not in this assembler yet", s.names.text(m));
             return Err(s.fault(source::Bad { stmt: i, message: message }));
         }

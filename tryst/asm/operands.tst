@@ -32,7 +32,7 @@ pub struct Operand { pub arg: Word, pub end: Word }
 // What stands for an operand of a machine instruction: one as written,
 // or what a pseudo-instruction puts there.
 #[derive(Copy, Clone)]
-pub enum Arg { Given(Operand), Reg(Word), Value(DWord), Memory(Word) }
+pub enum Arg { Given(Operand), Reg(Word), Value(DWord), Memory(DWord, Word) }
 
 pub struct Operands { pub source: Source, pub known: Known, pub symbols: Symbols }
 
@@ -78,10 +78,15 @@ impl Operands {
     }
 
     pub fn evaluate(self, o: Operand, here: Option[DWord], check: bool) -> Result[DWord, Wrong] {
+        self.nested(o, here, check, 0)
+    }
+
+    // As part of an expression that puts it `depth` deep.
+    pub fn nested(self, o: Operand, here: Option[DWord], check: bool, depth: Word) -> Result[DWord, Wrong] {
         let t = self.source.items[..];
         // Text is a quote, which begins no token.
         if source::kind(t[o.arg]) == TEXT { return Err(Wrong::Unread(source::number(t[o.arg]))); }
-        expr::value(t[o.arg + 2..o.end], self.symbols, here, check)
+        expr::value(t[o.arg + 2..o.end], self.symbols, here, check, depth)
     }
 
     pub fn message(self, i: Word, o: Operand, w: Wrong) -> String {
@@ -119,7 +124,7 @@ impl Operands {
             }
             at = end;
         }
-        match expr::value(items[..], self.symbols, Some(here), false) {
+        match expr::value(items[..], self.symbols, Some(here), false, 0) {
             Ok(v) => Ok(v),
             Err(w) => Err(expr::message(w, t, at, self.source.names)),
         }
@@ -141,13 +146,16 @@ impl Operands {
     }
 
     // r-1 is three tokens, and r - 1 is no register: only the text says.
-    fn register_of(self, t: [Tryte]) -> Result[Word, String] {
-        let name = self.source.names.find(text::lower(trim(t))[..]);
-        isa::get(self.known.registers, name).ok_or_else(fn() format("not a register: {}", repr(t)))
+    fn register_in(self, t: [Tryte]) -> Option[Word] {
+        isa::get(self.known.registers, self.source.names.find(text::lower(trim(t))[..]))
     }
 
-    // imm(reg) or (reg).
-    fn memory(self, i: Word, o: Operand, here: DWord) -> Result[(DWord, Word), String] {
+    fn register_of(self, t: [Tryte]) -> Result[Word, String] {
+        self.register_in(t).ok_or_else(fn() format("not a register: {}", repr(t)))
+    }
+
+    // The register of an operand whose last three items are ( name ).
+    fn base_item(self, o: Operand) -> Option[Word] {
         let t = self.source.items[o.arg + 2..o.end];
         let n = t.len();
         // Nearly every one ends in ( name ), and those three are items if
@@ -156,10 +164,28 @@ impl Operands {
             && source::kind(t[n - 2]) == NAME
             && (n < 4 || source::kind(t[n - 4]) != WIDE) && (n < 5 || source::kind(t[n - 5]) != WIDE)
         {
-            if let Some(r) = self.known(self.known.registers, source::number(t[n - 2])) {
-                if n == 3 { return Ok((0, r)); }
-                if let Ok(v) = expr::value(t[..n - 3], self.symbols, Some(here), false) { return Ok((v, r)); }
-            }
+            return self.known(self.known.registers, source::number(t[n - 2]));
+        }
+        None
+    }
+
+    // The register that imm(reg) or (reg) names, if `o` is that.
+    pub fn base(self, i: Word, o: Operand) -> Option[Word] {
+        if self.name(o).is_some() { return None; }
+        let r = self.base_item(o);
+        if r.is_some() { return r; }
+        let t = self.text(i, o);
+        let open = last(t[..], '(');
+        if open < 0 || last(t[..], ')') != t.len() - 1 { return None; }
+        self.register_in(t[open + 1..t.len() - 1])
+    }
+
+    // imm(reg) or (reg).
+    fn memory(self, i: Word, o: Operand, here: DWord) -> Result[(DWord, Word), String] {
+        if let Some(r) = self.base_item(o) {
+            let t = self.source.items[o.arg + 2..o.end - 3];
+            if t.len() == 0 { return Ok((0, r)); }
+            if let Ok(v) = expr::value(t, self.symbols, Some(here), false, 0) { return Ok((v, r)); }
         }
         let t = self.text(i, o);
         let open = last(t[..], '(');
@@ -233,7 +259,7 @@ impl Operands {
                     }),
                     'm' => {
                         let (imm, r) = match a {
-                            Arg::Memory(r) => (0 as DWord, r),
+                            Arg::Memory(imm, r) => (imm, r),
                             _ => self.memory(i, given(a), pc)?,
                         };
                         e.set(Field::Imm, imm);

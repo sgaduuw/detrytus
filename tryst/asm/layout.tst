@@ -2,6 +2,8 @@
 // what each label is.
 
 use expr::Symbols;
+use pointer;
+use pointer::Pointers;
 use isa;
 use isa::Known;
 use isa::Mnemonic;
@@ -11,7 +13,10 @@ use names::ASCII;
 use names::ASSERT;
 use names::BALIGN;
 use names::EQU;
+use names::FLOAT;
 use names::GLOBAL;
+use names::GP;
+use names::NOGP;
 use names::ORG;
 use names::PART;
 use names::SECTION;
@@ -50,6 +55,7 @@ pub struct Layout {
     pub size: DWord,                    // of all that is emitted
     section: Word,
     at: Place,
+    pointers: Pointers,
     pending: Vec[Word],                 // statements whose labels wait
 }
 
@@ -158,7 +164,8 @@ impl Layout {
         Layout {
             ops: Operands { source: source, known: known, symbols: Symbols::new() },
             places: places, labels: Vec::new(), sections: OrdMap::new(), size: 0,
-            section: names::TEXT, at: Place { loc: -1, shift: 0 }, pending: Vec::new(),
+            section: names::TEXT, at: Place { loc: -1, shift: 0 }, pointers: Pointers::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -197,9 +204,15 @@ impl Layout {
 
     fn lay(inout self, i: Word, mnemonic: Word, inout args: Vec[Operand]) -> Result[(), Bad] {
         if mnemonic >= names::DIRECTIVES {
-            let long = match split(self.ops, mnemonic) {
-                (Mnemonic::Pseudo(p), _) if p == isa::LI || p == isa::LA => {
+            let (m, dot) = split(self.ops, mnemonic);
+            let long = match m {
+                Mnemonic::Pseudo(p) if p == isa::LI || p == isa::LA => {
                     self.ops.list(i, inout args);
+                    if self.pointers.get(self.section).is_some() && dot == self.ops.source.names.text(mnemonic).len()
+                        && pointer::applies(self.ops, i, m, args[..])
+                    {
+                        return self.lay_words(i, 1, false);
+                    }
                     match pseudo::long(self.ops, p, args[..]) {
                         Ok(long) => long,
                         Err(w) => return Err(bad(i, self.ops.message(i, args[1], w))),
@@ -221,7 +234,7 @@ impl Layout {
                 self.at.loc = end;
                 Ok(())
             }
-            WORD => self.lay_words(i, args.len(), false),
+            WORD | FLOAT => self.lay_words(i, args.len(), false),
             WORDS => {
                 let n = count(self.ops, i, args[..]).map_err(fn(m) bad(i, m))?;
                 self.lay_words(i, n, false)
@@ -284,6 +297,7 @@ impl Layout {
                 if n < 1 { return Err(format(".balign takes a positive number, not {}", n)); }
                 self.at.loc = address(up(self.at.loc, n))?;
             }
+            GP | NOGP => self.pointers.set(self.section, i, args),
             // .assert is checked once every symbol is known, and an
             // .include has become what it includes.
             _ => {}
