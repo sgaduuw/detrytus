@@ -290,39 +290,28 @@ fn given(a: Arg) -> Operand {
     }
 }
 
+// The operands of an instruction as written.
+pub fn all(args: [Operand]) -> Vec[Arg] {
+    let mut list: Vec[Arg] = Vec::new();
+    for o in args { list.push(Arg::Given(o)); }
+    list
+}
+
 // Sets what the suffix says, if `op` takes it.
 fn apply_suffix(op: Op, suffix: [Tryte], inout e: Encoding) -> bool {
-    // The one of `list` it is, counting from 0.
-    let one = fn(list: [Tryte]) {
+    // Sets `field` to the value that belongs to the word of `list`.
+    let mut one = fn(field: Field, list: [Tryte], values: [Word]) {
         let mut at = 0;
-        let mut n = 0;
-        while at < list.len() {
-            let end = text::word_end(list, at);
-            if list[at..end].same(suffix) { return n; }
-            at = end + 1;
-            n += 1;
+        for v in values {
+            if text::word(list, inout at).same(suffix) {
+                e.set(field, v as DWord);
+                return true;
+            }
         }
-        -1
-    };
-    let values: [DWord; 4] = [1, 3, 4, 0];
-    let modes: [DWord; 4] = [1, -1, 3, -3];
-    if op.rounds() {
-        let n = one("rup rdn rtz dyn");
-        if n >= 0 { e.set(Field::Fn, modes[n]); }
-        n >= 0
-    } else if op.atomic() {
-        let n = one("aq rl aqrl");
-        if n >= 0 { e.set(Field::Rs3, values[n]); }
-        n >= 0
-    } else if op.format == 'T' {
-        let n = one("n z p");
-        if n >= 0 { e.set(Field::Hint, (n - 1) as DWord); }
-        n >= 0
-    } else if op.format == 'B' {
-        let n = one("likely unlikely");
-        if n >= 0 { e.set(Field::Hint, (1 - 2 * n) as DWord); }
-        n >= 0
-    } else {
         false
-    }
+    };
+    if op.rounds() { return one(Field::Fn, "rup rdn rtz dyn", [1, -1, 3, -3][..]); }
+    if op.atomic() { return one(Field::Rs3, "aq rl aqrl", [1, 3, 4][..]); }
+    if op.format == 'T' { return one(Field::Hint, "n z p", [-1, 0, 1][..]); }
+    op.format == 'B' && one(Field::Hint, "likely unlikely", [1, -1][..])
 }

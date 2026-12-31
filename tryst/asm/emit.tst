@@ -22,11 +22,10 @@ use names::TRYTE;
 use names::WORD;
 use names::WORDS;
 use names::ZERO;
-use operands::Arg;
+use operands;
 use operands::Operand;
 use operands::Operands;
 use pseudo;
-use source::Bad;
 
 // Trytes at consecutive addresses that one section wrote, one after
 // another: those of `data` from `start` on.
@@ -172,9 +171,7 @@ fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word
     let suffix = t[(dot + 1).min(t.len())..];
     match known {
         Mnemonic::Real(op) => {
-            let mut list: Vec[Arg] = Vec::new();
-            for o in args { list.push(Arg::Given(o)); }
-            values.push(ops.encode(i, op, suffix, list[..], 0, pc)? as DWord);
+            values.push(ops.encode(i, op, suffix, operands::all(args)[..], 0, pc)? as DWord);
             Ok(())
         }
         Mnemonic::Pseudo(p) => pseudo::expand(ops, i, p, t[..dot], suffix, args, pc, long, inout values),

@@ -5,7 +5,6 @@
 mod disk;
 
 use asm::emit::Image;
-use asm::fault::Fault;
 use asm::files::Files;
 use asm::isa;
 use asm::isa::Known;

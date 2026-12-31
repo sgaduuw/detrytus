@@ -30,7 +30,6 @@ use source;
 use source::Bad;
 use source::LABEL;
 use source::Source;
-use source::Stmt;
 use text;
 use token;
 

@@ -50,13 +50,9 @@ impl Names {
     }
 
     // Meets each word of `list`.
-    pub fn all(inout self, list: [Tryte]) {
+    fn all(inout self, list: [Tryte]) {
         let mut at = 0;
-        while at < list.len() {
-            let end = text::word_end(list, at);
-            self.id(list[at..end]);
-            at = end + 1;
-        }
+        while at < list.len() { self.id(text::word(list, inout at)); }
     }
 
     pub fn len(self) -> Word { self.ends.len() }

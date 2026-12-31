@@ -60,6 +60,14 @@ pub fn lower(t: [Tryte]) -> String {
     out
 }
 
+// The word of `list` at `at`, which moves to the next.
+pub fn word(list: [Tryte], inout at: Word) -> [Tryte] from list {
+    let start = at;
+    let end = word_end(list, at);
+    at = skip(list, end);
+    list[start..end]
+}
+
 #[test]
 fn blanks_and_line_ends_go_by_characters() {
     // U+2692 is -1, 32; U+267C is -1, 10.

@@ -10,7 +10,6 @@ use isa::CSRW;
 use isa::J;
 use isa::LA;
 use isa::LI;
-use isa::LOGIC;
 use isa::MV;
 use isa::NEG;
 use isa::NOP;
@@ -19,6 +18,7 @@ use isa::RET;
 use isa::SGN;
 use isa::TABS;
 use isa::TMAP;
+use operands;
 use operands::Arg;
 use operands::Operand;
 use operands::Operands;
@@ -127,10 +127,6 @@ pub fn expand(
             one(TLUT, [a, b, c, Arg::Value(table as DWord)][..], 0, pc)
         }
         _ if p < BRANCH => one(B, [a, none, b][..], CONDITIONS[p - BRANCH_ZERO], pc),
-        _ => {
-            let mut list: Vec[Arg] = Vec::new();
-            for o in args { list.push(Arg::Given(o)); }
-            one(B, list[..], CONDITIONS[p - BRANCH_ZERO], pc)
-        }
+        _ => one(B, operands::all(args)[..], CONDITIONS[p - BRANCH_ZERO], pc),
     }
 }

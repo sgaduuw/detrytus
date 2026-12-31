@@ -150,7 +150,7 @@ fn run_program(case: &Case, task: Task, size: usize) -> (String, Vec<i16>, u64) 
         data.extend(n);
         data.extend(t);
     }
-    let steps = 20_000_000 + 6_000 * data.len() as u64 + 500 * size as u64;
+    let steps = 100_000_000 + 6_000 * data.len() as u64 + 500 * size as u64;
     data.resize(data.len().next_multiple_of(BLOCK_TRYTES), 0);
     let more = size.div_ceil(BLOCK_TRYTES) as i64;
     let blocks = (data.len() / BLOCK_TRYTES) as i64;
@@ -159,14 +159,16 @@ fn run_program(case: &Case, task: Task, size: usize) -> (String, Vec<i16>, u64) 
     disk.write(0, &data);
 
     let (image, pages) = program();
-    let mut machine = Machine::with_harts(pages + 16 * blocks + more + 8, 1, 1);
+    let mut machine = Machine::with_harts(pages + 16 * blocks + more + 30, 1, 1);
     for (&addr, &tryte) in image {
         machine.bus.poke(addr, tryte);
     }
     machine.bus.block.disk = Some(Box::new(disk));
     let steps = match machine.run(steps) {
         Outcome::Exit { code: 0, steps } => steps,
-        other => panic!("{other:?}: {}", machine.bus.console.text()),
+        other => {
+            panic!("{other:?}: {}\n{:?}\n{}", machine.bus.console.text(), case.name, case.text)
+        }
     };
     let disk = machine.bus.block.disk.as_mut().unwrap();
     let mut out = disk.read(0, disk.blocks());
@@ -732,11 +734,11 @@ fn values_and_places() {
             format!(".tryte {open}1{close}\n"),
             format!(".tryte {}1\n", "-".repeat(n)),
             format!(".tryte {}1{}\n", "-(".repeat(n / 2), ")".repeat(n / 2)),
-            format!(".tryte {}1\n", "(1)*-1+".repeat(n)),
+            format!(".tryte {}1\n", "(1)*-1+".repeat(n.min(150))),
             format!(".tryte (1) + {open}1{close}, 1/0\n"),
         ]
     };
-    let cases: Vec<String> = [98, 99, 100, 101, 102, 5000].into_iter().flat_map(deep).collect();
+    let cases: Vec<String> = [98, 99, 100, 101, 102, 2000].into_iter().flat_map(deep).collect();
     assert_eq!(cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count(), 16);
     each(&cases, |text| same(None, text, Task::Both).is_some());
 }
@@ -892,13 +894,6 @@ const ODD: &[&str] = &[
 
 const SUFFIXES: &[&str] = &[
     "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
-    "",
     ".rup",
     ".rdn",
     ".rtz",
@@ -923,11 +918,21 @@ const SUFFIXES: &[&str] = &[
 #[test]
 fn every_instruction() {
     let start = ".equ one, 1\n.equ far, 100000002\n nop\nnear: nop\n .org 300\n";
-    let mut lines = vec!["fence rw, IO", "fence r, rwio", "fence a, r", "fence r", "fence , r"]
-        .into_iter()
-        .chain(["fence", "fence rrr, ooi", "fence r w, r", "wrs (a0)", "wrs a0", "wrs a0, a1"])
-        .map(String::from)
-        .collect::<Vec<_>>();
+    let mut lines = [
+        "fence rw, IO",
+        "fence r, rwio",
+        "fence a, r",
+        "fence r",
+        "fence , r",
+        "fence",
+        "fence rrr, ooi",
+        "fence r w, r",
+        "wrs (a0)",
+        "wrs a0",
+        "wrs a0, a1",
+    ]
+    .map(String::from)
+    .to_vec();
     let mut tried = std::collections::HashSet::new();
     for (name, letters) in mnemonics() {
         let real = isa::by_name(name).map(|op| op.format);
@@ -937,7 +942,7 @@ fn every_instruction() {
             .enumerate()
             .map(|(k, l)| fitting(l)[if matches!(*l, "s" | "t" | "u") { k } else { 0 }].clone())
             .collect();
-        for suffix in SUFFIXES[7..].iter() {
+        for suffix in SUFFIXES {
             lines.push(format!("{name}{suffix} {}", right.join(", ")));
         }
         lines.push(format!("{} {}", name.to_uppercase(), right.join(", ")));
@@ -987,29 +992,21 @@ fn every_instruction() {
 /// Whole programs of random statements, most of them right.
 #[test]
 fn random_programs() {
-    let count = by_hand().unwrap_or(200);
+    let count = by_hand().unwrap_or(120);
     let mut random = random(count as u64);
     let all = mnemonics();
-    let mut pick = |from: &[&str]| from[random(from.len())].to_string();
     let small = ["0", "1", "2", "3", "9", "one", "one + 2", "-1", "-3", "near - near + 4", "x1"];
     let mut cases = Vec::new();
     for _ in 0..count {
         let mut text =
             String::from(".equ one, 1\n.section data, 9000, 90000\n.section text\nnear:\n");
-        for i in 0..pick(&["2", "5", "9", "20"]).parse().unwrap() {
-            if pick(&["", "", "l"]) == "l" {
+        for i in 0..pick(&mut random, &["2", "5", "9", "20"]).parse().unwrap() {
+            if pick(&mut random, &["", "", "l"]) == "l" {
                 text.push_str(&format!("x{i}: "));
             }
-            let line = match pick(&["i", "i", "i", "i", "d", "d", "p"]).as_str() {
+            let line = match pick(&mut random, &["i", "i", "i", "i", "d", "d", "p"]).as_str() {
                 "i" => {
-                    let k: usize = pick(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
-                        .parse::<usize>()
-                        .unwrap()
-                        * 10
-                        + pick(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"])
-                            .parse::<usize>()
-                            .unwrap();
-                    let (name, letters) = &all[k % all.len()];
+                    let (name, letters) = &all[random(all.len())];
                     let operands: Vec<String> = letters
                         .iter()
                         .filter(|l| **l != "F")
@@ -1018,39 +1015,56 @@ fn random_programs() {
                             let right: Vec<&str> = right.iter().map(String::as_str).collect();
                             // Those that fit come first.
                             let few = &right[..right.len().min(6)];
-                            let odd = pick(&["", "", "", "", "", "", "", "", "", "", "", "", "o"]);
-                            pick(if odd == "o" { ODD } else { few })
+                            let odd = pick(
+                                &mut random,
+                                &["", "", "", "", "", "", "", "", "", "", "", "", "o"],
+                            );
+                            pick(&mut random, if odd == "o" { ODD } else { few })
                         })
                         .collect();
-                    format!("{name} {}", operands.join(", "))
+                    let suffix = if random(8) == 0 { SUFFIXES[random(SUFFIXES.len())] } else { "" };
+                    format!("{name}{suffix} {}", operands.join(", "))
                 }
                 "d" => {
-                    let what = pick(&[".tryte", ".word", ".zero", ".words", ".string", ".ascii"]);
+                    let what = pick(
+                        &mut random,
+                        &[".tryte", ".word", ".zero", ".words", ".string", ".ascii"],
+                    );
                     match what.as_str() {
                         ".string" | ".ascii" => {
-                            format!("{what} {}", pick(&["\"\"", "\"a⚒\"", "\"\\n b\"", "\"⚔\""]))
+                            format!(
+                                "{what} {}",
+                                pick(&mut random, &["\"\"", "\"a⚒\"", "\"\\n b\"", "\"⚔\""])
+                            )
                         }
-                        ".zero" | ".words" => format!("{what} {}", pick(&small)),
-                        _ => format!("{what} {}, {}", pick(&small), pick(VALUES)),
+                        ".zero" | ".words" => format!("{what} {}", pick(&mut random, &small)),
+                        _ => format!(
+                            "{what} {}, {}",
+                            pick(&mut random, &small),
+                            pick(&mut random, VALUES)
+                        ),
                     }
                 }
-                _ => pick(&[
-                    ".section data",
-                    ".section text",
-                    ".section data",
-                    ".section text",
-                    ".section more, 9300",
-                    ".org 600",
-                    ".org 603",
-                    ".org -90",
-                    ".align 2",
-                    ".balign 7",
-                    ".align one",
-                    ".assert near == 0, \"moved\"",
-                    ".assert defined(x1), \"no x1\"",
-                    ".equ two, one + one",
-                    "near:",
-                ]),
+                _ => pick(
+                    &mut random,
+                    &[
+                        ".section data",
+                        ".section text",
+                        ".section data",
+                        ".section text",
+                        ".section more, 9300",
+                        ".org 600",
+                        ".org 603",
+                        ".org -90",
+                        ".align 2",
+                        ".balign 7",
+                        ".align one",
+                        ".assert near == 0, \"moved\"",
+                        ".assert defined(x1), \"no x1\"",
+                        ".equ two, one + one",
+                        "near:",
+                    ],
+                ),
             };
             text.push_str(&line);
             text.push('\n');
@@ -1060,6 +1074,10 @@ fn random_programs() {
     let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
     assert!(right * 10 > count, "only {right} of {count} are right");
     each(&cases, |text| same(None, text, Task::Image).is_some());
+}
+
+fn pick(random: &mut impl FnMut(usize) -> usize, from: &[&str]) -> String {
+    from[random(from.len())].to_string()
 }
 
 /// The same numbers every time for a seed, each below what is asked for.

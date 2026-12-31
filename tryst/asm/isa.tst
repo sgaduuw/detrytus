@@ -77,20 +77,12 @@ fn set(inout t: Vec[Word], name: Word, v: Word) {
     t[name] = v;
 }
 
-// The word of `list` at `at`, which moves to the next.
-fn word(list: [Tryte], inout at: Word) -> [Tryte] from list {
-    let start = at;
-    let end = text::word_end(list, at);
-    at = text::skip(list, end);
-    list[start..end]
-}
-
 // The names of `list` stand for `first` and up.
 fn count(inout names: Names, inout t: Vec[Word], list: [Tryte], first: Word, step: Word) {
     let mut at = 0;
     let mut v = first;
     while at < list.len() {
-        let name = names.id(word(list, inout at));
+        let name = names.id(text::word(list, inout at));
         set(inout t, name, v);
         v += step;
     }
@@ -178,10 +170,10 @@ impl Known {
     fn add(inout self, inout names: Names, list: [Tryte]) {
         let mut at = 0;
         while at < list.len() {
-            let name = names.id(word(list, inout at));
-            let opcode = parse_word(word(list, inout at)).unwrap();
-            let format = word(list, inout at)[0];
-            let letters = word(list, inout at);
+            let name = names.id(text::word(list, inout at));
+            let opcode = parse_word(text::word(list, inout at)).unwrap();
+            let format = text::word(list, inout at)[0];
+            let letters = text::word(list, inout at);
             let mut syntax: [Tryte; 4] = [0; 4];
             for i in letters.indices() { if letters[i] != '-' { syntax[i] = letters[i]; } }
             set(inout self.mnemonics, name, self.ops.len());
