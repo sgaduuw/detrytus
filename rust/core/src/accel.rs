@@ -40,9 +40,10 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
     fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64;
 
     /// Whether the last run, which ran nothing, stopped at an instruction
-    /// left to the interpreter however often it is asked for, so that the
-    /// next one is worth asking for ([`asks_again`]); not at code yet to
-    /// be compiled, or longer than the budget.
+    /// left to the interpreter (one never compiled, or a load or store of
+    /// an address compiled code does not take), so that the next one is
+    /// worth asking for ([`asks_again`]); not at code yet to be compiled,
+    /// or longer than the budget.
     fn refused(&self) -> bool;
 }
 

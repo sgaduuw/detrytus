@@ -11550,22 +11550,29 @@ round.
 - **Jumps alone** would do for the compiles, but then a slice that
   starts in the middle of a long run interprets it to its end.
 - **Without the refusals** a loop whose one jump lands on a `fence` ran
-  interpreted for good, where the count of steps had got past it; the
-  review of this change found that.
+  interpreted for good, where the count of steps had got past it.
 - **Waiting eight steps first as well** changed the host's instructions
   by less than 1%, so it went.
 
 `rust/jit/tests/asks.rs` holds the first two, and the lockstep tests the
 jumps.
 
-MEASURED, each side built alike, on a laptop that was also doing other
-work:
+MEASURED 2026-12-31, each side built alike, on a laptop that was also
+doing other work, so the host's instructions say more than the times:
 
 | | before | after |
 |---|---:|---:|
-| `sshd` sign-in, rounds | 9.3 s to 11.6 s | 1.4 s |
-| `sshd` sign-in, `--threads` | 3.4 s to 3.8 s | 1.1 s to 1.2 s |
-| sort benchmark, host instructions | 36.2 G | 31.7 G |
-| the same on three harts | 49.0 G | 45.0 G |
+| `sshd`, two sign-ins and the boot, rounds | 514 G | 76 G |
+| the same, `--threads` | 170 G to 183 G | 53 G |
+| sort benchmark, rounds | 36.2 G | 31.5 G |
+| the same on three harts | 49.1 G | 45.1 G |
+| the same, `--threads` | 32.4 G | 27.0 G |
+| `sshd` sign-in, `--threads` | 3.4 s to 3.8 s | 1.1 s to 1.3 s |
 
-The steps the benchmark takes are the same, as they must be.
+The steps the benchmark takes in rounds are the same, as they must be.
+
+The cost: under `--threads`, a loop that comes to a device every few
+instructions now runs the code between compiled, in pieces too short to
+pay. MEASURED on made-up loops, eight times three `addi` and a device
+load took 2.6 times as long as interpreted (1.3 before), and with 20
+`addi` between it was even. In the runs above it does not show.

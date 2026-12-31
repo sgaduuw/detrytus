@@ -1694,7 +1694,7 @@ where
             // Stopped at an instruction it leaves to the interpreter, at
             // the budget, or after a system instruction.
             if ran == 0 || total >= budget || ctx.stop != 0 {
-                // No block is longer than REGION_MAX, so with more than
+                // No block is longer than REGION_MAX, so with at least
                 // that to go it was not the budget that stopped it.
                 self.refused = ran == 0 && budget - total >= REGION_MAX as u64;
                 break;
