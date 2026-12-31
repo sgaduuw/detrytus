@@ -342,6 +342,7 @@ it.
 | `rust/asm/` | the assembler, disassembler and linker |
 | `rust/tc/` | the Trice compiler and the LLVM IR translator |
 | `rust/cli/` | the `detrytus` command |
+| `tryst/asm/` | the assembler again, in Tryst, for use on detrytus itself (being built) |
 | `rust/conformance/` | runs the conformance suite |
 | `conformance/` | the conformance suite, as data |
 | `docs/` | the specification and manuals |

@@ -11707,3 +11707,30 @@ instructions now runs the code between compiled, in pieces too short to
 pay. MEASURED on made-up loops, eight times three `addi` and a device
 load took 2.6 times as long as interpreted (1.3 before), and with 20
 `addi` between it was even. In the runs above it does not show.
+
+### 2026-12-31 · The assembler in Tryst: reading source
+
+`tryst/asm` is to give what `rust/asm` gives for every input, on
+detrytus itself (Tryst stage 5). It follows the Rust one pass by pass,
+and differs in what it keeps:
+
+- **A statement is three words**: where its line starts, its mnemonic,
+  and where its items start. Names are numbers and an operand is read
+  into tokens once, a word each, since layout reads it again in every
+  round. A line number is counted, and the text an error quotes is
+  rebuilt from the source, only when there is an error. MEASURED on our
+  largest compiled program, 174,635 lines: 58 trytes of heap a line, 29
+  of them the text.
+- **A place is one number over all the files**, each file from a base of
+  its own, so a statement needs no file.
+- **References to local labels are looked for in the text**, not among
+  the tokens, because the Rust one replaces 1b and 1f in an operand
+  before it reads a token: in `0t+0b` the 0b is one, and one after a
+  character that is no token must lead somewhere too.
+- **A walk over text goes by characters.** The second tryte of a
+  character can be a blank's or a newline's number: U+2692 is -1, 32.
+
+`rust/cli/tests/tryst_asm.rs` runs it on the bare machine and compares.
+Files go in and the result comes out on a disk, as they would for a
+program on that machine; its files hold their real paths, since there
+are no links to follow.
