@@ -53,6 +53,12 @@ labels. The compilers' local labels are not functions, so the code after one
 belongs to the function before it: `f$L3`, `f$S1`, `f$ret`, `f$12`, an inlined
 `callee$12_3` or `callee$ret_3`, and rustc's `.L3.0`. A name such as `ll$udiv64`
 is a function.
+
+An instance of a generic Tryst function that is called, not inlined, has a
+row of its own, under its symbol, with the type arguments in it:
+`deep$$0Word$5Word$1` is `deep` for a `(Word, Word)`. That ends in `$1` and is
+no local label, since what is before the `$1` is no label.
+
 Code before the first label has no name and shows as its address, in hex.
 
 User code is different. Each process has its own virtual addresses, so a

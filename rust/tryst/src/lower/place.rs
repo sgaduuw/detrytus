@@ -112,7 +112,7 @@ impl Lower<'_, '_> {
 
     /// The label the bounds checks jump to.
     fn oob(&mut self) -> String {
-        self.panic_label("oob", "index out of bounds")
+        self.panic_label("index out of bounds")
     }
 
     /// The memory of `e`, an aggregate: where it is, or a temporary
@@ -239,7 +239,7 @@ impl Lower<'_, '_> {
     /// Panics unless tryte `i` of the text at `first` starts a character,
     /// or is its end: the one before it is no lead (section 10).
     fn between_characters(&mut self, first: Reg, i: Reg) {
-        let bad = self.panic_label("cut", "not a character boundary");
+        let bad = self.panic_label("not a character boundary");
         let ok = self.new_label();
         self.emit(format!("beqz  {i}, {ok}"));
         let at = self.offset(first, i, 1);

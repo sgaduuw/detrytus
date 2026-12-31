@@ -324,7 +324,7 @@ impl Lower<'_, '_> {
             return self.arith(op, ty, a, b);
         }
         let (r, over) = self.overflowing(op, ty, a, b);
-        let to = self.panic_label("overflow", "arithmetic overflow");
+        let to = self.panic_label("arithmetic overflow");
         self.emit(format!("bnez  {over}, {to}"));
         r
     }

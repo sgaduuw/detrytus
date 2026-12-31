@@ -507,13 +507,12 @@ impl<'a> Lower<'a, '_> {
     }
 
     /// The label a check jumps to to panic with `message`, made on first
-    /// use as the function's `$` and `name`; the function ends with the
-    /// panic there.
-    fn panic_label(&mut self, name: &str, message: &'static str) -> String {
+    /// use; the function ends with the panic there.
+    fn panic_label(&mut self, message: &'static str) -> String {
         if let Some((label, _)) = self.panics.iter().find(|(_, m)| *m == message) {
             return label.clone();
         }
-        let label = format!("{}${name}", self.sym);
+        let label = self.new_label();
         self.panics.push((label.clone(), message));
         label
     }
