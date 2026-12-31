@@ -44,27 +44,42 @@ because a compiler in the guest is of no use without it.
 ## Evidence: can a compiler run in the guest?
 
 The Rust compiler was run on the largest Tryst programs with an allocator
-that counts. A block of 8-byte alignment counts 3 trytes for 8 bytes, and
-text one for one.
+that counts. A block of words counts 3 trytes for 8 bytes, a 128-bit
+integer 6 for its 16, and text one for one. "Source lines" counts whole
+files, some of which a program uses only in part.
 
-| Input | Source lines, at most | Assembly lines | Peak, M trytes | Allocations | Host instructions |
-|-------|------:|------:|------:|------:|------:|
-| the kernel | 8,400 and the constants | 18,084 | 12 | 6.3 M | 5.2 G |
-| fsd with tryfs | 22,400 | 27,099 | 27 | 10.8 M | 10.6 G |
-| tryfs, its tests built in | 16,900 | 174,339 | 47 | 36.9 M | not taken |
+| Input | Source lines | Assembly lines | Checked tree, M trytes | Peak, M trytes | Allocations | Host instructions |
+|-------|------:|------:|------:|------:|------:|------:|
+| the kernel | 8,400 | 18,084 | 4 | 8 | 6.3 M | 5.2 G |
+| fsd with tryfs | 22,400 | 27,099 | 11 | 16 | 10.8 M | 10.6 G |
+| tryfs, its tests built in | 16,900 | 174,339 | 10 | 37 | 36.9 M | 31.4 G |
 
-### Memory: it fits, without much room
+These are lower bounds for the same design in Tryst: a small number takes
+a whole `Word` there, and an `Option` of a pointer a tag beside it.
+
+### Memory: the compiler should fit, and the assembler does not
 
 A process has 3,280 pages above its start for its image and heap: 64.6 M
-trytes (trylobite `include/layout.s`, `USER_TOP`). Most of the peak is
-the syntax tree: for fsd 20 M of the 27 M are there after loading, about
-900 trytes for each source line.
+trytes (trylobite `include/layout.s`, `USER_TOP`).
 
-For the compiler compiling itself (some 27,000 lines) the same rates give
-a peak of about 40 M, and about 55 M with the allocator's rounding below
-(REASONED). That fits, but growth would soon end it. So names are held
-once and referred to by number, where the Rust holds a `String` in each
-place, and the plan has a limit to hold (Goals).
+**The compiler's** peak has two parts: the checked tree, 500 to 600
+trytes for each source line, and the lowering, 150 to 220 for each line
+of assembly. For the compiler compiling itself, some 27,000 lines, that
+is about 25 M at the kernel's rate of two lines of assembly for each of
+source, and 35 M with the rounding of the allocator below. At the rate of
+tryfs with its tests, ten for one, it is 57 M and 80 M, which does not
+fit (REASONED). Which of the two the compiler is like is not known until
+some of it is ported. So names are held once and referred to by number,
+where the Rust holds a `String` in each place, and there is a limit to
+hold (Goals).
+
+**The assembler** needs more. On the 174,339 lines of tryfs with its
+tests the Rust one peaks at 135 M trytes, near 800 for each line
+(MEASURED). At that rate a process can assemble some 80,000 lines, and
+the compiler's own assembly is 54,000 to 280,000 by the rates above. So
+the assembler in Tryst must not keep each line's text and operands as the
+Rust does. Its plan sets a limit in trytes for each line, and measures it
+from the first pull request.
 
 ### The allocator: too slow as it is
 
@@ -81,38 +96,53 @@ replayed through that algorithm, each growth counted as a new block:
 For fsd that is over 16 G visits, some 80 G steps at about five each, so
 near seven minutes in the allocator alone (REASONED). One list for each
 small size needs no walk. In the same replay it takes 37 M trytes for fsd
-where 27 M are live, and 17 M for the kernel where 12 M are (MEASURED).
+where 16 M are live, and 11 M for the kernel where 8 M are (MEASURED).
 Every Tryst program that uses the heap gains.
 
 ### Time
 
 The emulator ran a Tryst test image at 195 M steps a second on one hart
-(MEASURED). With one to three steps for each host instruction, a guess
-until something is ported, fsd takes one to three minutes in the guest,
-and the compiler itself two to seven. On the host the Rust compiler takes
-0.7 s for fsd. So the guest can build itself, and the host should not be
-made to wait for it (decision 5).
+(MEASURED). How many guest steps replace a host instruction is a guess
+until something is ported; from one to three, these follow (REASONED):
+
+| In the guest | Host instructions | Minutes |
+|---|---:|---:|
+| compiling fsd | 10.6 G | 1 to 3 |
+| the compiler compiling itself, at the kernel's rate | 17 G | 1.5 to 4.5 |
+| the same, at the rate of tryfs with its tests | 50 G | 4 to 13 |
+| assembling the result, 54,000 to 280,000 lines | 5 to 27 G | 0.5 to 7 |
+
+On the host the Rust compiler takes 0.7 s for fsd. So the guest can build
+itself, and the host should not be made to wait for it (decision 5).
 
 ## What the source uses that Tryst lacks
 
-Counted in the code to port, without comments, strings and unit tests:
+Counted by script in the code to port, without comments and unit tests, so
+to within a few in a hundred:
 
 | Rust | Uses | In Tryst |
 |------|-----:|----------|
 | `HashMap`, `BTreeMap` and the sets | in most modules | part 1: one ordered map in the library |
-| `let .. else` | 280 | decision 3 |
+| `.clone()`, and derived `Clone`, `Eq` and `Ord` on types that hold a `Vec`, `Box` or `String` | 460 calls, 140 derives | refused by Tryst. A type becomes a number too, each distinct one held once, so equal types have equal numbers and a copy is free. The rest is written out |
+| `format!` | about 800 | `format`. Some 50 use a form it lacks (`{:<16}`, `{:?}`, `{:02x}`) and take a function |
 | match guards | 255 | decision 3 |
-| `matches!` | 236 | a `match` that gives a `bool`, or a method |
-| `format!` | 788 | `format`, which exists |
-| `i128` | 218 | `Word` with the checked methods, `DWord` where a product needs it; case by case |
-| structs that hold a borrow | 20 | a borrow-holding type (tryst.md 26), or a parameter |
-| `dyn Fn` | 15 | a generic closure. One that recurses makes a new type at each level, which tryst.md 12 limits to 64, so those become an `enum` and a `match` |
+| `match` on text | about 240 arms | the names the compiler knows get fixed numbers, and the `match` is on those; elsewhere comparisons |
+| `matches!` | about 240 | a `match` that gives a `bool`, or a method |
+| `i128` | about 220 | see Risks |
+| `let .. else` | about 165 | decision 3 |
+| `Option<&T>` | about 100 | refused (a borrow is no type argument): an index in the `Option` |
+| `if let .. &&` | about 50 | a nested `if` |
+| static tables that hold text, as of the instructions | 31 at most | a `match`, or statics of trytes: a type that holds text goes in no collection |
+| structs that hold a borrow | about 20 | mostly a parameter for each thing borrowed: Tryst can hold a slice or a closure (tryst.md 26), not a struct or a map |
 | type aliases | 20 | the type itself |
+| `dyn Fn` | 15 | a generic closure. A function that recurses may pass its closure on, but not wrap it in a new one (tryst.md 13); those become an `enum` and a `match` |
+| `include_str!` | 11 | generated Tryst, or data in an assembly file: a string in Tryst cannot span lines |
 | splitting and trimming text | in the assembler and the back end | functions over `[Tryte]` in the library |
-| decimal text to a `Float`, correctly rounded | 1 | ported with the assembler, and then offered by the library (tryst.md 12 lists it as missing) |
+| decimal text to a `Float`, correctly rounded | 1 | ported with the assembler, then offered by the library (tryst.md 12 lists it as missing) |
 
-The order in which a Rust `HashMap` is walked differs from run to run, so
-no output can depend on it (REASONED). An ordered map is therefore a safe
+The order in which a Rust `HashMap` is walked differs from run to run, and
+each place that walks one was read: none lets the order reach the output
+(TRACED). An ordered map is therefore a safe
 replacement for both kinds.
 
 ## The owner's decisions
@@ -140,8 +170,9 @@ Each was settled as A. The others are kept for the reasons against them.
   become numbers, and tables by expression or local become a `Vec`. The
   output is the test: any program, compiled by both, must give the same
   assembly, or the same error and warnings.
-- **B. Line by line.** Quickest to write, but it brings 900 trytes a line
-  and a `String` in each name along, with the ceiling close.
+- **B. Line by line.** Quickest to write, but it brings a
+  `String` in each name along, and for the assembler 800 trytes a line,
+  which does not fit. Tryst also refuses much of it (the table above).
 - **C. A new design.** It could be smaller and faster. It loses the
   comparison with the Rust, and with it the way to tell a bug from a
   choice.
@@ -149,7 +180,7 @@ Each was settled as A. The others are kept for the reasons against them.
 ### 3. What the language gains for it
 
 - **A. Match guards and `let .. else`, and nothing else** (chosen).
-  Together they are used 535 times. Without guards, each arm that has one
+  Together they are used some 420 times. Without guards, each arm that has one
   must repeat what the later arms do, which is where a port goes wrong
   unseen. `let .. else` is a `match` the parser can write. Both serve
   every Tryst program. Stage 4 left guards out because the
@@ -193,8 +224,11 @@ Each part gets its own plan, and is of use without the next.
 ### Part 1: the ground (detrytus)
 
 - The heap keeps a list for each small size. Large blocks go on as now.
-- An ordered map and set in the library, over keys that have `Ord`, and a
-  way to key them by text.
+- An ordered map and set in the library, over keys with a trait of the
+  library's own that gives an order. `Ord` will not do: it cannot be
+  derived for a type that holds a `Vec`, a `Box` or a `String`, nor
+  written by hand. A lookup gives an index or a view (`from self`), since
+  an `Option` holds no borrow.
 - The text functions the assembler needs.
 - Decision 3's two features, in the Rust compiler and tryst.md.
 
@@ -205,7 +239,9 @@ Each part gets its own plan, and is of use without the next.
   bare machine under test and in trylobite.
 - Its images, listings and errors equal the Rust one's, for every `.s`
   file of both repositories and every case of the assembler's tests.
-- `bin/asm` in trylobite.
+- `bin/asm` in trylobite. It also writes a program file, the form the
+  guest runs (`EXEC_MAGIC`, the size, the trytes), which trylobite's
+  `tools/fs.py` makes from an image today.
 
 ### Part 3: the compiler in Tryst, to the fixed point
 
@@ -218,23 +254,30 @@ Each part gets its own plan, and is of use without the next.
 
 ### Part 4: in the guest (trylobite)
 
-- `bin/tryst`, with the library's files in its image, as now.
+- `bin/tryst`, with the library's files in its image, as now, and what
+  the host's tools add to a compiled program (its start code and the
+  assembly it calls).
 - The guest builds the compiler and the assembler from sources on its
-  disk, then builds them again with what it built. The images equal the
-  host's.
+  disk, then builds them again with what it built. The program files
+  equal the host's.
 - What memory and disk that takes is written down for milestone 3's
   "Limits".
 
 ## Goals
 
 - Byte-equal output for every Tryst program in both repositories, and the
-  same message for every refused program in the compiler's tests.
+  same message for every refused program in the compiler's tests. The
+  host system's own words in an error, as for a file that cannot be read,
+  are left out of the comparison.
 - The compiler compiles itself in at most 50 M trytes of heap, so that a
   fifth of the space is left to grow into. A plan that sees it pass that
-  stops for the owner's word.
-- The compiler compiles itself in the guest in under ten minutes.
-- No program that uses the heap runs in more steps because of part 1's
-  allocator, and trylobite's benchmark is taken before and after.
+  stops for the owner's word. The assembler assembles the result within
+  the same limit.
+- The compiler compiles itself in the guest in under ten minutes, and the
+  assembler assembles that in under five. The upper ends of the estimates
+  are past both, so these are goals to work for.
+- No server, and nothing in trylobite's benchmark, runs in more steps
+  because of part 1's allocator.
 
 ## Non-goals
 
@@ -245,13 +288,15 @@ Each part gets its own plan, and is of use without the next.
 - The kernel is not built in the guest here. Its entropy pool is still
   Rust, as are the parts of `login`, `passwd` and the SSH programs that
   use audited cryptography (stage 4, decision 3). "The new compiler
-  builds everything else" waits for that design and for milestone 3.
+  builds everything else" waits for that design and for milestone 3, so
+  the roadmap's stage 5 stays open after this.
 - No separate compilation. A program is still compiled whole.
 - No emulator, debugger, Trice or `ll` in Tryst.
 
 ## How each step is checked
 
-- **Against the Rust,** as above. The programs are those of both
+- **Against the Rust,** as above, both called with the same relative
+  paths, since the assembly's comments name the source files. The programs are those of both
   repositories, so every feature in use is covered. The refused ones are
   in `rust/tryst/tests`.
 - **The rules are broken one by one** in the Tryst, as in the ports so
@@ -266,20 +311,29 @@ Each part gets its own plan, and is of use without the next.
 
 ## Risks
 
-- **Memory.** 55 M of 64.6 M is an estimate from other programs. Part 3's
-  first two passes make the tree, and so measure it. If it does not hold,
-  the choices are a more compact tree, or dropping each function's tree
-  once it is lowered. A larger address space for a process is a change to
-  trylobite's kernel, and the last resort.
+- **Memory.** Whether the compiler fits turns on how much assembly its own
+  source makes. Part 2 gives a first figure, from a program of the same
+  kind; part 3's first passes measure the tree, and its first lowering
+  the rest. If it does not hold, the choices are a more compact tree, or
+  dropping each function's tree once it is lowered. A larger address
+  space for a process is a change to trylobite's kernel, and the last
+  resort.
+- **Order hidden in names.** The back end numbers registers in the order
+  their names sort as text (`rust/tc/src/alloc.rs`, `Facts`), and its
+  choices follow. Names that become numbers have to keep that order, or
+  the output differs.
 - **Both compilers wrong alike.** The comparison cannot see a bug they
   share. The existing tests, which run what is compiled, can.
-- **Undefined behaviour is not an issue, overflow is.** The Rust counts in
-  64 and 128 bits, and a `Word` holds 42.8. The constants a program may
-  write reach the edge of a `Word`, so each `i128` needs a look and a
-  test at the edge.
+- **Wide numbers.** The Rust counts in 128 bits. A `Word` holds 42.8 and
+  a `DWord` 85.6. The compiler's constant multiplication has steps up to
+  three times past a `DWord`, and the assembler evaluates every expression
+  in 128 bits, so it accepts some programs a `DWord` cannot follow. Part
+  2's plan settles this first: narrow the Rust assembler to a `DWord`, a
+  change to `docs/assembler.md`, or port a wider number.
 - **Deep expressions.** The compiler accepts 1,000 levels (#164). In
-  trylobite the stack grows as it is used, and has room; on the bare
-  machine it must be measured.
+  trylobite the stack grows as it is used, and has room. On the bare
+  machine it is 243 pages, 4.8 M trytes; the Rust compiler is given 8 MB,
+  about 3 M trytes if all words.
 - **A moving target.** Language changes during part 3 are written twice.
   It is best to make none that can wait.
 
