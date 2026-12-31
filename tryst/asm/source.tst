@@ -124,6 +124,20 @@ fn leading_label(t: [Tryte], at: Word) -> Option[(Word, Word, Word)] {
 fn local_name(number: [Tryte], n: Word) -> String { format(".L{}.{}", number, n) }
 
 impl Reader {
+    // For a source of about `lines` lines.
+    fn new(lines: Word) -> Reader {
+        let mut r = Reader {
+            stmts: Vec::new(), items: Vec::new(), names: Names::new(), defs: Vec::new(), base: 0,
+            locals: OrdMap::new(), lost: NO_REF,
+        };
+        // Room for all of it at once, since a Vec that grows leaves its old
+        // memory behind: compiled code has 4.6 items a line. Where there is
+        // no room, growing says so.
+        r.stmts.try_reserve(lines);
+        r.items.try_reserve(lines * 5);
+        r
+    }
+
     // The statement of a line, which starts at `line` and ends with `t`.
     // For an .include, where its operand is: empty if it is not one.
     fn statement(inout self, t: [Tryte], line: Word) -> Option[(Word, Word)] {
@@ -274,17 +288,9 @@ impl Source {
     // The statements of `text`, from the file `name`, or from none if
     // that is empty: then includes start in the current directory.
     pub fn parse[F: Files](inout disk: F, sink text: String, name: [Tryte]) -> Result[Source, Fault] {
-        let mut r = Reader {
-            stmts: Vec::new(), items: Vec::new(), names: Names::new(), defs: Vec::new(), base: 0,
-            locals: OrdMap::new(), lost: NO_REF,
-        };
-        // Room for all of it at once, since a Vec that grows leaves its old
-        // memory behind: compiled code has 4.6 items a line. Where there is
-        // no room, growing says so.
         let mut lines = 1;
         for c in text[..] { if c == '\n' { lines += 1; } }
-        r.stmts.try_reserve(lines);
-        r.items.try_reserve(lines * 5);
+        let mut r = Reader::new(lines);
         let named = name.len() > 0;
         let path = if named { disk.real(name) } else { String::new() };
         let mut files: Vec[File] = Vec::new();
@@ -321,8 +327,7 @@ impl Source {
                 }
             };
             let last = files.len() - 1;
-            // One more, so that no place is in two files.
-            let base = files[last].base + files[last].text.len() + 1;
+            let base = files[last].base + files[last].text.len();
             files.push(File { name: String::of(path[..]), text: text, base: base });
             open.push(Open { file: last + 1, at: 0, path: path });
         }
@@ -389,4 +394,20 @@ impl Source {
         out.append(t[copied..]);
         out
     }
+}
+
+#[test]
+fn a_value_that_fits_is_one_word_and_any_other_three() {
+    let mut r = Reader::new(1);
+    r.value(423644304721);          // 25 trits
+    r.value(-423644304722);
+    r.value(29074868501520029845195084);
+    assert_eq(r.items.len(), 7);
+    assert_eq(r.items[0], item(NUMBER, 423644304721));
+    let wide = fn(i: Word) {
+        assert_eq(r.items[i], item(WIDE, 0));
+        (r.items[i + 2] as DWord << 27) + r.items[i + 1] as DWord
+    };
+    assert_eq(wide(1), -423644304722);
+    assert_eq(wide(4), 29074868501520029845195084);
 }

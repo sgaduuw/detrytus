@@ -310,7 +310,8 @@ const TRICKY: &[&str] = &[
     ".string \"a#b;c, d\" ; e\n.ascii \"\\\"#\", 1b, x # y\n",
     ".byte '\\\\', '#' # c\n.word ',', '\"', '#', ';'\n",
     "a\"b, c#d, e\"f # g\n",
-    ".string \"⚢\\\" # still\n.string \"⚢\" # not\n",
+    // The second trytes of these are the numbers of " # , ' and \.
+    ".string \"⚔#\", ⚕ # c\n.word ⚞ x, ⚙, y # c\n.string \"⛎\" # c\n",
     ".word 'a, b\n.word \"a, b\n",
     // Operands.
     "x a, , b\nx ,\nx , ,\nx a,\nx a,  # c\nx (a, b), c\nx a), b, c\nx ((a), b), (c\n",
@@ -325,7 +326,9 @@ const TRICKY: &[&str] = &[
     "1: .word 1b-1b+1, 0x1b, x1b, x.1b, x$1b, 1bx, 1b.x, 1b$, '1', 1 1b, 1B\n",
     "1: 0: .word 0t+1b, 0t+0b, 0t+00+0b, 0t01b, 0t0b, 0t-00b\n00:\n",
     "1: .word 'a'1b, 'a' 1b, 1b'a', '1b', '\\1b', ' 1b'\n",
-    "1: .word $ 1b, @1b$ 1b, ⚒1b ⚡1b, 1b ⚒\n",
+    // And of this one A's.
+    "1: .word $ 1b, @1b$ 1b, ⚳1b ⚙1b, 1b ⚒\n",
+    "1: .word 1b+1, 1f+1\n1:\n1:\n",
     "1: lw a0, 1b(sp)\n fence 1b\n .section 1b\n csrr a0, 1b\n .float 1b, 1.1b\n",
     "1: .string 1b, \"1b\"\n .ascii 2b\n .assert 1b, \"2b\"\n",
     "1: .word .L1.0, 1b\n",
@@ -349,7 +352,8 @@ const TRICKY: &[&str] = &[
     ".include \"a\", \"b\"\n",
     ".include \"a\" \"b\"\n",
     ".include \"a\"b\n",
-    ".include \"⚢\n",
+    ".include \"⚔\n",
+    ".include \"a⚔b/⚡c\"\n",
     ".include \"nowhere/../x⚒.s\", # c\n",
     ".include \"/nowhere/./x.s\"\n",
     ".include \"nowhere/../../../x.s\"\n",
@@ -402,6 +406,7 @@ fn includes() {
     ] {
         cases.push((Some(path(name)), text.to_string()));
     }
+    cases.push((Some(path("main.s")), format!(" .include \"{}\"\n", path("sub/leaf.s"))));
     // From no file, one level more, by whole paths.
     for i in 7..11 {
         cases.push((None, format!(" .include \"{}\"\n", path(&format!("n{i}.s")))));
