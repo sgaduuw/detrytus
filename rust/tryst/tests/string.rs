@@ -228,34 +228,73 @@ fn trim_takes_blanks_from_the_ends_and_nothing_else() {
     }
 }
 
+/// Against Rust's, whose texts have no inside of a character to match.
 #[test]
 fn starts_with_ends_with_and_find_are_rusts() {
     let trytes = |s: &str| s.chars().map(|c| if c as u32 > 9841 { 2 } else { 1 }).sum::<i64>();
-    let mut lines = String::new();
+    let edges = ["", "a", "b", "ab", "aab", "ababc", "abababcd", "𝄞", "é𝄞b", "x"];
+    // The four of the test above, and the blanks their second trytes are.
+    let inside = [" ", "\t", "\n", "\r", "\u{2692}", "\u{267F}", "\u{2692} ", " b", " \u{2692}"];
+    let mut pairs = Vec::new();
     for s in ["", "a", "aab", "aaab", "abababc", "a𝄞é𝄞b", "𝄞"] {
-        for p in ["", "a", "b", "ab", "aab", "ababc", "abababcd", "𝄞", "é𝄞b", "x"] {
-            let at = s.find(p).map_or(-1, |i| trytes(&s[..i]));
-            lines += &format!(
-                "if \"{s}\".starts_with(\"{p}\") != {} || \"{s}\".ends_with(\"{p}\") != {}
-                     || \"{s}\".find(\"{p}\").unwrap_or(-1) != {at} {{ return {}; }}\n",
-                s.starts_with(p),
-                s.ends_with(p),
-                lines.lines().count() + 1
-            );
-        }
+        pairs.extend(edges.map(|p| (s, p)));
     }
-    assert_eq!(exit(&format!("fn main() -> Word {{ {lines} 0 }}")), 0);
-    // On any slice whose elements are `Eq`, a `Vec`'s view and a `String`'s.
+    for s in [
+        "\u{2692}",
+        "\u{267B}",
+        "\u{267C}",
+        "\u{267F}",
+        // A real one after the one inside, alone and in a longer match.
+        "a\u{2692} b",
+        "\u{2692}b b",
+        "\u{2692}\u{2692} ",
+        " \u{2692}",
+    ] {
+        pairs.extend(inside.map(|p| (s, p)));
+        pairs.push((s, ""));
+    }
+    let lines: Vec<String> = (pairs.iter().enumerate())
+        .map(|(i, (s, p))| {
+            let at = s.find(p).map_or(-1, |i| trytes(&s[..i]));
+            let (starts, ends) = (s.starts_with(p), s.ends_with(p));
+            let p = if *p == "\r" { "CR[..]".into() } else { format!("{p:?}") };
+            format!(
+                "if starts_with(\"{s}\", {p}) != {starts} || ends_with(\"{s}\", {p}) != {ends}
+                     || find(\"{s}\", {p}).unwrap_or(-1) != {at} {{ return {}; }}\n",
+                i + 1
+            )
+        })
+        .collect();
+    let program =
+        |lines: &str| format!("static CR: [Tryte; 1] = [13]; fn main() -> Word {{ {lines} 0 }}");
+    let failed = exit(&program(&lines.concat()));
+    assert_eq!(failed, 0, "{:?}", pairs.get((failed - 1).max(0) as usize));
+}
+
+#[test]
+fn a_programs_own_text_functions_and_methods_stay_its_own() {
     let src = "
-        #[derive(Eq)] struct P { x: Word, y: Word }
+        fn find(n: Word) -> Word { n + 1 }
+        fn starts_with(s: [Tryte], n: Word) -> bool { s.len() == n }
+        fn ends_with(n: Word) -> Word { n * 2 }
+        struct T { n: Word }
+        impl T {
+            fn find(self, s: [Tryte]) -> Option[Word] { Some(self.n + s.len()) }
+            fn starts_with(self, n: Word) -> bool { self.n == n }
+            fn ends_with(self, n: Word) -> bool { self.n != n }
+        }
         fn main() -> Word {
-            let v = [1, 1, 2, 1, 1, 2, 3];
-            let w = Vec::of([1, 1, 2, 3][..]);
-            let p = [P { x: 1, y: 2 }, P { x: 1, y: 3 }];
-            let s = String::of(\"xyz\");
-            assert(v[..].ends_with(w[..]) && !v[..].starts_with(w[..]));
-            assert(s[..].starts_with(\"xy\"));
-            v[..].find(w[..]).unwrap() * 10 + p[..].find(p[1..]).unwrap()
+            let t = T { n: 5 };
+            assert(starts_with(\"ab\", 2) && t.starts_with(5) && t.ends_with(4));
+            find(1) * 100 + ends_with(3) * 10 + t.find(\"abc\").unwrap()
         }";
-    assert_eq!(exit(src), 31);
+    assert_eq!(exit(src), 268);
+    // The methods alone beside the library's functions.
+    let src = "
+        struct T { n: Word }
+        impl T { fn find(self, s: [Tryte]) -> Option[Word] { find(s, \"b\") } }
+        fn main() -> Word { T { n: 5 }.find(\"ab\").unwrap() }";
+    assert_eq!(exit(src), 1);
+    // They are functions, not methods of a slice.
+    says("fn main() -> Word { \"ab\".find(\"b\").unwrap() }", "`find`");
 }

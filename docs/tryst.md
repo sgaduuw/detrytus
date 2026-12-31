@@ -1337,8 +1337,8 @@ What it holds:
   are `const fn`s, so a `static` can be made with them.
 - **`Drop`** and `drop(x)` (section 29).
 - **`Vec[T]`, `String` and `Box[T]`**, and with them `replace`, `swap`,
-  `compare_text`, `parse_word`, `trim` and more methods on slices and
-  `Option` (section 30).
+  `compare_text`, `parse_word`, `starts_with`, `ends_with`, `find`,
+  `trim` and more methods on slices and `Option` (section 30).
 - **`OrdMap[K, V]`**, a map in the order of its keys, and **`Key`**, the
   trait that says the order (section 30).
 - **`Show`, `Writer`**, and the forms `format`, `write`, `print`,
@@ -1945,9 +1945,9 @@ no `inout` written.
 | `for_each(f)` | `()`: calls `f` on each element |
 | `for_each_mut(f)` | `()`: calls `f` with each element `inout` |
 
-No method gives the element itself, as an iterator's `find` does: there
-is no reference to one to hand back, so `position` gives where it is. A
-slice's own `find` looks for a run of elements (section 30).
+There is no `find` on a slice: with no reference to one element to
+hand back, it would give what `position` gives. The function `find`
+looks for a text in a text (section 30).
 
 ```rust
 struct Dev { id: Word, free: bool }
@@ -2521,15 +2521,6 @@ what there was at least, so `false` can come while there is memory for
 | `swap(inout self, i: Word, j: Word)` | exchanges two |
 | `reverse(inout self)` | the last first |
 | `same(self, other: [T]) -> bool` | equal length and elements, `T: Eq` |
-| `starts_with(self, p: [T]) -> bool`, `ends_with` | whether it begins, or ends, with `p`, `T: Eq` |
-| `find(self, p: [T]) -> Option[Word]` | where `p` first is, `T: Eq`; 0 for an empty one |
-
-These compare elements, and in a text those are trytes. The second tryte
-of a character of two (section 10) can be the number of a character of
-one: the text `"⚒"` ends with a space and has one at 1. So on text a
-`p` that begins with a character of one tryte can be found inside one of
-two; a `p` that begins with a character of two is found only where that
-character is.
 
 | `String` | Does |
 |----------|------|
@@ -2548,11 +2539,18 @@ character is.
 | Function | Does |
 |----------|------|
 | `compare_text(a: [Tryte], b: [Tryte]) -> Trit` | orders two texts by code point |
+| `starts_with(s: [Tryte], p: [Tryte]) -> bool`, `ends_with` | whether the text `s` begins, or ends, with the text `p` |
+| `find(s: [Tryte], p: [Tryte]) -> Option[Word]` | where the text `p` first is in `s`; 0 for an empty one |
 | `trim(s: [Tryte]) -> [Tryte] from s` | a text without the spaces, tabs, newlines and carriage returns (13: there is no `'\r'`) at its ends |
 | `parse_word(s: [Tryte]) -> Option[Word]` | a whole decimal number, with `-` or not; `None` for anything else, or past a `Word` |
 | `replace(inout at: T, sink x: T) -> T` | stores `x`, gives what was there |
 | `swap(inout a: T, inout b: T)` | exchanges two values |
 | `take(inout self) -> Option[T]`, on `Option[T]` | gives what was there, leaves `None` |
+
+`starts_with`, `ends_with`, `find` and `trim` keep to whole characters.
+The second tryte of a character of two (section 10) can be the number a
+space has, as in `"⚒"`, and that is no space: a match begins only where
+a character does.
 
 **A map** holds values, each found by its key, and keeps them in the
 order of the keys. An index from one of its functions is one into

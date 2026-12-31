@@ -1,5 +1,5 @@
-// The methods of a slice that move its elements or compare them
-// (docs/tryst.md section 30), and the functions that exchange values.
+// The methods of a slice that move its elements (docs/tryst.md section
+// 30), and the functions that exchange values.
 
 // Stores `x` at `at` and gives what was there.
 pub fn replace[T](inout at: T, sink x: T) -> T {
@@ -31,22 +31,6 @@ impl[T: Eq] [T] {
             if self[i] != other[i] { return false; }
         }
         true
-    }
-
-    pub fn starts_with(self, p: [T]) -> bool {
-        self.len() >= p.len() && self[..p.len()].same(p)
-    }
-
-    pub fn ends_with(self, p: [T]) -> bool {
-        self.len() >= p.len() && self[self.len() - p.len()..].same(p)
-    }
-
-    pub fn find(self, p: [T]) -> Option[Word] {
-        // No rounds at all when `p` is the longer.
-        for i in 0..self.len() - p.len() + 1 {
-            if self[i..].starts_with(p) { return Some(i); }
-        }
-        None
     }
 }
 

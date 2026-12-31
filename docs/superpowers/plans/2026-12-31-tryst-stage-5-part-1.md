@@ -23,11 +23,11 @@ Approving this plan accepts these. Each settles something the design left open.
    | tryfs with its tests | 44 | 52 | 2.6 |
 
    Today's heap visits over 1,500. A freed small block serves only its own size, until memory runs out: then all of them are joined and the request is tried again, so a program fails for want of memory no sooner than its free memory is really too scattered.
-2. **The map is a sorted `Vec`**, named `OrdMap`, since the prelude has an iterator called `Map`. 30,000 scattered keys put in and looked up again took 23 M steps and 2.2 s on the emulator, nearly all of the time for moving keys, which steps do not count; in rising order they took 0.2 s (MEASURED, on a trial version). If a use turns up where that shows, a tree can go behind the same functions. A set is `OrdMap[K, ()]`, which needs no second type: this departs from the design's "map and set".
+2. **The map is a sorted `Vec`**, named `OrdMap`, since the prelude has an iterator called `Map`. 30,000 scattered keys put in and looked up again took 23 M steps and 2.2 s on the emulator, nearly all of the time for moving keys, which steps do not count; in rising order they took 0.2 s (MEASURED, on a trial version). If a use turns up where that shows, a tree can go behind the same functions, but not behind `keys`, `values` and `values_mut`, which give slices. A set is `OrdMap[K, ()]`, which needs no second type: this departs from the design's "map and set".
 3. **A guard only looks.** In `P if c => ..` the names of `P` cannot be changed or moved in `c`, as in Rust. Where `P` is `A | B` and both match a value, `c` is tried once, with the first that matches; Rust tries it with each. No arm in the code to port depends on that (TRACED).
 4. **A `match` with a guard tries its arms in order**, so it never becomes a `br3` or a table.
 5. **`let P = e;` takes a struct pattern too**, `let Point { x, y } = p;`, where today it takes only a tuple. It comes with `let .. else`, which needs the same reading of a pattern.
-6. **Four text functions, not a list of guesses:** `starts_with`, `ends_with`, `find` and `trim`. The assembler's plan adds what it turns out to use.
+6. **Four text functions, not a list of guesses:** `starts_with`, `ends_with`, `find` and `trim`, on text only: plain functions that never match inside a character. The assembler's plan adds what it turns out to use.
 
 ## Global Constraints
 
@@ -35,7 +35,7 @@ Approving this plan accepts these. Each settles something the design left open.
 - The compiler depends on `detrytus-tc` and `detrytus-asm` only.
 - Errors are `file:line: message`, one per run, in plain words that name the fix. No input panics the compiler.
 - **A program that uses none of this compiles to the same assembly, byte for byte**, comments that give a line of the library aside, if it has no heap. One with a heap changes in the heap's functions and wherever they are copied into a caller. `detrytus tc` and `detrytus ll` give the same output for every input.
-- One concern per file. The map and its key trait go in one new file, `library/map.tst`; `trim` beside `compare_text` in `string.tst`, and the three on slices in `sort.tst`; `let .. else` in `check/try_let.rs`.
+- One concern per file. The map and its key trait go in one new file, `library/map.tst`; the text functions beside `compare_text` in `string.tst`; `let .. else` in `check/try_let.rs`.
 - Each new test is watched failing once.
 - `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` each run as their own command and are judged by exit status, never through a pipe. Emulator runs are bounded: `perl -e 'alarm N; exec @ARGV' -- detrytus run ...`.
 - No em-dashes and no double hyphens in prose. Text in the repository does not cite this plan's tasks. `docs/tryst.md` stays under 72 columns.
@@ -78,8 +78,8 @@ Approving this plan accepts these. Each settles something the design left open.
 
 | Text | Does |
 |---|---|
-| `starts_with(self, p: [T]) -> bool`, `ends_with`, on `[T]`, `T: Eq` | whether it begins or ends with `p` |
-| `find(self, p: [T]) -> Option[Word]`, on `[T]`, `T: Eq` | where `p` first is; 0 for an empty one |
+| `starts_with(s: [Tryte], p: [Tryte]) -> bool`, `ends_with` | whether `s` begins or ends with `p` |
+| `find(s: [Tryte], p: [Tryte]) -> Option[Word]` | where `p` first is, never inside a character; 0 for an empty one |
 | `trim(s: [Tryte]) -> [Tryte] from s` | without the spaces, tabs, newlines and carriage returns (13: there is no `'\r'`) at its ends |
 
 ## Who makes it, and who judges it
@@ -156,7 +156,7 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 ### Task 4: The map and the text functions
 
-**Files:** Create `rust/tryst/src/library/map.tst`, `rust/tryst/tests/map.rs`; Modify `rust/tryst/src/load.rs` (its list of files), `library/{sort,string}.tst`, `tests/string.rs`, `tests/closures_check.rs` and `tests/options.rs` (their helpers look at the library's items too, and must look only at the program's), `docs/tryst.md` (sections 17 and 30), `AGENTS.md`.
+**Files:** Create `rust/tryst/src/library/map.tst`, `rust/tryst/tests/map.rs`; Modify `rust/tryst/src/load.rs` (its list of files), `library/string.tst`, `tests/string.rs`, `tests/closures_check.rs` and `tests/options.rs` (their helpers look at the library's items too, and must look only at the program's), `docs/tryst.md` (sections 17 and 30), `AGENTS.md`.
 
 - [ ] **Step 1: Failing tests:** every function in the tables above; a map against a plain list searched from the start, through a seeded run of inserts, `slot`s, removes and lookups, for keys of `Word`, `String` with characters of two trytes, and a pair; `V` of `()`, and of a type whose drop prints; a program's own `Key`; a program with its own `Key`, `OrdMap` or `trim` keeps them; the text functions at the empty text, the whole text, one longer than the text, and a match that overlaps itself.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run**: PASS. A program that uses no map has no map code, as `a_program_with_no_heap_has_no_heap_code` tests for the heap.
