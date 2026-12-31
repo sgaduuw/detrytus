@@ -475,14 +475,14 @@ fn random_sources() {
         })
         .collect();
     let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
-    assert!(read > 120, "only {read} are read without an error");
+    assert!(read > 220, "only {read} are read without an error");
     each(&cases, |text| {
         same(None, text);
     });
 }
 
 #[test]
-fn long_lines_take_no_longer_a_character() {
+fn long_lines_take_no_square_of_their_length() {
     each(
         &[
             format!(" .word @ {}\n", "1".repeat(3000)),
@@ -539,6 +539,11 @@ fn includes() {
     // From no file, one level more, by whole paths.
     for i in 7..11 {
         cases.push((None, format!(" .include \"{}\"\n", path(&format!("n{i}.s")))));
+    }
+    // Room kept for a file's statements leaves enough to read another.
+    for lines in [11_000, 15_000, 16_000, 20_000, 28_000] {
+        let blank = "\n".repeat(lines);
+        cases.push((Some(path("main.s")), format!("{blank} .include \"n40.s\"\n")));
     }
     each(&cases, |(name, text)| {
         same(name.as_deref(), text);

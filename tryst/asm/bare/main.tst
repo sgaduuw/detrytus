@@ -84,7 +84,7 @@ fn statements(s: Source, inout out: Out) {
                 }
                 CMP => comparison(n, inout out),
                 UNREAD => write(inout out, " !{}", s.operand(i, arg, n)),
-                _ => {}
+                _ => panic("no item"),
             }
             at += 1;
         }

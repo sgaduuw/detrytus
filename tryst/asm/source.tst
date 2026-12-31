@@ -124,18 +124,19 @@ fn leading_label(t: [Tryte], at: Word) -> Option[(Word, Word, Word)] {
 fn local_name(number: [Tryte], n: Word) -> String { format(".L{}.{}", number, n) }
 
 impl Reader {
-    // For a source of about `lines` lines.
-    fn new(lines: Word) -> Reader {
+    // For a source of `len` trytes.
+    fn new(len: Word) -> Reader {
         let mut r = Reader {
             stmts: Vec::new(), items: Vec::new(), names: Names::new(), defs: Vec::new(), base: 0,
             locals: OrdMap::new(), lost: NO_REF,
         };
         // Room for all of it at once, since a Vec that grows leaves its old
-        // memory behind: compiled code has 6.6 items a line. Where there is
-        // no room, growing says so.
-        // The larger first: it may fit where the file was read to.
-        r.items.try_reserve(lines * 7);
-        r.stmts.try_reserve(lines);
+        // memory behind: compiled code has an item for 4.4 trytes and a
+        // statement for 30. By length, not lines, so that blank ones do not
+        // take what an included file needs. Where there is no room, growing
+        // says so. The larger first: it may fit where the file was read to.
+        r.items.try_reserve(len / 4);
+        r.stmts.try_reserve(len / 24);
         r
     }
 
@@ -278,9 +279,7 @@ impl Source {
     // The statements of `text`, from the file `name`, or from none if
     // that is empty: then includes start in the current directory.
     pub fn parse[F: Files](inout disk: F, sink text: String, name: [Tryte]) -> Result[Source, Fault] {
-        let mut lines = 1;
-        for c in text[..] { if c == '\n' { lines += 1; } }
-        let mut r = Reader::new(lines);
+        let mut r = Reader::new(text.len());
         let named = name.len() > 0;
         let path = if named { disk.real(name) } else { String::new() };
         let mut files: Vec[File] = Vec::new();

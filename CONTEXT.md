@@ -11719,7 +11719,7 @@ and differs in what it keeps:
   into tokens once, mostly a word each, since layout reads it again in every
   round. A line number is counted, and the text an error quotes is
   rebuilt from the source, only when there is an error. MEASURED on our
-  largest compiled program, 174,635 lines: the heap grows by 67
+  largest compiled program, 174,635 lines: the heap grows by 69
   trytes a line, 29 of them the text.
 - **A place is one number over all the files**, each file from a base of
   its own, so a statement needs no file.
