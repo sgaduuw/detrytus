@@ -229,6 +229,10 @@ where
         self.1.set(self.1.get() + ran);
         ran
     }
+
+    fn refused(&self) -> bool {
+        self.0.refused()
+    }
 }
 
 /// `source` compiled on packed RAM, as interpreted there, and as

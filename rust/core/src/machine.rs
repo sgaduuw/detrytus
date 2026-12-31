@@ -319,7 +319,7 @@ impl<R: Ram> Machine<R> {
         let mut done = 0;
         hart.context.touched_device = false;
         let broken = hart.context.broken;
-        let mut ask = true; // false once the accelerator declined
+        let mut ask = true; // false once declined, until `asks_again`
         while done < max && !reached(advance(self.time, 1), until) {
             if let Some(accel) = &mut self.accel
                 && ask
@@ -339,7 +339,7 @@ impl<R: Ram> Machine<R> {
                         }
                         continue;
                     }
-                    ask = false;
+                    ask = accel.refused();
                 }
             }
             self.time = advance(self.time, 1);

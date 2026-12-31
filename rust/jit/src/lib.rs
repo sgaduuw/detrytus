@@ -455,6 +455,8 @@ pub struct Jit<M = Bus> {
     /// that it dropped from its lookaside since (`compiles`, `drops`).
     compiled: u64,
     dropped: u64,
+    /// What `Accelerator::refused` answers.
+    refused: bool,
     pages: Views,
     /// Compiled code and the helpers it calls take an `M`.
     memory: PhantomData<fn(&mut M)>,
@@ -730,6 +732,7 @@ impl<M: JitMemory> Jit<M> {
             code_drops: 0,
             compiled: 0,
             dropped: 0,
+            refused: false,
             pages: Views::new(),
             memory: PhantomData,
         }
@@ -1627,6 +1630,7 @@ where
             self.code_drops = hart.code_drops();
         }
         let mut total = 0;
+        self.refused = false;
         loop {
             // One load and one compare a block, as before pages kept their
             // code apart: the walk is out of line, and only when it moved.
@@ -1666,7 +1670,10 @@ where
                 }
                 break;
             };
-            let Some(block) = found else { break };
+            let Some(block) = found else {
+                self.refused = true;
+                break;
+            };
             let view = hart.jit_view(bus);
             let pages = self.pages.get(view);
             let mut ctx = Ctx::new(
@@ -1687,10 +1694,17 @@ where
             // Stopped at an instruction it leaves to the interpreter, at
             // the budget, or after a system instruction.
             if ran == 0 || total >= budget || ctx.stop != 0 {
+                // No block is longer than REGION_MAX, so with more than
+                // that to go it was not the budget that stopped it.
+                self.refused = ran == 0 && budget - total >= REGION_MAX as u64;
                 break;
             }
         }
         total
+    }
+
+    fn refused(&self) -> bool {
+        self.refused
     }
 }
 

@@ -11541,12 +11541,22 @@ page of cryptography, and spent 6.8 s of its 8.4 s there; with
 `--no-jit` it took 1.4 s.
 
 Now it asks only where a jump lands or the pc comes to another line of
-729 trytes (`accel::asks_again`, for rounds and `--threads` alike). Both are the same places each time round. Jumps
-alone would do for the compiles, but then a slice that starts in the
-middle of a long run interprets it to its end: the test in
-`rust/jit/tests/asks.rs` has such a run and fails without either half.
-Waiting eight steps first as well changed the counts below by less than
-1%, so it went.
+729 trytes (`accel::asks_again`, for rounds and `--threads` alike), and
+right after an instruction the JIT refuses however often it is asked
+(`Accelerator::refused`: a `fence` on `TryteRam`, a load from a device).
+But for the odd interrupt's return, these are the same places each time
+round.
+
+- **Jumps alone** would do for the compiles, but then a slice that
+  starts in the middle of a long run interprets it to its end.
+- **Without the refusals** a loop whose one jump lands on a `fence` ran
+  interpreted for good, where the count of steps had got past it; the
+  review of this change found that.
+- **Waiting eight steps first as well** changed the host's instructions
+  by less than 1%, so it went.
+
+`rust/jit/tests/asks.rs` holds the first two, and the lockstep tests the
+jumps.
 
 MEASURED, each side built alike, on a laptop that was also doing other
 work:

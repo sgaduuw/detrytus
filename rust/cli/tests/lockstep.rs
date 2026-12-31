@@ -283,6 +283,10 @@ impl<M: Memory> Accelerator<M> for Offered {
         self.0.set(self.0.get() + 1);
         0
     }
+
+    fn refused(&self) -> bool {
+        true
+    }
 }
 
 /// The JIT, counting the instructions it ran.
@@ -296,6 +300,10 @@ where
         let ran = self.0.run(hart, bus, budget);
         self.1.set(self.1.get() + ran);
         ran
+    }
+
+    fn refused(&self) -> bool {
+        self.0.refused()
     }
 }
 
@@ -503,8 +511,8 @@ fn check(program: &str, setup: Setup) -> Vec<Machine> {
 }
 
 /// Assert that `program` ran in batches, by how often the machine offered
-/// compiled code: it offers only in a batch, at least once every 9 of
-/// its rounds once declined (`DECLINED_STEPS`), never in single rounds.
+/// compiled code: it offers only in a batch, there before every round
+/// as `Offered` refuses each, never in single rounds.
 /// This is a density of offers that only batching gives, not a share of
 /// rounds: a run with no batch while harts wait gets 1 or 2 offers in
 /// all, from hart 0 alone before it starts the others.

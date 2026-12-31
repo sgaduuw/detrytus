@@ -852,3 +852,26 @@ two:    addi  a0, zero, 2
         assert!(report.drops[&h] > 0, "hart {h} dropped retired shared code: {report:?}");
     }
 }
+
+/// A loop whose one jump lands on a load from a device, which compiled
+/// code leaves to the interpreter: the code after it runs compiled.
+#[test]
+fn a_loop_that_starts_with_a_device_load_runs_compiled_after_it() {
+    let row = "        addi  a0, a0, 1\n".repeat(100);
+    let program = format!(
+        r#"
+        li    s0, LOCAL
+        li    s2, 2000
+1:      lw    t0, CONTROL(s0)
+{row}
+        addi  s2, s2, -1
+        bnez  s2, 1b
+        li    t6, POWER
+        sw    zero, 0(t6)
+"#
+    );
+    let (report, _) = run(&program, 1, true);
+    assert_eq!(report.ended, Ended::Exit(0));
+    assert!(report.instret[&0] > 200_000, "the loop ran: {report:?}");
+    assert!(report.compiled[&0] * 2 > report.instret[&0], "{report:?}");
+}

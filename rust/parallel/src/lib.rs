@@ -491,7 +491,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     let mut jit = shared.jit.as_ref().map(|store| Jit::sharing(Arc::clone(store)));
     // Steps since the clock was read.
     let mut steps: u64 = 0;
-    let mut ask = true; // false once the accelerator declined
+    let mut ask = true; // false once declined, until `asks_again`
     // Instructions compiled code ran: the JIT's own count of each run,
     // summed once a run, for the report.
     let mut compiled: u64 = 0;
@@ -517,7 +517,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
                     compiled += ran;
                     continue;
                 }
-                ask = false;
+                ask = jit.refused();
             }
         }
         steps += 1;
