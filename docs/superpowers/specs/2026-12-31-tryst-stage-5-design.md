@@ -95,7 +95,7 @@ replayed through that algorithm, each growth counted as a new block:
 
 For fsd that is over 16 G visits, some 80 G steps at about five each, so
 near seven minutes in the allocator alone (REASONED). One list for each
-small size needs no walk. In the same replay it takes 37 M trytes for fsd
+small size needs no walk. In the same replay it takes 23 M trytes for fsd
 where 16 M are live, and 11 M for the kernel where 8 M are (MEASURED).
 Every Tryst program that uses the heap gains.
 
@@ -295,10 +295,10 @@ Each part gets its own plan, and is of use without the next.
 
 ## How each step is checked
 
-- **Against the Rust,** as above, both called with the same relative
-  paths, since the assembly's comments name the source files. The programs are those of both
-  repositories, so every feature in use is covered. The refused ones are
-  in `rust/tryst/tests`.
+- **Against the Rust,** as above. Both are called with the same relative
+  paths, since the assembly's comments name the source files. The
+  programs are those of both repositories, so every feature in use is
+  covered. The refused ones are in `rust/tryst/tests`.
 - **The rules are broken one by one** in the Tryst, as in the ports so
   far. A break that no comparison notices gets a program that does.
 - **Beyond the programs there are:** the compiler's own source, the
