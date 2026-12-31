@@ -1,6 +1,6 @@
 # Tryst
 
-Version 0.7, **draft**. Sections 1 to 11 are stage 1 of the language,
+Version 0.8, **draft**. Sections 1 to 11 are stage 1 of the language,
 sections 13 to 23 are stage 2: generics, traits, tuples, `Option`,
 `Result` and `?`, projections that are returned, methods on primitives,
 overflow traps in test builds, atomics and a thread-safety rule, and
@@ -15,7 +15,9 @@ is new (section 28), and a method may have a register's name (section
 something that changes it (section 7), and where a temporary ends
 (sections 7 and 29). 0.7 adds `builtin::csrr` and a promise about raw
 pointers (section 9), and passes a `Copy` struct of one word by value
-(section 7). The compiler builds and checks all of them.
+(section 7). 0.8 adds match guards (section 5) and `let .. else`
+(section 18), and `let` takes any pattern (section 16). The compiler
+builds and checks all of them.
 Section 12 says what is still missing. Later stages add to the language
 and may change it as the compiler meets real programs.
 
@@ -317,14 +319,16 @@ let digits = match n {
 };
 ```
 
-An arm is `pattern => expression`, and arms are separated by commas;
-the comma after an arm whose expression is a block may be left out.
+An arm is `pattern => expression`, or `pattern if guard => expression`
+(below), and arms are separated by commas; the comma after an arm whose
+expression is a block may be left out.
 
 Patterns are: a literal (integer, `true`, `false`, a `Trit` value, a
 character), a range `a..=b` of constant integers, `_`, a name (which
 binds), a variant or struct with patterns for its parts (`..` leaves
 out the rest of the fields), and alternatives joined by `|`, which must
-bind the same names. Patterns nest.
+bind the same names. Patterns nest. A name in a pattern is never `mut`:
+bind it, then write `let mut y = x;`.
 
 **What a binding gets.** Matching an owned local or `sink` parameter
 moves the non-`Copy` parts a pattern names into its bindings, as `let`
@@ -361,7 +365,39 @@ either way (isa.md 7.10): an arm further off fails to assemble, with an
 error naming the match's file and line. Move a long arm into a function.
 A `match` on a `Word` or a `Tryte` with many arms on numbers close
 together compiles to one jump through a table, so its last arm is
-reached as fast as its first; any other tries its arms one by one.
+reached as fast as its first; any other tries its arms one by one, and
+so does one with a guard, whatever it matches.
+
+**A guard**, `P if c => e`, is a `bool` tried when `P` matches. If it is
+false, the next arm is tried:
+
+```rust
+fn take(sink o: Option[String], most: Word) -> String {
+    match o {
+        Some(s) if s.len() <= most => s,       // s moves out here
+        Some(s) => String::of(s[..most]),      // still whole
+        None => String::new(),
+    }
+}
+```
+
+- The names of `P` can only be looked at in `c`: each is a read-only
+  view of its part, whatever is matched, or a copy of a `Copy` part.
+  Changing one, moving one, or passing one `inout` or `sink` is an error
+  that says to do it in the arm.
+- What is matched is borrowed while `c` runs, whether `P` binds a name
+  or not, so `c` can neither change nor move it. `c` may change other
+  things, and what it changed stays changed when it is false. A local
+  it may have moved is moved in the arms after, and one only it assigns
+  is not assigned there.
+- A part moves into its binding after `c` holds. When `c` is false
+  nothing has moved, and the next arm finds the value whole.
+- Where `P` is `A | B` and both match, `c` is tried once, with the names
+  as the first of them binds them. Rust tries it with each.
+- An arm with a guard covers nothing, whatever its guard says: `x if
+  true` is not looked into. An arm that earlier ones cover is a warning,
+  with a guard or without.
+- `if let` is no guard: match inside the arm.
 
 ## 6. Items and modules
 
@@ -600,7 +636,9 @@ of a `match` cannot be used after it. A field of an owned local or
 any of the moves above, leaving the other fields usable and `s` as a
 whole unusable until it is assigned again. Matching an owned local or
 `sink` parameter moves the parts its bindings name in the same way
-(section 5).
+(section 5), and `let .. else` does (section 18). An arm with a guard
+moves them only once the guard holds, so after a false one the value is
+whole.
 
 Nothing can be moved out of a borrow: not a `let` or `inout`
 parameter, or a part of one, and not a projection. `let f = p.field;`
@@ -876,8 +914,7 @@ test num::wraps ... panicked: assert_eq failed
 A program that uses one of these is refused, never approximated. The
 error has one form, `WHAT is not supported yet (WHEN)`, where `WHEN` is
 the stage that brings it or, where the design names no stage, what it
-waits on: `a match guard is not supported yet (no stage planned)`. A
-match guard, `Send`, a `Sync` bound, an operator trait, a macro, a type
+waits on. `Send`, a `Sync` bound, an operator trait, a macro, a type
 alias and a function pointer type are refused in that form; the rest, a
 `for` over something that is not a range, slice or `Iterator`, a crate
 that is not named, a call of something that is not a function, a
@@ -900,7 +937,6 @@ the prelude's names (section 17).
   binary ones are refused naming the trait. A hand-written `Eq`, `Ord`,
   `Copy` or `Clone` is refused for the same reason, with an error that
   points to `#[derive]` (section 15);
-- `match` guards, `x if c => ..`, with no stage planned;
 - text to `Float`: `parse_word` reads a whole number (section 30), and
   nothing yet reads a fraction with correct rounding;
 - macros, a call `m!(..)` or `macro_rules!`: whether they come at all
@@ -1232,11 +1268,13 @@ has two or more elements: `()` is the empty one (section 3), `(a)` is
 laid out as a struct whose fields are the same types in the same order
 (abi.md 1.2), so it needs no layout of its own.
 
-`let` takes a name, `_` or a tuple pattern, and the pattern must match
-every value, since a `let` has nowhere else to go: `let (q, true) = t;`
-is an error naming the case it misses (`(_, false) is not covered`).
-A pattern that may fail belongs in a `match` or an `if let` (section
-18).
+`let` takes a name, `_` or a pattern (section 5), a struct's as well as
+a tuple's: `let Point { x, y } = p;`. The pattern must match every
+value, since such a `let` has nowhere else to go: `let (q, true) = t;`
+is an error naming the case it misses (`(_, false) is not covered`). A
+pattern that may fail takes an `else` block (section 18), or belongs in
+a `match` or an `if let`. A lone name is always a new local here, also
+where a unit variant or a constant has that name.
 
 A tuple is `Copy`, `Clone`, `Eq` and `Ord` when all its elements are,
 comparing element by element, so `(a, b) < (c, d)` works on two tuples
@@ -1317,7 +1355,7 @@ for none it does not use.
 `and_then` and `map_err` take closures and are section 25's. `match`
 and `?` do their work.
 
-## 18. `?`, `if let` and `while let`
+## 18. `?`, `if let`, `while let` and `let .. else`
 
 ```rust
 // MemStore and Error are section 14's.
@@ -1387,6 +1425,36 @@ left out and the value is `()`. **`while let P = e { .. }`** runs its
 block while the pattern matches. A struct literal in `e` needs
 parentheses, as in `if`. The pattern may be refutable; an irrefutable
 one is a warning.
+
+**`let P = e else { .. };`** binds the names of `P` for the rest of the
+block when the pattern matches, and runs the `else` block when it does
+not:
+
+```rust
+fn sum_of_two(a: [Word]) -> Word {
+    let Some(x) = first_even(a) else { return -1; };
+    let Some(y) = first_even(a[1..]) else { return x; };
+    x + y
+}
+```
+
+- The `else` block must not reach its end: it leaves by `return`,
+  `break` or `continue`, panics, or loops for ever. The names of `P` are
+  not in scope in it, and a name they hide still is.
+- The names get what a `let` pattern's do (section 16): the parts of an
+  owned value move into them, and those of a borrowed place are
+  projections, which live to the end of the block. One that would view a
+  temporary is an error (section 29).
+- When the pattern does not match, the temporaries of `e`, its value
+  among them if it is one, are dropped before the `else` block runs.
+- With an `else`, a lone name after `let` is read as in a `match`: the
+  name of a unit variant or a constant is that value, `let None = e else
+  { .. };`. Any other name, and `_`, takes every value, so there is
+  nothing to fail, which is an error; a longer pattern that always
+  matches is a warning.
+- An `e` that ends in `}` needs parentheses before `else`, as in Rust:
+  `let Some(x) = (match a { .. }) else { .. };`.
+- `let mut x = e else { .. };` is refused, as `mut` in any pattern is.
 
 ## 19. Functions that return a projection
 

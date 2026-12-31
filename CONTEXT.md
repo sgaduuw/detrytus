@@ -11526,3 +11526,33 @@ are the previous toolchain's, eaed8c1, measured by Eelco):
 | main 515e2746, before | 1,778 / 2,436 | 2,972 / 3,770 | 2,281 / 2,838 | 81,401,275 |
 | main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,458 |
 
+
+### 2026-12-31 · Tryst: match guards and `let .. else` (tryst.md 0.8)
+
+The compiler is to be written in Tryst (the stage 5 design), and its
+Rust uses both forms throughout. The rules are in sections 5 and 18.
+
+- **A guard can only look.** Its names are read-only views or copies,
+  and what is matched is borrowed until it answers, so a false guard
+  leaves the value whole for the next arm, with nothing to put back.
+  Moving the parts first and back after would need a second state for
+  every part, and a guard that leaves by `return` would have to undo it.
+- **A guard's names are locals of their own,** a second one for each of
+  the arm's (`resolve.rs`). The exclusivity check keeps one view for
+  each local and tells from its uses how long it lives, so with one
+  local the arm's uses would keep the guard's view of the matched place
+  alive, and the arm could not change what it matched.
+- **What is matched is borrowed even where the pattern names nothing:**
+  in `Some(_) if { o = None; true }` the arm would run for a value that
+  is no longer there.
+- **`A | B` tries the guard once,** where Rust tries it with each that
+  matches. One test and one body for each arm keeps the drops of a
+  guard's temporaries in one place; no program needed the other.
+- **`if let` as a guard is refused.** It binds by moving, which a guard
+  may not do.
+- **`let .. else` drops the temporaries before the `else` block,** as
+  Rust does and unlike `if let`, whose `else` runs with them alive. The
+  block leaves, so what it leaves by must not drop them again.
+- **A lone name is a pattern only with an `else`.** `let none = 1;`
+  must go on making a local whatever constants a module holds, and with
+  an `else` a new local could not fail.
