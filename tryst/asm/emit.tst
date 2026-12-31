@@ -104,7 +104,6 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
     let mut section = names::TEXT;
     let mut shift: DWord = 0;
     let mut pointers = Pointers::new();
-    let mut near: Option[Pointer] = None;     // gp's, in this section
     for i in 0..l.ops.source.stmts.len() {
         let mnemonic = l.ops.source.stmts[i].mnemonic;
         if mnemonic == names::NONE { continue; }
@@ -112,15 +111,13 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
         if mnemonic == names::SECTION {
             section = l.ops.source.names.find(l.ops.text(i, args[0])[..]);
             shift = l.sections.values()[l.sections.find(section).unwrap()].shift;
-            near = pointers.get(section);
             continue;
         }
         if mnemonic == names::GP || mnemonic == names::NOGP {
             pointers.set(section, i, args[..]);
-            near = pointers.get(section);
             continue;
         }
-        if let Err(m) = statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, near, inout values, inout w) {
+        if let Err(m) = statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, pointers.get(section), inout values, inout w) {
             return Err(l.ops.source.fault(bad(i, m)));
         }
     }

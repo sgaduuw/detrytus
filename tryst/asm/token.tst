@@ -75,7 +75,7 @@ fn is_hex(c: Tryte) -> bool { is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' &&
 fn is_trit(c: Tryte) -> bool { c == '-' || c == '0' || c == '+' }
 
 // The number `t` writes, or None past what a DWord holds.
-fn digits(t: [Tryte], radix: DWord) -> Option[DWord] {
+pub fn digits(t: [Tryte], radix: DWord) -> Option[DWord] {
     let mut v: DWord = 0;
     for c in t {
         let d = match c {

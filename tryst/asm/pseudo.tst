@@ -23,7 +23,7 @@ use operands::Arg;
 use operands::Operand;
 use operands::Operands;
 
-const ADDI: Word = 34;
+pub const ADDI: Word = 34;
 const LUI: Word = 36;
 const AUIPC: Word = 37;
 const SUB: Word = 2;

@@ -14,10 +14,10 @@ use names;
 use operands::Arg;
 use operands::Operand;
 use operands::Operands;
+use pseudo::ADDI;
 use source::Bad;
 
 const GP: Word = -10;               // the register
-const ADDI: Word = 34;
 // How far an offset of 16 trits reaches.
 const REACH: DWord = 21523360;
 
@@ -61,10 +61,7 @@ pub fn check(ops: Operands) -> Result[(), Bad] {
 pub fn applies(ops: Operands, i: Word, m: Mnemonic, args: [Operand]) -> bool {
     if args.len() != 2 { return false; }
     match m {
-        Mnemonic::Pseudo(LA) => match ops.register(i, args[0]) {
-            Ok(GP) => false,
-            _ => true,
-        },
+        Mnemonic::Pseudo(LA) => ops.register(i, args[0]).unwrap_or(0) != GP,
         Mnemonic::Real(op) if op.opcode <= -1 && op.opcode >= -4 => ops.base(i, args[1]).is_none(),
         _ => false,
     }

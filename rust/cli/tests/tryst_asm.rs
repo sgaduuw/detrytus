@@ -1109,20 +1109,21 @@ fn the_global_pointer() {
     assert_eq!(compared, cases.len());
 }
 
-/// `digits`, a number, times or by 3 as often as `n` says, and by 2. A
-/// division drops what is left.
+/// A number by its digits, divided. What is left is dropped.
+fn divide(digits: &mut [u32], by: u32) {
+    let mut left = 0;
+    for d in digits {
+        let v = left * 10 + *d;
+        *d = v / by;
+        left = v % by;
+    }
+}
+
+/// `digits`, a number, times or by 3 as often as `n` says, and by 2.
 fn half_scaled(digits: &str, n: i32) -> String {
     let mut digits: Vec<u32> = digits.bytes().map(|b| u32::from(b - b'0')).collect();
-    let mut divide = |by: u32| {
-        let mut left = 0;
-        for d in digits.iter_mut() {
-            let v = left * 10 + *d;
-            *d = v / by;
-            left = v % by;
-        }
-    };
     for _ in 0..-n {
-        divide(3);
+        divide(&mut digits, 3);
     }
     for _ in 0..n {
         let mut carry = 0;
@@ -1133,12 +1134,7 @@ fn half_scaled(digits: &str, n: i32) -> String {
         }
         assert_eq!(carry, 0);
     }
-    let mut half = 0;
-    for d in digits.iter_mut() {
-        let v = half * 10 + *d;
-        *d = v / 2;
-        half = v % 2;
-    }
+    divide(&mut digits, 2);
     digits.iter().map(|d| char::from_digit(*d, 10).unwrap()).collect()
 }
 
