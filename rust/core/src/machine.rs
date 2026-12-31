@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::accel::Accelerator;
+use crate::accel::{Accelerator, Declined};
 use crate::bus::Bus;
 use crate::entropy::Entropy;
 use crate::hart::{Event, Hart, Stop};
@@ -95,10 +95,6 @@ pub struct Machine<R: Ram = TryteRam> {
     /// the first and revive a reservation a store broke (#114).
     epochs: Vec<u32>,
 }
-
-/// How many instructions the interpreter runs after the accelerator
-/// declines one, before asking it again.
-const DECLINED_STEPS: u32 = 8;
 
 /// Whether a hart, waiting, may run: an interrupt pending and enabled
 /// ends `wfi` and `wrs`; a lost reservation or a deadline reached also
@@ -323,12 +319,10 @@ impl<R: Ram> Machine<R> {
         let mut done = 0;
         hart.context.touched_device = false;
         let broken = hart.context.broken;
-        // Instructions to interpret before asking the accelerator again,
-        // after it declined.
-        let mut declined = 0;
+        let mut declined = Declined::default();
         while done < max && !reached(advance(self.time, 1), until) {
             if let Some(accel) = &mut self.accel
-                && declined == 0
+                && !declined.waits()
             {
                 let budget =
                     (max - done).min((until - 1 - self.time) as u64).min(hart.quiet_steps());
@@ -345,15 +339,17 @@ impl<R: Ram> Machine<R> {
                         }
                         continue;
                     }
-                    declined = DECLINED_STEPS;
+                    declined.declined();
                 }
             }
-            declined = declined.saturating_sub(1);
             self.time = advance(self.time, 1);
             self.bus.now = self.time;
             hart.time = self.time;
             done += 1;
-            if let Err(stop) = R::step(hart, &mut self.bus) {
+            let pc = hart.pc;
+            let stepped = R::step(hart, &mut self.bus);
+            declined.stepped(pc, hart.pc);
+            if let Err(stop) = stepped {
                 self.sat_out(&order, h);
                 self.order = order;
                 return (done, Some(Self::outcome(h, stop, steps + done)));

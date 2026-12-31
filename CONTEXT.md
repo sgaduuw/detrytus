@@ -11526,3 +11526,35 @@ are the previous toolchain's, eaed8c1, measured by Eelco):
 | main 515e2746, before | 1,778 / 2,436 | 2,972 / 3,770 | 2,281 / 2,838 | 81,401,275 |
 | main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,458 |
 
+
+### 2026-12-31 · Where the interpreter asks for compiled code
+
+Once the JIT declined a pc, the interpreter ran eight steps and asked
+again wherever that left it. A pc asked for often enough is compiled,
+with up to 256 instructions after it, so each place asked for costs a
+compile, and in a long run without a jump (a field multiplication, say)
+the places were anywhere: a timer interrupt, or a run that did not fit
+in the steps left before one, moved them each time round, until nearly
+every instruction of the run had a compile of its own. MEASURED: signing
+in to trylobite's `sshd` compiled 3,337 pieces, 3,120 of them in one
+page of cryptography, and spent 6.8 s of its 8.4 s there; with
+`--no-jit` it took 1.4 s.
+
+Now it asks, after the eight steps, only where a jump lands or the pc
+comes to another line of 729 trytes (`accel::Declined`, for rounds and
+`--threads` alike). Both are the same places each time round. Jumps
+alone would do for the compiles, but then a slice that starts in the
+middle of a long run interprets it to its end: the test in
+`rust/jit/tests/asks.rs` has such a run and fails without either half.
+
+MEASURED, each side built alike, on a laptop that was also doing other
+work:
+
+| | before | after |
+|---|---:|---:|
+| `sshd` sign-in, rounds | 9.3 s to 11.6 s | 1.4 s |
+| `sshd` sign-in, `--threads` | 3.4 s to 3.8 s | 1.1 s to 1.2 s |
+| sort benchmark, host instructions | 36.2 G | 31.7 G |
+| the same on three harts | 49.0 G | 45.0 G |
+
+The steps the benchmark takes are the same, as they must be.
