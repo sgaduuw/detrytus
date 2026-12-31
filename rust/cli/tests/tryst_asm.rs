@@ -1307,12 +1307,14 @@ fn floats() {
         FLOATS.iter().partition(|t| detrytus_asm::float_literal(t).is_ok());
     cases.push(right.iter().map(|t| line(t)).collect());
     cases.extend(wrong.iter().map(|t| line(t)));
-    // Every digit counts, however many there are.
-    let half = format!("{}.5", 1u64 << 40);
-    let third = half_scaled(&format!("{}{}", 2 * 1743392203u64 + 1, "0".repeat(600)), -30);
+    // Every digit counts, however many there are: exactly half way, and
+    // just past it.
     for more in ["", "0", "1", "00001"] {
-        cases.push(line(&format!("{half}{}{more}", "0".repeat(600))));
-        cases.push(line(&format!("{third}{more}e-600")));
+        cases.push(line(&format!("1743392203.5{}{more}", "0".repeat(600))));
+    }
+    // The first digits put these in the wrong place if they are only 11.
+    for near in ["10000000010999999e-179", "10000000071999999e19"] {
+        cases.push(line(near));
     }
     let compared = each(&cases, |text| same(None, text, Task::Image).is_some());
     assert_eq!(compared, cases.len());

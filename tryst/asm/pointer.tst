@@ -89,6 +89,9 @@ pub fn encode(ops: Operands, i: Word, m: Mnemonic, args: [Operand], p: Pointer, 
         }
     };
     let symbol = value(i, args[1])?;
+    // ponytail: read again for each statement, as in the Rust one, so a
+    // long E costs its length each time. Real ones name a symbol. If that
+    // changes, keep the value of one without '.' in the Pointer.
     let e = value(p.stmt, p.value)?;
     let texts = fn() (ops.text(i, args[1]), ops.text(p.stmt, p.value));
     let distance = match symbol.checked_sub(e) {
