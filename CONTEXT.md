@@ -10784,7 +10784,7 @@ The rule now (`lower.rs`, `alloc::inline_candidate`):
    to and that ends in a call that never returns is placed after the
    epilogue (`alloc::finish`), so the code that returns falls through
    instead of jumping over the panics, and blocks of the same code are
-   kept once: each copy of a checked function brings its own `$oob`
+   kept once: each copy of a checked function brings its own panic
    stub, which would otherwise repeat in the caller. A block a `br3`
    targets stays where it is, since `br3` reaches 3,280 words (isa.md
    7.10) and lowering placed the arm within them. Tidying now sees

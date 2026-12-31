@@ -7,8 +7,16 @@ use std::path::Path;
 use std::process::Command;
 
 fn profile() -> String {
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/programs/profile.s");
-    let table = std::env::temp_dir().join(format!("detrytus-profile-{}.txt", std::process::id()));
+    profile_of(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/programs/profile.s"),
+        "asm",
+    )
+}
+
+/// The profile of a run of `program`; `tag` keeps the tests' files apart.
+fn profile_of(program: &Path, tag: &str) -> String {
+    let table =
+        std::env::temp_dir().join(format!("detrytus-profile-{tag}-{}.txt", std::process::id()));
     let out = Command::new(env!("CARGO_BIN_EXE_detrytus"))
         .arg("run")
         .arg("--profile")
@@ -63,4 +71,35 @@ fn the_address_space_of_identical_runs_is_the_same() {
         text
     };
     assert_eq!(run(), run());
+}
+
+/// A generic function's instance has a row of its own (#249): `deep` runs
+/// 10,001 times and `look` twice, and a check's panic is no row.
+#[test]
+fn an_instance_of_a_generic_function_has_its_own_row() {
+    let path = |ext: &str| {
+        std::env::temp_dir().join(format!("detrytus-profile-{}.{ext}", std::process::id()))
+    };
+    let (source, image) = (path("tst"), path("dti"));
+    std::fs::write(
+        &source,
+        "fn look(v: [Word], i: Word) -> Word { if i == 0 { v[i] } else { 1 + look(v, i - 1) } }
+         fn deep[T: Copy](x: T, n: Word) -> Word { if n == 0 { 0 } else { 1 + deep(x, n - 1) } }
+         fn main() -> Word { let v = [1, 2, 3]; look(v[..], 1) + deep((1, 2), 10000) - 10002 }",
+    )
+    .unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_detrytus"))
+        .arg("tryst")
+        .arg(&source)
+        .arg("-o")
+        .arg(&image)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let table = profile_of(&image, "tryst");
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_file(image).unwrap();
+    assert!(steps(&table, "r+1", "deep$$0Word$5Word$1") > 100_000, "{table}");
+    assert!(steps(&table, "r+1", "look") < 100, "{table}");
+    assert!(!table.contains("look$"), "{table}");
 }

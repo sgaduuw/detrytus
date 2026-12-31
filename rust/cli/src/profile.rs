@@ -8,7 +8,7 @@
 //! is keyed by its address space too, as two programs' code shares
 //! addresses, and named from the `--symbols` files, if one covers it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::mix::percent;
 use crate::program::Program;
@@ -22,9 +22,10 @@ impl Labels {
     /// debugger names it. Local labels are left out, so what follows one
     /// is charged to the function before it, an inlined tail to its caller.
     pub fn new(labels: &[(String, i64)]) -> Self {
+        let names = labels.iter().map(|(name, _)| name.as_str()).collect();
         let mut by_addr = BTreeMap::new();
         for (name, addr) in labels {
-            if !is_local(name) {
+            if !is_local(name, &names) {
                 by_addr.entry(*addr).or_insert(name);
             }
         }
@@ -38,21 +39,32 @@ impl Labels {
     }
 }
 
-/// A compiler's local label: rustc's `.L3.0`, the ll translator's `f$L3`,
-/// `f$S1` and `f$ret`, tc's and tryst's `f$12`, and tc's inliner's
-/// `callee$12_3` and `callee$ret_3`. A name with another tail, such as
-/// `ll$udiv64`, is a function.
-fn is_local(name: &str) -> bool {
-    let numbers =
-        |t: &str| t.split('_').all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+/// A compiler's local label, among the program's `labels`: rustc's
+/// `.L3.0`, the ll translator's `f$L3`, `f$S1` and `f$ret`, tc's and
+/// tryst's `f$12`, tryst's `f$br3$1`, and what the inliner made of a
+/// callee's, as `callee$12_3` and `callee$ret_3`. A constant's label is no
+/// function either: tc's `str$1`, tryst's `.tryst$str$1`. A name with
+/// another tail, such as `ll$udiv64`, is one.
+///
+/// So is an instance of a generic Tryst function, whose symbol can end the
+/// same way: `deep$$0Word$5Word$1` takes a `(Word, Word)`. A local label's
+/// function is a label too, and what is before that `$1` is none. An
+/// inlined callee may be gone, but only a function or type with such a name
+/// of its own (`ret_3`) gives a symbol that ends as its labels do.
+fn is_local(name: &str, labels: &HashSet<&str>) -> bool {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
     if name.starts_with(".L") {
         return true;
     }
-    let Some((_, tail)) = name.rsplit_once('$') else { return false };
-    tail == "ret"
-        || tail.strip_prefix("ret_").is_some_and(numbers)
-        || tail.strip_prefix(['L', 'S']).is_some_and(numbers)
-        || numbers(tail)
+    let Some((function, tail)) = name.rsplit_once('$') else { return false };
+    let (kind, copies) = tail.split_once('_').map_or((tail, None), |(k, c)| (k, Some(c)));
+    let local = kind == "ret" || number(kind.strip_prefix(['L', 'S']).unwrap_or(kind));
+    let owned = || {
+        labels.contains(function)
+            || function.strip_suffix("$br3").is_some_and(|f| labels.contains(f))
+    };
+    let constant = number(tail) && (function == "str" || function.starts_with('.'));
+    local && (constant || copies.map_or_else(owned, |c| c.split('_').all(number)))
 }
 
 /// What `--symbols` gave for one program.
@@ -175,5 +187,68 @@ mod tests {
             assert_eq!(l.function(pc), Some("main"), "pc {pc}");
         }
         assert_eq!(l.function(30), Some("ll$udiv64"));
+    }
+
+    /// An instance of a generic Tryst function has its type arguments in
+    /// its symbol, which can end as a local label does: `(Word, Word)` is
+    /// `$0Word$5Word$1` (`spell` in tryst's lower/mono.rs), and a struct
+    /// may be called `L3` or `ret`.
+    #[test]
+    fn an_instance_is_a_function_whatever_its_symbol_ends_in() {
+        let l = labels(&[
+            ("look", 0),
+            ("look$1", 3),
+            ("deep$$0Word$5Word$1", 9),
+            ("deep$$0Word$5Word$1$1", 12),
+            ("deep$$0Word$5Word$1$ret", 15),
+            ("wide$L3", 18),
+            ("wide$L3$2", 21),
+            ("wide$ret", 24),
+            ("wide$br3", 27),
+            ("wide$br3$1", 30),
+        ]);
+        for (pc, want) in [
+            (0, "look"),
+            (3, "look"),
+            (9, "deep$$0Word$5Word$1"),
+            (12, "deep$$0Word$5Word$1"),
+            (15, "deep$$0Word$5Word$1"),
+            (18, "wide$L3"),
+            (21, "wide$L3"),
+            (24, "wide$ret"),
+            (30, "wide$br3"),
+        ] {
+            assert_eq!(l.function(pc), Some(want), "pc {pc}");
+        }
+    }
+
+    /// The rest of what the compilers number: where a `br3` too far from
+    /// its arms is reported, constants, and copies of copies, whose own
+    /// function may be gone.
+    #[test]
+    fn other_numbered_labels_are_no_functions() {
+        let l = labels(&[
+            ("f", 0),
+            ("f$br3$1", 3),
+            ("get$$0Word$1$1_7_2", 6),
+            ("str$1", 9),
+            (".tryst$str$1", 12),
+            (".k$tryst$flt$1", 15),
+        ]);
+        for pc in [0, 3, 6, 9, 12, 15] {
+            assert_eq!(l.function(pc), Some("f"), "pc {pc}");
+        }
+    }
+
+    /// Names a program may give its own functions, in a crate `text` or
+    /// `str` or a section `srv`.
+    #[test]
+    fn a_function_named_like_a_label_is_a_function() {
+        let names = ["text$cut_2", "text$ret_code", "str$cut", "str$ret", "srv", "srv$cut", ".foo"];
+        let at: Vec<_> = names.iter().zip((0..).step_by(3)).map(|(n, a)| (*n, a)).collect();
+        let l = labels(&at);
+        for (name, pc) in at {
+            assert_eq!(l.function(pc), Some(name));
+        }
     }
 }
