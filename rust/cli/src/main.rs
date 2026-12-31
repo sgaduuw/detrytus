@@ -763,7 +763,7 @@ fn cmd_debug(args: impl Iterator<Item = String>) -> Result<u8, Fail> {
     if let Some(path) = commands {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| Fail::new(format!("{path}: {}", strerror(&e)), NO_INPUT))?;
-        for line in text.lines() {
+        for line in detrytus_asm::text::split_lines(&text) {
             if shell.onecmd(&debug::shell::Shell::precmd(line)) {
                 return Ok(0);
             }

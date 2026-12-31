@@ -115,6 +115,14 @@ fn used_parts(objects: &[(String, Object)]) -> HashSet<(usize, usize)> {
     kept
 }
 
+/// a, if a word holds it, as in the assembler. `object` put it there.
+fn address(a: Value, object: &str) -> Result<Value, String> {
+    if a.abs() > WORD_MAX as Value {
+        return Err(format!("{object}: address {a} is out of range"));
+    }
+    Ok(a)
+}
+
 /// The first multiple of unit at which a word can be centred without
 /// covering anything before loc, the next free tryte.
 fn next_centre(loc: Value, unit: Value) -> Value {
@@ -290,7 +298,7 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
                 start: base - 1,
                 end: base + s.end,
             };
-            cursor = part.end;
+            cursor = address(part.end, &part.object)?;
             out.parts.push(part);
         }
         linked.sections.push(out);
@@ -321,10 +329,7 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
             let (base, shift) = bases[&(k, s.name.as_str())];
             for (&a, &t) in &s.trytes {
                 let at = base + a as Value + shift;
-                if at.abs() > WORD_MAX as Value {
-                    return Err(format!("address {at} is out of range"));
-                }
-                let key = at as i64;
+                let key = address(at, shown)? as i64;
                 if image.trytes.insert(key, t).is_some() {
                     let holder = holder_of(objects, &bases, &is_kept, (k, &s.name), at);
                     return Err(format!(

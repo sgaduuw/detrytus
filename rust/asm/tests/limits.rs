@@ -103,15 +103,19 @@ fn an_address_fits_a_word() {
         assert_eq!(says(&src), format!("address {at} is out of range"), "{src}");
     }
     // The linker keeps to it too: a load address, and a part placed after
-    // another.
-    let low = format!("        .section s, {top}\n        nop\n");
-    for srcs in [
-        vec![format!("        .section s, {top}, 0\n        .word 1, 2, 3\n")],
-        vec![low, "        .section s\n        nop\n        nop\n".to_string()],
+    // another, wherever it loads and whether or not it holds anything.
+    let part = |at: &str, body: &str| format!("        .section s{at}\n{body}\n");
+    let nop = "        nop";
+    for (srcs, at) in [
+        (vec![part(&format!(", {top}, 0"), "        .word 1, 2, 3")], WORD + 1),
+        (vec![part(&format!(", {top}"), nop), part("", "        nop\n        nop")], WORD + 4),
+        (vec![part(&format!(", 0, {top}"), nop), part("", "        nop\n        nop")], WORD + 4),
+        // Nothing past it but a label.
+        (vec![part(&format!(", {top}"), nop), part("", "        nop\ny:")], WORD + 1),
     ] {
         let object = |s: &String| ("a.o".to_string(), assemble_object(s, None).unwrap().0);
         let linked = link(&srcs.iter().map(object).collect::<Vec<_>>());
-        let want = format!("address {} is out of range", WORD + 1);
+        let want = format!("a.o: address {at} is out of range");
         assert_eq!(linked.map(|_| ()).unwrap_err(), want);
     }
     for (name, n) in [(".words", DWORD), (".words", WORD + 1), (".zero", DWORD), (".zero", -DWORD)]
@@ -141,6 +145,8 @@ fn only_ascii_is_more_than_text() {
     // Blanks: a no-break space and U+001F are not, a vertical tab and a
     // form feed are.
     assert_eq!(says("        .word 1,\u{a0}2\n"), "cannot parse '\u{a0}2'");
+    let object = assemble_object("        .section s\u{a0}, 0\n        nop\n", None).unwrap().0;
+    assert_eq!(detrytus_asm::object::Object::parse(&object.to_text(), "a.o"), Ok(object));
     assert_eq!(says("        .float \u{a0}1\n"), "not a floating point number: '\u{a0}1'");
     assert_eq!(says("        .word 1,\u{1f}2\n"), "cannot parse '\\x1f2'");
     assert_eq!(image("\u{b}.word\u{c}1,\u{b}2\n").trytes.len(), 6);

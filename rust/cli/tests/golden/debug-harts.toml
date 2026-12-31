@@ -185,9 +185,9 @@ stopped: unhandled trap: cause +5 at pc 21 in ring +1, tval 21 on hart 1
 stderr = ""
 
 [[case]]
-name = "a command file whose lines end in CR LF"
+name = "a command file whose lines end in CR LF and CR"
 args = ["debug", "{root}/examples/hello.s", "-x", "{tmp}/script.txt", "--batch"]
-script = "s\r\np $pc\r\n"
+script = "s\r\np $pc\r"
 status = 0
 stdout = """
 => 3 <start+3>  [ring +1]  addi t0, t0, 29

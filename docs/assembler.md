@@ -48,7 +48,9 @@ program, 0 when not.
 - An address fits a word: ±3,812,798,742,493. So does the address after
   whatever is laid out last, which leaves the top tryte unused. Past
   that, or loading anything past it, is `address N is out of range`. A
-  count past it, in `.zero` or `.words`, is refused as a count.
+  count past it, in `.zero` or `.words`, is refused as a count. The
+  linker keeps to this too; a value it finishes is checked only
+  against the field it goes in.
 - Parentheses and signs nest at most 100 deep. Under `.gp` (below) a
   load or store of a symbol uses two of them.
 
