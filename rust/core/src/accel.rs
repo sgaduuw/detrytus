@@ -38,6 +38,30 @@ pub trait Accelerator<M: Memory = Bus<TryteRam>> {
     /// compiled code kept from one memory reaches another
     /// ([`JitMemory::ram_id`]).
     fn run(&mut self, hart: &mut Hart, bus: &mut M, budget: u64) -> u64;
+
+    /// Whether the last run, which ran nothing, stopped at an instruction
+    /// left to the interpreter (one never compiled, or a load or store of
+    /// an address compiled code does not take), so that the next one is
+    /// worth asking for ([`asks_again`]); not at code yet to be compiled,
+    /// or longer than the budget.
+    fn refused(&self) -> bool;
+}
+
+/// Trytes in a line of code: 243 instructions, about what the JIT
+/// compiles in one piece.
+const LINE: i64 = 729;
+
+/// Whether the interpreter, which the accelerator left to run the
+/// instruction at `from`, asks it again at `to`, the pc after it: where a
+/// jump landed, or in another line of `LINE` trytes. After an instruction
+/// the accelerator refused ([`Accelerator::refused`]) it asks at once. A
+/// pc asked for often is compiled, with the code after it, so the pcs
+/// asked for must be few, and these are nearly always the same each time
+/// round. A jump no further forward than an instruction's length is taken
+/// for none.
+#[inline]
+pub fn asks_again(from: i64, to: i64) -> bool {
+    !(1..=3).contains(&(to - from)) || from.div_euclid(LINE) != to.div_euclid(LINE)
 }
 
 /// A memory whose RAM compiled code loads from and stores to directly,

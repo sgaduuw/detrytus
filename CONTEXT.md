@@ -11646,3 +11646,53 @@ and lists.
 - **The text functions are for text only.** The second tryte of a
   character of two can be 32, so a `find` that compared the elements of
   any slice found a space inside U+2692. Rejected: methods on `[T]`.
+
+### 2026-12-31 · Where the interpreter asks for compiled code
+
+Once the JIT declined a pc, the interpreter ran eight steps and asked
+again wherever that left it. A pc asked for often enough is compiled,
+with up to 256 instructions after it, so each place asked for costs a
+compile, and in a long run without a jump (a field multiplication, say)
+the places were anywhere: a timer interrupt, or a run that did not fit
+in the steps left before one, moved them each time round, until nearly
+every instruction of the run had a compile of its own. MEASURED: signing
+in to trylobite's `sshd` compiled 3,337 pieces, 3,120 of them in one
+page of cryptography, and spent 6.8 s of its 8.4 s there; with
+`--no-jit` it took 1.4 s.
+
+Now it asks only where a jump lands or the pc comes to another line of
+729 trytes (`accel::asks_again`, for rounds and `--threads` alike), and
+right after an instruction the JIT refuses however often it is asked
+(`Accelerator::refused`: a `fence` on `TryteRam`, a load from a device).
+But for the odd interrupt's return, these are the same places each time
+round.
+
+- **Jumps alone** would do for the compiles, but then a slice that
+  starts in the middle of a long run interprets it to its end.
+- **Without the refusals** a loop whose one jump lands on a `fence` ran
+  interpreted for good, where the count of steps had got past it.
+- **Waiting eight steps first as well** changed the host's instructions
+  by less than 1%, so it went.
+
+`rust/jit/tests/asks.rs` holds the first two, and the lockstep tests the
+jumps.
+
+MEASURED 2026-12-31, each side built alike, on a laptop that was also
+doing other work, so the host's instructions say more than the times:
+
+| | before | after |
+|---|---:|---:|
+| `sshd`, two sign-ins and the boot, rounds | 514 G | 76 G |
+| the same, `--threads` | 170 G to 183 G | 53 G |
+| sort benchmark, rounds | 36.2 G | 31.5 G |
+| the same on three harts | 49.1 G | 45.1 G |
+| the same, `--threads` | 32.4 G | 27.0 G |
+| `sshd` sign-in, `--threads` | 3.4 s to 3.8 s | 1.1 s to 1.3 s |
+
+The steps the benchmark takes in rounds are the same, as they must be.
+
+The cost: under `--threads`, a loop that comes to a device every few
+instructions now runs the code between compiled, in pieces too short to
+pay. MEASURED on made-up loops, eight times three `addi` and a device
+load took 2.6 times as long as interpreted (1.3 before), and with 20
+`addi` between it was even. In the runs above it does not show.

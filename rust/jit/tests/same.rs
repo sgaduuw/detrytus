@@ -29,6 +29,10 @@ where
         BLOCKS.with(|b| b.set((self.0.compiles(), self.0.drops())));
         ran
     }
+
+    fn refused(&self) -> bool {
+        self.0.refused()
+    }
 }
 
 /// The RAM layouts compiled code runs on.

@@ -61,7 +61,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use detrytus_core::accel::Accelerator;
+use detrytus_core::accel::{Accelerator, asks_again};
 use detrytus_core::advance;
 use detrytus_core::block::BLOCK_READ;
 use detrytus_core::bus::Bus;
@@ -90,10 +90,6 @@ const CLOCK_STEPS: u64 = 256;
 /// `CLOCK_STEPS` gives the interpreter (CONTEXT.md, #114 stage 5, PR 4,
 /// measured).
 const RUN_STEPS: u64 = 4096;
-
-/// Instructions interpreted after the JIT declined, before it is asked
-/// again, as in rounds mode (machine.rs's `DECLINED_STEPS`).
-const DECLINED_STEPS: u32 = 8;
 
 /// How long a hart in `wrs` sleeps before it looks at its word again,
 /// in case a store cleared the epoch without waking it (platform.md,
@@ -493,9 +489,9 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
     // Made on this thread: the lookaside is this life's alone, the code
     // in the store every hart's.
     let mut jit = shared.jit.as_ref().map(|store| Jit::sharing(Arc::clone(store)));
-    // Steps since the clock was read, and steps to interpret before the
-    // JIT is asked again.
-    let (mut steps, mut declined): (u64, u32) = (0, 0);
+    // Steps since the clock was read.
+    let mut steps: u64 = 0;
+    let mut ask = true; // false once declined, until `asks_again`
     // Instructions compiled code ran: the JIT's own count of each run,
     // summed once a run, for the report.
     let mut compiled: u64 = 0;
@@ -510,7 +506,7 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
             steps = 0;
         }
         if let Some(jit) = &mut jit
-            && declined == 0
+            && ask
         {
             let budget = hart.quiet_steps().min(RUN_STEPS);
             if budget > 1 {
@@ -521,13 +517,14 @@ fn live(shared: &Arc<Shared>, mut hart: Hart, fpu: Fpu) -> Life {
                     compiled += ran;
                     continue;
                 }
-                declined = DECLINED_STEPS;
+                ask = jit.refused();
             }
         }
-        declined = declined.saturating_sub(1);
         steps += 1;
-        let retired = hart.instret;
-        if let Err(stop) = hart.step(&mut port) {
+        let (retired, pc) = (hart.instret, hart.pc);
+        let stepped = hart.step(&mut port);
+        ask = ask || asks_again(pc, hart.pc);
+        if let Err(stop) = stepped {
             shared.end(Ended::of(h, stop));
             break;
         }
