@@ -171,3 +171,17 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 - [ ] **Step 4:** Open the pull request, "Tryst stage 5, part 1: the ground", with the figures from Tasks 3 and 4, and stop for the owner's merge.
 
 trylobite takes the new heap when its `detrytus.rev` moves, in a pull request of its own there.
+
+## What the trial port found (2026-12-31)
+
+About 600 lines of the assembler's reader (lines, operands, tokens, constant expressions) written in Tryst and thrown away. On the repository's own assembly and on up to 56,140 lines that the compiler made, it gave the same as the Rust code. Guards, `let .. else` and the text functions were enough. For part 2's plan:
+
+- **Names want a hash table.** A 60-line one over a single `String` in place of `OrdMap[String, Word]` took parsing from 394.9 M steps to 275.0 M. The map also searches twice for a new name.
+- **Dropping a `Vec` of plain values walks each element,** about 9 instructions for nothing. A builtin that says whether a type needs dropping would end that.
+- **Offsets, not views.** Compact structures need where a trimmed text starts and ends, which `trim` does not say.
+- **`r-1` is a register's name or an expression,** and only the instruction's operand tells which. The port does not read it as a register yet.
+- **Also needed:** lower case, numbers in base 3 and 16 and past a `Word`, hexadecimal output.
+- **Steps** (MEASURED): 1.27 for a host instruction on the same algorithm, 0.55 to 0.79 on the whole parse, since the structures are smaller. Encoding and layout are not measured.
+- **Memory** (MEASURED): 42 trytes of heap a line, and 30 of source text. At 280,000 lines that is about 20 M trytes (REASONED), before addresses, sections and the image.
+- **Idioms to know:** `let n = self.x` moves, so write the path out or pass it on; a method that changes its value needs a name for it; the text being read stays outside the structure being filled; no iterator can hand out slices, so loop on offsets.
+- **Messages that mislead:** a constant by its path in a pattern (`m::K`), `if let P = a && c`, and `m.values_mut()[0] += 1`.
