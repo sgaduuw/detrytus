@@ -111,8 +111,10 @@ impl Files for Disk {
             let end = text::run(all[..], at, fn(c) c != '/');
             let part = all[at..end];
             if part.same("..") {
-                while parts.last().is_some_and(fn(c) c != '/') { parts.pop(); }
-                parts.pop();
+                // Back over a '/' that is a character of its own.
+                while let Some(c) = parts.pop() {
+                    if c == '/' && parts.last().is_none_or(fn(lead) lead >= 0) { break; }
+                }
             } else if part.len() > 0 && !part.same(".") {
                 parts.push('/');
                 parts.append(part);

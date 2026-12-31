@@ -1,6 +1,6 @@
 // Source text to statements (source.rs): comments, labels, includes and
-// operands. Each line is read once, into numbers, and its text is read
-// again only for an error.
+// operands. Each line is read once, into numbers. Its text is read again
+// for what is no expression, and for an error.
 //
 // A place in the source is one number, whichever file it is in: the
 // files lie one after another, each from its `base`.
@@ -23,15 +23,15 @@ const MAX_INCLUDE_DEPTH: Word = 32;
 
 // What a statement is made of, in one word: a kind, in two trits, and a
 // number. First its labels, then each operand: ARG and its tokens, of
-// which only the last may be UNREAD.
+// which only the last may be UNREAD. An operand that is text has none.
 pub const NUMBER: Word = 0;     // the value
 pub const NAME: Word = 1;       // the name
 pub const OP: Word = 2;         // the character
 pub const CMP: Word = 3;        // which (token.tst)
 pub const WIDE: Word = 4;       // a value: the two words after, low first
 pub const LABEL: Word = -1;     // the name
-pub const ARG: Word = -2;       // where the operand starts
-pub const TEXT: Word = -3;      // the operand is text: where it ends
+pub const ARG: Word = -2;       // where it starts; the word after: its end
+pub const TEXT: Word = -3;      // the same, for one that is text
 pub const UNREAD: Word = -4;    // no token: where the last one ended
 
 pub fn item(kind: Word, n: Word) -> Word { (n << 2) + kind }
@@ -131,10 +131,11 @@ impl Reader {
             locals: OrdMap::new(), lost: NO_REF,
         };
         // Room for all of it at once, since a Vec that grows leaves its old
-        // memory behind: compiled code has 4.6 items a line. Where there is
+        // memory behind: compiled code has 6.6 items a line. Where there is
         // no room, growing says so.
+        // The larger first: it may fit where the file was read to.
+        r.items.try_reserve(lines * 7);
         r.stmts.try_reserve(lines);
-        r.items.try_reserve(lines * 5);
         r
     }
 
@@ -180,14 +181,13 @@ impl Reader {
 
     // The statement being read is the last one there is.
     fn operand(inout self, t: [Tryte], start: Word, text: bool) {
-        self.items.push(item(ARG, self.base + start));
-        if text || start < t.len() && t[start] == '"' {
-            self.items.push(item(TEXT, self.base + t.len()));
-            return;
-        }
+        let text = text || start < t.len() && t[start] == '"';
+        self.items.push(item(if text { TEXT } else { ARG }, self.base + start));
+        self.items.push(self.base + t.len());
+        if text { return; }
         let mut at = start;
         while at < t.len() {
-            let start = skip(t, at);
+            let mut start = skip(t, at);
             let (tok, end) = token::next(t, start);
             match tok {
                 Token::Number(v) => self.value(v),
@@ -204,7 +204,10 @@ impl Reader {
                 Token::Bad => {
                     self.items.push(item(UNREAD, self.base + at));
                     // A reference in the rest must still lead somewhere.
-                    self.refer_all(t, start);
+                    while let Some((digits, end)) = token::find_local(t, start) {
+                        self.refer(t, digits, end);
+                        start = end;
+                    }
                     return;
                 }
             }
@@ -244,19 +247,6 @@ impl Reader {
         if !back && locals[i].ahead.stmt < 0 { locals[i].ahead = here; }
         if back && n == 0 { self.lose(here); }
         self.names.id(local_name(t[at..end], if back { n - 1 } else { n })[..])
-    }
-
-    fn refer_all(inout self, t: [Tryte], start: Word) {
-        let mut at = start;
-        while at < t.len() {
-            let end = token::local_end(t, at);
-            if end > at {
-                self.refer(t, at, end);
-                at = end;
-            } else {
-                at += if t[at] < 0 { 2 } else { 1 };
-            }
-        }
     }
 
     fn lose(inout self, r: Ref) {
@@ -363,35 +353,26 @@ impl Source {
         if i + 1 < self.stmts.len() { self.stmts[i + 1].first } else { self.items.len() }
     }
 
-    // The text of the operand of statement `i` that begins with item
-    // `arg`, as an error quotes it: with the names 1b and 1f refer to.
-    pub fn operand(self, i: Word, arg: Word) -> String {
-        let f = self.file(self.stmts[i].at);
+    // The operand of statement `i` that begins with item `arg`, from
+    // `place` to its end, as an error quotes it: with the names 1b and
+    // 1f refer to.
+    pub fn operand(self, i: Word, arg: Word, place: Word) -> String {
+        let f = self.file(place);
         let base = self.files[f].base;
-        let start = number(self.items[arg]) - base;
-        let t = self.files[f].text[..];
-        if arg + 1 < self.end(i) && kind(self.items[arg + 1]) == TEXT {
-            return String::of(t[start..number(self.items[arg + 1]) - base]);
-        }
-        let line = self.stmts[i].at - base;
-        let t = t[..text::line_end(t, line)];
-        let t = t[..cut(t, line, false)];
-        let t = t[..trim_end(t[..cut(t, start, true)], start)];
+        let t = self.files[f].text[..self.items[arg + 1] - base];
+        let mut at = place - base;
         let mut out = String::new();
-        let mut copied = start;
-        let mut at = start;
-        while at < t.len() {
-            let end = token::local_end(t, at);
-            if end == at { at += if t[at] < 0 { 2 } else { 1 }; continue; }
-            out.append(t[copied..at]);
-            let number = self.names.find(t[at..end]);
-            let mut n = 0;
-            for d in self.defs[..] { if d.number == number && d.stmt <= i { n += 1; } }
-            out.append(local_name(t[at..end], if t[end] == 'b' { n - 1 } else { n })[..]);
-            at = end + 1;
-            copied = at;
+        if kind(self.items[arg]) == ARG {
+            while let Some((digits, end)) = token::find_local(t, at) {
+                let number = self.names.find(t[digits..end]);
+                let mut n = 0;
+                for d in self.defs[..] { if d.number == number && d.stmt <= i { n += 1; } }
+                out.append(t[at..digits]);
+                out.append(local_name(t[digits..end], if t[end] == 'b' { n - 1 } else { n })[..]);
+                at = end + 1;
+            }
         }
-        out.append(t[copied..]);
+        out.append(t[at..]);
         out
     }
 }

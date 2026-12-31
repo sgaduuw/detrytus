@@ -27,13 +27,25 @@ pub const GT: Word = 5;
 // an operand before it reads any token, so this looks at the text around
 // them and not at the tokens: 0t+0b ends in one, 'a'1b does not.
 pub fn local_end(t: [Tryte], at: Word) -> Word {
-    let end = run(t, at, is_digit);
-    if end == at || end == t.len() || t[end] != 'b' && t[end] != 'f' { return at; }
-    if end + 1 < t.len() && is_name_char(t[end + 1]) { return at; }
+    // First, so that a walk over a run of digits reads it once.
     if at > 0 && !text::inside(t, at - 1) && (is_name_char(t[at - 1]) || t[at - 1] == '\'') {
         return at;
     }
+    let end = run(t, at, is_digit);
+    if end == at || end == t.len() || t[end] != 'b' && t[end] != 'f' { return at; }
+    if end + 1 < t.len() && is_name_char(t[end + 1]) { return at; }
     end
+}
+
+// The first reference from `at` on: where it is, and its digits' end.
+pub fn find_local(t: [Tryte], at: Word) -> Option[(Word, Word)] {
+    let mut i = at;
+    while i < t.len() {
+        let end = local_end(t, i);
+        if end > i { return Some((i, end)); }
+        i += if t[i] < 0 { 2 } else { 1 };
+    }
+    None
 }
 
 pub fn escape(c: Tryte) -> Option[Tryte] {

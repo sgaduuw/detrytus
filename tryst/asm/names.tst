@@ -13,7 +13,7 @@ pub const ASCII: Word = 3;
 pub struct Names {
     text: String,           // all of them, one after another
     ends: Vec[Word],        // by number: where it ends in `text`
-    table: Vec[Word],       // hashed: a number, or -1; at most half full
+    table: Vec[Word],       // hashed: a number, or -1; about half full at most
 }
 
 impl Names {

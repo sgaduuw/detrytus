@@ -1,4 +1,5 @@
-// Where source files come from: the target implements it.
+// Where source files come from: the target implements it
+// (`resolve` in source.rs, and reading).
 
 pub trait Files {
     // `path` from the root, its links and `..` followed: one name for a

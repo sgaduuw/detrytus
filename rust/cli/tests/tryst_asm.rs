@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use detrytus_asm::expr::{Token, read_tokens};
 use detrytus_asm::source::{parse, resolve};
 use detrytus_core::block::{BLOCK_TRYTES, Disk, MemoryDisk};
 use detrytus_core::{Machine, Outcome};
@@ -193,6 +194,21 @@ fn expected(case: &Case) -> String {
         out.push_str(&format!(" {}", s.mnemonic));
         for o in &s.operands {
             out.push_str(&format!("|{o}"));
+            if o.starts_with('"') || matches!(s.mnemonic.as_str(), ".string" | ".ascii") {
+                continue;
+            }
+            let (tokens, unread) = read_tokens(o);
+            for t in tokens {
+                match t {
+                    Token::Number(v) => out.push_str(&format!(" ={v}")),
+                    Token::Name(n) => out.push_str(&format!(" ={n}")),
+                    Token::Op(c) => out.push_str(&format!(" ={c}")),
+                    Token::Cmp(c) => out.push_str(&format!(" ={c}")),
+                }
+            }
+            if let Some((at, _)) = unread {
+                out.push_str(&format!(" !{}", &o[at..]));
+            }
         }
         out.push('\n');
     }
@@ -319,6 +335,13 @@ const TRICKY: &[&str] = &[
     // Labels.
     "x: y : z:w a\n1:2: 3 :\n: a\nx:: b\n$x: c\nx$.1: d\n1x: e\n.L1.0: f\n",
     "x:# c\nx:;\n  x:  \n",
+    // Tokens.
+    ".word 1+2-3*4/5%(6), 1 == 2, 1!=2, 1<2, 1 <= 2, 1>2, 1>=2, 1=2, 1!2, <=>\n",
+    ".word 0x1F, 0xg, 0t+-0, 0t, 0t2, 'a', '\\n', '\\q', '\\⚒', '⚒', '', 'ab', '\n",
+    ".word 423644304721, 423644304722, -423644304722, 3812798742494\n",
+    ".word 29074868501520029845195084, 29074868501520029845195085, x\n",
+    ".word 0x180cd7c79aad1080fa894c, 1 + 0x180cd7c79aad1080fa894d, 1 2 @ 3, x  @\n",
+    "1: .word 1b @ 1b, 1b + 0t+00000000000000000000000000000000000000000000000000000000 1b\n",
     // Local labels, in every place a reference can and cannot be.
     "1: j 1b\n1: j 1f\n1: j 1b\n1: j 1f\n1:\n",
     "1: 1: .word 1b, 1f\n1:\n",
@@ -328,6 +351,8 @@ const TRICKY: &[&str] = &[
     "1: .word 'a'1b, 'a' 1b, 1b'a', '1b', '\\1b', ' 1b'\n",
     // And of this one A's.
     "1: .word $ 1b, @1b$ 1b, ⚳1b ⚙1b, 1b ⚒\n",
+    // And of this one 1's.
+    ".word @⚣b\n",
     "1: .word 1b+1, 1f+1\n1:\n1:\n",
     "1: lw a0, 1b(sp)\n fence 1b\n .section 1b\n csrr a0, 1b\n .float 1b, 1.1b\n",
     "1: .string 1b, \"1b\"\n .ascii 2b\n .assert 1b, \"2b\"\n",
@@ -356,6 +381,7 @@ const TRICKY: &[&str] = &[
     ".include \"a⚔b/⚡c\"\n",
     ".include \"nowhere/../x⚒.s\", # c\n",
     ".include \"/nowhere/./x.s\"\n",
+    ".include \"⚡b/../nope.s\"\n",
     ".include \"nowhere/../../../x.s\"\n",
     " .word 1b\n .include x\n",
 ];
@@ -365,6 +391,109 @@ fn sources_easy_to_get_wrong() {
     each(TRICKY, |text| {
         same(None, text);
     });
+}
+
+/// Sources of random pieces, the same ones every time.
+#[test]
+fn random_sources() {
+    const PIECES: &[&str] = &[
+        "0",
+        "1",
+        "2",
+        "1b",
+        "1f",
+        "0b",
+        "2f",
+        "1:",
+        "0:",
+        "2:",
+        "x:",
+        "x",
+        ".",
+        "$",
+        "'",
+        "\"",
+        "\\",
+        "#",
+        ";",
+        ",",
+        ",",
+        "(",
+        ")",
+        " ",
+        " ",
+        "\t",
+        "\n",
+        "\n",
+        "\r",
+        "\r\n",
+        "0t",
+        "0x",
+        "+",
+        "-",
+        "*",
+        "<",
+        "=",
+        "!",
+        "/",
+        "a",
+        "b",
+        "f",
+        "B",
+        "⚒",
+        "♼",
+        "⚔",
+        "⚕",
+        "⚞",
+        "⚙",
+        "⛎",
+        "⚡",
+        "⚳",
+        "é",
+        "\u{a0}",
+        ".word ",
+        ".string ",
+        ".ascii ",
+        ".include ",
+        "ADD ",
+        "'a'",
+        "'\\n'",
+        "@",
+        "99999999999999999999999999",
+    ];
+    let mut seed = 1u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let cases: Vec<String> = (0..250)
+        .map(|_| {
+            let middle: String =
+                (0..3 + random(30)).map(|_| PIECES[random(PIECES.len())]).collect();
+            // With labels around it, so that most references lead somewhere.
+            format!("0:1:2: a\n{middle}\n0:1:2:")
+        })
+        .collect();
+    let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
+    assert!(read > 120, "only {read} are read without an error");
+    each(&cases, |text| {
+        same(None, text);
+    });
+}
+
+#[test]
+fn long_lines_take_no_longer_a_character() {
+    each(
+        &[
+            format!(" .word @ {}\n", "1".repeat(3000)),
+            format!(" .word 0{}\n", "0".repeat(3000)),
+            format!(" x {}\n", ",".repeat(5_000)),
+            format!(" .word 1{}\n", ", 1".repeat(3_000)),
+        ],
+        |text| {
+            same(None, text);
+        },
+    );
 }
 
 #[test]

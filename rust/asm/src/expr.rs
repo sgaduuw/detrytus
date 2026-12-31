@@ -121,7 +121,7 @@ pub struct Relocatable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
+pub enum Token {
     Number(Value),
     Name(String),
     Op(char),
@@ -229,21 +229,33 @@ fn token(s: &str) -> Result<Option<(Token, usize)>, ExprError> {
     Ok(None)
 }
 
-fn tokens(text: &str) -> Result<Vec<Token>, ExprError> {
+/// The tokens of text up to one that cannot be read, and where in text
+/// what follows the last good one begins, with what is wrong with it.
+pub fn read_tokens(text: &str) -> (Vec<Token>, Option<(usize, ExprError)>) {
     let text = text.trim_end_matches(is_space);
     let mut out = Vec::new();
     let mut pos = 0;
     while pos < text.len() {
         let skipped = text[pos..].len() - text[pos..].trim_start_matches(is_space).len();
-        match token(&text[pos + skipped..])? {
-            Some((tok, len)) => {
+        let wrong = match token(&text[pos + skipped..]) {
+            Ok(Some((tok, len))) => {
                 out.push(tok);
                 pos += skipped + len;
+                continue;
             }
-            None => return Err(ExprError::Other(format!("cannot parse {}", repr(&text[pos..])))),
-        }
+            Ok(None) => ExprError::Other(format!("cannot parse {}", repr(&text[pos..]))),
+            Err(e) => e,
+        };
+        return (out, Some((pos, wrong)));
     }
-    Ok(out)
+    (out, None)
+}
+
+fn tokens(text: &str) -> Result<Vec<Token>, ExprError> {
+    match read_tokens(text) {
+        (tokens, None) => Ok(tokens),
+        (_, Some((_, wrong))) => Err(wrong),
+    }
 }
 
 struct Parser<'a> {

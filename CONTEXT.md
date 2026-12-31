@@ -11716,11 +11716,11 @@ and differs in what it keeps:
 
 - **A statement is three words**: where its line starts, its mnemonic,
   and where its items start. Names are numbers and an operand is read
-  into tokens once, a word each, since layout reads it again in every
+  into tokens once, mostly a word each, since layout reads it again in every
   round. A line number is counted, and the text an error quotes is
   rebuilt from the source, only when there is an error. MEASURED on our
-  largest compiled program, 174,635 lines: 58 trytes of heap a line, 29
-  of them the text.
+  largest compiled program, 174,635 lines: the heap grows by 67
+  trytes a line, 29 of them the text.
 - **A place is one number over all the files**, each file from a base of
   its own, so a statement needs no file.
 - **References to local labels are looked for in the text**, not among
