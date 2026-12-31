@@ -118,8 +118,7 @@ pub fn expand(
             arity("la", texts, 2)?;
             let rd = &texts[0];
             let target = ops.linear(&texts[1], pc)?;
-            let distance = target.add_scaled(&ops.here(pc), -1).and_then(|d| d.as_constant());
-            let distance = match distance {
+            let distance = match ops.distance(&texts[1], &target, pc)?.as_constant() {
                 Some(d) => d,
                 None => ops.defer(&texts[1], pc, RelocKind::PcPair, target)?,
             };

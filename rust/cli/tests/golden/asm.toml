@@ -1329,3 +1329,107 @@ stdout = '''
                     21  0000000000000000+++00+000--  sw a0, 0(t6)                  sw    a0, 0(t6)
 '''
 stderr = ""
+
+[[case]]
+name = "a value past 54 trits"
+args = ["asm", "-"]
+stdin = '''
+.word 29074868501520029845195084 + 1
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: value too large in '29074868501520029845195084 + 1'
+    .word 29074868501520029845195084 + 1
+'''
+
+[[case]]
+name = "a literal past 54 trits"
+args = ["asm", "-"]
+stdin = '''
+.word 29074868501520029845195085
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: number too large: '29074868501520029845195085'
+    .word 29074868501520029845195085
+'''
+
+[[case]]
+name = "a jump too far to count"
+args = ["asm", "-"]
+stdin = '''
+        .org -3
+        j 29074868501520029845195084
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:2: value too large in '29074868501520029845195084'
+    j 29074868501520029845195084
+'''
+
+[[case]]
+name = "an address past a word"
+args = ["asm", "-"]
+stdin = '''
+.org 30000000000000
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: address 30000000000000 is out of range
+    .org 30000000000000
+'''
+
+[[case]]
+name = "nested too deep"
+args = ["asm", "-"]
+stdin = '''
+.word (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: nested more than 100 deep in '(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))'
+    .word (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+'''
+
+[[case]]
+name = "a mnemonic with a letter past ASCII"
+args = ["asm", "-"]
+stdin = '''
+ADDÄ a0
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: unknown instruction 'addÄ'
+    ADDÄ a0
+'''
+
+[[case]]
+name = "a no-break space is not a blank"
+args = ["asm", "-"]
+stdin = '''
+.word 1, 2
+'''
+status = 65
+stdout = ""
+stderr = '''
+detrytus: <stdin>:1: cannot parse ' 2'
+    .word 1, 2
+'''
+
+[[case]]
+name = "a line separator does not end a line"
+args = ["asm", "-"]
+stdin = '''
+.ascii "a b"
+'''
+status = 0
+stdout = '''
+                    -1                                                             .ascii "a b"
+'''
+stderr = ""

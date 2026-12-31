@@ -14,7 +14,9 @@ label:  mnemonic  operand, operand    # comment
 
 Comments start with `#` or `;`. A line may carry several labels, or only
 labels. Mnemonics and register names are case-insensitive; symbols are
-not.
+not. A line ends at LF, CR LF or CR, and a blank is a space, a tab, a
+vertical tab or a form feed. Any character past ASCII is only text:
+write it in a string, a character literal or a comment.
 
 ## Registers
 
@@ -37,6 +39,15 @@ toward zero. One comparison, `== != < <= > >=`, may join two sums: it
 binds loosest and gives 1 when it holds, 0 when not. In `.assert`,
 `defined(NAME)` is 1 when NAME is a label or constant anywhere in the
 program, 0 when not.
+
+### Limits
+
+- A value fits 54 trits: ±29,074,868,501,520,029,845,195,084. A literal
+  past that is `number too large`, and a sum, product or distance that
+  passes it on the way is `value too large`.
+- An address fits a word: ±3,812,798,742,493. Laying anything out past
+  that, or loading it there, is `address N is out of range`.
+- Parentheses and signs nest at most 100 deep.
 
 ## Layout: words are centred
 

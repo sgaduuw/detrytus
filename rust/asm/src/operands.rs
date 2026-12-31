@@ -115,6 +115,17 @@ impl<'a> Operands<'a> {
         Linear::based(here, self.base)
     }
 
+    /// target, which text gave, less `from`, an address here.
+    pub fn distance(
+        &self,
+        text: &str,
+        target: &Linear,
+        from: Value,
+    ) -> Result<Linear, OperandError> {
+        let distance = target.add_scaled(&self.here(from), -1);
+        distance.ok_or_else(|| OperandError::Message(format!("value too large in {}", repr(text))))
+    }
+
     /// Leave value for the linker to put at `at`. 0 goes in the word
     /// meanwhile.
     pub fn defer(
@@ -158,7 +169,7 @@ impl<'a> Operands<'a> {
     }
 
     pub fn reg(text: &str) -> Result<Value, OperandError> {
-        let name = strip(text).to_lowercase();
+        let name = strip(text).to_ascii_lowercase();
         match isa::reg_number(&name) {
             Some(r) => Ok(r as Value),
             None => fail(format!("not a register: {}", repr(text))),
@@ -186,8 +197,7 @@ impl<'a> Operands<'a> {
         field: &'static str,
     ) -> Result<Value, OperandError> {
         let target = self.linear(text, pc)?;
-        let delta = target.add_scaled(&self.here(pc), -1).and_then(|d| d.as_constant());
-        let Some(delta) = delta else {
+        let Some(delta) = self.distance(text, &target, pc)?.as_constant() else {
             let v = self.defer(text, pc, RelocKind::Branch(field), target)?;
             if self.hints.is_none() {
                 return Ok(v);
@@ -211,7 +221,7 @@ impl<'a> Operands<'a> {
         text: &str,
         here: Value,
     ) -> Result<Value, OperandError> {
-        let name = strip(text).to_lowercase();
+        let name = strip(text).to_ascii_lowercase();
         match table.iter().find(|(n, _)| *n == name) {
             Some((_, v)) => Ok(*v),
             None => self.value(text, here),
@@ -226,7 +236,7 @@ impl<'a> Operands<'a> {
             return fail("fence takes no operands, or pred, succ");
         }
         let trits = |text: &str| -> Result<Value, OperandError> {
-            let letters = strip(text).to_lowercase();
+            let letters = strip(text).to_ascii_lowercase();
             if letters.is_empty() || letters.chars().any(|c| !FENCE_SETS.contains(c)) {
                 return fail(format!("fence set {}: use letters r, w, i, o", repr(text)));
             }
