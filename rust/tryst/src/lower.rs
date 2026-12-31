@@ -197,6 +197,9 @@ pub(crate) struct Lower<'a, 'm> {
     /// Frame words given to locals in memory.
     slots: i128,
     locals: HashMap<LocalId, Loc>,
+    /// The names of the arm whose guard is being lowered that take an
+    /// aggregate over, each with its local in the guard (matching.rs).
+    looked_at: Vec<(LocalId, LocalId)>,
     /// Locals passed `inout`, which live in the frame to have an address.
     addressed: HashSet<LocalId>,
     /// Each enclosing loop's labels: where `continue` and `break` go.
@@ -320,6 +323,7 @@ impl<'a, 'm> Lower<'a, 'm> {
             labels: 0,
             slots: 0,
             locals: HashMap::new(),
+            looked_at: Vec::new(),
             addressed,
             loops: Vec::new(),
             ret: sig.ret.clone(),
@@ -436,9 +440,16 @@ fn local_at_root(t: &Typed, mut e: &Expr) -> Option<LocalId> {
 /// `builtin::addr` or `addr_mut` starts from (section 22), and those a
 /// closure borrows other than a slice, which it holds by address (abi.md
 /// 2.6). A part counts too: a struct held in a register has one.
+///
+/// A name in a guard is where the arm's is, so an address of one is an
+/// address of the other.
 fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
     let mut out = HashSet::new();
+    let mut guards = Vec::new();
     let mut f = |e: &Expr| -> Result<(), ()> {
+        if let ExprKind::Match { arms, .. } = &e.kind {
+            guards.extend(arms.iter().filter_map(|a| t.program.guard_names.get(&a.pat.id)));
+        }
         if let ExprKind::Closure { .. } = e.kind {
             let Ty::Closure(c, _) = &t.types[&e.id] else { unreachable!("a closure's type") };
             let borrowed = t.adts.closures[c.0 as usize].captures.iter().filter(|k| {
@@ -471,6 +482,11 @@ fn addressed(t: &Typed, code: Code) -> HashSet<LocalId> {
         Code::Body(b) => walk_body(b, &mut f),
         Code::Closure(e) => walk_expr(e, &mut f),
     };
+    for &(l, own) in guards.into_iter().flatten() {
+        if out.contains(&own) {
+            out.insert(l);
+        }
+    }
     out
 }
 

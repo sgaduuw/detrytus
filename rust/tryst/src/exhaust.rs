@@ -135,7 +135,10 @@ impl Matches<'_> {
             if space.useful(rows.clone(), vec![pat.clone()], tys.clone()).is_none() {
                 self.warn(arm.line, "this arm is unreachable: earlier arms cover it");
             }
-            rows.push(vec![pat]);
+            // Whatever its guard says: nothing works out when it holds.
+            if arm.guard.is_none() {
+                rows.push(vec![pat]);
+            }
         }
         let Some(mut w) = space.useful(rows, vec![Pat::Wild], tys) else {
             return Ok(());
@@ -149,12 +152,15 @@ impl Matches<'_> {
             let arity = space.fields(ty, Ctor::Variant(0)).len();
             w = Pat::Ctor(Ctor::Variant(0), vec![Pat::Wild; arity]);
         }
-        let message = match (&w, ty.is_int()) {
+        let mut message = match (&w, ty.is_int()) {
             (Pat::Wild | Pat::Ctor(Ctor::Range(..), _), true) => {
                 format!("{} values not covered: add `_`", name(ty, &self.t.program))
             }
             _ => format!("{} not covered", self.show(&w, ty)),
         };
+        if arms.iter().any(|a| a.guard.is_some()) {
+            message += " (an arm with a guard covers nothing)";
+        }
         Err(Error::new(self.file, m.line, message))
     }
 

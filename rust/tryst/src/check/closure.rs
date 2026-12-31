@@ -956,7 +956,10 @@ impl<'p> Checker<'p> {
             ExprKind::Match { scrutinee, arms } => {
                 let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pat).collect();
                 self.matched_uses(&pats, scrutinee, caps);
-                arms.iter().for_each(|a| self.uses(&a.body, How::Move, caps));
+                for a in arms {
+                    a.guard.iter().for_each(|g| self.uses(g, How::Read, caps));
+                    self.uses(&a.body, How::Move, caps);
+                }
             }
             ExprKind::While { cond, body } => {
                 self.uses(cond, How::Read, caps);

@@ -45,8 +45,11 @@ impl Lower<'_, '_> {
             return Ok(out);
         }
         let end = self.new_label();
+        // A guard is asked when its arm's pattern has matched, and then the
+        // next arm is tried: no jump to an arm knows which is next.
+        let plain = arms.iter().all(|a| a.guard.is_none());
         match ty {
-            Ty::Trit | Ty::Bool => {
+            Ty::Trit | Ty::Bool if plain => {
                 if ty == Ty::Trit {
                     // Where the match is, for the reach check put before
                     // its br3 once the targets are final (super::br3_reach).
@@ -54,7 +57,7 @@ impl Lower<'_, '_> {
                 }
                 self.by_value(&ty, v[0], arms, &bound, &out, &end)?
             }
-            Ty::Word | Ty::Tryte if self.dense(arms).is_some() => {
+            Ty::Word | Ty::Tryte if plain && self.dense(arms).is_some() => {
                 self.by_value(&ty, v[0], arms, &bound, &out, &end)?
             }
             _ => self.in_order(&ty, &v, arms, &bound, &out, &end)?,
@@ -104,7 +107,8 @@ impl Lower<'_, '_> {
         for (i, arm) in arms.iter().enumerate() {
             if used.contains(&i) {
                 self.label(&labels[i]);
-                self.arm(arm, bound, out, end)?;
+                self.bind(&arm.pat, bound);
+                self.arm_value(arm, out, end)?;
             }
         }
         Ok(())
@@ -172,8 +176,10 @@ impl Lower<'_, '_> {
             let next = self.new_label();
             let start = self.body.len();
             self.test(&arm.pat, ty, v, &next);
+            self.bind(&arm.pat, bound);
+            self.guard(arm, &next)?;
             let tested = start..self.body.len();
-            self.arm(arm, bound, out, end)?;
+            self.arm_value(arm, out, end)?;
             self.after_arm(&next, k + 1 == arms.len(), tested);
         }
         Ok(())
@@ -198,9 +204,38 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn arm(&mut self, arm: &Arm, bound: &Loc, out: &[Reg], end: &str) -> R<()> {
-        self.bind(&arm.pat, bound);
-        self.arm_value(arm, out, end)
+    /// The guard of `arm`, if it has one, whose pattern has matched: on to
+    /// `next` where it is false. Its names are where the arm's are, but
+    /// for an aggregate the arm takes over: until the guard holds that is
+    /// looked at where it lies, and only then moved to the arm's own
+    /// memory. A guard may change it through a `let` borrow, as an atomic
+    /// is changed, and an arm after this one has to find that.
+    fn guard(&mut self, arm: &Arm, next: &str) -> R<()> {
+        let Some(g) = &arm.guard else { return Ok(()) };
+        let looked_at = std::mem::take(&mut self.looked_at);
+        for &(l, own) in &self.t.program.guard_names[&arm.pat.id] {
+            if !looked_at.contains(&(l, own)) {
+                self.locals.insert(own, self.locals[&l].clone());
+            }
+        }
+        self.condition(g, next)?;
+        for (l, own) in looked_at {
+            let ty = self.local_ty(l);
+            let home = self.allocate(&ty);
+            self.copy(&home, &self.locals[&own].clone(), &ty);
+            self.locals.insert(l, home);
+        }
+        Ok(())
+    }
+
+    /// The names of `arm` that its guard looks at in place: see `guard`.
+    fn taken_after_guard(&self, arm: &Arm) -> Vec<(LocalId, LocalId)> {
+        let Some(names) = self.t.program.guard_names.get(&arm.pat.id) else { return Vec::new() };
+        let owned = |l: LocalId| {
+            self.t.locals[l.0 as usize].kind == LocalKind::Pattern(Hold::Owned)
+                && width(self.t, &self.local_ty(l)).is_none()
+        };
+        names.iter().copied().filter(|&(l, _)| owned(l)).collect()
     }
 
     /// An arm's value, once its names are bound, and on to the match's end.
@@ -339,7 +374,9 @@ impl Lower<'_, '_> {
         for (k, arm) in arms.iter().enumerate() {
             let next = self.new_label();
             let start = self.body.len();
+            self.looked_at = self.taken_after_guard(arm);
             self.test_at(&arm.pat, &ty, b, o, &next);
+            self.guard(arm, &next)?;
             let tested = start..self.body.len();
             self.arm_value(arm, &out, &end)?;
             self.after_arm(&next, k + 1 == arms.len(), tested);
@@ -433,6 +470,8 @@ impl Lower<'_, '_> {
     /// a later write to the matched place does not reach it.
     fn bind_at(&mut self, p: &Pattern, ty: &Ty, b: Reg, o: i128) {
         let l = self.t.program.bindings[&p.id];
+        let own = self.looked_at.iter().find(|(arms, _)| *arms == l);
+        let l = own.map_or(l, |&(_, own)| own);
         let LocalKind::Pattern(hold) = self.t.locals[l.0 as usize].kind else {
             unreachable!("a pattern's binding")
         };

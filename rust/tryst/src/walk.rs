@@ -121,7 +121,7 @@ fn children<'a>(e: &'a Expr, work: &mut Vec<&'a Expr>, lets: &mut Vec<ExprId>) {
         ExprKind::Return(v) => kids.extend(v.iter().map(|x| &**x)),
         ExprKind::Match { scrutinee, arms } => {
             kids.push(scrutinee);
-            kids.extend(arms.iter().map(|a| &a.body));
+            kids.extend(arms.iter().flat_map(|a| a.guard.iter().chain([&a.body])));
         }
         ExprKind::If { links, otherwise } => {
             // Blocks are walked in place: a block's expressions go onto
@@ -253,7 +253,7 @@ fn children_mut<'a>(e: &'a mut Expr, work: &mut Vec<&'a mut Expr>) {
         ExprKind::Return(v) => work.extend(v.as_deref_mut()),
         ExprKind::Match { scrutinee, arms } => {
             work.push(scrutinee);
-            work.extend(arms.iter_mut().map(|a| &mut a.body));
+            work.extend(arms.iter_mut().flat_map(|a| a.guard.iter_mut().chain([&mut a.body])));
         }
         ExprKind::If { links, otherwise } => {
             for l in links {

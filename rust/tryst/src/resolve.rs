@@ -92,6 +92,9 @@ pub struct ItemMeta {
 pub struct LocalInfo {
     pub name: String,
     pub line: usize,
+    /// It is what an arm's name is in the arm's guard ([`Program::
+    /// guard_names`]).
+    pub guard: bool,
 }
 
 /// Every item of every file, with its names resolved.
@@ -152,6 +155,12 @@ pub struct Program {
     /// meets them, so any other local a closure's body names is one it
     /// captures from the function around it.
     pub closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
+    /// The names of an arm with a guard, by its pattern's id: the local
+    /// each is in the arm, and the one it is in the guard. A guard only
+    /// looks at what the arm will take, and the exclusivity check tells
+    /// from a local's uses how long its view lasts, so with one local for
+    /// both the arm's uses would keep the guard's view alive.
+    pub guard_names: HashMap<ExprId, Vec<(LocalId, LocalId)>>,
 }
 
 /// `F: Fn(Word) -> bool`: an `Fn` bound on a type parameter.
@@ -409,6 +418,7 @@ struct Resolver {
     assoc_of: HashMap<ExprId, Def>,
     fn_bounds: Vec<FnBoundInfo>,
     closure_locals: HashMap<ExprId, (LocalId, LocalId)>,
+    guard_names: HashMap<ExprId, Vec<(LocalId, LocalId)>>,
 }
 
 /// One item of a trait.
@@ -463,6 +473,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         assoc_of: HashMap::new(),
         fn_bounds: Vec::new(),
         closure_locals: HashMap::new(),
+        guard_names: HashMap::new(),
     };
     r.prelude = (0..modules.len()).filter(|&i| modules[i].path == [PRELUDE]).collect();
     for name in &crates {
@@ -504,6 +515,7 @@ pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Prog
         crates,
         fn_bounds: r.fn_bounds,
         closure_locals: r.closure_locals,
+        guard_names: r.guard_names,
     })
 }
 
@@ -1215,7 +1227,7 @@ impl Resolver {
     fn bind(&mut self, name: &str, id: ExprId, line: usize) -> R<LocalId> {
         self.check_ident(name, line)?;
         let local = LocalId(self.locals.len() as u32);
-        self.locals.push(LocalInfo { name: name.to_string(), line });
+        self.locals.push(LocalInfo { name: name.to_string(), line, guard: false });
         self.bindings.insert(id, local);
         Ok(local)
     }
@@ -1463,7 +1475,13 @@ impl Resolver {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee)?;
                 for arm in arms {
-                    self.arm(&arm.pat, |r| r.expr(&arm.body))?;
+                    let names = self.scopes.len();
+                    self.arm(&arm.pat, |r| {
+                        if let Some(g) = &arm.guard {
+                            r.guard(arm.pat.id, g, names)?;
+                        }
+                        r.expr(&arm.body)
+                    })?;
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block(b)?,
@@ -1514,6 +1532,25 @@ impl Resolver {
             pat.line,
             format!("`{name}` takes every value, so there is nothing for the `else` to catch"),
         )
+    }
+
+    /// The guard `g` of the arm with pattern `pat`, whose names are those
+    /// in scope from `first` on: it sees a local of its own for each.
+    fn guard(&mut self, pat: ExprId, g: &Expr, first: usize) -> R<()> {
+        let mark = self.scopes.len();
+        let mut pairs = Vec::new();
+        for i in first..mark {
+            let (name, l) = self.scopes[i].clone();
+            let line = self.locals[l.0 as usize].line;
+            let own = LocalId(self.locals.len() as u32);
+            self.locals.push(LocalInfo { name: name.clone(), line, guard: true });
+            self.scopes.push((name, own));
+            pairs.push((l, own));
+        }
+        self.guard_names.insert(pat, pairs);
+        self.expr(g)?;
+        self.scopes.truncate(mark);
+        Ok(())
     }
 
     /// `f` with the names `pat` binds in scope: a `match` arm, or the

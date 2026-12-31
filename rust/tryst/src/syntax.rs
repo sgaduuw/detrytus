@@ -450,6 +450,8 @@ pub struct IfLink {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pat: Pattern,
+    /// `if c` after the pattern: the arm is taken where `c` holds too.
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub line: usize,
 }

@@ -332,7 +332,8 @@ impl<'a> Parser<'a> {
             ExprKind::For { iter, body, .. } => one(iter).max(self.block_height(body)),
             ExprKind::Closure { body, .. } => one(body),
             ExprKind::Match { scrutinee, arms } => {
-                arms.iter().map(|a| one(&a.body)).chain([one(scrutinee)]).max().unwrap_or(0)
+                let parts = arms.iter().flat_map(|a| a.guard.iter().chain([&a.body]));
+                parts.map(one).max().unwrap_or(0).max(one(scrutinee))
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.block_height(b),
             ExprKind::Return(v) => v.as_ref().map_or(0, |e| one(e)),
@@ -1252,15 +1253,22 @@ impl<'a> Parser<'a> {
             while !p.is_punct("}") {
                 let line = p.line();
                 let pat = p.pattern()?;
-                if p.is_kw("if") {
-                    return p.err(not_yet("a match guard", NO_STAGE));
-                }
+                let guard = if p.eat_kw("if") {
+                    // Its names would take what they match, and a guard
+                    // takes nothing (section 5).
+                    if p.is_kw("let") {
+                        return p.err("`if let` is no guard: match inside the arm");
+                    }
+                    Some(p.expr()?)
+                } else {
+                    None
+                };
                 p.expect_punct("=>")?;
                 // As a statement ends at its closing brace, so does a
                 // block-like arm, and the next pattern may begin with `-`.
                 let body = if p.block_like_ahead() { p.block_like()? } else { p.expr()? };
                 let block_like = is_block_like(&body);
-                arms.push(Arm { pat, body, line });
+                arms.push(Arm { pat, guard, body, line });
                 if p.eat_punct(",") || p.is_punct("}") || block_like {
                     continue;
                 }

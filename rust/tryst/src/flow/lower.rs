@@ -1864,10 +1864,19 @@ impl Lower<'_> {
     fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm], site: Site) -> R<()> {
         self.open(scrutinee.id);
         let m = self.matched(scrutinee)?;
-        let from = self.cur;
+        // Where the next arm's pattern is tried: after the subject, and
+        // after each guard that was false.
+        let mut from = self.cur;
         let mut ends = Vec::new();
         for arm in arms {
             self.cur = self.fork(from);
+            if let Some(g) = &arm.guard {
+                self.guard(&m, &arm.pat, g)?;
+                let answered = self.cur;
+                self.join(&[from, answered]);
+                from = self.cur;
+                self.cur = self.fork(answered);
+            }
             self.scopes.push(Vec::new());
             self.bind_pattern(&m, &arm.pat)?;
             self.open(arm.body.id);
@@ -1879,6 +1888,36 @@ impl Lower<'_> {
         }
         self.shut();
         self.join(&ends);
+        Ok(())
+    }
+
+    /// The guard `g` of the arm with pattern `pat`. What is matched, `m`, is
+    /// borrowed until it has answered, whether `pat` names a part or not:
+    /// the arm, or one after it, still has to find it there. The names are
+    /// views of their own, which end with the guard, and nothing moves.
+    fn guard(&mut self, m: &Matched, pat: &Pattern, g: &Expr) -> R<()> {
+        let whole = match &m.root {
+            Root::Local(p) => vec![Held::shared(p.clone())],
+            // What a view leads to, and what a value made for the match
+            // holds; the value itself no code can name.
+            Root::Temp => m.within.iter().chain(&m.held).map(looked_at).collect(),
+            Root::Static(_) | Root::Deref => Vec::new(),
+        };
+        let kept = self.keep(whole, Ends::Expr, g.line);
+        self.scopes.push(Vec::new());
+        let mut found = Vec::new();
+        bindings(self.t, pat, Vec::new(), &mut found);
+        let pairs = &self.t.program.guard_names[&pat.id];
+        for b in &mut found {
+            let own = pairs.iter().find(|(l, _)| *l == b.local);
+            b.local = own.expect("each name has one for the guard").1;
+        }
+        self.bind_names(m, found, g.id)?;
+        self.open(g.id);
+        self.value(g, Site::Temp)?;
+        self.close(g.id);
+        self.close_scope(g.id);
+        self.used(kept, g.line);
         Ok(())
     }
 
@@ -1924,12 +1963,17 @@ impl Lower<'_> {
     fn bind_pattern(&mut self, m: &Matched, pat: &Pattern) -> R<()> {
         let mut found = Vec::new();
         bindings(self.t, pat, Vec::new(), &mut found);
-        for b in &found {
-            self.take_part(m, b, pat.id)?;
+        self.bind_names(m, found, pat.id)
+    }
+
+    /// Declares `names`, each given its part of `m`, at node `at`.
+    fn bind_names(&mut self, m: &Matched, names: Vec<Bound>, at: ExprId) -> R<()> {
+        for b in &names {
+            self.take_part(m, b, at)?;
         }
-        for b in found {
-            self.declare(b.local, (pat.id, When::Bound));
-            self.bind(b.local, b.line, (pat.id, When::Bound));
+        for b in names {
+            self.declare(b.local, (at, When::Bound));
+            self.bind(b.local, b.line, (at, When::Bound));
         }
         Ok(())
     }
@@ -2026,6 +2070,11 @@ struct Bound {
     /// part, which holds the binding's part without being it.
     cut: bool,
     line: usize,
+}
+
+/// `h` as a guard has it: to look at, however it is held.
+fn looked_at(h: &Held) -> Held {
+    Held { kind: ProjKind::Shared, ..h.clone() }
 }
 
 /// The names pattern `p` binds, each with the path from the matched value

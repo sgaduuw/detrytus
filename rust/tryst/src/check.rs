@@ -1682,11 +1682,26 @@ impl Checker<'_> {
         let mut acc = None;
         for arm in arms {
             self.pattern(&arm.pat, &st, hold)?;
+            if let Some(g) = &arm.guard {
+                self.guard(arm.pat.id, g)?;
+            }
             let t = self.expr(&arm.body, acc.as_ref().or(want))?;
             self.no_move_by_index(&arm.body)?;
             self.join(&mut acc, t, arm.body.line)?;
         }
         Ok(acc.unwrap_or(Ty::Never))
+    }
+
+    /// The guard `g` of the arm with pattern `pat`. To it each name is a
+    /// read-only view, or a copy, of what the arm will get (section 5), so
+    /// what refuses a change or a move of those refuses it here.
+    fn guard(&mut self, pat: ExprId, g: &Expr) -> R<()> {
+        for &(l, own) in &self.p.guard_names[&pat] {
+            let ty = self.local(l).ty.clone();
+            let kind = LocalKind::Pattern(Hold::Shared);
+            self.set_local(own, LocalTy { ty, kind, mutable: false });
+        }
+        self.cond(g)
     }
 
     fn block(&mut self, b: &Block, want: Option<&Ty>) -> R<Ty> {
