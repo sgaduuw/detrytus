@@ -1,4 +1,5 @@
-// An error (error.rs): what is wrong, and the line it is on.
+// An error (error.rs): what is wrong, and the line it is on. And text in
+// quotes for one (pyrepr.rs).
 
 use source::File;
 use text;
@@ -31,9 +32,61 @@ impl Fault {
     }
 }
 
+// `s` in quotes: what does not show is written as an escape.
+pub fn repr(s: [Tryte]) -> String {
+    let mut single = false;
+    let mut double = false;
+    for i in 0..s.len() {
+        if text::inside(s, i) { continue; }
+        if s[i] == '\'' { single = true; }
+        if s[i] == '"' { double = true; }
+    }
+    let quote: Tryte = if single && !double { '"' } else { '\'' };
+    let mut out = String::new();
+    out.push(quote as Word);
+    let hex = "0123456789abcdef";
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        if c < 0 {
+            out.append(s[i..i + 2]);
+            i += 2;
+            continue;
+        }
+        match c {
+            '\n' => out.append("\\n"),
+            '\t' => out.append("\\t"),
+            13 => out.append("\\r"),
+            '\\' => out.append("\\\\"),
+            _ if c == quote => { out.append("\\"); out.push(c as Word); }
+            _ if c < 32 || c == 127 => {
+                out.append("\\x");
+                out.push(hex[c as Word / 16] as Word);
+                out.push(hex[c as Word % 16] as Word);
+            }
+            _ => out.push(c as Word),
+        }
+        i += 1;
+    }
+    out.push(quote as Word);
+    out
+}
+
 impl Show for Fault {
     fn show[W: Writer](self, inout w: W) {
         if self.file.is_empty() { w.write("line "); } else { write(inout w, "{}:", self.file); }
         write(inout w, "{}: {}\n    {}", self.line, self.message, self.source);
     }
+}
+
+#[test]
+fn quotes_and_escapes() {
+    assert(repr("abc")[..].same("'abc'"));
+    assert(repr("it's")[..].same("\"it's\""));
+    assert(repr("'\"")[..].same("'\\'\"'"));
+    assert(repr("a\\b\n\t")[..].same("'a\\\\b\\n\\t'"));
+    let odd: [Tryte; 3] = [1, 127, 13];
+    assert(repr(odd[..])[..].same("'\\x01\\x7f\\r'"));
+    // Its second tryte is a quote's number.
+    assert(repr("⚙")[..].same("'⚙'"));
 }

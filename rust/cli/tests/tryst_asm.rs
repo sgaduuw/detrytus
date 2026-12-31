@@ -5,11 +5,13 @@
 //! `tryst/asm/bare/disk.tst` says, and the result comes back on it. It
 //! must be what `detrytus_asm` makes of the same files, errors too.
 //!
-//! `files_named_by_hand` takes a list of files from TRYST_ASM_FILES,
-//! each assembled by its name, and prints what each cost:
+//! TRYST_ASM_RANDOM=6000 tries that many random programs, and every wrong
+//! instruction instead of one for each error. `files_named_by_hand` takes
+//! a list of files from TRYST_ASM_FILES, each assembled by its name, and
+//! prints what each cost:
 //!
 //!     TRYST_ASM_FILES="a.s b.s" cargo test --release -p detrytus-cli \
-//!         --test tryst_asm -- --ignored --nocapture
+//!         --test tryst_asm files_named_by_hand -- --ignored --nocapture
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use std::sync::OnceLock;
 use detrytus_asm::expr::{Token, read_tokens};
 use detrytus_asm::source::{parse, resolve};
 use detrytus_core::block::{BLOCK_TRYTES, Disk, MemoryDisk};
-use detrytus_core::{Machine, Outcome};
+use detrytus_core::{Machine, Outcome, isa};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -108,14 +110,26 @@ fn included(text: &str, beside: &Path, found: &mut BTreeMap<String, String>) {
     }
 }
 
+/// What `bare/main.tst` is asked to do, by its number there.
+#[derive(Clone, Copy, PartialEq)]
+enum Task {
+    Both,
+    Image,
+    Tables,
+}
+
 struct Ran {
-    result: String,
+    statements: String,
+    /// The image and its names, or the error, as `image_text` writes them.
+    image: String,
+    trytes: BTreeMap<i64, i64>,
     heap: i64,
     steps: u64,
 }
 
-/// What the Tryst assembler makes of a case.
-fn run(case: &Case) -> Ran {
+/// What the Tryst program leaves on the disk: its text, and the trytes
+/// after that. `size` is how many trytes an image may have.
+fn run_program(case: &Case, task: Task, size: usize) -> (String, Vec<i16>, u64) {
     let current = std::env::current_dir().unwrap().canonicalize().unwrap();
     let beside = match case.name {
         Some(n) => resolve(Path::new(n)).parent().unwrap().to_path_buf(),
@@ -128,7 +142,7 @@ fn run(case: &Case) -> Ran {
 
     let current = trytes(current.to_str().unwrap());
     let files: Vec<_> = files.iter().map(|(n, t)| (trytes(n), trytes(t))).collect();
-    let mut head = vec![files.len(), current.len()];
+    let mut head = vec![task as usize, files.len(), current.len()];
     head.extend(files.iter().flat_map(|(n, t)| [n.len(), t.len()]));
     let mut data = words(&head);
     data.extend(current);
@@ -136,43 +150,86 @@ fn run(case: &Case) -> Ran {
         data.extend(n);
         data.extend(t);
     }
-    let size = data.len();
-    data.resize(size.next_multiple_of(BLOCK_TRYTES), 0);
+    let steps = 100_000_000 + 6_000 * data.len() as u64 + 500 * size as u64;
+    data.resize(data.len().next_multiple_of(BLOCK_TRYTES), 0);
+    let more = size.div_ceil(BLOCK_TRYTES) as i64;
     let blocks = (data.len() / BLOCK_TRYTES) as i64;
     // The result says more than the source: names in place of 1b.
-    let mut disk = MemoryDisk::new(4 * blocks + 4);
+    let mut disk = MemoryDisk::new(5 * blocks + more + 4);
     disk.write(0, &data);
 
     let (image, pages) = program();
-    let mut machine = Machine::with_harts(pages + 12 * blocks + 8, 1, 1);
+    let mut machine = Machine::with_harts(pages + 16 * blocks + more + 30, 1, 1);
     for (&addr, &tryte) in image {
         machine.bus.poke(addr, tryte);
     }
     machine.bus.block.disk = Some(Box::new(disk));
-    let steps = match machine.run(20_000_000 + 3_000 * size as u64) {
+    let steps = match machine.run(steps) {
         Outcome::Exit { code: 0, steps } => steps,
-        other => panic!("{other:?}: {}", machine.bus.console.text()),
+        other => {
+            panic!("{other:?}: {}\n{:?}\n{}", machine.bus.console.text(), case.name, case.text)
+        }
     };
     let disk = machine.bus.block.disk.as_mut().unwrap();
-    let mut out = Vec::new();
-    for b in 0..disk.blocks() {
-        let block = disk.read(b, 1);
-        if let Some(end) = block.iter().position(|&t| t == -9841) {
-            out.extend(&block[..end]);
-            break;
-        }
-        out.extend(block);
-    }
-    let out = text(&out);
-    let (heap, result) = out.split_once('\n').unwrap();
-    Ran { result: result.to_string(), heap: heap.parse().unwrap(), steps }
+    let mut out = disk.read(0, disk.blocks());
+    let end = out.iter().position(|&t| t == -9841).expect("a -9841 ends the text");
+    let rest = out.split_off(end + 1);
+    (text(&out[..end]), rest, steps)
 }
 
-/// What the Rust one makes of it, written as `bare/main.tst` writes it.
-fn expected(case: &Case) -> String {
+/// What the Tryst assembler makes of a case, whose image has `size` trytes.
+fn run(case: &Case, task: Task, size: usize) -> Ran {
+    let (out, data, steps) = run_program(case, task, size);
+    // The text of a statement holds no line of its own.
+    let (statements, rest) = match out.strip_prefix("=\n") {
+        Some(rest) => ("", rest),
+        None => out.split_once("\n=\n").unwrap(),
+    };
+    let (heap, rest) = rest.split_once('\n').unwrap();
+    let mut trytes = BTreeMap::new();
+    let mut lines = Vec::new();
+    let (mut at, mut next) = (0, i64::MIN);
+    for line in rest.split_inclusive('\n') {
+        let Some((from, len)) = line.strip_prefix("run ").and_then(|r| r.trim().split_once(' '))
+        else {
+            lines.push(line);
+            continue;
+        };
+        let (from, len): (i64, usize) = (from.parse().unwrap(), len.parse().unwrap());
+        assert!(from >= next && len > 0, "runs out of order: {line}");
+        next = from + len as i64;
+        trytes.extend((from..).zip(data[at..at + len].iter().map(|&t| i64::from(t))));
+        at += len;
+    }
+    // The symbols come by number, and the labels as they were bound.
+    lines.sort_by_key(|l| if l.starts_with("symbol ") { *l } else { "z" });
+    Ran {
+        statements: statements.to_string(),
+        image: lines.concat(),
+        trytes,
+        heap: heap.parse().unwrap(),
+        steps,
+    }
+}
+
+/// The names of an image, or the error, as `run` gives them.
+fn image_text(image: &Result<detrytus_asm::Image, detrytus_asm::AsmError>) -> String {
+    let image = match image {
+        Ok(i) => i,
+        Err(e) => return format!("error {e}"),
+    };
+    let mut lines: Vec<String> =
+        image.symbols.iter().map(|(name, v)| format!("symbol {v} {name}\n")).collect();
+    lines.sort();
+    lines.extend(image.label_order.iter().map(|name| format!("label {name}\n")));
+    lines.concat()
+}
+
+/// The statements the Rust one reads, written as `bare/main.tst` writes it.
+fn statements(case: &Case) -> String {
     let statements = match parse(case.text, case.name) {
         Ok(s) => s,
-        Err(e) => return format!("error {e}"),
+        Err(_) => return String::new(),
     };
     let mut starts: HashMap<Option<String>, Vec<usize>> = HashMap::new();
     let mut out = String::new();
@@ -212,7 +269,7 @@ fn expected(case: &Case) -> String {
         }
         out.push('\n');
     }
-    out
+    out.trim_end_matches('\n').to_string()
 }
 
 /// Where each line of text begins, in trytes.
@@ -230,26 +287,52 @@ fn line_starts(text: &str) -> Vec<usize> {
 }
 
 #[track_caller]
-fn same(name: Option<&str>, text: &str) -> Ran {
-    let case = Case { name, text };
-    let (ran, want) = (run(&case), expected(&case));
-    if ran.result != want {
-        let line = ran.result.lines().zip(want.lines()).position(|(a, b)| a != b);
-        let at = line.unwrap_or_else(|| ran.result.lines().count().min(want.lines().count()));
-        panic!(
-            "{}: line {at} of the result is\n  {:?}\nand should be\n  {:?}\n{}",
-            name.unwrap_or("(no file)"),
-            ran.result.lines().nth(at),
-            want.lines().nth(at),
-            if text.len() < 2000 { text } else { "" },
-        );
+fn agree(case: &Case, what: &str, got: &str, want: &str) {
+    if got == want {
+        return;
     }
-    ran
+    let line = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+    let at = line.unwrap_or_else(|| got.lines().count().min(want.lines().count()));
+    panic!(
+        "{}: line {at} of the {what} is\n  {:?}\nand should be\n  {:?}\n{}",
+        case.name.unwrap_or("(no file)"),
+        got.lines().nth(at),
+        want.lines().nth(at),
+        if case.text.len() < 2000 { case.text } else { "" },
+    );
 }
 
-/// Runs f on each case, some at a time.
-fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
+/// What the assembler in Tryst does not do yet: one of these is refused.
+const LATER: &[&str] = &[".gp", ".nogp", ".compress", ".nocompress", ".float", "c."];
+
+/// Both assemblers on one source. None if this one refuses it for what
+/// it does not do yet.
+#[track_caller]
+fn same(name: Option<&str>, text: &str, task: Task) -> Option<Ran> {
+    let case = Case { name, text };
+    let image = detrytus_asm::assemble(text, name);
+    let ran = run(&case, task, image.as_ref().map_or(0, |i| i.trytes.len()));
+    if task == Task::Both {
+        agree(&case, "statements", &ran.statements, &statements(&case));
+    }
+    if ran.image.contains("is not in this assembler yet") {
+        let parsed = parse(text, name).unwrap();
+        let later = |m: &str| LATER.iter().any(|l| m == *l || *l == "c." && m.starts_with(l));
+        assert!(parsed.iter().any(|s| later(&s.mnemonic)), "refused: {}\n{text}", ran.image);
+        return None;
+    }
+    agree(&case, "image", &ran.image, &image_text(&image));
+    let want = image.map(|i| i.trytes).unwrap_or_default();
+    let first = ran.trytes.iter().zip(&want).find(|(a, b)| a != b);
+    let count = (ran.trytes.len(), want.len());
+    assert!(ran.trytes == want, "trytes {count:?}, first apart {first:?}\n{name:?}\n{text}");
+    Some(ran)
+}
+
+/// Runs f on each case, some at a time: how many it holds for.
+fn each<T: Sync>(cases: &[T], f: impl Fn(&T) -> bool + Sync) -> usize {
     program();
+    let held = std::sync::atomic::AtomicUsize::new(0);
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) {
@@ -257,11 +340,12 @@ fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
                 while let Some(c) =
                     cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    f(c);
+                    held.fetch_add(f(c) as usize, std::sync::atomic::Ordering::Relaxed);
                 }
             });
         }
     });
+    held.into_inner()
 }
 
 #[test]
@@ -279,6 +363,37 @@ fn the_crates_own_tests() {
     assert!(text.contains("... ok"), "no test ran");
 }
 
+/// Instructions, registers, CSRs and tables, each by its name.
+#[test]
+fn the_tables() {
+    let (out, _, _) = run_program(&Case { name: None, text: "" }, Task::Tables, 0);
+    let mut want: Vec<String> = Vec::new();
+    for op in isa::OPS {
+        let letters: String = op
+            .syntax
+            .split(',')
+            .map(|l| match l {
+                "pos" => "p",
+                "len" => "l",
+                other => other,
+            })
+            .collect();
+        let format = format!("{:?}", op.format).replace("FB", "B");
+        want.push(format!("op {} {} {format} {letters}", op.name, op.opcode));
+    }
+    let numbered = ["r", "a", "t", "s"].map(|p| (-20..=20).map(move |i| format!("{p}{i}")));
+    let named = ["zero", "fp", "gp", "tp", "ra", "sp"].map(String::from);
+    for name in numbered.into_iter().flatten().chain(named) {
+        want.extend(isa::reg_number(&name).map(|r| format!("register {name} {r}")));
+    }
+    want.extend(isa::csrs().iter().map(|(name, n)| format!("csr {name} {n}")));
+    want.extend(isa::tables().iter().map(|(name, v)| format!("table {name} {v}")));
+    let mut got: Vec<&str> = out.lines().collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
+
 #[test]
 fn the_golden_cases() {
     let file = std::fs::read_to_string(root().join("rust/cli/tests/golden/asm.toml")).unwrap();
@@ -290,9 +405,8 @@ fn the_golden_cases() {
         .filter_map(|c| c.get("stdin").and_then(|s| s.as_str()))
         .collect();
     assert!(cases.len() >= 83, "{}", cases.len());
-    each(&cases, |text| {
-        same(None, text);
-    });
+    let compared = each(&cases, |text| same(None, text, Task::Both).is_some());
+    assert!(compared >= 83, "{compared} of {}", cases.len());
 }
 
 #[test]
@@ -305,10 +419,11 @@ fn every_file_of_the_repository() {
     let list = String::from_utf8(list.stdout).unwrap();
     let files: Vec<&str> = list.split_terminator('\0').collect();
     assert!(files.len() >= 38, "{}", files.len());
-    each(&files, |f| {
+    let compared = each(&files, |f| {
         let path = root().join(f);
-        same(path.to_str(), &std::fs::read_to_string(&path).unwrap());
+        same(path.to_str(), &std::fs::read_to_string(&path).unwrap(), Task::Both).is_some()
     });
+    assert!(compared >= 34, "{compared} of {}", files.len());
 }
 
 /// Sources whose reading is easy to get wrong, each on its own.
@@ -388,9 +503,590 @@ const TRICKY: &[&str] = &[
 
 #[test]
 fn sources_easy_to_get_wrong() {
-    each(TRICKY, |text| {
-        same(None, text);
-    });
+    each(TRICKY, |text| same(None, text, Task::Both).is_some());
+}
+
+/// Values, sections, addresses and checks: each on its own.
+const PLACED: &[&str] = &[
+    // Expressions.
+    ".equ a, 7\n.tryte a*-3+1, (a-2)*(a+2), -a/2, a/-2, -a%4, a%-4, --a, -(-a), +a, 7-3-2, 7*5/3*2\n",
+    ".equ a, 7\n.tryte a==7, a!=7, a<=7, a>=8, a<8, a>7, (1<2)+(2<1), -(1==1)\n",
+    ".tryte 1==2, 2==2, 3==2, 1!=2, 2!=2, 3!=2, 1<=2, 2<=2, 3<=2, 1>=2, 2>=2, 3>=2\n",
+    ".tryte 1<2, 2<2, 3<2, 1>2, 2>2, 3>2\n",
+    ".tryte 1/0\n",
+    ".tryte 1%(2-2)\n",
+    ".tryte 1<2<3\n",
+    ".tryte 1==1==1\n",
+    ".tryte (1\n",
+    ".tryte (1 2)\n",
+    ".tryte 1 2\n",
+    ".tryte 1)\n",
+    ".tryte )\n",
+    ".tryte *1\n",
+    ".tryte 1+\n",
+    ".tryte ()\n",
+    ".tryte <=1\n",
+    ".tryte 1 + == 2\n",
+    ".tryte x\n",
+    ".tryte x + 1/0\n",
+    ".tryte 1/0 + x\n",
+    ".tryte x @\n",
+    ".tryte 1/0 @ x\n",
+    ".tryte 1 + '\\q'\n",
+    ".tryte 1 + '\\⚒' 2\n",
+    ".tryte '\\\n",
+    ".tryte '\\qz'\n",
+    ".tryte '\\⚒z\n",
+    ".tryte 1 + 0t+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0-+0- 3\n",
+    ".tryte 1 + 0xffffffffffffffffffffffffffff + 3\n",
+    ".tryte 1 + 99999999999999999999999999999999 + 3\n",
+    ".tryte \"a\"\n",
+    ".tryte 1 \"a\"\n",
+    ".tryte defined(x)\n",
+    ".tryte defined\n",
+    ".tryte 1,,2\n",
+    ".tryte 'a', '⚒', '⚔'\n",
+    ".word 29074868501520029845195084 + 1\n",
+    ".word -29074868501520029845195084 - 1\n",
+    ".word 29074868501520029845195084 * 2\n",
+    ".word 29074868501520029845195084 - 29074868501520029845195083\n",
+    ".word 29074868501520029845195084 == -29074868501520029845195084\n",
+    ".word 3812798742494, -3812798742494, 7625597484987, 29074868501520029845195084\n",
+    ".tryte 9841, -9841, 9842\n",
+    ".tryte 1, -9842\n",
+    ".tryte 5, 9842, x\n",
+    // '.' is the statement's address for each operand.
+    ".tryte 1\n.word ., . - 1, .\n.tryte ., .\n",
+    ".equ here, .\n",
+    ".word .x, .1\n",
+    // Names.
+    ".equ a, 1\n.equ a, 2\n",
+    ".equ a, b\n.equ b, 1\n",
+    ".equ b, 1\n.set a, b + 1\n.tryte a\n",
+    "a:\n.equ a, 1\n",
+    "a: nop\na: nop\n",
+    "a: a: nop\n",
+    ".equ 5 x, 3\n.equ \"q\", 4\n.equ , 5\n.equ 5 x, 6\n",
+    ".equ a\n",
+    ".equ a, 1, 2\n",
+    ".equ a, 1 1\n",
+    ".equ ⚔x⚒, 1\n.tryte ⚔x⚒\n.equ ⚔x⚒, 1\n",
+    ".global\n",
+    ".global a, 1+, \"\n.part\n",
+    ".part x\n",
+    // Trytes and words, and what they are aligned to.
+    ".tryte\n.word\n.words 0\n.zero 0\na: .string \"\"\nb: .ascii \"\"\nc:\n",
+    "a: .tryte 1\nb: .word 2\nc: .tryte 3, 4\nd: .words 2\ne: .zero 5\nf: .string \"xy\"\ng: .ascii \"z\"\nh:\n",
+    ".tryte 1\na:\nb:\n.word 1\nc: .part\n.tryte 1\n",
+    ".tryte 1\na:\n.align 2\nb: .tryte 1\n",
+    ".zero 5\n.zero -3\na: .tryte 7\n",
+    ".tryte 1, 2, 3\n.zero -3\n.tryte 7\n",
+    ".zero 7625597484988\n",
+    ".zero -7625597484988\n",
+    ".tryte 1, 2\n.zero 3812798742493\n",
+    ".zero -3812798742493\na:\n.zero 5\n",
+    ".words -1\n",
+    ".words 3812798742494\n",
+    ".words 2000000000000\n",
+    ".zero\n",
+    ".zero 1, 2\n",
+    ".zero x\n",
+    ".words x\n",
+    ".zero .\n",
+    // Text.
+    ".string \"a\\n\\t\\0\\\\\\'\\\"b\", 1\n",
+    ".string \"a\\n\\t\\0\\\\\\'\\\"b\"\n.ascii \"é⚒♼\"\n",
+    ".string \"a⚔\"\n",
+    ".string \"a\\qb⚔\"\n",
+    ".string \"a\\⚒b\"\n",
+    ".string \"a\\⚔b\"\n",
+    ".string a\n",
+    ".string \"\n",
+    ".string \"a\n",
+    ".string \"a\" b\n",
+    ".string\n",
+    ".ascii \"⚔\n",
+    ".string \"a\\\"\n",
+    ".string \"\\\"\n",
+    // Addresses.
+    ".org 9\na: .word 1\n.org 0\nb: .word 2\n.org -9\nc: .word 3\n.org 3\n.tryte 1\n",
+    ".org 4\n",
+    ".org x\n",
+    ".org\n",
+    ".org 3812798742495\n",
+    ".org 3812798742492\n.word 1\n",
+    ".org 3812798742492\n.word 1\n.tryte 1\n",
+    ".org 3812798742492\n.word 1\n.word 1\n",
+    ".org 3812798742492\n.tryte 1, 2, 3, 4\n",
+    ".org -3812798742492\n.word 1\n.zero -5\n",
+    ".org -3812798742495\n",
+    ".tryte 1\n.align 0\na: .align 1\nb: .align 3\nc: .align 3\nd: .tryte 1\n",
+    ".align 27\na:\n.org 3\n.align 27\n",
+    ".align 26\na:\n",
+    ".align 28\n",
+    ".align -1\n",
+    ".align x\n",
+    ".align\n",
+    ".tryte 1\n.balign 1\na: .balign 5\nb: .balign 5\nc: .balign 7\nd:\n.org -30\n.balign 7\ne:\n.balign 9\nf:\n",
+    ".balign 0\n",
+    ".balign -3\n",
+    ".balign 29074868501520029845195084\n",
+    ".tryte 1\n.balign 29074868501520029845195084\n",
+    ".balign\n",
+    // Writing where something is.
+    ".word 1\n.org 0\n.word 2\n",
+    ".word 1\n.org 3\n.word 1\n.org -3\n.word 1\n.tryte 1, 2\n",
+    ".org 9\n.tryte 9\n.org 0\n.zero 9\n.tryte 1\n.tryte 2\n",
+    ".org 9\n.tryte 9\n.org 0\n.zero 9\n.tryte 1, 2, 3\n",
+    ".word 0\n.org 0\n.tryte 1, 9842\n",
+    ".tryte 1\n.org 3\n.tryte 2\n.org 6\n.tryte 3\n.org 3\n.tryte 4\n",
+    // Sections.
+    ".section data, 90\na: .word 1\n.section text\nb: .word 2\n.section data\nc: .word 3\n.section text\nd:\n",
+    ".section data, 90, 900\na: .word a\nb: la a0, a\n.tryte ., 7\n.words 1\n.zero 2\n.string \"x\"\n",
+    ".section data, 90, 900\n.word 1\n.section more, 93, 9\n.word 1\n",
+    ".section data, 90, 900\n.word 1\n.section more, 87, 9\n.word 1, 2\n",
+    ".section data, 0\n.word 1\n.section text\n.word 1\n",
+    ".section data, 90\n.section data\n.section data, 90\n",
+    ".section data, 90\n.section text\n.section data, 90\n",
+    ".section data, 3812798742495, 0\n",
+    ".section data, 90\n.word 1\n.section more, 93\n.word 2\n.section data\n.word 3\n",
+    ".section text, 90\n",
+    ".section text\n.word 1\n.section text\n.word 2\n",
+    ".section data\n",
+    ".section 1 + 2\n",
+    ".section 1 + 2, 9\n.word 1\n.section text\n.section 1 + 2\n.word 2\n",
+    ".section , 9\n.word 1\n",
+    ".section ,\n",
+    ".section data, 90, 900, 9\n",
+    ".section data, 91\n",
+    ".section data, 90, 901\n",
+    ".section data, 91, 901\n",
+    ".section data, 91, 900\n",
+    ".section data, x\n",
+    ".section data, 90, x\n",
+    ".section data, 3812798742495\n",
+    ".section data, 0, 3812798742495\n",
+    ".section data, 3812798742492, 0\n.word 1, 2\n",
+    ".section data, 3812798742492, 0\n.word 1\n",
+    ".section data, 90\na:\n.section text\nb:\nc:\n.section data\nd:\n",
+    "a:\n.section data, 90\n.word 1\na:\n.section text\n",
+    // Checks, and which comes first when something is wrong.
+    ".assert 1, \"no\"\n.assert a == 0, \"⚒\"\na: .assert 0, \"yes ⚔\\n.\"\n",
+    ".assert defined(a), \"no a\"\n",
+    ".assert defined(a) + defined(b), \"no\"\n.equ a, 1\n",
+    ".assert defined(a), \"no a\"\na:\n",
+    ".assert defined(1), \"no\"\n",
+    ".assert defined(a, \"no\"\n",
+    ".assert defined(, \"no\"\n",
+    ".assert defined(a b), \"no\"\n",
+    ".assert defined, \"no\"\n",
+    ".assert defined + 1, \"no\"\n.equ defined, 1\n",
+    ".assert defined(defined(a)), \"no\"\n",
+    ".assert 2, \"no\"\n.assert -1, \"no\"\n",
+    ".assert 1\n",
+    ".assert 1, 2\n",
+    ".assert x, 2\n",
+    ".assert x, \"no\"\n",
+    ".assert ., \"no\"\n",
+    ".assert 1, \"\\q\"\n",
+    ".assert defined(a), \"no a\"\n.org x\n",
+    ".assert x, \"no x\"\n.assert 1\n.assert 0, \"no\"\n.org x\n",
+    ".org x\n.assert 0, \"no\"\n",
+    ".assert defined(a), \"no a\"\n.equ a, 1\n.org x\n",
+    ".assert 0, \"no\"\na:\na: nop\n",
+    ".assert 0, \"no\"\nnop\na:\na:\n",
+    ".assert 0, \"no\"\nli a0, 1/0\n",
+    ".assert 0, \"no\"\nadd a0, 1\n",
+    "add a0, 1\n.assert 0, \"no\"\n",
+    ".word x\n.org y\n",
+    // Operands of instructions.
+    " br3 a0, .+60000, .+90000\n",
+    " wrs.aq a0, a1\n",
+    " tex a0, a1, 3, 0\n",
+    " tex a0, a1, -1, 3\n",
+    " tex a0, a1, 28, -1\n",
+    " tex a0, a1, 20, 8\n",
+    " lw a0, 4 @ 1(r-1)\n",
+    " lw a0, 4( r-1 )\n lw a0, ( r-1\t)\n",
+    " lw a0, 4(a0⚛\n",
+    " lw a0, ⚚a0)\n",
+    " lw a0, 4⚚(a0)\n",
+    " li a0, 1/0, 3\n",
+    // The two words of these are what the tokens of (a0) would be.
+    " lw a0, 2760466289565299 a0)\n",
+    " lw a0, 1792015408972307)\n",
+    // What is not there.
+    ".byte 1\n",
+    ".TRYTE 1\n.Org 9\n.WORD 2\n",
+    ".\n",
+    "foo a0\n",
+    "foo.bar a0\n",
+    ".foo.bar\n",
+    "⚔x⚒.y\n",
+    "add.⚔ a0, a1, a2\n",
+];
+
+#[test]
+fn values_and_places() {
+    each(PLACED, |text| same(None, text, Task::Both).is_some());
+    let deep = |n: usize| {
+        let (open, close) = ("(".repeat(n), ")".repeat(n));
+        [
+            format!(".tryte {open}1{close}\n"),
+            format!(".tryte {}1\n", "-".repeat(n)),
+            format!(".tryte {}1{}\n", "-(".repeat(n / 2), ")".repeat(n / 2)),
+            format!(".tryte {}1\n", "(1)*-1+".repeat(n.min(150))),
+            format!(".tryte (1) + {open}1{close}, 1/0\n"),
+        ]
+    };
+    let cases: Vec<String> = [98, 99, 100, 101, 102, 2000].into_iter().flat_map(deep).collect();
+    assert_eq!(cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count(), 16);
+    each(&cases, |text| same(None, text, Task::Both).is_some());
+}
+
+/// How many random programs to try, when more is asked for than each run
+/// of the tests has time for.
+fn by_hand() -> Option<usize> {
+    std::env::var("TRYST_ASM_RANDOM").ok().map(|n| n.parse().unwrap())
+}
+
+/// The pseudo-instructions, with the letters of their operands.
+const PSEUDOS: &[(&str, &str)] = &[
+    ("nop", ""),
+    ("mv", "d,s"),
+    ("neg", "d,s"),
+    ("not", "d,s"),
+    ("sgn", "d,s"),
+    ("j", "L"),
+    ("call", "L"),
+    ("ret", ""),
+    ("csrr", "d,c"),
+    ("csrw", "c,s"),
+    ("tabs", "d,s"),
+    ("li", "d,v"),
+    ("la", "d,v"),
+    ("tmap", "d,s,x"),
+    ("tmin", "d,s,t"),
+    ("tmax", "d,s,t"),
+    ("tmul", "d,s,t"),
+    ("tsum", "d,s,t"),
+    ("tcons", "d,s,t"),
+    ("tany", "d,s,t"),
+    ("beqz", "s,L"),
+    ("bnez", "s,L"),
+    ("bltz", "s,L"),
+    ("bgtz", "s,L"),
+    ("blez", "s,L"),
+    ("bgez", "s,L"),
+    ("beq", "s,t,L"),
+    ("bne", "s,t,L"),
+    ("bgt", "s,t,L"),
+    ("blt", "s,t,L"),
+    ("bge", "s,t,L"),
+    ("ble", "s,t,L"),
+];
+
+/// Every mnemonic, with the letters of its operands.
+fn mnemonics() -> Vec<(&'static str, Vec<&'static str>)> {
+    let real = isa::OPS.iter().map(|op| (op.name, op.syntax));
+    let all = real.chain(PSEUDOS.iter().copied());
+    all.map(|(n, s)| (n, s.split(',').filter(|l| !l.is_empty()).collect())).collect()
+}
+
+const REGISTERS: &[&str] =
+    &["a0", "a1", "a2", "s0", "t6", "zero", "r0", "r-1", "r13", "r-13", "sp", "RA", "R-5", "Fp"];
+const VALUES: &[&str] = &[
+    "0",
+    "1",
+    "-1",
+    "4",
+    "13",
+    "27",
+    "3280",
+    "9841",
+    "9842",
+    "-9842",
+    "29524",
+    "29525",
+    "21523360",
+    "21523361",
+    "-21523361",
+    "581130733",
+    "581130734",
+    "3812798742493",
+    "3812798742494",
+    "-3812798742494",
+    "one",
+    "one*-2",
+    "far",
+    "near",
+    "near-.",
+    ".",
+    "'a'",
+    "tmin",
+    "fcsr",
+    "MTVEC",
+    "none",
+    "1/0",
+];
+const TARGETS: &[&str] =
+    &["near", "near", ".", ".+3", ".-6", ". + 9840", ". - 9843", ".+2391483", ".-2391486", "far"];
+
+/// Operands of the kind a letter asks for.
+fn fitting(letter: &str) -> Vec<String> {
+    let own = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match letter {
+        "d" | "s" | "t" | "u" => own(REGISTERS),
+        "i" | "v" => own(VALUES),
+        "m" => {
+            let mut all =
+                own(&["(a0)", " ( Sp )", "4*(1+1)(a1)", "(4)(r-3)", "0t+0-(r-3)", "()(a0)"]);
+            all.extend(VALUES.iter().map(|v| format!("{v}(a0)")));
+            all
+        }
+        "a" => own(&["(a1)", "0(a0)", "one-1(r-1)", "1(a0)", "none(a0)"]),
+        "L" | "N" | "P" => own(TARGETS),
+        "x" => {
+            own(&["tmin", "TANY", "tabs", "0", "9841", "9842", "-29524", "29525", "one", "none"])
+        }
+        "c" => own(&["mtstatus", "FCSR", "tdctl8", "cycle", "0", "9841", "9842", "one", "none"]),
+        "pos" => own(&["0", "3", "26", "27", "28", "-1", "one", "none"]),
+        "len" => own(&["1", "3", "27", "0", "28", "-1", "one", "none"]),
+        other => panic!("an operand {other}"),
+    }
+}
+
+/// What no letter asks for, or not all.
+const ODD: &[&str] = &[
+    "",
+    "a6",
+    "r14",
+    "r01",
+    "r - 1",
+    "r+1",
+    "(",
+    ")",
+    "a0)",
+    "(a0",
+    "(a0) ",
+    "(a0)+1",
+    "4(a0)(a1)",
+    "4 5(a0)",
+    "4@(a0)",
+    "4(a0⚔)",
+    "⚤(a0⚥",
+    "\"a0\"",
+    "\"(a0)\"",
+    "1 2",
+    "near+1",
+    "a0",
+    "5",
+    "99999999999999999999999999999(a0)",
+    "29074868501520029845195084",
+    "-29074868501520029845195084",
+    "@",
+    "(a0)(a0)",
+    "1(r-1)",
+    "1(r - 1)",
+    "1((a0))",
+    "0x10(a0)",
+    "423644304722(a0)",
+];
+
+const SUFFIXES: &[&str] = &[
+    "",
+    ".rup",
+    ".rdn",
+    ".rtz",
+    ".dyn",
+    ".aq",
+    ".rl",
+    ".aqrl",
+    ".n",
+    ".z",
+    ".p",
+    ".likely",
+    ".unlikely",
+    ".",
+    ".x",
+    ".i",
+    ".⚒",
+];
+
+/// Each instruction with each operand and suffix it may have, and odd ones
+/// for each kind of operand once: a source for each line that is wrong,
+/// and one for many that are right.
+#[test]
+fn every_instruction() {
+    let start = ".equ one, 1\n.equ far, 100000002\n nop\nnear: nop\n .org 300\n";
+    let mut lines = [
+        "fence rw, IO",
+        "fence r, rwio",
+        "fence a, r",
+        "fence r",
+        "fence , r",
+        "fence",
+        "fence rrr, ooi",
+        "fence r w, r",
+        "wrs (a0)",
+        "wrs a0",
+        "wrs a0, a1",
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut tried = std::collections::HashSet::new();
+    for (name, letters) in mnemonics() {
+        let real = isa::by_name(name).map(|op| op.format);
+        let letters: Vec<_> = letters.into_iter().filter(|l| *l != "F").collect();
+        let right: Vec<String> = letters
+            .iter()
+            .enumerate()
+            .map(|(k, l)| fitting(l)[if matches!(*l, "s" | "t" | "u") { k } else { 0 }].clone())
+            .collect();
+        for suffix in SUFFIXES {
+            lines.push(format!("{name}{suffix} {}", right.join(", ")));
+        }
+        lines.push(format!("{} {}", name.to_uppercase(), right.join(", ")));
+        lines.push(format!("{name} {}", [&right[..], &["a0".to_string()]].concat().join(", ")));
+        if !right.is_empty() {
+            lines.push(format!("{name} {}", right[1..].join(", ")));
+        }
+        for (k, letter) in letters.iter().enumerate() {
+            let odd =
+                if tried.insert((*letter, real.map(|f| format!("{f:?}")))) { ODD } else { &[] };
+            for other in fitting(letter).into_iter().chain(odd.iter().map(|s| s.to_string())) {
+                let mut with = right.clone();
+                with[k] = other;
+                lines.push(format!("{name} {}", with.join(", ")));
+            }
+        }
+    }
+    // Of the lines with the same error but for its names and numbers one
+    // is enough, unless asked for more.
+    let most = if by_hand().is_some() { usize::MAX } else { 1 };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let (mut good, mut bad) = (Vec::new(), Vec::new());
+    for line in lines {
+        let Err(e) = detrytus_asm::assemble(&format!("{start}{line}\n"), None) else {
+            good.push(line);
+            continue;
+        };
+        let name = line.split([' ', '.']).next().unwrap();
+        let kind = e.message.replace(name, "").replace(|c: char| c.is_ascii_digit(), "");
+        let count = seen.entry(kind).or_default();
+        *count += 1;
+        // An instruction may not be: a rule of its own, for each register.
+        if *count <= most || e.message.starts_with(&format!("{name}: ")) {
+            bad.push(line);
+        }
+    }
+    println!("{} good, {} bad", good.len(), bad.len());
+    assert!(good.len() > 2000 && bad.len() > 150, "{} good, {} bad", good.len(), bad.len());
+    let mut cases: Vec<String> =
+        good.chunks(200).map(|c| format!("{start}{}\n", c.join("\n"))).collect();
+    let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
+    assert_eq!(right, cases.len());
+    cases.extend(bad.into_iter().map(|l| format!("{start}{l}\n")));
+    each(&cases, |text| same(None, text, Task::Image).is_some());
+}
+
+/// Whole programs of random statements, most of them right.
+#[test]
+fn random_programs() {
+    let count = by_hand().unwrap_or(120);
+    let mut random = random(count as u64);
+    let all = mnemonics();
+    let small = ["0", "1", "2", "3", "9", "one", "one + 2", "-1", "-3", "near - near + 4", "x1"];
+    let mut cases = Vec::new();
+    for _ in 0..count {
+        let mut text =
+            String::from(".equ one, 1\n.section data, 9000, 90000\n.section text\nnear:\n");
+        for i in 0..pick(&mut random, &["2", "5", "9", "20"]).parse().unwrap() {
+            if pick(&mut random, &["", "", "l"]) == "l" {
+                text.push_str(&format!("x{i}: "));
+            }
+            let line = match pick(&mut random, &["i", "i", "i", "i", "d", "d", "p"]).as_str() {
+                "i" => {
+                    let (name, letters) = &all[random(all.len())];
+                    let operands: Vec<String> = letters
+                        .iter()
+                        .filter(|l| **l != "F")
+                        .map(|l| {
+                            let right = fitting(l);
+                            let right: Vec<&str> = right.iter().map(String::as_str).collect();
+                            // Those that fit come first.
+                            let few = &right[..right.len().min(6)];
+                            let odd = pick(
+                                &mut random,
+                                &["", "", "", "", "", "", "", "", "", "", "", "", "o"],
+                            );
+                            pick(&mut random, if odd == "o" { ODD } else { few })
+                        })
+                        .collect();
+                    let suffix = if random(8) == 0 { SUFFIXES[random(SUFFIXES.len())] } else { "" };
+                    format!("{name}{suffix} {}", operands.join(", "))
+                }
+                "d" => {
+                    let what = pick(
+                        &mut random,
+                        &[".tryte", ".word", ".zero", ".words", ".string", ".ascii"],
+                    );
+                    match what.as_str() {
+                        ".string" | ".ascii" => {
+                            format!(
+                                "{what} {}",
+                                pick(&mut random, &["\"\"", "\"a⚒\"", "\"\\n b\"", "\"⚔\""])
+                            )
+                        }
+                        ".zero" | ".words" => format!("{what} {}", pick(&mut random, &small)),
+                        _ => format!(
+                            "{what} {}, {}",
+                            pick(&mut random, &small),
+                            pick(&mut random, VALUES)
+                        ),
+                    }
+                }
+                _ => pick(
+                    &mut random,
+                    &[
+                        ".section data",
+                        ".section text",
+                        ".section data",
+                        ".section text",
+                        ".section more, 9300",
+                        ".org 600",
+                        ".org 603",
+                        ".org -90",
+                        ".align 2",
+                        ".balign 7",
+                        ".align one",
+                        ".assert near == 0, \"moved\"",
+                        ".assert defined(x1), \"no x1\"",
+                        ".equ two, one + one",
+                        "near:",
+                    ],
+                ),
+            };
+            text.push_str(&line);
+            text.push('\n');
+        }
+        cases.push(text);
+    }
+    let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
+    assert!(right * 10 > count, "only {right} of {count} are right");
+    each(&cases, |text| same(None, text, Task::Image).is_some());
+}
+
+fn pick(random: &mut impl FnMut(usize) -> usize, from: &[&str]) -> String {
+    from[random(from.len())].to_string()
+}
+
+/// The same numbers every time for a seed, each below what is asked for.
+fn random(mut seed: u64) -> impl FnMut(usize) -> usize {
+    move |n| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    }
 }
 
 /// Sources of random pieces, the same ones every time.
@@ -461,11 +1157,7 @@ fn random_sources() {
         "@",
         "99999999999999999999999999",
     ];
-    let mut seed = 1u64;
-    let mut random = |n: usize| {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (seed >> 33) as usize % n
-    };
+    let mut random = random(1);
     let cases: Vec<String> = (0..250)
         .map(|_| {
             let middle: String =
@@ -476,9 +1168,35 @@ fn random_sources() {
         .collect();
     let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
     assert!(read > 220, "only {read} are read without an error");
-    each(&cases, |text| {
-        same(None, text);
+    each(&cases, |text| same(None, text, Task::Both).is_some());
+}
+
+/// Twice the lines take about twice the steps.
+#[test]
+fn many_lines_take_no_square_of_their_number() {
+    // Two of these pairs come to the same in a hash that multiplies by 29.
+    let pairs =
+        |i: usize| (0..11).map(|b| if i >> b & 1 == 0 { "aw" } else { "bZ" }).collect::<String>();
+    let shapes: [&(dyn Fn(usize) -> String + Sync); 4] = [
+        &|n| "1: lw a0, 1b-1b(r-1)\n".repeat(n),
+        &|n| format!("7:\n{}", "1: lw a0, 7b-7b(r-1)\n".repeat(n)),
+        &|n| (0..n).map(|i| format!(".equ {}, 1\n", pairs(i))).collect(),
+        // Names that differ in one character, of one tryte or of two.
+        &|n| (0..n as u32).map(|i| format!(" x{}\n", char::from_u32(9142 + i).unwrap())).collect(),
+    ];
+    each(&shapes, |shape| {
+        let [one, two] = [700, 1400].map(|n| same(None, &shape(n), Task::Image).unwrap().steps);
+        assert!(two * 10 < one * 24, "{one} steps, and {two} for twice as many: {}", shape(1));
+        true
     });
+}
+
+/// What is not done yet is refused, never passed over.
+#[test]
+fn what_is_for_later_is_refused() {
+    for text in [".float 1.5\n", ".gp 5\n", ".nogp\n", ".compress\n", ".nocompress\n", "c.nop\n"] {
+        assert!(same(None, text, Task::Both).is_none(), "{text}");
+    }
 }
 
 #[test]
@@ -490,9 +1208,7 @@ fn long_lines_take_no_square_of_their_length() {
             format!(" x {}\n", ",".repeat(5_000)),
             format!(" .word 1{}\n", ", 1".repeat(3_000)),
         ],
-        |text| {
-            same(None, text);
-        },
+        |text| same(None, text, Task::Both).is_some(),
     );
 }
 
@@ -545,14 +1261,33 @@ fn includes() {
         let blank = "\n".repeat(lines);
         cases.push((Some(path("main.s")), format!("{blank} .include \"n40.s\"\n")));
     }
-    each(&cases, |(name, text)| {
-        same(name.as_deref(), text);
-    });
+    each(&cases, |(name, text)| same(name.as_deref(), text, Task::Both).is_some());
     // Both sides of the limit were met.
     let error = |c: &(Option<String>, String)| parse(&c.1, c.0.as_deref()).err();
     let deep = cases.iter().filter_map(error).filter(|e| e.message.contains("deeply")).count();
     assert_eq!(deep, 4);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The largest Tryst programs there are here: the assembler, and its tests.
+#[test]
+#[ignore = "takes long unless optimised"]
+fn what_the_compiler_writes() {
+    let asm = root().join("tryst/asm");
+    let crates = [("asm".to_string(), asm.join("lib.tst"))];
+    let options = detrytus_tryst::Options::default();
+    let sources = [
+        detrytus_tryst::compile_with(&asm.join("bare/main.tst"), &crates, &options),
+        detrytus_tryst::compile_tests(&asm.join("lib.tst")),
+    ]
+    .map(|output| {
+        let source = output.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly;
+        // ponytail: compressed is for later; then these lines may stay.
+        let kept = |l: &&str| !matches!(l.trim(), ".compress" | ".nocompress");
+        source.lines().filter(kept).map(|l| format!("{l}\n")).collect::<String>()
+    });
+    assert!(sources.iter().all(|s| s.lines().count() > 10_000));
+    assert_eq!(each(&sources, |text| same(None, text, Task::Image).is_some()), 2);
 }
 
 #[test]
@@ -562,12 +1297,16 @@ fn files_named_by_hand() {
     let files: Vec<&str> = files.split_whitespace().collect();
     each(&files, |f| {
         let text = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{f}: {e}"));
-        let ran = same(Some(f), &text);
+        let Some(ran) = same(Some(f), &text, Task::Image) else {
+            println!("{f}: refused");
+            return false;
+        };
         let lines = text.lines().count().max(1) as f64;
         println!(
             "{f}: {lines} lines, {:.1} trytes of heap and {:.0} steps a line",
             ran.heap as f64 / lines,
             ran.steps as f64 / lines
         );
+        true
     });
 }

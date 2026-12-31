@@ -1,9 +1,14 @@
 // The program rust/cli/tests/tryst_asm.rs runs: it reads the first file
-// on the disk, and writes what it made of it there.
+// on the disk, and writes what it made of it there: the statements and
+// the image, only the image, or what isa.tst knows.
 
 mod disk;
 
+use asm::emit::Image;
 use asm::files::Files;
+use asm::isa;
+use asm::isa::Known;
+use asm::names::Names;
 use asm::source;
 use asm::source::Source;
 use asm::source::ARG;
@@ -25,26 +30,73 @@ fn heap() -> Word {
     unsafe { tryst_brk(0) }
 }
 
-// How far the heap grew, then the error, or the statements: the file
-// where another one begins, and for each its line's place in the file,
-// its labels, its mnemonic and its operands: the text of each, then what
-// was read from it, and after a '!' what could not be.
+const BOTH: Word = 0;
+const IMAGE: Word = 1;
+
 fn main() {
     let mut disk = Disk::new();
+    let mut out = Out::new();
+    if disk.task != BOTH && disk.task != IMAGE {
+        tables(inout out);
+        out.write(END[..]);
+        return out.finish();
+    }
     let name = String::of(disk.first());
     let before = heap();
     let Ok(text) = disk.read(name[..]) else { panic("no first file"); };
-    let source = Source::parse(inout disk, text, name[..]);
+    let image = match Source::parse(inout disk, text, name[..]) {
+        Ok(s) => {
+            if disk.task == BOTH { statements(s, inout out); }
+            asm::build(s)
+        }
+        Err(f) => Err(f),
+    };
     let used = heap() - before;
-    let mut out = Out::new();
-    write(inout out, "{}\n", used);
-    match source {
-        Ok(s) => statements(s, inout out),
-        Err(f) => write(inout out, "error {}", f),
+    write(inout out, "=\n{}\n", used);
+    match image {
+        Ok(image) => show(image, inout out),
+        Err(f) => {
+            write(inout out, "error {}", f);
+            out.write(END[..]);
+        }
     }
     out.finish();
 }
 
+// Ends the text.
+static END: [Tryte; 1] = [-9841];
+
+// The runs, by address, the symbols and the labels, and after the text
+// the runs' trytes.
+fn show(image: Image, inout out: Out) {
+    for r in image.runs[..] { write(inout out, "run {} {}\n", r.at, r.len); }
+    for name in 0..image.symbols.len() {
+        if let Some(v) = image.symbols.get(name) { write(inout out, "symbol {} {}\n", v, image.names.text(name)); }
+    }
+    for name in image.labels[..] { write(inout out, "label {}\n", image.names.text(name)); }
+    out.write(END[..]);
+    for r in image.runs[..] { out.write(image.data[r.start..r.start + r.len]); }
+}
+
+fn tables(inout out: Out) {
+    let mut names = Names::new();
+    let known = Known::new(inout names);
+    for op in known.ops[..] {
+        let format: [Tryte; 1] = [op.format];
+        write(inout out, "op {} {} {} {}\n", names.text(op.name), op.opcode, format[..], op.syntax[..op.count()]);
+    }
+    for name in 0..names.len() {
+        let t = names.text(name);
+        if let Some(r) = isa::get(known.registers, name) { write(inout out, "register {} {}\n", t, r); }
+        if let Some(n) = isa::get(known.csrs, name) { write(inout out, "csr {} {}\n", t, n); }
+        if let Some(v) = isa::get(known.tables, name) { write(inout out, "table {} {}\n", t, v); }
+    }
+}
+
+// The statements: the file where another one begins, and for each its
+// line's place in the file, its labels, its mnemonic and its operands:
+// the text of each, then what was read from it, and after a '!' what
+// could not be.
 fn statements(s: Source, inout out: Out) {
     let mut last = -1;
     for i in 0..s.stmts.len() {
@@ -74,7 +126,7 @@ fn statements(s: Source, inout out: Out) {
                 }
                 NUMBER => write(inout out, " ={}", n),
                 WIDE => {
-                    write(inout out, " ={}", (s.items[at + 2] as DWord << 27) + s.items[at + 1] as DWord);
+                    write(inout out, " ={}", source::wide(s.items[..], at));
                     at += 2;
                 }
                 NAME => write(inout out, " ={}", s.names.text(n)),
@@ -82,7 +134,7 @@ fn statements(s: Source, inout out: Out) {
                     let c: [Tryte; 1] = [n as Tryte];
                     write(inout out, " ={}", c[..]);
                 }
-                CMP => comparison(n, inout out),
+                CMP => write(inout out, " ={}", token::comparison(n)),
                 UNREAD => write(inout out, " !{}", s.operand(i, arg, n)),
                 _ => panic("no item"),
             }
@@ -90,13 +142,4 @@ fn statements(s: Source, inout out: Out) {
         }
         out.write("\n");
     }
-}
-
-fn comparison(c: Word, inout out: Out) {
-    out.write(if c == token::EQ { " ===" }
-        else if c == token::NE { " =!=" }
-        else if c == token::LE { " =<=" }
-        else if c == token::GE { " =>=" }
-        else if c == token::LT { " =<" }
-        else { " =>" });
 }

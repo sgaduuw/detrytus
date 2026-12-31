@@ -38,10 +38,25 @@ pub fn item(kind: Word, n: Word) -> Word { (n << 2) + kind }
 pub fn kind(t: Word) -> Word { builtin::remr(t, 9) }
 pub fn number(t: Word) -> Word { t >> 2 }
 
+pub fn push_value(inout items: Vec[Word], v: DWord) {
+    let low = v as Word;
+    if low as DWord == v && number(item(NUMBER, low)) == low {
+        items.push(item(NUMBER, low));
+    } else {
+        items.append([item(WIDE, 0), low, (v >> 27) as Word][..]);
+    }
+}
+
+// The value of the WIDE at `at`.
+pub fn wide(items: [Word], at: Word) -> DWord { (items[at + 2] as DWord << 27) + items[at + 1] as DWord }
+
 // Its line's start, its mnemonic in lower case (NONE for a line of
 // labels), and its first item: they end where the next one's begin.
 #[derive(Copy, Clone)]
 pub struct Stmt { pub at: Word, pub mnemonic: Word, pub first: Word }
+
+// What is wrong with a statement.
+pub struct Bad { pub stmt: Word, pub message: String }
 
 pub struct File { pub name: String, pub text: String, pub base: Word }
 
@@ -54,7 +69,7 @@ pub struct Source {
     pub stmts: Vec[Stmt],
     pub items: Vec[Word],
     pub names: Names,
-    defs: Vec[Def],
+    defs: Vec[Def],     // by number, and then by statement
 }
 
 // A file being read: how far, and its real name.
@@ -191,7 +206,7 @@ impl Reader {
             let mut start = skip(t, at);
             let (tok, end) = token::next(t, start);
             match tok {
-                Token::Number(v) => self.value(v),
+                Token::Number(v) => push_value(inout self.items, v),
                 Token::Name => {
                     let name = self.names.id(t[start..end]);
                     self.items.push(item(NAME, name));
@@ -213,15 +228,6 @@ impl Reader {
                 }
             }
             at = end;
-        }
-    }
-
-    fn value(inout self, v: DWord) {
-        let low = v as Word;
-        if low as DWord == v && number(item(NUMBER, low)) == low {
-            self.items.push(item(NUMBER, low));
-        } else {
-            self.items.append([item(WIDE, 0), low, (v >> 27) as Word][..]);
         }
     }
 
@@ -325,6 +331,8 @@ impl Source {
             if ahead.stmt >= 0 { r.lose(ahead); }
         }
         let lost = r.lost;
+        // They were met by statement, and a sort keeps that order.
+        r.defs[..].sort_by(fn(a, b) a.number <=> b.number);
         let s = Source { files: files, stmts: r.stmts, items: r.items, names: r.names, defs: r.defs };
         if lost.stmt >= 0 { return Err(s.lost(lost)); }
         Ok(s)
@@ -336,8 +344,7 @@ impl Source {
         let at = r.at - self.files[f].base;
         let end = run(t, at, is_digit);
         let side = String::of(if t[end] == 'b' { "before" } else { "after" });
-        let message = format("no local label {} {} this line", t[at..end], side);
-        Fault::new(message, self.files[f], self.stmts[r.stmt].at - self.files[f].base)
+        self.fault(Bad { stmt: r.stmt, message: format("no local label {} {} this line", t[at..end], side) })
     }
 
     // The file that the place `at` is in.
@@ -347,9 +354,28 @@ impl Source {
         f
     }
 
+    pub fn fault(self, sink bad: Bad) -> Fault {
+        let at = self.stmts[bad.stmt].at;
+        let f = self.file(at);
+        Fault::new(bad.message, self.files[f], at - self.files[f].base)
+    }
+
     // Where the items of statement `i` end.
     pub fn end(self, i: Word) -> Word {
         if i + 1 < self.stmts.len() { self.stmts[i + 1].first } else { self.items.len() }
+    }
+
+    // How many of `defs` are of a lower number, or of this one and not
+    // after statement `i`.
+    fn defs_to(self, number: Word, i: Word) -> Word {
+        let mut low = 0;
+        let mut high = self.defs.len();
+        while low < high {
+            let middle = (low + high) / 2;
+            let d = self.defs[middle];
+            if d.number < number || d.number == number && d.stmt <= i { low = middle + 1; } else { high = middle; }
+        }
+        low
     }
 
     // The operand of statement `i` that begins with item `arg`, from
@@ -364,8 +390,7 @@ impl Source {
         if kind(self.items[arg]) == ARG {
             while let Some((digits, end)) = token::find_local(t, at) {
                 let number = self.names.find(t[digits..end]);
-                let mut n = 0;
-                for d in self.defs[..] { if d.number == number && d.stmt <= i { n += 1; } }
+                let n = self.defs_to(number, i) - self.defs_to(number, -1);
                 out.append(t[at..digits]);
                 out.append(local_name(t[digits..end], if t[end] == 'b' { n - 1 } else { n })[..]);
                 at = end + 1;
@@ -378,16 +403,13 @@ impl Source {
 
 #[test]
 fn a_value_that_fits_is_one_word_and_any_other_three() {
-    let mut r = Reader::new(1);
-    r.value(423644304721);          // 25 trits
-    r.value(-423644304722);
-    r.value(29074868501520029845195084);
-    assert_eq(r.items.len(), 7);
-    assert_eq(r.items[0], item(NUMBER, 423644304721));
-    let wide = fn(i: Word) {
-        assert_eq(r.items[i], item(WIDE, 0));
-        (r.items[i + 2] as DWord << 27) + r.items[i + 1] as DWord
-    };
-    assert_eq(wide(1), -423644304722);
-    assert_eq(wide(4), 29074868501520029845195084);
+    let mut items: Vec[Word] = Vec::new();
+    push_value(inout items, 423644304721);          // 25 trits
+    push_value(inout items, -423644304722);
+    push_value(inout items, 29074868501520029845195084);
+    assert_eq(items.len(), 7);
+    assert_eq(items[0], item(NUMBER, 423644304721));
+    assert_eq(items[1], item(WIDE, 0));
+    assert_eq(wide(items[..], 1), -423644304722);
+    assert_eq(wide(items[..], 4), 29074868501520029845195084);
 }

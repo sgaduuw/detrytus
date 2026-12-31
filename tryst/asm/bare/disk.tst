@@ -2,10 +2,11 @@
 // read from and the result is written to. For one hart in rounds mode,
 // which needs no fences.
 //
-// The disk is one run of trytes. First, in words: how many files, and
-// how long the current directory's name is; then for each file how long
-// its name and its text are. Then the texts of all these, in that order.
-// The result goes over it from the start, and ends with a -9841.
+// The disk is one run of trytes. First, in words: what to do, how many
+// files, and how long the current directory's name is; then for each file
+// how long its name and its text are. Then the texts of all these, in
+// that order. The result goes over it from the start: text, a -9841, and
+// what an image holds.
 
 use asm::files::Files;
 use asm::text;
@@ -72,27 +73,28 @@ fn read(at: Word, n: Word) -> String {
 
 struct Entry { name: String, at: Word, len: Word }
 
-pub struct Disk { current: String, entries: Vec[Entry] }
+pub struct Disk { pub task: Word, current: String, entries: Vec[Entry] }
 
 impl Disk {
     pub fn new() -> Disk {
         let word = fn(s: [Tryte], i: Word) {
             s[i * 3] as Word + s[i * 3 + 1] as Word * PAGE + s[i * 3 + 2] as Word * PAGE * PAGE
         };
-        let count = word(read(0, 3)[..], 0);
-        let head = read(0, (count + 1) * 6);
-        let len = word(head[..], 1);
+        let count = word(read(0, 6)[..], 1);
+        let head = read(0, count * 6 + 9);
+        let task = word(head[..], 0);
+        let len = word(head[..], 2);
         let mut at = head.len();
         let current = read(at, len);
         at += len;
         let mut entries: Vec[Entry] = Vec::new();
-        for i in 1..count + 1 {
-            let name = word(head[..], i * 2);
-            let len = word(head[..], i * 2 + 1);
+        for i in 0..count {
+            let name = word(head[..], i * 2 + 3);
+            let len = word(head[..], i * 2 + 4);
             entries.push(Entry { name: read(at, name), at: at + name, len: len });
             at += name + len;
         }
-        Disk { current: current, entries: entries }
+        Disk { task: task, current: current, entries: entries }
     }
 
     // The first file's: empty for source from no file.
@@ -140,8 +142,6 @@ impl Out {
     pub fn new() -> Out { Out { page: Pages::new(1), block: 0, used: 0 } }
 
     pub fn finish(inout self) {
-        let end: [Tryte; 1] = [-9841];
-        self.write(end[..]);
         self.page.move_blocks(WRITE, self.block);
     }
 }
