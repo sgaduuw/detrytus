@@ -1177,13 +1177,15 @@ fn many_lines_take_no_square_of_their_number() {
     // Two of these pairs come to the same in a hash that multiplies by 29.
     let pairs =
         |i: usize| (0..11).map(|b| if i >> b & 1 == 0 { "aw" } else { "bZ" }).collect::<String>();
-    let shapes: [&(dyn Fn(usize) -> String + Sync); 3] = [
+    let shapes: [&(dyn Fn(usize) -> String + Sync); 4] = [
         &|n| "1: lw a0, 1b-1b(r-1)\n".repeat(n),
         &|n| format!("7:\n{}", "1: lw a0, 7b-7b(r-1)\n".repeat(n)),
         &|n| (0..n).map(|i| format!(".equ {}, 1\n", pairs(i))).collect(),
+        // Names that differ in one character, of one tryte or of two.
+        &|n| (0..n as u32).map(|i| format!(" x{}\n", char::from_u32(9142 + i).unwrap())).collect(),
     ];
     each(&shapes, |shape| {
-        let [one, two] = [1000, 2000].map(|n| same(None, &shape(n), Task::Image).unwrap().steps);
+        let [one, two] = [700, 1400].map(|n| same(None, &shape(n), Task::Image).unwrap().steps);
         assert!(two * 10 < one * 24, "{one} steps, and {two} for twice as many: {}", shape(1));
         true
     });

@@ -84,7 +84,9 @@ impl Names {
         // More than two ASCII characters differ by, or short names meet.
         for c in s { h = h.wrapping_mul(9973).wrapping_add(c as Word); }
         let size = self.table.len();
-        let mut at = (h % size).abs();
+        // Its high trits: those of names that differ in the last character
+        // are far apart, and fill no run of places.
+        let mut at = ((h.wrapping_mul(2912749145891) >> 9) % size).abs();
         while self.table[at] >= 0 && !self.text(self.table[at]).same(s) {
             at = if at + 1 == size { 0 } else { at + 1 };
         }

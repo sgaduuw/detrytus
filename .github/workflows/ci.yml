@@ -52,7 +52,7 @@ jobs:
         if: runner.arch == 'X64'
         timeout-minutes: 15
         run: |
-          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/tryst \
+          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/tryst rust/tc \
             rust/cli/tests/tryst_asm.rs ||
             cargo test --release -p detrytus-cli --test tryst_asm what_the_compiler_writes -- --ignored
       # std::time panics there, so a core change that reads the host's
