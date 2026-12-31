@@ -11556,3 +11556,70 @@ Rust uses both forms throughout. The rules are in sections 5 and 18.
 - **A lone name is a pattern only with an `else`.** `let none = 1;`
   must go on making a local whatever constants a module holds, and with
   an `else` a new local could not fail.
+
+### 2026-12-31 · The heap keeps a list for each small size
+
+The heap had one list by address and took the first block that fits. A
+program that keeps many blocks also has many free ones, and each
+allocation walked them: over 1,500 for each, when the compiler's own
+allocations were replayed (the stage 5 design). A compiler in Tryst
+could not run on that.
+
+- **Small is a block of up to 486 trytes, cut from pieces of 4,374.** A
+  free one goes on the list of its exact size. Larger ones keep the one
+  list by address: size lists for them too took more memory in the
+  replay (52 M trytes where this takes 44), and they are few.
+- **A free small block serves only its own size until memory runs out.**
+  Joining it to its neighbours at each free is the walk this removes.
+  When memory does run out, all of them and the rest of the piece are
+  joined and the request is tried again, so nothing is refused that the
+  old heap would have found room for in the same free memory. From then
+  on requests may walk what is free, as they always did before.
+- **A small block that grows is moved at once.** What follows it is
+  mostly in a small list or in use, and to find out is a walk. A large
+  one still grows in place first.
+- **Shrinking is the weak spot.** The tail of a block that is shrunk
+  serves only its own size, so taking blocks and shrinking them over and
+  over uses up memory until all are joined. MEASURED: 60 blocks of up to
+  40 trytes, some shrunk at random, took a heap of 13,122 trytes after
+  10,000 steps and 91,854 after 80,000; without the shrinking it stayed
+  at 4,374. Nothing in the library shrinks a block. A `shrink_to_fit`
+  would have to move the block instead.
+
+The replay, run again on trylobite aac9e402 (MEASURED; each growth
+counted as a new block, memory never refused):
+
+| Input | Heap, M trytes | Free blocks visited per allocation |
+|---|---:|---:|
+| the kernel | 10 | 1.0 |
+| fsd | 20 | 3.6 |
+| tryfs with its tests | 44 | 2.6 |
+
+The heap itself, before and after (MEASURED, steps on the emulator):
+20,000 blocks in use, most of up to 120 trytes and one in 200 of up to
+3,000.
+
+| | Before | After |
+|---|---:|---:|
+| making the 20,000 | 7,220,112 | 3,927,400 |
+| freeing one and taking another, 20,000 times | 776,893,233 | 6,345,213 |
+| ten of them grown from 1 tryte to 4,096 by doubling | 16,830,643 | 118,594 |
+| the heap after all that, trytes | 1,600,806 | 1,545,840 |
+
+Near the end of memory it is no worse: the same program ran in 326 pages
+of RAM where it had needed 329, and at 326 it took 11,654,769 steps in
+all where with room to spare it took 11,018,031 (MEASURED).
+
+trylobite aac9e402, built with each compiler (MEASURED):
+
+| | Before | After |
+|---|---:|---:|
+| `make benchmark`, steps | 82,101,765 | 82,090,199 |
+| `tools/fsbench.py`: create | 144,172,097 | 144,170,461 |
+| ls | 147,499,457 | 147,204,543 |
+| lookups | 27,756,707 | 27,754,182 |
+
+Its kernel and servers, fsd and ipd among them, use no library heap and
+compile to the same assembly, so what moved is the programs. 32 of the
+63 on its disk use the heap, and each grew by 873 to 891 trytes of code
+and lists.

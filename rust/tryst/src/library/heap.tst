@@ -1,13 +1,24 @@
 // The heap (docs/tryst.md section 30), under `Vec`, `String` and `Box`.
 //
 // Its memory comes from the target's `tryst_brk` and is never given
-// back. Free blocks are a list in address order, each starting with its
-// size and the next block's address; an allocation takes the first that
-// fits and leaves what is left over free. A block given back goes on a
-// second list, HEAP_GIVEN, in any order, at no cost; the next allocation
-// sorts those by address and merges them into the first list in one
-// pass, each with the free blocks either side of it. So N blocks freed
-// together cost N log N, not a walk of the list each.
+// back. A free block is in one of these lists. Its second word is the
+// next one's address, and its first its size, where the list does not
+// say that:
+//
+// - HEAP_LISTS, one for each small size. An allocation takes the first of
+//   its size's, with nothing to look through, or else cuts a block from
+//   the piece in hand, HEAP_CUT, which came from the next list.
+// - HEAP_FREE, in address order, for what is larger. An allocation takes
+//   the first that fits and leaves what is left over free.
+// - HEAP_GIVEN, larger blocks given back, in any order, at no cost. The
+//   next allocation of a large one sorts them by address and merges them
+//   into HEAP_FREE in one pass, each with the free blocks either side of
+//   it. So N blocks freed together cost N log N, not a walk of the list
+//   each.
+//
+// A free small block serves only its own size, until memory runs out.
+// Then `heap_join` gives them all to HEAP_GIVEN, to be merged as the
+// large ones are, and what was asked for is tried again.
 //
 // A block is named by the address of its first word, which is that
 // word's middle tryte: the block runs from the tryte before it. 0 is no
@@ -24,12 +35,24 @@ const HEAP_UNIT: Word = 6;
 // is still a Word.
 const HEAP_MOST: Word = 1900000000000;
 
+// The largest block with a list for its size, 81 units, and what small
+// ones are cut from. A list for larger sizes too would keep memory that
+// others could use; a larger piece would be more than most programs need.
+const HEAP_SMALL: Word = 486;
+const HEAP_PIECE: Word = 4374;
+
 static HEAP_LOCK: AtomicWord = AtomicWord::new(0);
 static mut HEAP_FREE: Word = 0;
 static mut HEAP_GIVEN: Word = 0;
 // Where the heap ends, as a block there would be named; 0 before the
 // first allocation asks.
 static mut HEAP_TOP: Word = 0;
+// The free blocks of each small size, by `heap_list`.
+static mut HEAP_LISTS: [Word; HEAP_SMALL / HEAP_UNIT + 1] = [0; HEAP_SMALL / HEAP_UNIT + 1];
+// What is left of the piece small blocks are cut from: where, and how
+// much. It is in no list.
+static mut HEAP_CUT: Word = 0;
+static mut HEAP_LEFT: Word = 0;
 
 // `size` trytes, at an address any value may have. What they hold is
 // whatever was there.
@@ -43,7 +66,11 @@ fn heap_alloc(size: Word) -> Word {
 fn heap_try_alloc(size: Word) -> Word {
     let want = heap_size(size);
     heap_lock();
-    let at = heap_new(want);
+    let mut at = heap_new(want);
+    if at == 0 {
+        heap_join();
+        at = heap_large(want);
+    }
     heap_unlock();
     at
 }
@@ -60,8 +87,13 @@ fn heap_free(at: Word, size: Word) {
 // The block at `at`, given for `old` trytes, made to hold `new`: there
 // when it can be, else elsewhere with its contents; or 0 if there is no
 // memory for that, the block as it was. Shrinking gives the tail back. A
-// block that ends the heap, or has only free memory after it, grows where it
-// is.
+// large block that ends the heap, or has only free memory after it, grows
+// where it is. A small one is moved at once: what is free after it is
+// seldom in HEAP_FREE, which would be walked to find out.
+//
+// A small tail serves only its own size from then on, so blocks taken and
+// shrunk over and over use up memory until all are joined. Nothing in the
+// library shrinks one.
 fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     let had = heap_size(old);
     let want = heap_size(new);
@@ -70,20 +102,20 @@ fn heap_grow(at: Word, old: Word, new: Word) -> Word {
     if want < had {
         heap_give(at + want, had - want);
     } else if want > had {
-        heap_settle();
-        let spare = heap_spare();
-        // SAFETY: the lock is held.
-        if at + had + spare == unsafe { HEAP_TOP } && spare < want - had {
-            heap_more(want - had - spare);
-        }
-        if !heap_take_at(at + had, want - had) {
+        if heap_list(had) != 0 || !heap_extend(at, had, want) {
             to = heap_new(want);
-            if to != 0 {
-                // SAFETY: the new block is `had` trytes or more, none of
-                // them the old one's.
-                unsafe { builtin::copy(to as *mut Word, at as *const Word, had / 3); }
-                heap_give(at, had);
+            if to == 0 {
+                // What is after the block may have been free all along, in
+                // a small size's list.
+                heap_join();
+                to = if heap_extend(at, had, want) { at } else { heap_large(want) };
             }
+        }
+        if to != 0 && to != at {
+            // SAFETY: the new block is `had` trytes or more, none of them
+            // the old one's.
+            unsafe { builtin::copy(to as *mut Word, at as *const Word, had / 3); }
+            heap_give(at, had);
         }
     }
     heap_unlock();
@@ -95,6 +127,12 @@ fn heap_grow(at: Word, old: Word, new: Word) -> Word {
 fn heap_size(size: Word) -> Word {
     if size < 0 || size > HEAP_MOST { panic("out of memory"); }
     (size + HEAP_UNIT) / HEAP_UNIT * HEAP_UNIT
+}
+
+// Which of HEAP_LISTS is for blocks of `size`: 0, which is no size's, if
+// it is too large for one.
+fn heap_list(size: Word) -> Word {
+    if size > HEAP_SMALL { 0 } else { size / HEAP_UNIT }
 }
 
 fn heap_lock() {
@@ -132,7 +170,22 @@ fn heap_after(prev: Word, next: Word) {
     }
 }
 
+// Puts a free block where its size belongs.
 fn heap_give(at: Word, size: Word) {
+    let list = heap_list(size);
+    if list == 0 {
+        heap_give_large(at, size);
+        return;
+    }
+    // SAFETY: the lock is held.
+    unsafe {
+        heap_link(at, HEAP_LISTS[list]);
+        HEAP_LISTS[list] = at;
+    }
+}
+
+// Puts a free block, of any size, with those to be merged by address.
+fn heap_give_large(at: Word, size: Word) {
     heap_set(at, size);
     // SAFETY: the lock is held.
     unsafe {
@@ -141,12 +194,71 @@ fn heap_give(at: Word, size: Word) {
     }
 }
 
-// `size` trytes from the free list, or from more memory; 0 if there is
-// not as much.
+// `size` trytes, with the free small blocks of other sizes left as they
+// are; 0 if that takes more memory than there is.
 fn heap_new(size: Word) -> Word {
+    let list = heap_list(size);
+    if list == 0 { return heap_large(size); }
+    // SAFETY: the lock is held.
+    unsafe {
+        let at = HEAP_LISTS[list];
+        if at != 0 {
+            HEAP_LISTS[list] = heap_next(at);
+            return at;
+        }
+        if HEAP_LEFT < size {
+            let piece = heap_large(HEAP_PIECE);
+            // Near the end of memory there may be room for the block and
+            // not for a piece.
+            if piece == 0 { return heap_large(size); }
+            if HEAP_LEFT > 0 { heap_give(HEAP_CUT, HEAP_LEFT); }
+            HEAP_CUT = piece;
+            HEAP_LEFT = HEAP_PIECE;
+        }
+        let at = HEAP_CUT;
+        HEAP_CUT += size;
+        HEAP_LEFT -= size;
+        at
+    }
+}
+
+// Gives every free small block, and the rest of the piece, to be merged
+// with the free memory around it.
+fn heap_join() {
+    // SAFETY: the lock is held.
+    unsafe {
+        if HEAP_LEFT > 0 { heap_give_large(HEAP_CUT, HEAP_LEFT); }
+        HEAP_LEFT = 0;
+        for list in 1..HEAP_LISTS.len() {
+            let mut at = HEAP_LISTS[list];
+            HEAP_LISTS[list] = 0;
+            while at != 0 {
+                let next = heap_next(at);
+                heap_give_large(at, list * HEAP_UNIT);
+                at = next;
+            }
+        }
+    }
+}
+
+// `size` trytes from HEAP_FREE, or from more memory; 0 if there is not as
+// much.
+fn heap_large(size: Word) -> Word {
     let mut at = heap_take(size);
     if at == 0 && heap_more(size - heap_spare()) { at = heap_take(size); }
     at
+}
+
+// Makes the block at `at`, of `had` trytes, one of `want` where it is, if
+// what follows it is free or past the top.
+fn heap_extend(at: Word, had: Word, want: Word) -> bool {
+    heap_settle();
+    let spare = heap_spare();
+    // SAFETY: the lock is held.
+    if at + had + spare == unsafe { HEAP_TOP } && spare < want - had {
+        heap_more(want - had - spare);
+    }
+    heap_take_at(at + had, want - had)
 }
 
 // How much is free at the top of the heap, of a settled list: what is
@@ -215,7 +327,7 @@ fn heap_more(more: Word) -> bool {
         let first = HEAP_TOP - 1;
         let got = (tryst_brk(first + more) - first) / HEAP_UNIT * HEAP_UNIT;
         if got < more { return false; }
-        heap_give(HEAP_TOP, got);
+        heap_give_large(HEAP_TOP, got);
         HEAP_TOP += got;
     }
     true

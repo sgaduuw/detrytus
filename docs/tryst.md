@@ -2571,10 +2571,17 @@ A view that `slice` makes of `builtin::addr` of a parameter's field must
 not outlive a parameter that was passed by value (section 22): a
 `from self` method of a one-word struct cannot give a view of `self`.
 
-**The allocator** is part of the library: free blocks in a list by
-address, joined to their neighbours, over memory that only grows. It is
-code only in a program that uses the heap. It asks its target for one
-thing, a function
+**The allocator** is part of the library, over memory that only grows.
+It is code only in a program that uses the heap. A free small block, of
+up to 486 trytes, is in a list of its size, where one asked for is
+found at once. If there is none it is cut from a piece of 4,374, so a
+program that makes one has a heap of that at least. Larger free blocks
+are in one list by address, joined to their neighbours, and the first
+that fits is taken. A free small block serves only its own size until
+memory runs out. Then all of them are joined to what is free around
+them, and what was asked for is tried again before it is refused.
+
+It asks its target for one thing, a function
 
 ```text
 tryst_brk(end: Word) -> Word
