@@ -730,3 +730,28 @@ fn guards_inside_each_other_stop_at_the_parsers_limit() {
     assert_eq!(exit(&tall(3)), 4);
     says(&tall(30), "nested too deeply");
 }
+
+/// The note about guards belongs to a case that a guarded arm names, not
+/// to one no arm names.
+#[test]
+fn a_missing_case_no_guard_concerns_is_named_alone() {
+    let got = refused("fn main() { match Some(1) { None if true => {}, None => {}, } }");
+    assert!(got.contains("Some(..) not covered"), "{got}");
+    assert!(!got.contains("guard"), "{got}");
+}
+
+/// Section 5: names a `match` in a guard gives to parts of an `inout`
+/// place could change it, so they are refused.
+#[test]
+fn a_guard_that_names_parts_of_the_inout_place_itself() {
+    says(
+        "fn f(inout p: (Option[Word], Word)) -> Word {
+            match p {
+                (Some(x), _) if (match p.0 { Some(y) => y == x, None => false }) => x,
+                _ => 0,
+            }
+        }
+        fn main() -> Word { let mut p = (Some(5), 1); f(inout p) }",
+        "`p` is borrowed",
+    );
+}

@@ -481,3 +481,51 @@ fn a_part_that_moved_is_not_used_again() {
         "moved",
     );
 }
+
+/// `let P = e else { .. };` whose type is written and whose `e` never
+/// gives a value: what follows cannot run, and compiles.
+#[test]
+fn a_let_else_whose_value_never_comes() {
+    let of = |ty: &str, pat: &str, init: &str, after: &str| {
+        format!(
+            "struct P {{ x: Word }}
+            fn f() -> Word {{ let {pat}: {ty} = {init} else {{ return 1; }}; {after} }}
+            fn main() -> Word {{ f() }}"
+        )
+    };
+    // Where the names are not used it compiles today.
+    assert_eq!(exit(&of("Option[Word]", "Some(x)", "return 3", "2")), 3);
+    for (ty, pat, init) in [
+        ("Option[Word]", "Some(x)", "return 3"),
+        ("Option[Word]", "Some(x)", "(if 1 > 2 { return 4; } else { return 3; })"),
+        ("Result[Word, Word]", "Ok(x) | Err(x)", "return 3"),
+        ("P", "P { x }", "return 3"),
+    ] {
+        assert_eq!(exit(&of(ty, pat, init, "x")), 3, "{pat} = {init}");
+    }
+    let (_, out) = run(&of("Option[Word]", "Some(x)", "panic(\"later\")", "x"));
+    assert!(out.contains("later"), "{out}");
+}
+
+/// The same with a name that must be dropped, and by `continue`.
+#[test]
+fn a_let_else_whose_value_never_comes_drops_what_there_is() {
+    let body = "for i in 0..2 { let z = n(i + 1); let Some(x): Option[Noisy] = continue else { return; }; note(x.id); }";
+    assert_eq!(log_with("", body), 12);
+}
+
+/// `mut` before a pattern is refused as one inside it is, in words that
+/// name the fix (docs/tryst.md sections 5 and 18).
+#[test]
+fn mut_before_a_pattern_says_what_to_write() {
+    for body in [
+        "let mut Some(x) = Some(1) else { return; };",
+        "let mut (a, b) = (1, 2);",
+        "let mut P { x } = P { x: 1 };",
+    ] {
+        says(
+            &format!("struct P {{ x: Word }} fn main() {{ {body} }}"),
+            "bind it without, then write `let mut y = x;`",
+        );
+    }
+}

@@ -386,7 +386,9 @@ fn take(sink o: Option[String], most: Word) -> String {
   Changing one, moving one, or passing one `inout` or `sink` is an error
   that says to do it in the arm.
 - What is matched is borrowed while `c` runs, whether `P` binds a name
-  or not, so `c` can neither change nor move it. `c` may change other
+  or not, so `c` can neither change nor move it. A `match` on an `inout`
+  place inside `c` that names a part of it is an error too: such names
+  could change it. `c` may change other
   things, and what it changed stays changed when it is false. A local
   it may have moved is moved in the arms after, and one only it assigns
   is not assigned there.

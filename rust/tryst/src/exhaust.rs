@@ -130,19 +130,23 @@ impl Matches<'_> {
         let space = Space { t: self.t };
         let tys = vec![ty.clone()];
         let mut rows: Vec<Vec<Pat>> = Vec::new();
+        // What would be covered if no arm had a guard.
+        let mut all = Vec::new();
         for arm in arms {
             let pat = self.lower(&arm.pat);
             if space.useful(rows.clone(), vec![pat.clone()], tys.clone()).is_none() {
                 self.warn(arm.line, "this arm is unreachable: earlier arms cover it");
             }
+            all.push(vec![pat.clone()]);
             // Whatever its guard says: nothing works out when it holds.
             if arm.guard.is_none() {
                 rows.push(vec![pat]);
             }
         }
-        let Some(mut w) = space.useful(rows, vec![Pat::Wild], tys) else {
+        let Some(mut w) = space.useful(rows, vec![Pat::Wild], tys.clone()) else {
             return Ok(());
         };
+        let guarded = space.useful(all, vec![Pat::Wild], tys).as_ref() != Some(&w);
         let mut w = w.pop().expect("a witness for the one column");
         // A match with no arms misses everything: name a first case.
         if matches!(w, Pat::Wild)
@@ -158,7 +162,7 @@ impl Matches<'_> {
             }
             _ => format!("{} not covered", self.show(&w, ty)),
         };
-        if arms.iter().any(|a| a.guard.is_some()) {
+        if guarded {
             message += " (an arm with a guard covers nothing)";
         }
         Err(Error::new(self.file, m.line, message))

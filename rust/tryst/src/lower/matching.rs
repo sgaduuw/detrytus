@@ -3,7 +3,7 @@
 //! goes to its arm with one `br3` and a `bool` with one branch, each
 //! value's arm known at compile time, and so does a `Word` or a `Tryte`
 //! with many arms on numbers close together, through a table; other
-//! scalars try the arms in order.
+//! scalars, and any `match` with a guard, try the arms in order.
 //! An enum, a struct or a tuple is matched where it lies in memory, arm by
 //! arm, an enum by its tag first, then each part a pattern names.
 
@@ -522,7 +522,7 @@ impl Lower<'_, '_> {
         let ty = self.ty(scrutinee);
         if ty == Ty::Never {
             self.value(scrutinee)?;
-            return Ok(());
+            return self.never_there(p, fail);
         }
         if width(self.t, &ty).is_none() {
             let (b, o) = self.memory(scrutinee)?;
@@ -539,6 +539,22 @@ impl Lower<'_, '_> {
         };
         self.test(p, &ty, &v, fail);
         self.bind(p, &bound);
+        Ok(())
+    }
+
+    /// Matches `p` with room for a value that never comes: the `e` of
+    /// `let P: T = e else { .. };` leaves. What follows cannot run, but its
+    /// code is made and needs the names to be somewhere.
+    fn never_there(&mut self, p: &Pattern, fail: &str) -> R<()> {
+        let ty = self.mono(&self.t.types[&p.id]);
+        let room = self.allocate(&ty);
+        if width(self.t, &ty).is_some() {
+            let v = self.read(&room, &ty);
+            self.test(p, &ty, &v, fail);
+            self.bind(p, &Loc::Regs(v));
+        } else if let Loc::Mem(b, o) = room {
+            self.test_at(p, &ty, b, o, fail);
+        }
         Ok(())
     }
 

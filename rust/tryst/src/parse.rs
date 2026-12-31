@@ -1078,6 +1078,9 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::LetPat { pat, ty, init, otherwise, line });
         }
         let mutable = self.eat_kw("mut");
+        if mutable && self.let_pattern_ahead() {
+            return self.err(no_mut());
+        }
         let name = self.ident()?;
         let ty = if self.eat_punct(":") { Some(self.ty(false)?) } else { None };
         let init = if self.eat_punct("=") { Some(self.expr()?) } else { None };
