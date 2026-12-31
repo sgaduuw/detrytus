@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use detrytus_core::trits::{TRYTE_MAX, TRYTE_TRITS, low, split_high};
+use detrytus_core::trits::{TRYTE_MAX, TRYTE_TRITS, WORD_MAX, low, split_high};
 use detrytus_core::{compressed, float, isa};
 
 use crate::error::AsmError;
@@ -61,6 +61,23 @@ impl Image {
 /// c - 1 >= loc.
 fn next_centre(loc: Value, unit: Value) -> Value {
     -((-(loc + 1)).div_euclid(unit)) * unit
+}
+
+/// a, if a word holds it: past that there is no memory to put anything in.
+fn address(a: Value, s: &Statement) -> Result<Value, AsmError> {
+    if a.abs() > WORD_MAX as Value {
+        return Err(s.error(format!("address {a} is out of range")));
+    }
+    Ok(a)
+}
+
+/// The count of a `.zero` or `.words`, if a word holds it.
+fn count(n: Value, s: &Statement) -> Result<Value, AsmError> {
+    if n.abs() > WORD_MAX as Value {
+        let message = format!("{} {n} is more than the address space holds", s.mnemonic);
+        return Err(s.error(message));
+    }
+    Ok(n)
 }
 
 /// (low, middle, high) trytes of a word.
@@ -281,7 +298,7 @@ impl Assembler {
                         .error(".org needs a word-aligned address (a multiple of 3)")
                         .into());
                 }
-                self.loc = target - 1;
+                self.loc = address(target, s)? - 1;
             }
             ".align" => {
                 stmts[i].kind = Kind::None;
@@ -293,7 +310,7 @@ impl Assembler {
                     let message = format!(".align takes a power of 3 from 0 to 27, not {power}");
                     return Err(s.error(message).into());
                 }
-                self.loc = next_centre(self.loc, 3i128.pow(power as u32)) - 1;
+                self.loc = address(next_centre(self.loc, 3i128.pow(power as u32)), s)? - 1;
                 let section = self.section.clone();
                 if let Some(o) = &mut self.object {
                     let align = o.align.entry(section).or_insert(0);
@@ -318,7 +335,7 @@ impl Assembler {
                         )
                         .into());
                 }
-                self.loc = -((-self.loc).div_euclid(n)) * n;
+                self.loc = address(-((-self.loc).div_euclid(n)) * n, s)?;
             }
             ".section" => {
                 stmts[i].kind = Kind::None;
@@ -460,11 +477,13 @@ impl Assembler {
                 .error("a section's load and run addresses must differ by a multiple of 3")
                 .into());
         }
-        Ok((run - 1, load - run))
+        address(load, s)?;
+        Ok((address(run, s)? - 1, load - run))
     }
 
     fn lay_trytes(&mut self, stmts: &mut [Statement], i: usize) -> PassResult<()> {
         let size = self.tryte_count(&stmts[i])?;
+        let end = address(self.loc + size, &stmts[i])?;
         let s = &mut stmts[i];
         s.kind = Kind::Tryte;
         s.section = self.section.clone();
@@ -473,7 +492,7 @@ impl Assembler {
         s.size = size;
         let addr = s.addr;
         self.bind(stmts, addr)?;
-        self.loc += size;
+        self.loc = end;
         Ok(())
     }
 
@@ -499,11 +518,12 @@ impl Assembler {
             self.open_slot = None;
         }
         let addr = next_centre(self.loc, 3);
+        let end = address(addr + 3 * size - 1, &stmts[i])?;
         let s = &mut stmts[i];
         s.section = self.section.clone();
         (s.kind, s.shift, s.size, s.addr) = (Kind::Word, self.shift, size, addr);
         self.bind(stmts, addr)?;
-        self.loc = addr + 3 * size - 1;
+        self.loc = end;
         Ok(())
     }
 
@@ -511,12 +531,12 @@ impl Assembler {
         Ok(match s.mnemonic.as_str() {
             ".word" | ".float" => s.operands.len() as i128,
             ".words" => {
-                let [count] = expect::<1>(s)?;
-                let n = self.constant(&count)?;
+                let [n] = expect::<1>(s)?;
+                let n = self.constant(&n)?;
                 if n < 0 {
                     return Err(s.error(".words needs a count of 0 or more").into());
                 }
-                n
+                count(n, s)?
             }
             m if slots::is_slot(m) => 1,
             m => pseudo::size(split_suffix(m).0, &s.operands, &self.ops(&self.section))?,
@@ -537,8 +557,8 @@ impl Assembler {
     fn tryte_count(&self, s: &Statement) -> PassResult<i128> {
         Ok(match s.mnemonic.as_str() {
             ".zero" => {
-                let [count] = expect::<1>(s)?;
-                self.constant(&count)?
+                let [n] = expect::<1>(s)?;
+                count(self.constant(&n)?, s)?
             }
             ".tryte" => s.operands.len() as i128,
             _ => string(s)?.chars().count() as i128 + i128::from(s.mnemonic == ".string"),
@@ -574,17 +594,15 @@ impl Assembler {
         if let Some(o) = &mut self.object {
             // An object keeps each section apart, by run address: the
             // linker checks where they land.
-            let key = i64::try_from(addr)
-                .map_err(|_| s.error(format!("address {addr} is out of range")))?;
+            let key = addr as i64; // layout kept it in range
             let trytes = o.trytes.entry(s.section.clone()).or_default();
             if trytes.insert(key, tryte).is_some() {
                 return Err(s.error(format!("address {addr} assembled twice")).into());
             }
             return Ok(());
         }
-        let addr = addr + s.shift;
-        let key =
-            i64::try_from(addr).map_err(|_| s.error(format!("address {addr} is out of range")))?;
+        let addr = address(addr + s.shift, s)?;
+        let key = addr as i64;
         if self.image.trytes.contains_key(&key) {
             let owner = self.owner(key).filter(|o| *o != s.section);
             let by = owner.map(|o| format!(": section {} runs into section {o}", s.section));
@@ -827,7 +845,7 @@ impl Assembler {
             return s
                 .operands
                 .iter()
-                .map(|op| float_literal(op.trim()).map_err(|m| s.error(m).into()))
+                .map(|op| float_literal(crate::text::strip(op)).map_err(|m| s.error(m).into()))
                 .collect();
         }
         if let Some(reach) = &s.gp {

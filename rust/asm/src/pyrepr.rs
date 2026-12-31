@@ -1,14 +1,5 @@
-//! Python's `repr()` of a string, for error messages that must read
-//! exactly as the Python assembler's do.
-
-fn printable(c: char) -> bool {
-    // Python's str.isprintable, closely enough for source text: no
-    // control characters, no separators but the space, no common format
-    // characters.
-    !(c.is_control()
-        || (c.is_whitespace() && c != ' ')
-        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
-}
+//! A string in quotes for an error message, as Python's `repr()` gives
+//! it, but for characters past ASCII: those are shown as they are.
 
 pub fn repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
@@ -23,10 +14,8 @@ pub fn repr(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            _ if printable(c) => out.push(c),
-            _ if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            _ if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            _ => out.push_str(&format!("\\U{:08x}", c as u32)),
+            _ if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            _ => out.push(c),
         }
     }
     out.push(quote);
@@ -38,11 +27,11 @@ mod tests {
     use super::repr;
 
     #[test]
-    fn quotes_and_escapes_as_python_does() {
+    fn quotes_and_escapes() {
         assert_eq!(repr("abc"), "'abc'");
         assert_eq!(repr("it's"), "\"it's\"");
         assert_eq!(repr("'\""), "'\\'\"'");
-        assert_eq!(repr("a\\b\n\x01"), "'a\\\\b\\n\\x01'");
-        assert_eq!(repr("é"), "'é'");
+        assert_eq!(repr("a\\b\n\x01\x7f"), "'a\\\\b\\n\\x01\\x7f'");
+        assert_eq!(repr("é\u{a0}\u{85}"), "'é\u{a0}\u{85}'");
     }
 }

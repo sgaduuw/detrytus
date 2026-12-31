@@ -4,7 +4,7 @@
 //!
 //! Number forms: decimal (42), balanced ternary (0t+0-), hexadecimal
 //! (0x2a) and character literals ('a'). '.' is the current address.
-//! Values are i128, so nothing an assembler meets overflows.
+//! A value fits 54 trits, a Tryst `DWord`; past that is an error.
 //!
 //! Assembling an object (docs/linker.md), some values are not known
 //! until the linker places sections and finds external symbols. Those
@@ -16,6 +16,18 @@ use crate::pyrepr::repr;
 use crate::text::is_space;
 
 pub type Value = i128;
+
+/// The largest value an expression may meet: 54 trits, all `+`.
+const VALUE_MAX: Value = (3i128.pow(54) - 1) / 2;
+/// How deep parentheses and signs may nest.
+const MAX_DEPTH: usize = 100;
+
+/// v, or None past what a value may be: every literal, sum and product
+/// comes through here.
+fn in_range(v: Option<Value>) -> Option<Value> {
+    v.filter(|v| (-VALUE_MAX..=VALUE_MAX).contains(v))
+}
+
 pub type Symbols = HashMap<String, Value>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,15 +71,15 @@ impl Linear {
         self.terms.is_empty().then_some(self.constant)
     }
 
-    /// self + k·other, or None on overflow.
+    /// self + k·other, or None out of range. k is 1 or -1, or self is 0.
     pub fn add_scaled(&self, other: &Linear, k: Value) -> Option<Linear> {
-        let constant = self.constant.checked_add(other.constant.checked_mul(k)?)?;
+        let sum = |a: Value, b: Value| in_range(a.checked_add(b.checked_mul(k)?));
+        let constant = sum(self.constant, other.constant)?;
         let mut terms = self.terms.clone();
         for (base, c) in &other.terms {
-            let c = c.checked_mul(k)?;
             match terms.iter_mut().find(|(b, _)| b == base) {
-                Some(slot) => slot.1 = slot.1.checked_add(c)?,
-                None => terms.push((base.clone(), c)),
+                Some(slot) => slot.1 = sum(slot.1, *c)?,
+                None => terms.push((base.clone(), sum(0, *c)?)),
             }
         }
         terms.retain(|(_, c)| *c != 0);
@@ -168,7 +180,7 @@ fn token(s: &str) -> Result<Option<(Token, usize)>, ExprError> {
                     '+' => 1,
                     _ => 0,
                 };
-                v = v.checked_mul(3).and_then(|v| v.checked_add(t)).ok_or_else(|| too_large(s))?;
+                v = in_range(v.checked_mul(3).map(|v| v + t)).ok_or_else(|| too_large(s))?;
             }
             return Ok(Some((Token::Number(v), 2 + n)));
         }
@@ -177,14 +189,15 @@ fn token(s: &str) -> Result<Option<(Token, usize)>, ExprError> {
         let n = run(2, &|c| c.is_ascii_hexdigit());
         if n > 0 {
             let digits: String = chars[2..2 + n].iter().collect();
-            let v = Value::from_str_radix(&digits, 16).map_err(|_| too_large(&digits))?;
+            let v = in_range(Value::from_str_radix(&digits, 16).ok());
+            let v = v.ok_or_else(|| too_large(&digits))?;
             return Ok(Some((Token::Number(v), 2 + n)));
         }
     }
     let n = run(0, &|c| c.is_ascii_digit());
     if n > 0 {
         let digits: String = chars[..n].iter().collect();
-        let v: Value = digits.parse().map_err(|_| too_large(&digits))?;
+        let v = in_range(digits.parse().ok()).ok_or_else(|| too_large(&digits))?;
         return Ok(Some((Token::Number(v), n)));
     }
     if chars.first() == Some(&'\'') {
@@ -240,6 +253,8 @@ struct Parser<'a> {
     symbols: &'a Symbols,
     reloc: Option<&'a Relocatable>,
     here: Option<Linear>,
+    /// How many parentheses and signs are open.
+    depth: usize,
     /// Whether `defined(NAME)` may be used: only where every symbol is
     /// known, so its answer cannot depend on where it is asked.
     defined: bool,
@@ -347,6 +362,21 @@ impl Parser<'_> {
         Ok(v)
     }
 
+    /// What a parenthesis or a sign opens, one level deeper.
+    fn nested(
+        &mut self,
+        inner: fn(&mut Self) -> Result<Linear, ExprError>,
+    ) -> Result<Linear, ExprError> {
+        if self.depth == MAX_DEPTH {
+            let message = format!("nested more than {MAX_DEPTH} deep in {}", repr(self.text));
+            return Err(ExprError::Other(message));
+        }
+        self.depth += 1;
+        let v = inner(self)?;
+        self.depth -= 1;
+        Ok(v)
+    }
+
     fn atom(&mut self) -> Result<Linear, ExprError> {
         match self.take()? {
             Token::Number(v) => Ok(Linear::constant(v)),
@@ -355,7 +385,7 @@ impl Parser<'_> {
             }
             Token::Name(name) => self.symbol(&name),
             Token::Op('(') => {
-                let v = self.comparison()?;
+                let v = self.nested(Self::comparison)?;
                 if self.peek_op(")").is_none() {
                     return Err(ExprError::Other(format!("missing ')' in {}", repr(self.text))));
                 }
@@ -363,7 +393,7 @@ impl Parser<'_> {
                 Ok(v)
             }
             Token::Op(c) if c == '+' || c == '-' => {
-                let v = self.atom()?;
+                let v = self.nested(Self::atom)?;
                 if c == '-' { v.scale(-1).ok_or_else(|| self.overflow()) } else { Ok(v) }
             }
             Token::Op(c) => Err(ExprError::Other(format!(
@@ -429,7 +459,7 @@ pub fn evaluate_linear(
     here: Option<Linear>,
 ) -> Result<Linear, ExprError> {
     let toks = tokens(text)?;
-    Parser { text, toks, pos: 0, symbols, reloc, here, defined: false }.parse()
+    Parser { text, toks, pos: 0, symbols, reloc, here, depth: 0, defined: false }.parse()
 }
 
 /// The value of an `.assert` condition: as `evaluate`, with every
@@ -441,7 +471,8 @@ pub fn evaluate_check(
     reloc: Option<&Relocatable>,
 ) -> Result<Value, ExprError> {
     let toks = tokens(text)?;
-    let v = Parser { text, toks, pos: 0, symbols, reloc, here: None, defined: true }.parse()?;
+    let v = Parser { text, toks, pos: 0, symbols, reloc, here: None, depth: 0, defined: true }
+        .parse()?;
     v.as_constant().ok_or_else(|| {
         ExprError::Other(format!("{} depends on where the linker puts things", repr(text)))
     })

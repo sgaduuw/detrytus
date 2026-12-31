@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
 use crate::expr::Value;
+use crate::text::{is_space, strip};
 
 pub const HEADER: &str = "detrytus object 1";
 
@@ -231,7 +232,7 @@ impl Object {
         let mut object = Object::default();
         for (i, row) in lines {
             let bad = |what: &str| format!("{shown}:{}: {what}", i + 1);
-            let words: Vec<&str> = row.split_whitespace().collect();
+            let words: Vec<&str> = row.split(is_space).filter(|w| !w.is_empty()).collect();
             let num = |w: Option<&&str>| -> Result<Value, String> {
                 w.and_then(|w| w.parse().ok()).ok_or_else(|| bad("expected a number"))
             };
@@ -344,16 +345,16 @@ impl Object {
     }
 }
 
-/// What follows the first n whitespace-separated words of line, if
+/// What follows the first n words of line, if
 /// anything.
 fn line_rest(line: &str, n: usize) -> Option<String> {
     let mut rest = line;
     for _ in 0..n {
-        rest = rest.trim_start();
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = rest.trim_start_matches(is_space);
+        let end = rest.find(is_space).unwrap_or(rest.len());
         rest = &rest[end..];
     }
-    let rest = rest.trim();
+    let rest = strip(rest);
     (!rest.is_empty()).then(|| rest.to_string())
 }
 

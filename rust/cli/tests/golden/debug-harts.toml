@@ -183,3 +183,14 @@ stopped: unhandled trap: cause +5 at pc 21 in ring +1, tval 21 on hart 1
 21  0t00000000000000000000000+-+0
 '''
 stderr = ""
+
+[[case]]
+name = "a command file whose lines end in CR LF and CR"
+args = ["debug", "{root}/examples/hello.s", "-x", "{tmp}/script.txt", "--batch"]
+script = "s\r\np $pc\r"
+status = 0
+stdout = """
+=> 3 <start+3>  [ring +1]  addi t0, t0, 29
+3  0t0000000000000000000000000+0
+"""
+stderr = ""

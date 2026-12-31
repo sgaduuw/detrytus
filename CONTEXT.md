@@ -483,6 +483,17 @@ assembler raises. That meant reproducing some Python details on purpose:
 `str.splitlines()` line endings, the order fields are checked in when
 encoding, and `Path.resolve()` for includes.
 
+Three of those details went when a second assembler, in Tryst, was to
+give the same output (2026-12-31): Python's line ends and blanks, its
+`repr()` of characters past ASCII, and its unbounded integers. Only
+ASCII characters are more than text, and a value fits 54 trits, a
+`DWord`: the largest one met in either repository's sources is 3²⁷
+(MEASURED). A distance past the 128 bits used until then had been left
+for the linker even with none to run, so a jump that far assembled as a
+jump to itself; it is an error now. An address past a word was accepted
+though no hart reaches it, and 300 nested parentheses overflowed the
+stack of a debug build's test thread (MEASURED); both have a limit.
+
 Two things the comparison turned up. The Rust writer first left the
 last packed byte unpadded, where Python pads with zero trits (each still
 adds 1); the very last byte of every image differed. And `.align` with a

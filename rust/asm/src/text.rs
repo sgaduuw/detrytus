@@ -1,53 +1,32 @@
-//! Python's string handling where the assembler relies on it, so lines,
-//! words and whitespace split the same way in both assemblers.
+//! Lines, words and blanks as the assembler splits its source: only
+//! ASCII characters count, so any other is part of the text it is in.
 
-/// Python's str.isspace, which also counts the ASCII separators
-/// U+001C to U+001F.
+/// Whether c is a blank. A line's end is not one: lines are split first.
 pub fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+    matches!(c, ' ' | '\t' | '\u{b}' | '\u{c}')
 }
 
-/// Python's str.strip().
+/// s without the blanks around it.
 pub fn strip(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
-/// Python's str.splitlines(): lines without their endings.
+/// The lines of text without their ends: LF, CR LF or CR.
 pub fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        let ends = matches!(
-            c,
-            '\n' | '\r'
-                | '\u{b}'
-                | '\u{c}'
-                | '\u{1c}'
-                | '\u{1d}'
-                | '\u{1e}'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        );
-        if ends {
-            lines.push(&text[start..i]);
-            let mut next = i + c.len_utf8();
-            if c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n') {
-                chars.next();
-                next += 1;
-            }
-            start = next;
-        }
+    let mut rest = text;
+    while let Some(i) = rest.find(['\n', '\r']) {
+        lines.push(&rest[..i]);
+        let end = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+        rest = &rest[i + end..];
     }
-    if start < text.len() {
-        lines.push(&text[start..]);
+    if !rest.is_empty() {
+        lines.push(rest);
     }
     lines
 }
 
-/// Python's text.split(None, 1): the first word and the rest, stripped
-/// on the left.
+/// The first word and the rest, stripped on the left.
 pub fn split_first_word(text: &str) -> (&str, Option<&str>) {
     let text = text.trim_start_matches(is_space);
     match text.find(is_space) {
@@ -64,12 +43,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines_split_as_python_splitlines() {
+    fn lines_end_at_lf_cr_lf_and_cr() {
         assert_eq!(split_lines("a\nb\r\nc\rd"), vec!["a", "b", "c", "d"]);
         assert_eq!(split_lines("a\n"), vec!["a"]);
         assert_eq!(split_lines("a\n\nb"), vec!["a", "", "b"]);
         assert_eq!(split_lines(""), Vec::<&str>::new());
-        assert_eq!(split_lines("a\u{2028}b"), vec!["a", "b"]);
+        assert_eq!(split_lines("a\u{2028}b"), vec!["a\u{2028}b"]);
+        assert_eq!(split_lines("a\r\r\n\nb"), vec!["a", "", "", "b"]);
     }
 
     #[test]

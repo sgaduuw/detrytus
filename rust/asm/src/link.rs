@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use detrytus_core::trits::{TRYTE_TRITS, WORD_TRITS, field, half, low, pow3, split_high};
+use detrytus_core::trits::{TRYTE_TRITS, WORD_MAX, WORD_TRITS, field, half, low, pow3, split_high};
 use detrytus_core::{compressed, isa};
 
 use crate::assembler::Image;
@@ -113,6 +113,14 @@ fn used_parts(objects: &[(String, Object)]) -> HashSet<(usize, usize)> {
         }
     }
     kept
+}
+
+/// a, if a word holds it, as in the assembler. `object` put it there.
+fn address(a: Value, object: &str) -> Result<Value, String> {
+    if a.abs() > WORD_MAX as Value {
+        return Err(format!("{object}: address {a} is out of range"));
+    }
+    Ok(a)
 }
 
 /// The first multiple of unit at which a word can be centred without
@@ -290,7 +298,7 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
                 start: base - 1,
                 end: base + s.end,
             };
-            cursor = part.end;
+            cursor = address(part.end, &part.object)?;
             out.parts.push(part);
         }
         linked.sections.push(out);
@@ -321,7 +329,7 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
             let (base, shift) = bases[&(k, s.name.as_str())];
             for (&a, &t) in &s.trytes {
                 let at = base + a as Value + shift;
-                let key = i64::try_from(at).map_err(|_| format!("address {at} is out of range"))?;
+                let key = address(at, shown)? as i64;
                 if image.trytes.insert(key, t).is_some() {
                     let holder = holder_of(objects, &bases, &is_kept, (k, &s.name), at);
                     return Err(format!(

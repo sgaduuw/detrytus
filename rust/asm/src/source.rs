@@ -170,7 +170,7 @@ fn statement(n: usize, raw: &str, file: Option<&str>) -> Option<Statement> {
     }
     let (mnemonic, rest) = split_first_word(text);
     let operands = rest.map(split_operands).unwrap_or_default();
-    Some(Statement::new(n, raw, labels, mnemonic.to_lowercase(), operands, file))
+    Some(Statement::new(n, raw, labels, mnemonic.to_ascii_lowercase(), operands, file))
 }
 
 /// Python's Path.resolve(): absolute, symbolic links followed where the
@@ -306,7 +306,7 @@ fn resolve_local(
 }
 
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// Replace 1b and 1f in an operand, as the regex
