@@ -31,7 +31,7 @@ mod tests {
         assert_eq!(repr("abc"), "'abc'");
         assert_eq!(repr("it's"), "\"it's\"");
         assert_eq!(repr("'\""), "'\\'\"'");
-        assert_eq!(repr("a\\b\n\x01"), "'a\\\\b\\n\\x01'");
+        assert_eq!(repr("a\\b\n\x01\x7f"), "'a\\\\b\\n\\x01\\x7f'");
         assert_eq!(repr("é\u{a0}\u{85}"), "'é\u{a0}\u{85}'");
     }
 }

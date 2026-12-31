@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use detrytus_core::trits::{TRYTE_TRITS, WORD_TRITS, field, half, low, pow3, split_high};
+use detrytus_core::trits::{TRYTE_TRITS, WORD_MAX, WORD_TRITS, field, half, low, pow3, split_high};
 use detrytus_core::{compressed, isa};
 
 use crate::assembler::Image;
@@ -321,7 +321,10 @@ pub fn link_unchecked(objects: &[(String, Object)]) -> Result<Linked, String> {
             let (base, shift) = bases[&(k, s.name.as_str())];
             for (&a, &t) in &s.trytes {
                 let at = base + a as Value + shift;
-                let key = i64::try_from(at).map_err(|_| format!("address {at} is out of range"))?;
+                if at.abs() > WORD_MAX as Value {
+                    return Err(format!("address {at} is out of range"));
+                }
+                let key = at as i64;
                 if image.trytes.insert(key, t).is_some() {
                     let holder = holder_of(objects, &bases, &is_kept, (k, &s.name), at);
                     return Err(format!(

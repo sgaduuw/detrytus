@@ -65,18 +65,19 @@ fn next_centre(loc: Value, unit: Value) -> Value {
 
 /// a, if a word holds it: past that there is no memory to put anything in.
 fn address(a: Value, s: &Statement) -> Result<Value, AsmError> {
-    match a.abs() <= WORD_MAX as Value {
-        true => Ok(a),
-        false => Err(s.error(format!("address {a} is out of range"))),
+    if a.abs() > WORD_MAX as Value {
+        return Err(s.error(format!("address {a} is out of range")));
     }
+    Ok(a)
 }
 
 /// The count of a `.zero` or `.words`, if a word holds it.
 fn count(n: Value, s: &Statement) -> Result<Value, AsmError> {
-    match n.abs() <= WORD_MAX as Value {
-        true => Ok(n),
-        false => Err(s.error(format!("{} {n} is more than the address space holds", s.mnemonic))),
+    if n.abs() > WORD_MAX as Value {
+        let message = format!("{} {n} is more than the address space holds", s.mnemonic);
+        return Err(s.error(message));
     }
+    Ok(n)
 }
 
 /// (low, middle, high) trytes of a word.

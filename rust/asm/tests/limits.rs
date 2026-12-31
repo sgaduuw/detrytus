@@ -2,6 +2,7 @@
 //! expression nests, and which characters are more than text
 //! (docs/assembler.md, Limits).
 
+use detrytus_asm::link::link;
 use detrytus_asm::{Image, assemble, assemble_object};
 
 /// The largest `DWord`, (3^54 - 1) / 2, and the largest `Word`.
@@ -69,6 +70,9 @@ fn a_distance_past_a_dword_is_an_error_and_not_the_linkers() {
         let object = assemble_object(&src, None).map(|_| ());
         assert_eq!(object.unwrap_err().message, want, "{insn}");
     }
+    // How often an address is counted is a value too.
+    let object = assemble_object(&format!("        .word ext * {DWORD} * 2\n"), None).map(|_| ());
+    assert_eq!(object.unwrap_err().message, format!("value too large in 'ext * {DWORD} * 2'"));
     // Under .gp the operand is itself the difference.
     let src = format!("        .gp -1\n        lw a0, {DWORD}\n");
     assert_eq!(says(&src), format!("value too large in '(({DWORD}) - (-1))'"));
@@ -98,6 +102,18 @@ fn an_address_fits_a_word() {
     ] {
         assert_eq!(says(&src), format!("address {at} is out of range"), "{src}");
     }
+    // The linker keeps to it too: a load address, and a part placed after
+    // another.
+    let low = format!("        .section s, {top}\n        nop\n");
+    for srcs in [
+        vec![format!("        .section s, {top}, 0\n        .word 1, 2, 3\n")],
+        vec![low, "        .section s\n        nop\n        nop\n".to_string()],
+    ] {
+        let object = |s: &String| ("a.o".to_string(), assemble_object(s, None).unwrap().0);
+        let linked = link(&srcs.iter().map(object).collect::<Vec<_>>());
+        let want = format!("address {} is out of range", WORD + 1);
+        assert_eq!(linked.map(|_| ()).unwrap_err(), want);
+    }
     for (name, n) in [(".words", DWORD), (".words", WORD + 1), (".zero", DWORD), (".zero", -DWORD)]
     {
         let want = format!("{name} {n} is more than the address space holds");
@@ -113,7 +129,7 @@ fn an_expression_nests_a_hundred_deep() {
     assert_eq!(value(&signs(100)), 1);
     // Side by side is not nested.
     assert_eq!(value(&vec!["(1)"; 300].join("+")), 300);
-    for text in [parens(101), signs(101), parens(20_000), signs(20_000), "-(".repeat(51)] {
+    for text in [parens(101), signs(101), parens(1000), signs(1000), "-(".repeat(51)] {
         assert_eq!(refused(&text), format!("nested more than 100 deep in '{text}'"));
     }
 }

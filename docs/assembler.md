@@ -45,9 +45,12 @@ program, 0 when not.
 - A value fits 54 trits: ±29,074,868,501,520,029,845,195,084. A literal
   past that is `number too large`, and a sum, product or distance that
   passes it on the way is `value too large`.
-- An address fits a word: ±3,812,798,742,493. Laying anything out past
-  that, or loading it there, is `address N is out of range`.
-- Parentheses and signs nest at most 100 deep.
+- An address fits a word: ±3,812,798,742,493. So does the address after
+  whatever is laid out last, which leaves the top tryte unused. Past
+  that, or loading anything past it, is `address N is out of range`. A
+  count past it, in `.zero` or `.words`, is refused as a count.
+- Parentheses and signs nest at most 100 deep. Under `.gp` (below) a
+  load or store of a symbol uses two of them.
 
 ## Layout: words are centred
 

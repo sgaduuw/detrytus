@@ -12,22 +12,20 @@
 
 use std::collections::{HashMap, HashSet};
 
-use detrytus_core::trits::{WORD_TRITS, pow3};
-
 use crate::pyrepr::repr;
 use crate::text::is_space;
 
 pub type Value = i128;
 
 /// The largest value an expression may meet: 54 trits, all `+`.
-const VALUE_MAX: Value = ((pow3(WORD_TRITS) as Value).pow(2) - 1) / 2;
+const VALUE_MAX: Value = (3i128.pow(54) - 1) / 2;
 /// How deep parentheses and signs may nest.
 const MAX_DEPTH: usize = 100;
 
 /// v, or None past what a value may be: every literal, sum and product
 /// comes through here.
 fn in_range(v: Option<Value>) -> Option<Value> {
-    v.filter(|v| v.unsigned_abs() <= VALUE_MAX.unsigned_abs())
+    v.filter(|v| (-VALUE_MAX..=VALUE_MAX).contains(v))
 }
 
 pub type Symbols = HashMap<String, Value>;
@@ -73,11 +71,9 @@ impl Linear {
         self.terms.is_empty().then_some(self.constant)
     }
 
-    /// self + k·other, or None when a value on the way is out of range.
+    /// self + k·other, or None out of range. k is 1 or -1, or self is 0.
     pub fn add_scaled(&self, other: &Linear, k: Value) -> Option<Linear> {
-        let sum = |a: Value, b: Value| {
-            in_range(b.checked_mul(k)).and_then(|b| in_range(a.checked_add(b)))
-        };
+        let sum = |a: Value, b: Value| in_range(a.checked_add(b.checked_mul(k)?));
         let constant = sum(self.constant, other.constant)?;
         let mut terms = self.terms.clone();
         for (base, c) in &other.terms {
