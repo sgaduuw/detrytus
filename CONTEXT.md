@@ -11623,3 +11623,26 @@ Its kernel and servers, fsd and ipd among them, use no library heap and
 compile to the same assembly, so what moved is the programs. 32 of the
 63 on its disk use the heap, and each grew by 873 to 891 trytes of code
 and lists.
+
+### 2026-12-31 · Tryst: the map is a sorted `Vec`
+
+`OrdMap[K, V]` is a `Vec` of keys in order beside a `Vec` of values.
+
+- **An index, not a reference.** No reference can be stored or handed
+  back, so `find` and `slot` give an index into both slices, and a value
+  is changed through `values_mut`. The keys are only ever a view to
+  read.
+- **A trait of its own, `Key`,** since `Ord` is derived only and no
+  `String` has it.
+- **What it costs** (MEASURED, 30,000 scattered keys, on the heap with
+  lists): 411 steps to put a `Word` in and 274 to find it, 1,256 and
+  1,060 for a text of eight letters. Steps do not show the moving, 1,350
+  and 2,700 M trytes, which grows with the square of the number of keys:
+  the program took 1.4 s where it took 0.2 s with the keys in order, and
+  nothing moved. If a use shows it, a tree can go behind the same
+  functions, but for `keys`, `values` and `values_mut`, which give
+  slices.
+- **A set is `OrdMap[K, ()]`.** Rejected: a second type.
+- **The text functions are for text only.** The second tryte of a
+  character of two can be 32, so a `find` that compared the elements of
+  any slice found a space inside U+2692. Rejected: methods on `[T]`.
