@@ -66,8 +66,8 @@ fn a_distance_past_a_dword_is_an_error_and_not_the_linkers() {
     for insn in [format!("j {DWORD}"), format!("beq a0, a1, {DWORD}"), format!("la a0, {DWORD}")] {
         let src = format!("        .section s, -3\n        {insn}\n");
         assert_eq!(says(&src), want, "{insn}");
-        let object = assemble_object(&src, None);
-        assert_eq!(object.err().expect("refused").message, want, "{insn}");
+        let object = assemble_object(&src, None).map(|_| ());
+        assert_eq!(object.unwrap_err().message, want, "{insn}");
     }
     // Under .gp the operand is itself the difference.
     let src = format!("        .gp -1\n        lw a0, {DWORD}\n");
