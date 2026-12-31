@@ -31,11 +31,12 @@ Lines with comments, without unit tests (MEASURED):
 |------|------:|-----|
 | `rust/tryst/src` | 24,368 | the compiler |
 | `rust/tc/src/alloc.rs`, `alloc/fold.rs` | 2,490 | the back end it shares with Trice: registers, inlining, tail calls |
-| `rust/asm/src` | 3,980 | the assembler, the linker included |
+| `rust/asm/src` | 3,980 | the assembler; some 1,300 of these, the linker, objects and listings, do not move |
 | of `rust/core/src`: `isa`, `compressed`, `trits`, part of `image` and `float` | about 2,000 | what the assembler takes from the machine: encodings, trits, images, and decimal text to a `Float` |
 
 The library (`prelude.tst`, `library/`) is Tryst already. Trice's front
-end and `detrytus ll` do not move: nothing in Tryst needs them.
+end and `detrytus ll` do not move, nor does the linker: a Tryst program
+is compiled whole, and trylobite links only its Trice programs.
 
 The assembler is in milestone 3's list (trylobite#213). It is taken here
 because a compiler in the guest is of no use without it.
@@ -152,7 +153,7 @@ Each was settled as A. The others are kept for the reasons against them.
 ### 1. What goes first
 
 - **A. The assembler, then the compiler** (chosen, the long-lived order).
-  It is a quarter of the size and uses the same things: maps, text, a
+  It is less than a quarter of the size and uses the same things: maps, text, a
   large heap, files. It shows what the library still lacks, and gives the
   first real ratio of guest steps to host instructions, before the large
   part starts. It also has a use of its own: trylobite then assembles its
@@ -234,10 +235,11 @@ Each part gets its own plan, and is of use without the next.
 
 ### Part 2: the assembler in Tryst
 
-- `asm` and `link`, with what they need of `core`.
+- `asm` to an image, with what it needs of `core`. No objects, linker or
+  listings.
 - It takes its files through a small trait, so the same code runs on the
   bare machine under test and in trylobite.
-- Its images, listings and errors equal the Rust one's, for every `.s`
+- Its images and errors equal the Rust one's, for every `.s`
   file of both repositories and every case of the assembler's tests.
 - `bin/asm` in trylobite. It also writes a program file, the form the
   guest runs (`EXEC_MAGIC`, the size, the trytes), which trylobite's
@@ -292,7 +294,7 @@ Each part gets its own plan, and is of use without the next.
   builds everything else" waits for that design and for milestone 3, so
   the roadmap's stage 5 stays open after this.
 - No separate compilation. A program is still compiled whole.
-- No emulator, debugger, Trice or `ll` in Tryst.
+- No emulator, debugger, linker, Trice or `ll` in Tryst.
 
 ## How each step is checked
 
