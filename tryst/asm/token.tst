@@ -22,6 +22,18 @@ pub const GE: Word = 3;
 pub const LT: Word = 4;
 pub const GT: Word = 5;
 
+// How one of them is written.
+pub fn comparison(c: Word) -> String {
+    String::of(match c {
+        EQ => "==",
+        NE => "!=",
+        LE => "<=",
+        GE => ">=",
+        LT => "<",
+        _ => ">",
+    })
+}
+
 // Where the digits at `at` end if they and the b or f after them refer
 // to a local label, or else `at`. The Rust replaces every 1b and 1f in
 // an operand before it reads any token, so this looks at the text around
@@ -140,6 +152,31 @@ fn character(t: [Tryte], at: Word) -> (Token, Word) {
         (c, '\'', _) if c >= 0 && c != '\'' && c != '\\' => (Token::Number(c as DWord), at + 3),
         _ => (Token::Bad, at),
     }
+}
+
+// Why there is no token at `at`: a number too large, by the text that
+// says so, or a character after a backslash that is no escape, by where
+// it ends.
+pub enum Fault { Number(Word, Word), Escape(Word), Other }
+
+pub fn fault(t: [Tryte], at: Word) -> Fault {
+    if at == t.len() { return Fault::Other; }
+    let after = if at + 1 < t.len() { t[at + 1] } else { 0 };
+    if is_digit(t[at]) {
+        // The Rust quotes all that follows for trits, and else the digits.
+        if t[at] == '0' && after == 't' { return Fault::Number(at, t.len()); }
+        if t[at] == '0' && after == 'x' { return Fault::Number(at + 2, run(t, at + 2, is_hex)); }
+        return Fault::Number(at, run(t, at, is_digit));
+    }
+    if t[at] == '\'' && after == '\\' && at + 2 < t.len() {
+        let end = at + (if t[at + 2] < 0 { 4 } else { 3 });
+        if end < t.len() && t[end] == '\'' { return Fault::Escape(end); }
+    }
+    Fault::Other
+}
+
+pub fn unknown_escape(c: [Tryte]) -> String {
+    format("unknown escape \\{}: the escapes are \\n \\t \\0 \\\\ \\' \\\"", c)
 }
 
 fn is(t: [Tryte], v: DWord) -> bool {

@@ -11734,3 +11734,31 @@ and differs in what it keeps:
 Files go in and the result comes out on a disk, as they would for a
 program on that machine; its files hold their real paths, since there
 are no links to follow.
+
+### 2026-12-31 · The assembler in Tryst: values, layout, instructions
+
+The two passes of `rust/asm`, without `.gp`, `.float` and compressed
+instructions so far: those are refused, never passed over.
+
+- **What is wrong with a value is a kind, not text.** Layout asks for
+  values that are not known yet, for `li` and for the checks it looks
+  back at, and text for each would fill the heap. The message is made
+  once, from the operand's text.
+- **An operand is judged by its text where the Rust one does so.** `r-1`
+  is a register and `r - 1` is none, though the tokens are the same, and
+  `imm(reg)` splits at the last `(`. The common shape, `( name )` at the
+  end, is taken from the tokens: a value of three words before it must
+  not be mistaken for them.
+- **Only some of `decode`'s rules are here**, those a word made from
+  fields that fit can break: the order of `lwm`'s registers, the
+  registers of the block operations, and what lies above a table or a
+  CSR number. A new rule in `decode` needs a look at `isa.tst`.
+- **Layout keeps one word for a statement**, its address, and 1 more for
+  an instruction of two words. Its size is found again in the second pass.
+- **The image is runs of trytes in the order written**, each by one
+  section, sorted by address, in place of a map. That finds an address
+  written twice and who wrote it first, and its memory is reserved once,
+  from what layout counted.
+
+MEASURED on the largest compiled program, 174,633 lines: the heap grows
+by 75 trytes a line and it takes 8,900 steps a line, reading included.

@@ -38,10 +38,25 @@ pub fn item(kind: Word, n: Word) -> Word { (n << 2) + kind }
 pub fn kind(t: Word) -> Word { builtin::remr(t, 9) }
 pub fn number(t: Word) -> Word { t >> 2 }
 
+pub fn push_value(inout items: Vec[Word], v: DWord) {
+    let low = v as Word;
+    if low as DWord == v && number(item(NUMBER, low)) == low {
+        items.push(item(NUMBER, low));
+    } else {
+        items.append([item(WIDE, 0), low, (v >> 27) as Word][..]);
+    }
+}
+
+// The value of the WIDE at `at`.
+pub fn wide(items: [Word], at: Word) -> DWord { (items[at + 2] as DWord << 27) + items[at + 1] as DWord }
+
 // Its line's start, its mnemonic in lower case (NONE for a line of
 // labels), and its first item: they end where the next one's begin.
 #[derive(Copy, Clone)]
 pub struct Stmt { pub at: Word, pub mnemonic: Word, pub first: Word }
+
+// What is wrong with a statement.
+pub struct Bad { pub stmt: Word, pub message: String }
 
 pub struct File { pub name: String, pub text: String, pub base: Word }
 
@@ -191,7 +206,7 @@ impl Reader {
             let mut start = skip(t, at);
             let (tok, end) = token::next(t, start);
             match tok {
-                Token::Number(v) => self.value(v),
+                Token::Number(v) => push_value(inout self.items, v),
                 Token::Name => {
                     let name = self.names.id(t[start..end]);
                     self.items.push(item(NAME, name));
@@ -213,15 +228,6 @@ impl Reader {
                 }
             }
             at = end;
-        }
-    }
-
-    fn value(inout self, v: DWord) {
-        let low = v as Word;
-        if low as DWord == v && number(item(NUMBER, low)) == low {
-            self.items.push(item(NUMBER, low));
-        } else {
-            self.items.append([item(WIDE, 0), low, (v >> 27) as Word][..]);
         }
     }
 
@@ -336,8 +342,7 @@ impl Source {
         let at = r.at - self.files[f].base;
         let end = run(t, at, is_digit);
         let side = String::of(if t[end] == 'b' { "before" } else { "after" });
-        let message = format("no local label {} {} this line", t[at..end], side);
-        Fault::new(message, self.files[f], self.stmts[r.stmt].at - self.files[f].base)
+        self.fault(Bad { stmt: r.stmt, message: format("no local label {} {} this line", t[at..end], side) })
     }
 
     // The file that the place `at` is in.
@@ -345,6 +350,12 @@ impl Source {
         let mut f = self.files.len() - 1;
         while self.files[f].base > at { f -= 1; }
         f
+    }
+
+    pub fn fault(self, sink bad: Bad) -> Fault {
+        let at = self.stmts[bad.stmt].at;
+        let f = self.file(at);
+        Fault::new(bad.message, self.files[f], at - self.files[f].base)
     }
 
     // Where the items of statement `i` end.
@@ -378,16 +389,13 @@ impl Source {
 
 #[test]
 fn a_value_that_fits_is_one_word_and_any_other_three() {
-    let mut r = Reader::new(1);
-    r.value(423644304721);          // 25 trits
-    r.value(-423644304722);
-    r.value(29074868501520029845195084);
-    assert_eq(r.items.len(), 7);
-    assert_eq(r.items[0], item(NUMBER, 423644304721));
-    let wide = fn(i: Word) {
-        assert_eq(r.items[i], item(WIDE, 0));
-        (r.items[i + 2] as DWord << 27) + r.items[i + 1] as DWord
-    };
-    assert_eq(wide(1), -423644304722);
-    assert_eq(wide(4), 29074868501520029845195084);
+    let mut items: Vec[Word] = Vec::new();
+    push_value(inout items, 423644304721);          // 25 trits
+    push_value(inout items, -423644304722);
+    push_value(inout items, 29074868501520029845195084);
+    assert_eq(items.len(), 7);
+    assert_eq(items[0], item(NUMBER, 423644304721));
+    assert_eq(items[1], item(WIDE, 0));
+    assert_eq(wide(items[..], 1), -423644304722);
+    assert_eq(wide(items[..], 4), 29074868501520029845195084);
 }
