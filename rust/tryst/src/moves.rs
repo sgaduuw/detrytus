@@ -301,6 +301,9 @@ impl Moves<'_> {
                 format!("`{n}` is borrowed, so {what}: {hint}")
             }
             _ if !is_projection(&local.kind, &local.ty) => return None,
+            _ if self.t.program.locals[l.0 as usize].guard => {
+                format!("`{n}` cannot be moved: a guard only looks at it, so do it in the arm")
+            }
             _ if site.escapes() => {
                 format!("`{n}` is a borrow, and a borrow cannot outlive its block")
             }

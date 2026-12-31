@@ -11527,6 +11527,126 @@ are the previous toolchain's, eaed8c1, measured by Eelco):
 | main 515e2746, after | 1,664 / 2,329 | 2,827 / 3,632 | 2,168 / 2,728 | 79,230,458 |
 
 
+### 2026-12-31 · Tryst: match guards and `let .. else` (tryst.md 0.8)
+
+The compiler is to be written in Tryst (the stage 5 design), and its
+Rust uses both forms throughout. The rules are in sections 5 and 18.
+
+- **A guard can only look.** Its names are read-only views or copies,
+  and what is matched is borrowed until it answers, so a false guard
+  leaves the value whole for the next arm, with nothing to put back.
+  Moving the parts first and back after would need a second state for
+  every part, and a guard that leaves by `return` would have to undo it.
+- **A guard's names are locals of their own,** a second one for each of
+  the arm's (`resolve.rs`). The exclusivity check keeps one view for
+  each local and tells from its uses how long it lives, so with one
+  local the arm's uses would keep the guard's view of the matched place
+  alive, and the arm could not change what it matched.
+- **What is matched is borrowed even where the pattern names nothing:**
+  in `Some(_) if { o = None; true }` the arm would run for a value that
+  is no longer there.
+- **`A | B` tries the guard once,** where Rust tries it with each that
+  matches. One test and one body for each arm keeps the drops of a
+  guard's temporaries in one place; no program needed the other.
+- **`if let` as a guard is refused.** It binds by moving, which a guard
+  may not do.
+- **`let .. else` drops the temporaries before the `else` block,** as
+  Rust does and unlike `if let`, whose `else` runs with them alive. The
+  block leaves, so what it leaves by must not drop them again.
+- **A lone name is a pattern only with an `else`.** `let none = 1;`
+  must go on making a local whatever constants a module holds, and with
+  an `else` a new local could not fail.
+
+### 2026-12-31 · The heap keeps a list for each small size
+
+The heap had one list by address and took the first block that fits. A
+program that keeps many blocks also has many free ones, and each
+allocation walked them: over 1,500 for each, when the compiler's own
+allocations were replayed (the stage 5 design). A compiler in Tryst
+could not run on that.
+
+- **Small is a block of up to 486 trytes, cut from pieces of 4,374.** A
+  free one goes on the list of its exact size. Larger ones keep the one
+  list by address: size lists for them too took more memory in the
+  replay (52 M trytes where this takes 44), and they are few.
+- **A free small block serves only its own size until memory runs out.**
+  Joining it to its neighbours at each free is the walk this removes.
+  When memory does run out, all of them and the rest of the piece are
+  joined and the request is tried again, so nothing is refused that the
+  old heap would have found room for in the same free memory. From then
+  on requests may walk what is free, as they always did before.
+- **A small block that grows is moved at once.** What follows it is
+  mostly in a small list or in use, and to find out is a walk. A large
+  one still grows in place first.
+- **Shrinking is the weak spot.** The tail of a block that is shrunk
+  serves only its own size, so taking blocks and shrinking them over and
+  over uses up memory until all are joined. MEASURED: 60 blocks of up to
+  40 trytes, some shrunk at random, took a heap of 13,122 trytes after
+  10,000 steps and 91,854 after 80,000; without the shrinking it stayed
+  at 4,374. Nothing in the library shrinks a block. A `shrink_to_fit`
+  would have to move the block instead.
+
+The replay, run again on trylobite aac9e402 (MEASURED; each growth
+counted as a new block, memory never refused):
+
+| Input | Heap, M trytes | Free blocks visited per allocation |
+|---|---:|---:|
+| the kernel | 10 | 1.0 |
+| fsd | 20 | 3.6 |
+| tryfs with its tests | 44 | 2.6 |
+
+The heap itself, before and after (MEASURED, steps on the emulator):
+20,000 blocks in use, most of up to 120 trytes and one in 200 of up to
+3,000.
+
+| | Before | After |
+|---|---:|---:|
+| making the 20,000 | 7,220,112 | 3,927,400 |
+| freeing one and taking another, 20,000 times | 776,893,233 | 6,345,213 |
+| ten of them grown from 1 tryte to 4,096 by doubling | 16,830,643 | 118,594 |
+| the heap after all that, trytes | 1,600,806 | 1,545,840 |
+
+Near the end of memory it is no worse: the same program ran in 326 pages
+of RAM where it had needed 329, and at 326 it took 11,654,769 steps in
+all where with room to spare it took 11,018,031 (MEASURED).
+
+trylobite aac9e402, built with each compiler (MEASURED):
+
+| | Before | After |
+|---|---:|---:|
+| `make benchmark`, steps | 82,101,765 | 82,090,199 |
+| `tools/fsbench.py`: create | 144,172,097 | 144,170,461 |
+| ls | 147,499,457 | 147,204,543 |
+| lookups | 27,756,707 | 27,754,182 |
+
+Its kernel and servers, fsd and ipd among them, use no library heap and
+compile to the same assembly, so what moved is the programs. 32 of the
+63 on its disk use the heap, and each grew by 873 to 891 trytes of code
+and lists.
+
+### 2026-12-31 · Tryst: the map is a sorted `Vec`
+
+`OrdMap[K, V]` is a `Vec` of keys in order beside a `Vec` of values.
+
+- **An index, not a reference.** No reference can be stored or handed
+  back, so `find` and `slot` give an index into both slices, and a value
+  is changed through `values_mut`. The keys are only ever a view to
+  read.
+- **A trait of its own, `Key`,** since `Ord` is derived only and no
+  `String` has it.
+- **What it costs** (MEASURED, 30,000 scattered keys, on the heap with
+  lists): 411 steps to put a `Word` in and 274 to find it, 1,256 and
+  1,060 for a text of eight letters. Steps do not show the moving, 1,350
+  and 2,700 M trytes, which grows with the square of the number of keys:
+  the program took 1.4 s where it took 0.2 s with the keys in order, and
+  nothing moved. If a use shows it, a tree can go behind the same
+  functions, but for `keys`, `values` and `values_mut`, which give
+  slices.
+- **A set is `OrdMap[K, ()]`.** Rejected: a second type.
+- **The text functions are for text only.** The second tryte of a
+  character of two can be 32, so a `find` that compared the elements of
+  any slice found a space inside U+2692. Rejected: methods on `[T]`.
+
 ### 2026-12-31 · Where the interpreter asks for compiled code
 
 Once the JIT declined a pc, the interpreter ran eight steps and asked

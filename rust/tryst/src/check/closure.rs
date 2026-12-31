@@ -956,7 +956,10 @@ impl<'p> Checker<'p> {
             ExprKind::Match { scrutinee, arms } => {
                 let pats: Vec<&Pattern> = arms.iter().map(|a| &a.pat).collect();
                 self.matched_uses(&pats, scrutinee, caps);
-                arms.iter().for_each(|a| self.uses(&a.body, How::Move, caps));
+                for a in arms {
+                    a.guard.iter().for_each(|g| self.uses(g, How::Read, caps));
+                    self.uses(&a.body, How::Move, caps);
+                }
             }
             ExprKind::While { cond, body } => {
                 self.uses(cond, How::Read, caps);
@@ -1005,7 +1008,10 @@ impl<'p> Checker<'p> {
                     self.uses(x, How::Move, caps)
                 }
                 Stmt::Let { init: None, .. } => {}
-                Stmt::LetPat { pat, init, .. } => self.scrutinee_uses(pat, init, caps),
+                Stmt::LetPat { pat, init, otherwise, .. } => {
+                    self.scrutinee_uses(pat, init, caps);
+                    otherwise.iter().for_each(|x| self.uses(x, How::Move, caps));
+                }
             }
         }
         if let Some(t) = &b.tail {

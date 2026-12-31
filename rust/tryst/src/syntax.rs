@@ -345,8 +345,15 @@ pub enum Stmt {
         line: usize,
     },
     /// `let (a, b) [: T] = init;`: a pattern that is not a single name
-    /// (section 16).
-    LetPat { pat: Pattern, ty: Option<TypeExpr>, init: Expr, line: usize },
+    /// (section 16), or any pattern with an `else` block, `otherwise`,
+    /// which runs where it does not match (section 18).
+    LetPat {
+        pat: Pattern,
+        ty: Option<TypeExpr>,
+        init: Expr,
+        otherwise: Option<Box<Expr>>,
+        line: usize,
+    },
     /// An expression statement. `semi` says whether a `;` followed; a
     /// block-like expression (`if`, `match`, a loop, a block) needs none.
     Expr { expr: Expr, semi: bool },
@@ -443,6 +450,8 @@ pub struct IfLink {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub pat: Pattern,
+    /// `if c` after the pattern: the arm is taken where `c` holds too.
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub line: usize,
 }

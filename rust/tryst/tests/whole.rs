@@ -65,12 +65,15 @@ fn main() -> Word {
     let n = work(text);
     let high = unsafe { tryst_brk(0) };
     assert_eq(work(text), n);
-    // The second run fits where the first was, and then so does a block
-    // of nearly all of it: what was used is one block again.
-    assert(high - before > 300 && (high - before) * 3 / 4 < BIG);
-    let big = Box::new([1 as Tryte; BIG]);
-    assert_eq((*big).len(), BIG);
+    // The second run fits where the first was, in a piece or two.
     assert_eq(unsafe { tryst_brk(0) }, high);
+    assert(high - before > 300 && high - before < 9000);
+    // What was used is one block again when memory runs out: with the rest
+    // of RAM, up to the last tryte of its last page, it has room for all but
+    // the few trytes that rounding takes at each end.
+    let end = unsafe { *(-39363 as *const Word) } * 19683 + 9842;
+    let mut most: Vec[Tryte] = Vec::new();
+    assert(most.try_reserve(end - before - 12));
     unsafe { GONE }
 }
 "#;
@@ -79,7 +82,6 @@ fn main() -> Word {
 fn a_table_from_text() {
     let out = "   -7 -007 adze\n   40 0040 saw #old #sharp\n   40 0040 é\n1234567 1234567 axe\n\
                4 rows, 2 bad, was adze, now <1234640>\n";
-    let src = format!("const BIG: Word = 600;\n{TABLE}");
     // Five rows are made each time, and each is dropped once.
-    assert_eq!(run(&src), (10, out.repeat(2)));
+    assert_eq!(run_on(TABLE, 1, STEPS), (10, out.repeat(2)));
 }

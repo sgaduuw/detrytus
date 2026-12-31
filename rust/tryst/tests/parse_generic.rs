@@ -213,10 +213,10 @@ fn every_example_in_the_spec_parses() {
         blocks.push(&body[..close]);
         rest = &body[close + 3..];
     }
-    // The precondition: one example in each of sections 13 to 23. A
-    // count that moves means the doc changed: look at what was added
-    // before changing this.
-    assert_eq!(blocks.len(), 11, "the spec's examples");
+    // The precondition: one example in each of sections 13 to 23, and a
+    // second in 18, `let .. else`. A count that moves means the doc
+    // changed: look at what was added before changing this.
+    assert_eq!(blocks.len(), 12, "the spec's examples");
     for (n, src) in blocks.iter().enumerate() {
         let toks = tokens(src, "tryst.md").unwrap_or_else(|e| panic!("example {n}: {e}\n{src}"));
         parse(&toks, "tryst.md").unwrap_or_else(|e| panic!("example {n}: {e}\n{src}"));

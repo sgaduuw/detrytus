@@ -59,3 +59,41 @@ pub fn parse_word(s: [Tryte]) -> Option[Word] {
     }
     Some(if minus { -n } else { n })
 }
+
+// The next four take whole texts, and match or cut only between
+// characters.
+
+pub fn starts_with(s: [Tryte], p: [Tryte]) -> bool {
+    s.len() >= p.len() && s[..p.len()].same(p)
+}
+
+pub fn ends_with(s: [Tryte], p: [Tryte]) -> bool {
+    let at = s.len() - p.len();
+    at >= 0 && !inside(s, at) && s[at..].same(p)
+}
+
+pub fn find(s: [Tryte], p: [Tryte]) -> Option[Word] {
+    // No rounds at all when `p` is the longer.
+    for i in 0..s.len() - p.len() + 1 {
+        if !inside(s, i) && starts_with(s[i..], p) { return Some(i); }
+    }
+    None
+}
+
+pub fn trim(s: [Tryte]) -> [Tryte] from s {
+    let mut start = 0;
+    let mut end = s.len();
+    while start < end && blank(s[start]) { start += 1; }
+    while start < end && blank(s[end - 1]) && !inside(s, end - 1) { end -= 1; }
+    s[start..end]
+}
+
+// Whether tryte `i` is a character's second: that may be any number a
+// character of one tryte is. It is what the compiler's code for a cut of
+// a `String` tests before it panics (section 10).
+fn inside(s: [Tryte], i: Word) -> bool { i > 0 && s[i - 1] < 0 }
+
+fn blank(c: Tryte) -> bool {
+    // 13 is a carriage return, which has no escape.
+    c == ' ' || c == '\t' || c == '\n' || c == 13
+}

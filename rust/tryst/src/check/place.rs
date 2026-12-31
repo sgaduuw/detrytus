@@ -145,8 +145,12 @@ impl Checker<'_> {
                     if local.mutable {
                         return Ok(());
                     }
-                    let n = &self.p.locals[l.0 as usize].name;
+                    let info = &self.p.locals[l.0 as usize];
+                    let n = &info.name;
                     let hint = match local.kind {
+                        _ if info.guard => {
+                            "a guard only looks at it: do it in the arm".to_string()
+                        }
                         LocalKind::Let if matches!(local.ty, Ty::Slice(_)) => {
                             "a slice bound by `let` is read-only".to_string()
                         }
