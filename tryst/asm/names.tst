@@ -81,7 +81,8 @@ impl Names {
     // Where `s` is in the table, or the free place it would go in.
     fn place(self, s: [Tryte]) -> Word {
         let mut h = 0;
-        for c in s { h = h.wrapping_mul(29).wrapping_add(c as Word); }
+        // More than two ASCII characters differ by, or short names meet.
+        for c in s { h = h.wrapping_mul(9973).wrapping_add(c as Word); }
         let size = self.table.len();
         let mut at = (h % size).abs();
         while self.table[at] >= 0 && !self.text(self.table[at]).same(s) {

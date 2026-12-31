@@ -69,7 +69,7 @@ pub struct Source {
     pub stmts: Vec[Stmt],
     pub items: Vec[Word],
     pub names: Names,
-    defs: Vec[Def],
+    defs: Vec[Def],     // by number, and then by statement
 }
 
 // A file being read: how far, and its real name.
@@ -331,6 +331,8 @@ impl Source {
             if ahead.stmt >= 0 { r.lose(ahead); }
         }
         let lost = r.lost;
+        // They were met by statement, and a sort keeps that order.
+        r.defs[..].sort_by(fn(a, b) a.number <=> b.number);
         let s = Source { files: files, stmts: r.stmts, items: r.items, names: r.names, defs: r.defs };
         if lost.stmt >= 0 { return Err(s.lost(lost)); }
         Ok(s)
@@ -363,6 +365,19 @@ impl Source {
         if i + 1 < self.stmts.len() { self.stmts[i + 1].first } else { self.items.len() }
     }
 
+    // How many of `defs` are of a lower number, or of this one and not
+    // after statement `i`.
+    fn defs_to(self, number: Word, i: Word) -> Word {
+        let mut low = 0;
+        let mut high = self.defs.len();
+        while low < high {
+            let middle = (low + high) / 2;
+            let d = self.defs[middle];
+            if d.number < number || d.number == number && d.stmt <= i { low = middle + 1; } else { high = middle; }
+        }
+        low
+    }
+
     // The operand of statement `i` that begins with item `arg`, from
     // `place` to its end, as an error quotes it: with the names 1b and
     // 1f refer to.
@@ -375,8 +390,7 @@ impl Source {
         if kind(self.items[arg]) == ARG {
             while let Some((digits, end)) = token::find_local(t, at) {
                 let number = self.names.find(t[digits..end]);
-                let mut n = 0;
-                for d in self.defs[..] { if d.number == number && d.stmt <= i { n += 1; } }
+                let n = self.defs_to(number, i) - self.defs_to(number, -1);
                 out.append(t[at..digits]);
                 out.append(local_name(t[digits..end], if t[end] == 'b' { n - 1 } else { n })[..]);
                 at = end + 1;

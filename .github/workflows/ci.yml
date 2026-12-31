@@ -47,13 +47,13 @@ jobs:
         run: cargo test --release -p detrytus-parallel --lib -- --show-output
       # The assembler in Tryst on the largest programs there are, which
       # takes too long without optimisation. Only after a change to either
-      # assembler or what they share.
+      # assembler, the compiler or what they share.
       - name: Test the assembler in Tryst, release
         if: runner.arch == 'X64'
         timeout-minutes: 15
         run: |
-          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src/isa.rs \
-            rust/core/src/compressed.rs rust/core/src/float.rs rust/cli/tests/tryst_asm.rs ||
+          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/tryst \
+            rust/cli/tests/tryst_asm.rs ||
             cargo test --release -p detrytus-cli --test tryst_asm what_the_compiler_writes -- --ignored
       # std::time panics there, so a core change that reads the host's
       # clock or files unguarded shows up only in a browser (docs/wasm.md).

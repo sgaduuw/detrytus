@@ -638,6 +638,7 @@ const PLACED: &[&str] = &[
     ".word 1\n.org 3\n.word 1\n.org -3\n.word 1\n.tryte 1, 2\n",
     ".org 9\n.tryte 9\n.org 0\n.zero 9\n.tryte 1\n.tryte 2\n",
     ".org 9\n.tryte 9\n.org 0\n.zero 9\n.tryte 1, 2, 3\n",
+    ".word 0\n.org 0\n.tryte 1, 9842\n",
     ".tryte 1\n.org 3\n.tryte 2\n.org 6\n.tryte 3\n.org 3\n.tryte 4\n",
     // Sections.
     ".section data, 90\na: .word 1\n.section text\nb: .word 2\n.section data\nc: .word 3\n.section text\nd:\n",
@@ -1168,6 +1169,32 @@ fn random_sources() {
     let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
     assert!(read > 220, "only {read} are read without an error");
     each(&cases, |text| same(None, text, Task::Both).is_some());
+}
+
+/// Twice the lines take about twice the steps.
+#[test]
+fn many_lines_take_no_square_of_their_number() {
+    // Two of these pairs come to the same in a hash that multiplies by 29.
+    let pairs =
+        |i: usize| (0..11).map(|b| if i >> b & 1 == 0 { "aw" } else { "bZ" }).collect::<String>();
+    let shapes: [&(dyn Fn(usize) -> String + Sync); 3] = [
+        &|n| "1: lw a0, 1b-1b(r-1)\n".repeat(n),
+        &|n| format!("7:\n{}", "1: lw a0, 7b-7b(r-1)\n".repeat(n)),
+        &|n| (0..n).map(|i| format!(".equ {}, 1\n", pairs(i))).collect(),
+    ];
+    each(&shapes, |shape| {
+        let [one, two] = [1000, 2000].map(|n| same(None, &shape(n), Task::Image).unwrap().steps);
+        assert!(two * 10 < one * 24, "{one} steps, and {two} for twice as many: {}", shape(1));
+        true
+    });
+}
+
+/// What is not done yet is refused, never passed over.
+#[test]
+fn what_is_for_later_is_refused() {
+    for text in [".float 1.5\n", ".gp 5\n", ".nogp\n", ".compress\n", ".nocompress\n", "c.nop\n"] {
+        assert!(same(None, text, Task::Both).is_none(), "{text}");
+    }
 }
 
 #[test]
