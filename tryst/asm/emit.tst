@@ -10,7 +10,6 @@ use pointer::Pointer;
 use pointer::Pointers;
 use isa::Mnemonic;
 use layout;
-use source::Bad;
 use layout::Failed;
 use layout::Layout;
 use layout::MOST;
@@ -33,6 +32,7 @@ use operands::Operand;
 use operands::Operands;
 use pseudo;
 use slots;
+use source::Bad;
 
 // Trytes at consecutive addresses that one section wrote, one after
 // another: those of `data` from `start` on.
@@ -89,7 +89,7 @@ impl Writing {
             let middle = (k + end) / 2;
             if self.runs[middle].at <= a { k = middle + 1; } else { end = middle; }
         }
-        if k > 0 && a - self.runs[k - 1].at < self.runs[k - 1].len {
+        if k > 0 && self.runs[k - 1].at as DWord + self.runs[k - 1].len as DWord > a as DWord {
             let owner = self.runs[k - 1].section;
             let mut message = format("address {} assembled twice", a);
             if owner != section {

@@ -321,7 +321,7 @@ fn same(name: Option<&str>, text: &str, task: Task) -> Ran {
 }
 
 /// Runs f on each case, some at a time.
-fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
+fn each<T: Sync, R>(cases: &[T], f: impl Fn(&T) -> R + Sync) {
     program();
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
@@ -394,9 +394,7 @@ fn the_golden_cases() {
         .filter_map(|c| c.get("stdin").and_then(|s| s.as_str()))
         .collect();
     assert!(cases.len() >= 83, "{}", cases.len());
-    each(&cases, |text| {
-        same(None, text, Task::Both);
-    });
+    each(&cases, |text| same(None, text, Task::Both));
 }
 
 #[test]
@@ -492,13 +490,15 @@ const TRICKY: &[&str] = &[
 
 #[test]
 fn sources_easy_to_get_wrong() {
-    each(TRICKY, |text| {
-        same(None, text, Task::Both);
-    });
+    each(TRICKY, |text| same(None, text, Task::Both));
 }
 
 /// Values, sections, addresses and checks: each on its own.
 const PLACED: &[&str] = &[
+    // Further apart than a word holds.
+    " .org -3812798742492\nnop\n .org 9000\nnop\n",
+    " .org -3812798742492\n .tryte 1\n .org 3\n .tryte 1\n",
+    " .org 9000\nnop\n .org -3812798742492\nnop\n",
     // Expressions.
     ".equ a, 7\n.tryte a*-3+1, (a-2)*(a+2), -a/2, a/-2, -a%4, a%-4, --a, -(-a), +a, 7-3-2, 7*5/3*2\n",
     ".equ a, 7\n.tryte a==7, a!=7, a<=7, a>=8, a<8, a>7, (1<2)+(2<1), -(1==1)\n",
@@ -719,9 +719,7 @@ const PLACED: &[&str] = &[
 
 #[test]
 fn values_and_places() {
-    each(PLACED, |text| {
-        same(None, text, Task::Both);
-    });
+    each(PLACED, |text| same(None, text, Task::Both));
     let deep = |n: usize| {
         let (open, close) = ("(".repeat(n), ")".repeat(n));
         [
@@ -734,9 +732,7 @@ fn values_and_places() {
     };
     let cases: Vec<String> = [98, 99, 100, 101, 102, 2000].into_iter().flat_map(deep).collect();
     assert_eq!(cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count(), 16);
-    each(&cases, |text| {
-        same(None, text, Task::Both);
-    });
+    each(&cases, |text| same(None, text, Task::Both));
 }
 
 /// How many random programs to try, when more is asked for than each run
@@ -1033,9 +1029,7 @@ fn every_instruction() {
         assert_eq!(detrytus_asm::assemble(c, None).err().map(|e| e.message), None);
     }
     cases.extend(bad.into_iter().map(|l| format!("{start}{l}\n")));
-    each(&cases, |text| {
-        same(None, text, Task::Image);
-    });
+    each(&cases, |text| same(None, text, Task::Image));
 }
 
 /// Every slot there is, by its mnemonic, and the full instruction it
@@ -1201,9 +1195,7 @@ const PAIRED: &[&str] = &[
 
 #[test]
 fn what_shares_a_word() {
-    each(PAIRED, |text| {
-        same(None, text, Task::Both);
-    });
+    each(PAIRED, |text| same(None, text, Task::Both));
 }
 
 /// Under .compress, branches near the end of their reach, so that one
@@ -1241,9 +1233,7 @@ fn random_rounds() {
     }
     let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
     assert!(right * 10 > count * 8, "only {right} of {count} are right");
-    each(&cases, |text| {
-        same(None, text, Task::Image);
-    });
+    each(&cases, |text| same(None, text, Task::Image));
 }
 
 /// What a load or store may name under a .gp, and what it may not.
@@ -1362,9 +1352,7 @@ fn the_global_pointer() {
     let least = "-29074868501520029845195084";
     cases.push(format!(" .gp {open}{least}{close}\n la a0, 1\n"));
     cases.push(format!(" .gp {open}0{close}\n la a0, 3\n lw a0, 3\n"));
-    each(&cases, |text| {
-        same(None, text, Task::Both);
-    });
+    each(&cases, |text| same(None, text, Task::Both));
 }
 
 /// A number by its digits, divided. What is left is dropped.
@@ -1574,9 +1562,7 @@ fn floats() {
     for near in ["10000000010999999e-179", "10000000071999999e19"] {
         cases.push(line(near));
     }
-    each(&cases, |text| {
-        same(None, text, Task::Image);
-    });
+    each(&cases, |text| same(None, text, Task::Image));
 }
 
 /// Whole programs of random statements, most of them right.
@@ -1679,9 +1665,7 @@ fn random_programs() {
     }
     let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
     assert!(right * 10 > count, "only {right} of {count} are right");
-    each(&cases, |text| {
-        same(None, text, Task::Image);
-    });
+    each(&cases, |text| same(None, text, Task::Image));
 }
 
 fn pick(random: &mut impl FnMut(usize) -> usize, from: &[&str]) -> String {
@@ -1775,9 +1759,7 @@ fn random_sources() {
         .collect();
     let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
     assert!(read > 220, "only {read} are read without an error");
-    each(&cases, |text| {
-        same(None, text, Task::Both);
-    });
+    each(&cases, |text| same(None, text, Task::Both));
 }
 
 /// Twice the lines take about twice the steps.
@@ -1808,9 +1790,7 @@ fn long_lines_take_no_square_of_their_length() {
             format!(" x {}\n", ",".repeat(5_000)),
             format!(" .word 1{}\n", ", 1".repeat(3_000)),
         ],
-        |text| {
-            same(None, text, Task::Both);
-        },
+        |text| same(None, text, Task::Both),
     );
 }
 
@@ -1886,9 +1866,7 @@ fn what_the_compiler_writes() {
     ]
     .map(|output| output.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly);
     assert!(sources.iter().all(|s| s.contains(".compress") && s.lines().count() > 10_000));
-    each(&sources, |text| {
-        same(None, text, Task::Image);
-    });
+    each(&sources, |text| same(None, text, Task::Image));
 }
 
 #[test]

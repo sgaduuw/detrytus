@@ -11789,8 +11789,8 @@ digits near the smallest floats 59,000.
   to each other share a word, so the second one's address, 1 less than
   the word's, says it all. Which may go in a slot is one more tryte for
   each statement.
-- **A round lays everything out again, but reads nothing again.** The
-  rounds are those of the Rust one, each without all that did not fit,
+- **A round lays everything out again, but does not read the source
+  again.** The rounds are those of the Rust one, each without all that did not fit,
   since where things go depends on them.
 - **Whether a word fits a slot is asked of the word**, encoded in full
   as for a place of its own. So there is one way to encode, and a slot

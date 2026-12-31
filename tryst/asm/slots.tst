@@ -8,7 +8,6 @@ use isa::Field;
 use isa::Form;
 use isa::Mnemonic;
 use isa::Op;
-use layout;
 use layout::Layout;
 use names;
 use operands::Arg;
@@ -159,7 +158,8 @@ fn written(ops: Operands, op: Op, word: Word, pc: DWord) -> String {
     out
 }
 
-// Those under .compress, which may go in a slot unasked.
+// Those under .compress, which may go in a slot unasked. A c. mnemonic
+// there counts too, though it goes in one either way.
 pub fn compressible(ops: Operands) -> Vec[bool] {
     let mut on = false;
     let mut found: Vec[bool] = Vec::new();
