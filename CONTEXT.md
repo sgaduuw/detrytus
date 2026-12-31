@@ -11737,8 +11737,8 @@ are no links to follow.
 
 ### 2026-12-31 · The assembler in Tryst: values, layout, instructions
 
-The two passes of `rust/asm`, without `.gp`, `.float` and compressed
-instructions so far: those are refused, never passed over.
+The two passes of `rust/asm`, without compressed instructions so far:
+those are refused, never passed over.
 
 - **What is wrong with a value is a kind, not text.** Layout asks for
   values that are not known yet, for `li` and for the checks it looks
@@ -11762,3 +11762,24 @@ instructions so far: those are refused, never passed over.
 
 MEASURED on the largest compiled program, 174,633 lines: the heap grows
 by 75 trytes a line and it takes 8,900 steps a line, reading included.
+
+### 2026-12-31 · The assembler in Tryst: `.gp` and `.float`
+
+- **A statement under `.gp` is not written anew.** The Rust one makes
+  `addi rd, gp, (x) - (E)` of an `la` before layout, as text. Here both
+  passes follow which `.gp` is in force and the second works out the
+  difference, so nothing is kept for a statement. The text is made only
+  for an error, and x and E count as one or two parentheses deeper than
+  they are written, as they are there.
+- **A float takes 12 digits, and then a boundary.** Those 12 give the
+  significand but for which side of a half way the literal is on. The
+  digits after them are held against that half way's own, one at a time,
+  so a literal may have any number and each costs the same. The half way
+  at the bottom of an exponent's range is not in the middle of a place:
+  the float after the largest significand is two places on.
+- **`tryst/asm/decimal.tst` is not in the library.** `float_text.tst`
+  there has big numbers of the same kind, for writing floats, but they
+  are its own; nothing else reads decimals yet.
+
+MEASURED: `.float 3.141592653589793` takes 17,000 steps, and one of 17
+digits near the smallest floats 59,000.

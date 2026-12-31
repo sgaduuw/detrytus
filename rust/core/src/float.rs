@@ -666,7 +666,7 @@ pub fn from_decimal(text: &str) -> Option<i64> {
     }
     // value = digits · 10^k
     let k = exp.checked_sub(frac.len() as i64)?;
-    let magnitude = digits.len() as i64 + k;
+    let magnitude = k.saturating_add(digits.len() as i64);
     if magnitude > 400 {
         return Some(inf(sign));
     }
@@ -1016,6 +1016,8 @@ mod tests {
         assert_eq!(from_decimal("1e400"), Some(INF));
         assert_eq!(from_decimal("-1e200"), Some(NEG_INF));
         assert_eq!(from_decimal("1e-200"), Some(0));
+        // The exponent and the count of digits pass an i64 together.
+        assert_eq!(from_decimal("1e9223372036854775807"), Some(INF));
         assert_eq!(from_decimal("-inf"), Some(NEG_INF));
         assert_eq!(from_decimal("nan"), Some(NAN));
         assert_eq!(from_decimal("0.000"), Some(0));

@@ -1,9 +1,13 @@
 // Pass two (`emit` in assembler.rs): the trytes, now that every symbol
 // is known.
 
+use decimal;
 use expr::Symbols;
 use fault::Fault;
 use fault::repr;
+use pointer;
+use pointer::Pointer;
+use pointer::Pointers;
 use isa::Mnemonic;
 use layout;
 use layout::Failed;
@@ -16,6 +20,7 @@ use layout::quoted;
 use names;
 use names::ASCII;
 use names::ASSERT;
+use names::FLOAT;
 use names::Names;
 use names::STRING;
 use names::TRYTE;
@@ -98,6 +103,8 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
     let mut values: Vec[DWord] = Vec::new();
     let mut section = names::TEXT;
     let mut shift: DWord = 0;
+    let mut pointers = Pointers::new();
+    let mut near: Option[Pointer] = None;     // gp's, in this section
     for i in 0..l.ops.source.stmts.len() {
         let mnemonic = l.ops.source.stmts[i].mnemonic;
         if mnemonic == names::NONE { continue; }
@@ -105,9 +112,15 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
         if mnemonic == names::SECTION {
             section = l.ops.source.names.find(l.ops.text(i, args[0])[..]);
             shift = l.sections.values()[l.sections.find(section).unwrap()].shift;
+            near = pointers.get(section);
             continue;
         }
-        if let Err(m) = statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, inout values, inout w) {
+        if mnemonic == names::GP || mnemonic == names::NOGP {
+            pointers.set(section, i, args[..]);
+            near = pointers.get(section);
+            continue;
+        }
+        if let Err(m) = statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, near, inout values, inout w) {
             return Err(l.ops.source.fault(bad(i, m)));
         }
     }
@@ -119,7 +132,7 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
 // not fit.
 fn statement(
     ops: Operands, i: Word, at: Word, mnemonic: Word, args: [Operand], section: Word, shift: DWord,
-    inout values: Vec[DWord], inout w: Writing,
+    near: Option[Pointer], inout values: Vec[DWord], inout w: Writing,
 ) -> Result[(), String] {
     values.truncate(0);
     match mnemonic {
@@ -149,8 +162,15 @@ fn statement(
         }
         // A word is stored as given: its low 27 trits.
         WORD => for o in args { values.push(ops.value(i, o, Some(at as DWord))?); },
+        FLOAT => for o in args {
+            let t = ops.text(i, o);
+            let Some(v) = decimal::from_decimal(t[..]) else {
+                return Err(format("not a floating point number: '{}'", t));
+            };
+            values.push(v as DWord);
+        },
         _ if mnemonic < names::DIRECTIVES => return Ok(()),
-        _ => instruction(ops, i, mnemonic, args, at, inout values)?,
+        _ => instruction(ops, i, mnemonic, args, at, near, inout values)?,
     }
     let at = (at - builtin::remr(at, 3)) as DWord + shift - 1;
     for k in values[..].indices() {
@@ -163,12 +183,18 @@ fn statement(
     Ok(())
 }
 
-fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word, inout values: Vec[DWord]) -> Result[(), String] {
+fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word, near: Option[Pointer], inout values: Vec[DWord]) -> Result[(), String] {
     let long = at % 3 != 0;
     let pc = (if long { at - 1 } else { at }) as DWord;
     let t = ops.source.names.text(mnemonic);
     let (known, dot) = layout::split(ops, mnemonic);
     let suffix = t[(dot + 1).min(t.len())..];
+    if let Some(p) = near {
+        if dot == t.len() && pointer::applies(ops, i, known, args) {
+            values.push(pointer::encode(ops, i, known, args, p, pc)? as DWord);
+            return Ok(());
+        }
+    }
     match known {
         Mnemonic::Real(op) => {
             values.push(ops.encode(i, op, suffix, operands::all(args)[..], 0, pc)? as DWord);
