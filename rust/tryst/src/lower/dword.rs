@@ -329,6 +329,7 @@ pub(crate) fn helper(m: &mut Module, file: &str, base: &'static str) -> R<Vec<St
         labels: 0,
         slots: 0,
         locals: HashMap::new(),
+        looked_at: Vec::new(),
         addressed: HashSet::new(),
         loops: Vec::new(),
         ret: Ty::DWord,

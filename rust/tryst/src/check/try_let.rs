@@ -1,6 +1,7 @@
-//! `?`, `if let` and `while let` in the checker (docs/tryst.md section
-//! 18): what `?` takes and gives, and the pattern forms of `if` and
-//! `while`, which are a `match` with one pattern and the same rules.
+//! `?`, `if let`, `while let` and `let .. else` in the checker
+//! (docs/tryst.md section 18): what `?` takes and gives, and the pattern
+//! forms of `if`, `while` and `let`, which are a `match` with one pattern
+//! and the same rules.
 
 use super::*;
 
@@ -136,5 +137,17 @@ impl Checker<'_> {
         self.pattern(pat, &st, hold)?;
         self.loop_body(body)?;
         Ok(Ty::Unit)
+    }
+
+    /// The `else` block of `let P = e else { .. };`. What follows the `let`
+    /// uses the names of `P`, so the block may not get there.
+    pub(super) fn let_else(&mut self, otherwise: &Expr) -> R<()> {
+        if self.expr(otherwise, None)? == Ty::Never {
+            return Ok(());
+        }
+        self.err(
+            otherwise.line,
+            "the `else` block of a `let` may not reach its end: leave it by `return`, `break` or `continue`, or call `panic`",
+        )
     }
 }

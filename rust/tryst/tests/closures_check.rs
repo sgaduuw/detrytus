@@ -14,8 +14,9 @@ use detrytus_tryst::exclusive::check_exclusive;
 use detrytus_tryst::exhaust::check_matches;
 use detrytus_tryst::load;
 use detrytus_tryst::moves::check_moves;
+use detrytus_tryst::resolve::Def;
 use detrytus_tryst::syntax::FnKind;
-use detrytus_tryst::types::{CaptureMode, Ty};
+use detrytus_tryst::types::{CaptureMode, ClosureInfo, Ty};
 
 /// The checked program, or the first refusal of any check, as printed.
 fn run(src: &str) -> Result<Typed, String> {
@@ -42,10 +43,23 @@ fn refused(src: &str, line: usize, msg: &str) {
     }
 }
 
+/// The program's only closure: the library, which is checked with it, has
+/// some of its own.
+fn closure(t: &Typed) -> &ClosureInfo {
+    let own = |c: &&ClosureInfo| match c.within {
+        Def::Fn(i) | Def::Method(i, _) | Def::TraitMethod(i, _) => {
+            t.program.meta[i.0].module != ["prelude"]
+        }
+        other => panic!("a closure in {other:?}"),
+    };
+    let found: Vec<_> = t.adts.closures.iter().filter(own).collect();
+    assert_eq!(found.len(), 1, "one closure");
+    found[0]
+}
+
 /// The captures of the program's only closure, by name, and its trait.
 fn captures(t: &Typed) -> (Vec<(String, CaptureMode)>, FnKind) {
-    assert_eq!(t.adts.closures.len(), 1, "one closure");
-    let c = &t.adts.closures[0];
+    let c = closure(t);
     let caps = c
         .captures
         .iter()
@@ -75,7 +89,7 @@ fn a_closure_meets_fn() {
     let t = ok(&with_apply("fn main() -> Word { apply(fn(x: Word) { x * x }, 4) }\n"));
     assert_eq!(captures(&t), (vec![], FnKind::Fn));
     // The closure's signature is the bound's.
-    let sig = &t.adts.closures[0].sig;
+    let sig = &closure(&t).sig;
     assert_eq!((sig.params.len(), &sig.params[0].ty, &sig.ret), (1, &Ty::Word, &Ty::Word));
 }
 
@@ -182,7 +196,7 @@ fn params_are_inferred_from_the_bound() {
     let src = "fn each[F: FnMut(inout Word)](inout v: [Word; 3], inout f: F) {\n    f(inout v[0]);\n}\n\
                fn main() -> Word {\n    let mut v = [1, 2, 3];\n    each(inout v, fn(x) { x += 1; });\n    v[0]\n}\n";
     let t = ok(src);
-    let sig = &t.adts.closures[0].sig;
+    let sig = &closure(&t).sig;
     assert_eq!(sig.params[0].mode, detrytus_tryst::syntax::Mode::Inout);
     // A written mode or type is checked against the bound.
     refused(

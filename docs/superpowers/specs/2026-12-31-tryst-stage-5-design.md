@@ -66,8 +66,8 @@ trytes (trylobite `include/layout.s`, `USER_TOP`).
 trytes for each source line, and the lowering, 150 to 220 for each line
 of assembly. For the compiler compiling itself, some 27,000 lines, that
 is about 25 M at the kernel's rate of two lines of assembly for each of
-source, and 35 M with the rounding of the allocator below. At the rate of
-tryfs with its tests, ten for one, it is 59 M and 83 M, which does not
+source, and 31 M with the rounding of the allocator below. At the rate of
+tryfs with its tests, ten for one, it is 59 M and 70 M, which does not
 fit (REASONED). Which of the two the compiler is like is not known until
 some of it is ported. So names are held once and referred to by number,
 where the Rust holds a `String` in each place, and there is a limit to
@@ -95,10 +95,12 @@ replayed through that algorithm, each growth counted as a new block:
 
 For fsd that is over 16 G visits, some 80 G steps at about five each, so
 near seven minutes in the allocator alone (REASONED). One list for each
-small size needs no walk. In the same replay it takes 23 M trytes for fsd
-where 16 M are live, 11 M for the kernel where 8 M are, and 52 M for
-tryfs with its tests where 37 M are (MEASURED). A Tryst program that
-keeps many blocks gains.
+small size, blocks of up to 486 trytes, needs no walk for those, and the
+rest stay on the one list. In the same replay that visits 1 to 4 free
+blocks for each allocation, and takes 20 M trytes for fsd where 16 M are
+live, 10 M for the kernel where 8 M are, and 44 M for tryfs with its
+tests where 37 M are (MEASURED). A Tryst program that keeps many blocks
+gains.
 
 ### Time
 
@@ -225,11 +227,12 @@ Each part gets its own plan, and is of use without the next.
 ### Part 1: the ground (detrytus)
 
 - The heap keeps a list for each small size. Large blocks go on as now.
-- An ordered map and set in the library, over keys with a trait of the
-  library's own that gives an order. `Ord` will not do: it cannot be
-  derived for a type that holds a `Vec`, a `Box` or a `String`, nor
-  written by hand. A lookup gives an index, or an `Option` of a struct
-  that holds a view (`from self`), since an `Option` takes no bare slice.
+- One ordered map in the library, which with `()` for its values is a
+  set, over keys with a trait of the library's own that gives an order.
+  `Ord` will not do: it cannot be derived for a type that holds a `Vec`,
+  a `Box` or a `String`, nor written by hand. A lookup gives an index, or
+  an `Option` of a struct that holds a view (`from self`), since an
+  `Option` takes no bare slice.
 - The text functions the assembler needs.
 - Decision 3's two features, in the Rust compiler and tryst.md.
 

@@ -49,6 +49,17 @@ impl Lower<'_> {
         self.end(at, open.made.iter().rev().copied().collect());
     }
 
+    /// Counts the innermost open expression's temporaries as gone, on a
+    /// path that [`Self::end_temps`] ended them on and that leaves; gives
+    /// them for [`Self::put_made`], for the other paths.
+    pub(super) fn take_made(&mut self) -> Vec<LocalId> {
+        std::mem::take(&mut self.open.last_mut().expect("an expression is open").made)
+    }
+
+    pub(super) fn put_made(&mut self, made: Vec<LocalId>) {
+        self.open.last_mut().expect("an expression is open").made = made;
+    }
+
     /// The innermost open expression has ended on every path.
     pub(super) fn shut(&mut self) {
         let open = self.open.pop().expect("an expression is open");
