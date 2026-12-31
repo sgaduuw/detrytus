@@ -595,16 +595,17 @@ fn fencing_loop(harts: i64) -> String {
 /// before `addi s2, s2, -1`.
 fn loop_program(harts: i64, fence: &str) -> String {
     let start = if harts > 1 { START_TWO } else { "" };
+    let calls: String = (1..=12).map(|n| format!("        jal   ra, f{n}\n")).collect();
+    let functions: String =
+        (1..=12).map(|n| format!("f{n}:    addi  t0, t0, {n}\n        ret\n")).collect();
     format!(
         r#"
         .equ  DONE, DATA
 {start}
 work:   li    s2, 50000
         li    t5, 1
-1:      jal   ra, f1
-        jal   ra, f2
-        jal   ra, f3
-        jal   ra, f4
+1:
+{calls}
         {fence}
         addi  s2, s2, -1
         bnez  s2, 1b
@@ -620,14 +621,7 @@ work:   li    s2, 50000
 stop:   li    t1, LOCAL
         li    t0, -1
         sw    t0, CONTROL(t1)
-f1:     addi  t0, t0, 1
-        ret
-f2:     addi  t0, t0, 2
-        ret
-f3:     addi  t0, t0, 3
-        ret
-f4:     addi  t0, t0, 4
-        ret
+{functions}
 "#
     )
 }
@@ -640,8 +634,9 @@ f4:     addi  t0, t0, 4
 /// that comes to a block another is compiling waits for it, so each is
 /// compiled once; which hart compiles it is a matter of timing, so the
 /// bound is under two harts' worth: a hart compiling a copy of its own,
-/// as each did before #203, makes about three (41 against one hart's 13
-/// when this was written; shared, 15 to 19).
+/// as each did before #203, makes about three (85 against one hart's 28
+/// on 2026-12-31; shared, 31 or 32). The loop makes enough calls that its
+/// blocks outnumber those where the paths part.
 #[test]
 fn harts_running_one_loop_compile_it_once() {
     let (one, _) = run(&one_loop(1), 1, true);
@@ -662,7 +657,8 @@ fn harts_running_one_loop_compile_it_once() {
 /// checked against its code and kept. Before, each fence retired every
 /// set, so each pass compiled the loop again, on every hart. One hart
 /// fencing compiles under twice what it does without a fence; three
-/// harts together compile under twice what one does alone.
+/// harts together compile under twice what one does alone (on 2026-12-31 18
+/// to 20 against 13, and 45 to 47 with a store each).
 #[test]
 fn harts_that_fence_between_runs_of_a_loop_compile_it_once() {
     let (plain, _) = run(&one_loop(1), 1, true);
