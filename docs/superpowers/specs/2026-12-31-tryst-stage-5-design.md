@@ -1,7 +1,7 @@
 # Tryst stage 5: the compiler in itself
 
-Status: draft, 2026-12-31, for the owner's decision on the five questions
-below. Option A is recommended in each. Input to one plan for each part.
+Status: design agreed with the owner, 2026-12-31: option A in each of the
+five decisions below. Input to one plan for each part.
 Builds on the language design (`2026-12-13-native-language-design.md`,
 "Staging", stage 5), the stage 4 design
 (`2026-12-24-tryst-stage-4-design.md`), `docs/tryst.md`, and trylobite's
@@ -117,9 +117,11 @@ replacement for both kinds.
 
 ## The owner's decisions
 
+Each was settled as A. The others are kept for the reasons against them.
+
 ### 1. What goes first
 
-- **A. The assembler, then the compiler** (recommended, the long-lived
+- **A. The assembler, then the compiler** (chosen, the long-lived
   order). It is a quarter of the size and uses the same things: maps,
   text, a large heap, files. It shows what the library still lacks, and
   gives the first real ratio of guest steps to host instructions, before
@@ -133,7 +135,7 @@ replacement for both kinds.
 ### 2. How close to the Rust
 
 - **A. The same output, byte for byte, with data structures of its own**
-  (recommended). The passes, their order and their rules stay as they
+  (chosen). The passes, their order and their rules stay as they
   are, so that a function in Tryst can be read beside its Rust. Names
   become numbers, and tables by expression or local become a `Vec`. The
   output is the test: any program, compiled by both, must give the same
@@ -146,7 +148,7 @@ replacement for both kinds.
 
 ### 3. What the language gains for it
 
-- **A. Match guards and `let .. else`, and nothing else** (recommended).
+- **A. Match guards and `let .. else`, and nothing else** (chosen).
   Together they are used 535 times. Without guards, each arm that has one
   must repeat what the later arms do, which is where a port goes wrong
   unseen. `let .. else` is a `match` the parser can write. Both serve
@@ -160,7 +162,7 @@ replacement for both kinds.
 
 ### 4. Where the source lives
 
-- **A. In detrytus, `tryst/compiler/` and `tryst/asm/`** (recommended),
+- **A. In detrytus, `tryst/compiler/` and `tryst/asm/`** (chosen),
   beside the specification, the Rust they are compared with and the tests
   both must pass. trylobite already pins a detrytus revision
   (`detrytus.rev`), and takes these sources from it.
@@ -170,7 +172,7 @@ replacement for both kinds.
 
 ### 5. What becomes of the Rust compiler
 
-- **A. It stays, and the two are kept in step** (recommended). The host
+- **A. It stays, and the two are kept in step** (chosen). The host
   builds trylobite with it, in seconds. CI compiles the same programs
   with both and compares. It can also build the Tryst compiler from
   source alone, so no binary has to be trusted or kept. The price: from
