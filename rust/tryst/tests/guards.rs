@@ -755,3 +755,27 @@ fn a_guard_that_names_parts_of_the_inout_place_itself() {
         "`p` is borrowed",
     );
 }
+
+/// The note about guards belongs to a case a guarded arm names, also when
+/// every arm has a guard.
+#[test]
+fn a_missing_case_beside_only_guarded_arms_is_named_alone() {
+    for (of, arms, missing) in [
+        ("true", "true if one() == 1 => {},", "false not covered"),
+        ("Some(1)", "Some(x) if x > 0 => {},", "None not covered"),
+    ] {
+        let got =
+            refused(&format!("fn one() -> Word {{ 1 }} fn main() {{ match {of} {{ {arms} }} }}"));
+        assert!(got.contains(missing), "{got}");
+        assert!(!got.contains("guard"), "{got}");
+    }
+}
+
+/// Nor to one that a guarded arm covers only a part of.
+#[test]
+fn a_missing_case_a_guarded_arm_covers_in_part_is_named_alone() {
+    let got =
+        refused("fn main() { let k = 1; match Some(k) { Some(5) if k > 0 => {}, None => {}, } }");
+    assert!(got.contains("Some(..) not covered"), "{got}");
+    assert!(!got.contains("guard"), "{got}");
+}

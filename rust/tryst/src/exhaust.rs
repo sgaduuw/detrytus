@@ -146,7 +146,6 @@ impl Matches<'_> {
         let Some(mut w) = space.useful(rows, vec![Pat::Wild], tys.clone()) else {
             return Ok(());
         };
-        let guarded = space.useful(all, vec![Pat::Wild], tys).as_ref() != Some(&w);
         let mut w = w.pop().expect("a witness for the one column");
         // A match with no arms misses everything: name a first case.
         if matches!(w, Pat::Wild)
@@ -162,7 +161,7 @@ impl Matches<'_> {
             }
             _ => format!("{} not covered", self.show(&w, ty)),
         };
-        if guarded {
+        if space.useful(all, vec![w], tys).is_none() {
             message += " (an arm with a guard covers nothing)";
         }
         Err(Error::new(self.file, m.line, message))

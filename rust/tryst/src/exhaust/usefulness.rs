@@ -27,7 +27,7 @@ pub(super) enum Ctor {
     Range(i128, i128),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum Pat {
     Wild,
     /// A constructor and its fields in order.

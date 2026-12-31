@@ -386,12 +386,13 @@ fn take(sink o: Option[String], most: Word) -> String {
   Changing one, moving one, or passing one `inout` or `sink` is an error
   that says to do it in the arm.
 - What is matched is borrowed while `c` runs, whether `P` binds a name
-  or not, so `c` can neither change nor move it. A `match` on an `inout`
-  place inside `c` that names a part of it is an error too: such names
-  could change it. `c` may change other
-  things, and what it changed stays changed when it is false. A local
-  it may have moved is moved in the arms after, and one only it assigns
-  is not assigned there.
+  or not, so `c` can neither change nor move it. Where it is an `inout`
+  place, a `match`, `if let` or `let` pattern inside `c` that names it
+  or a part of it is an error too: such names could change it. Copy it
+  first, `let q = p.0;`, or call a method on it. `c` may change other
+  things, and what it changed stays changed when it is false. A local it
+  may have moved is moved in the arms after, and one only it assigns is
+  not assigned there.
 - A part moves into its binding after `c` holds. When `c` is false
   nothing has moved, and the next arm finds the value whole.
 - Where `P` is `A | B` and both match, `c` is tried once, with the names

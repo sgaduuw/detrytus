@@ -493,7 +493,7 @@ fn a_let_else_whose_value_never_comes() {
             fn main() -> Word {{ f() }}"
         )
     };
-    // Where the names are not used it compiles today.
+    // Also where the names are not used.
     assert_eq!(exit(&of("Option[Word]", "Some(x)", "return 3", "2")), 3);
     for (ty, pat, init) in [
         ("Option[Word]", "Some(x)", "return 3"),
