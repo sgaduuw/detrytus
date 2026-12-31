@@ -11801,5 +11801,5 @@ digits near the smallest floats 59,000.
   that is what an error quotes.
 
 MEASURED on the largest compiled program with its `.compress` lines,
-174,635 lines: 76 trytes of heap and 19,100 steps a line, where without
+174,635 lines: 76 trytes of heap and 19,000 steps a line, where without
 them it takes 75 and 9,000.
