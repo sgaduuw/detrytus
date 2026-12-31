@@ -32,7 +32,13 @@ pub struct Operand { pub arg: Word, pub end: Word }
 // What stands for an operand of a machine instruction: one as written,
 // or what a pseudo-instruction puts there.
 #[derive(Copy, Clone)]
-pub enum Arg { Given(Operand), Reg(Word), Value(DWord), Memory(DWord, Word) }
+pub enum Arg {
+    Given(Operand),
+    Reg(Word),
+    Value(DWord),
+    Memory(DWord, Word),
+    From(Operand, Word),        // (it)(sp) or (it)(gp), or 0(it) for r0
+}
 
 pub struct Operands { pub source: Source, pub known: Known, pub symbols: Symbols }
 
@@ -188,9 +194,13 @@ impl Operands {
             if let Ok(v) = expr::value(t, self.symbols, Some(here), false, 0) { return Ok((v, r)); }
         }
         let t = self.text(i, o);
-        let open = last(t[..], '(');
-        if open < 0 || last(t[..], ')') != t.len() - 1 {
-            return Err(format("expected imm(reg), got {}", repr(t[..])));
+        self.memory_of(t[..], here)
+    }
+
+    fn memory_of(self, t: [Tryte], here: DWord) -> Result[(DWord, Word), String] {
+        let open = last(t, '(');
+        if open < 0 || last(t, ')') != t.len() - 1 {
+            return Err(format("expected imm(reg), got {}", repr(t)));
         }
         let imm = trim(t[..open]);
         let v: DWord = if imm.len() == 0 { 0 } else { self.value_of(imm, here)? };
@@ -260,6 +270,11 @@ impl Operands {
                     'm' => {
                         let (imm, r) = match a {
                             Arg::Memory(imm, r) => (imm, r),
+                            Arg::From(o, r) => {
+                                let t = self.text(i, o);
+                                let t = if r == 0 { format("0({})", t) } else { format("({})({})", t, isa::register_name(r)) };
+                                self.memory_of(t[..], pc)?
+                            }
                             _ => self.memory(i, given(a), pc)?,
                         };
                         e.set(Field::Imm, imm);

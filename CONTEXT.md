@@ -11737,8 +11737,7 @@ are no links to follow.
 
 ### 2026-12-31 · The assembler in Tryst: values, layout, instructions
 
-The two passes of `rust/asm`, without compressed instructions so far:
-those are refused, never passed over.
+The two passes of `rust/asm`.
 
 - **What is wrong with a value is a kind, not text.** Layout asks for
   values that are not known yet, for `li` and for the checks it looks
@@ -11783,3 +11782,24 @@ by 75 trytes a line and it takes 8,900 steps a line, reading included.
 
 MEASURED: `.float 3.141592653589793` takes 17,000 steps, and one of 17
 digits near the smallest floats 59,000.
+
+### 2027-01-01 · The assembler in Tryst: compressed instructions
+
+- **Nothing is kept about a pair but its address.** Only statements next
+  to each other share a word, so the second one's address, 1 less than
+  the word's, says it all. Which may go in a slot is one more tryte for
+  each statement.
+- **A round lays everything out again, but reads nothing again.** The
+  rounds are those of the Rust one, each without all that did not fit,
+  since where things go depends on them.
+- **Whether a word fits a slot is asked of the word**, encoded in full
+  as for a place of its own. So there is one way to encode, and a slot
+  is refused where the full instruction would be too.
+- **What a `c.` mnemonic stands for is a table in `isa.tst`**, a letter
+  for each operand of the full instruction. `c.lwsp` and those like it
+  put their operand in text of their own, `(x)(sp)`, as in the Rust one:
+  that is what an error quotes.
+
+MEASURED on the largest compiled program with its `.compress` lines,
+174,635 lines: 76 trytes of heap and 19,100 steps a line, where without
+them it takes 75 and 9,000.

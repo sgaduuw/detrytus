@@ -10,6 +10,7 @@ use pointer::Pointer;
 use pointer::Pointers;
 use isa::Mnemonic;
 use layout;
+use source::Bad;
 use layout::Failed;
 use layout::Layout;
 use layout::MOST;
@@ -31,6 +32,7 @@ use operands;
 use operands::Operand;
 use operands::Operands;
 use pseudo;
+use slots;
 
 // Trytes at consecutive addresses that one section wrote, one after
 // another: those of `data` from `start` on.
@@ -62,6 +64,13 @@ impl Writing {
         self.data.push(t);
         self.next = a + 1;
         Ok(())
+    }
+
+    // A word, its low 27 trits: `at` is its middle.
+    fn put_word(inout self, at: DWord, v: Word, section: Word, names: Names) -> Result[(), String] {
+        self.put(at - 1, v as Tryte, section, names)?;
+        self.put(at, (v >> 9) as Tryte, section, names)?;
+        self.put(at + 1, (v >> 18) as Tryte, section, names)
     }
 
     fn close(inout self) {
@@ -107,22 +116,41 @@ pub fn emit(sink l: Layout) -> Result[Image, Fault] {
     for i in 0..l.ops.source.stmts.len() {
         let mnemonic = l.ops.source.stmts[i].mnemonic;
         if mnemonic == names::NONE { continue; }
-        l.ops.list(i, inout args);
-        if mnemonic == names::SECTION {
-            section = l.ops.source.names.find(l.ops.text(i, args[0])[..]);
+        if pointers.follow(l.ops, i, inout section, inout args) {
             shift = l.sections.values()[l.sections.find(section).unwrap()].shift;
             continue;
         }
-        if mnemonic == names::GP || mnemonic == names::NOGP {
-            pointers.set(section, i, args[..]);
-            continue;
-        }
-        if let Err(m) = statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, pointers.get(section), inout values, inout w) {
-            return Err(l.ops.source.fault(bad(i, m)));
-        }
+        if l.second(i) { continue; }
+        l.ops.list(i, inout args);
+        let near = pointers.get(section);
+        let shares = l.second(i + 1) || match l.ops.known.mnemonic(mnemonic) {
+            Mnemonic::Slot(_) => true,
+            _ => false,
+        };
+        let r = if shares {
+            bundle(l, i, near, section, shift, inout args, inout values, inout w)
+        } else {
+            statement(l.ops, i, l.places[i], mnemonic, args[..], section, shift, near, inout values, inout w).map_err(fn(m) bad(i, m))
+        };
+        if let Err(b) = r { return Err(l.ops.source.fault(b)); }
     }
     w.close();
     Ok(Image { names: l.ops.source.names, symbols: l.ops.symbols, labels: l.labels, runs: w.runs, data: w.data })
+}
+
+// Statement `i` and the one after it, if that shares its word.
+fn bundle(
+    l: Layout, i: Word, near: Option[Pointer], section: Word, shift: DWord, inout args: Vec[Operand],
+    inout values: Vec[DWord], inout w: Writing,
+) -> Result[(), Bad] {
+    let at = l.places[i];
+    let a = slots::slot(l.ops, i, args[..], at, near, inout values).map_err(fn(m) bad(i, m))?;
+    let mut b = slots::NOP;
+    if l.second(i + 1) {
+        l.ops.list(i + 1, inout args);
+        b = slots::slot(l.ops, i + 1, args[..], at, near, inout values).map_err(fn(m) bad(i + 1, m))?;
+    }
+    w.put_word(at as DWord + shift, slots::bundle(a, b), section, l.ops.source.names).map_err(fn(m) bad(i, m))
 }
 
 // All its values first, so that one with none comes before one that does
@@ -169,18 +197,15 @@ fn statement(
         _ if mnemonic < names::DIRECTIVES => return Ok(()),
         _ => instruction(ops, i, mnemonic, args, at, near, inout values)?,
     }
-    let at = (at - builtin::remr(at, 3)) as DWord + shift - 1;
+    let at = (at - builtin::remr(at, 3)) as DWord + shift;
     for k in values[..].indices() {
-        let v = values[k] as Word;
-        let a = at + 3 * k as DWord;
-        w.put(a, v as Tryte, section, ops.source.names)?;
-        w.put(a + 1, (v >> 9) as Tryte, section, ops.source.names)?;
-        w.put(a + 2, (v >> 18) as Tryte, section, ops.source.names)?;
+        w.put_word(at + 3 * k as DWord, values[k] as Word, section, ops.source.names)?;
     }
     Ok(())
 }
 
-fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word, near: Option[Pointer], inout values: Vec[DWord]) -> Result[(), String] {
+// The words of an instruction. `at` is as in `Layout.places`.
+pub fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word, near: Option[Pointer], inout values: Vec[DWord]) -> Result[(), String] {
     let long = at % 3 != 0;
     let pc = (if long { at - 1 } else { at }) as DWord;
     let t = ops.source.names.text(mnemonic);
@@ -198,6 +223,6 @@ fn instruction(ops: Operands, i: Word, mnemonic: Word, args: [Operand], at: Word
             Ok(())
         }
         Mnemonic::Pseudo(p) => pseudo::expand(ops, i, p, t[..dot], suffix, args, pc, long, inout values),
-        Mnemonic::Unknown => Err(format("unknown instruction {}", repr(t))),
+        _ => Err(format("unknown instruction {}", repr(t))),
     }
 }

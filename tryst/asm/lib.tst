@@ -13,6 +13,7 @@ pub mod names;
 pub mod operands;
 pub mod pointer;
 pub mod pseudo;
+pub mod slots;
 pub mod source;
 pub mod text;
 pub mod token;
@@ -30,23 +31,10 @@ pub fn assemble[F: Files](inout disk: F, sink text: String, name: [Tryte]) -> Re
 
 // Assembles what has been read.
 pub fn build(sink source: Source) -> Result[Image, Fault] {
-    later(source)?;
     let mut l = Layout::new(source);
     match pointer::check(l.ops).and_then(fn(_) l.run()) {
         Ok(_) => {}
         Err(bad) => return Err(l.ops.source.fault(bad)),
     }
     emit::emit(l)
-}
-
-// ponytail: what this does not do yet is refused, not passed over.
-fn later(s: Source) -> Result[(), Fault] {
-    for i in 0..s.stmts.len() {
-        let m = s.stmts[i].mnemonic;
-        if m == names::COMPRESS || m == names::NOCOMPRESS || starts_with(s.names.text(m), "c.") {
-            let message = format("{} is not in this assembler yet", s.names.text(m));
-            return Err(s.fault(source::Bad { stmt: i, message: message }));
-        }
-    }
-    Ok(())
 }

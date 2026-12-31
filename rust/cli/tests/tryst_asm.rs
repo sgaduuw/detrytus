@@ -17,10 +17,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use detrytus_asm::disasm::{disassemble, disassemble_slot};
 use detrytus_asm::expr::{Token, read_tokens};
 use detrytus_asm::source::{parse, resolve};
 use detrytus_core::block::{BLOCK_TRYTES, Disk, MemoryDisk};
-use detrytus_core::{Machine, Outcome, isa};
+use detrytus_core::{Machine, Outcome, compressed, isa};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -302,37 +303,26 @@ fn agree(case: &Case, what: &str, got: &str, want: &str) {
     );
 }
 
-/// What the assembler in Tryst does not do yet: one of these is refused.
-const LATER: &[&str] = &[".compress", ".nocompress", "c."];
-
-/// Both assemblers on one source. None if this one refuses it for what
-/// it does not do yet.
+/// Both assemblers on one source.
 #[track_caller]
-fn same(name: Option<&str>, text: &str, task: Task) -> Option<Ran> {
+fn same(name: Option<&str>, text: &str, task: Task) -> Ran {
     let case = Case { name, text };
     let image = detrytus_asm::assemble(text, name);
     let ran = run(&case, task, image.as_ref().map_or(0, |i| i.trytes.len()));
     if task == Task::Both {
         agree(&case, "statements", &ran.statements, &statements(&case));
     }
-    if ran.image.contains("is not in this assembler yet") {
-        let parsed = parse(text, name).unwrap();
-        let later = |m: &str| LATER.iter().any(|l| m == *l || *l == "c." && m.starts_with(l));
-        assert!(parsed.iter().any(|s| later(&s.mnemonic)), "refused: {}\n{text}", ran.image);
-        return None;
-    }
     agree(&case, "image", &ran.image, &image_text(&image));
     let want = image.map(|i| i.trytes).unwrap_or_default();
     let first = ran.trytes.iter().zip(&want).find(|(a, b)| a != b);
     let count = (ran.trytes.len(), want.len());
     assert!(ran.trytes == want, "trytes {count:?}, first apart {first:?}\n{name:?}\n{text}");
-    Some(ran)
+    ran
 }
 
-/// Runs f on each case, some at a time: how many it holds for.
-fn each<T: Sync>(cases: &[T], f: impl Fn(&T) -> bool + Sync) -> usize {
+/// Runs f on each case, some at a time.
+fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
     program();
-    let held = std::sync::atomic::AtomicUsize::new(0);
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) {
@@ -340,12 +330,11 @@ fn each<T: Sync>(cases: &[T], f: impl Fn(&T) -> bool + Sync) -> usize {
                 while let Some(c) =
                     cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    held.fetch_add(f(c) as usize, std::sync::atomic::Ordering::Relaxed);
+                    f(c);
                 }
             });
         }
     });
-    held.into_inner()
 }
 
 #[test]
@@ -405,8 +394,9 @@ fn the_golden_cases() {
         .filter_map(|c| c.get("stdin").and_then(|s| s.as_str()))
         .collect();
     assert!(cases.len() >= 83, "{}", cases.len());
-    let compared = each(&cases, |text| same(None, text, Task::Both).is_some());
-    assert!(compared >= 83, "{compared} of {}", cases.len());
+    each(&cases, |text| {
+        same(None, text, Task::Both);
+    });
 }
 
 #[test]
@@ -419,11 +409,10 @@ fn every_file_of_the_repository() {
     let list = String::from_utf8(list.stdout).unwrap();
     let files: Vec<&str> = list.split_terminator('\0').collect();
     assert!(files.len() >= 38, "{}", files.len());
-    let compared = each(&files, |f| {
+    each(&files, |f| {
         let path = root().join(f);
-        same(path.to_str(), &std::fs::read_to_string(&path).unwrap(), Task::Both).is_some()
+        same(path.to_str(), &std::fs::read_to_string(&path).unwrap(), Task::Both);
     });
-    assert!(compared >= 34, "{compared} of {}", files.len());
 }
 
 /// Sources whose reading is easy to get wrong, each on its own.
@@ -503,7 +492,9 @@ const TRICKY: &[&str] = &[
 
 #[test]
 fn sources_easy_to_get_wrong() {
-    each(TRICKY, |text| same(None, text, Task::Both).is_some());
+    each(TRICKY, |text| {
+        same(None, text, Task::Both);
+    });
 }
 
 /// Values, sections, addresses and checks: each on its own.
@@ -728,7 +719,9 @@ const PLACED: &[&str] = &[
 
 #[test]
 fn values_and_places() {
-    each(PLACED, |text| same(None, text, Task::Both).is_some());
+    each(PLACED, |text| {
+        same(None, text, Task::Both);
+    });
     let deep = |n: usize| {
         let (open, close) = ("(".repeat(n), ")".repeat(n));
         [
@@ -741,7 +734,9 @@ fn values_and_places() {
     };
     let cases: Vec<String> = [98, 99, 100, 101, 102, 2000].into_iter().flat_map(deep).collect();
     assert_eq!(cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count(), 16);
-    each(&cases, |text| same(None, text, Task::Both).is_some());
+    each(&cases, |text| {
+        same(None, text, Task::Both);
+    });
 }
 
 /// How many random programs to try, when more is asked for than each run
@@ -786,10 +781,51 @@ const PSEUDOS: &[(&str, &str)] = &[
     ("ble", "s,t,L"),
 ];
 
+/// The compressed instructions, in the same way: `o` is an offset from a
+/// register the form fixes, `j` a register that a jump goes to.
+const SLOTS: &[(&str, &str)] = &[
+    ("c.nop", ""),
+    ("c.mv", "d,s"),
+    ("c.add", "d,s"),
+    ("c.sub", "d,s"),
+    ("c.cmp", "d,s"),
+    ("c.mul", "d,s"),
+    ("c.min", "d,s"),
+    ("c.max", "d,s"),
+    ("c.tmin", "d,s"),
+    ("c.tmax", "d,s"),
+    ("c.lw", "d,m"),
+    ("c.sw", "t,m"),
+    ("c.lt", "d,m"),
+    ("c.st", "t,m"),
+    ("c.jr", "j"),
+    ("c.jalr", "j"),
+    ("c.sys", ""),
+    ("c.tret", ""),
+    ("c.addi", "d,i"),
+    ("c.li", "d,i"),
+    ("c.shi", "d,i"),
+    ("c.cmpi", "d,i"),
+    ("c.lwsp", "d,o"),
+    ("c.swsp", "t,o"),
+    ("c.beqz", "s,L"),
+    ("c.bnez", "s,L"),
+    ("c.j", "L"),
+    ("c.jal", "L"),
+    ("c.beq", "s,t,L"),
+    ("c.bne", "s,t,L"),
+    ("c.blt", "s,t,L"),
+    ("c.ble", "s,t,L"),
+    ("c.lip", "d,i"),
+    ("c.lagp", "d,i"),
+    ("c.lwgp", "d,o"),
+    ("c.swgp", "t,o"),
+];
+
 /// Every mnemonic, with the letters of its operands.
 fn mnemonics() -> Vec<(&'static str, Vec<&'static str>)> {
     let real = isa::OPS.iter().map(|op| (op.name, op.syntax));
-    let all = real.chain(PSEUDOS.iter().copied());
+    let all = real.chain(PSEUDOS.iter().copied()).chain(SLOTS.iter().copied());
     all.map(|(n, s)| (n, s.split(',').filter(|l| !l.is_empty()).collect())).collect()
 }
 
@@ -836,8 +872,8 @@ const TARGETS: &[&str] =
 fn fitting(letter: &str) -> Vec<String> {
     let own = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match letter {
-        "d" | "s" | "t" | "u" => own(REGISTERS),
-        "i" | "v" => own(VALUES),
+        "d" | "s" | "t" | "u" | "j" => own(REGISTERS),
+        "i" | "v" | "o" => own(VALUES),
         "m" => {
             let mut all =
                 own(&["(a0)", " ( Sp )", "4*(1+1)(a1)", "(4)(r-3)", "0t+0-(r-3)", "()(a0)"]);
@@ -967,12 +1003,20 @@ fn every_instruction() {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let (mut good, mut bad) = (Vec::new(), Vec::new());
     for line in lines {
-        let Err(e) = detrytus_asm::assemble(&format!("{start}{line}\n"), None) else {
+        // Not every slot reaches near from where a chunk of them ends.
+        let away = if line.to_lowercase().starts_with("c.") { " .org 600\n" } else { "" };
+        let Err(e) = detrytus_asm::assemble(&format!("{start}{away}{line}\n"), None) else {
             good.push(line);
             continue;
         };
-        let name = line.split([' ', '.']).next().unwrap();
-        let kind = e.message.replace(name, "").replace(|c: char| c.is_ascii_digit(), "");
+        let word = line.split(' ').next().unwrap();
+        let name = if word.starts_with("c.") { word } else { word.split('.').next().unwrap() };
+        // The full instruction of one that fits no slot has its registers.
+        let kind = if e.message.contains(" does not fit c.") {
+            name.to_string()
+        } else {
+            e.message.replace(name, "").replace(|c: char| c.is_ascii_digit(), "")
+        };
         let count = seen.entry(kind).or_default();
         *count += 1;
         // An instruction may not be: a rule of its own, for each register.
@@ -984,10 +1028,222 @@ fn every_instruction() {
     assert!(good.len() > 2000 && bad.len() > 150, "{} good, {} bad", good.len(), bad.len());
     let mut cases: Vec<String> =
         good.chunks(200).map(|c| format!("{start}{}\n", c.join("\n"))).collect();
-    let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
-    assert_eq!(right, cases.len());
+    cases.extend(good.chunks(100).map(|c| format!("{start}.compress\n{}\n", c.join("\n"))));
+    for c in &cases {
+        assert_eq!(detrytus_asm::assemble(c, None).err().map(|e| e.message), None);
+    }
     cases.extend(bad.into_iter().map(|l| format!("{start}{l}\n")));
-    each(&cases, |text| same(None, text, Task::Image).is_some());
+    each(&cases, |text| {
+        same(None, text, Task::Image);
+    });
+}
+
+/// Every slot there is, by its mnemonic, and the full instruction it
+/// stands for under .compress: all of them by hand.
+#[test]
+fn every_slot() {
+    let step = if by_hand().is_some() { 1 } else { 61 };
+    let half = 3i64.pow(11) / 2;
+    let slots: Vec<(i64, i64)> = (-half..=half)
+        .step_by(step)
+        .filter_map(|slot| compressed::expand(slot).map(|word| (slot, word)))
+        .collect();
+    assert!(slots.len() > 100_000 / step, "{}", slots.len());
+    let of = |write: &(dyn Fn(i64, i64, Option<i64>) -> String + Sync), first: &str| {
+        let lines = slots.iter().enumerate().map(|(k, &(slot, word))| {
+            // Two to a word, so this is where each will be.
+            write(slot, word, Some(k as i64 / 2 * 3)) + "\n"
+        });
+        first.to_string() + &lines.collect::<String>()
+    };
+    let cases = [
+        of(&|slot, _, pc| disassemble_slot(slot, pc), ""),
+        of(&|_, w, pc| disassemble(w, pc), ".compress\n"),
+    ];
+    each(&cases, |text| {
+        let ran = same(None, text, Task::Image);
+        assert_eq!(ran.trytes.len(), slots.len().div_ceil(2) * 3);
+    });
+}
+
+/// Under .compress, each instruction that has a slot with values about
+/// the last that fit, and registers that fit and do not.
+#[test]
+fn the_edges_of_slots() {
+    let mut lines = Vec::new();
+    let near = [0, 1, 3, 4, 121, 122, 363, 364, 366, 19683];
+    let far = [121 * 19683, 122 * 19683, 121 * 19683 + 1];
+    let both: Vec<i64> = near.iter().chain(&far).flat_map(|v| [*v, -v]).collect();
+    let registers = ["zero", "a0", "sp", "gp", "ra"];
+    for v in &both {
+        for a in registers {
+            for name in ["addi", "shi", "cmpi"] {
+                lines.extend(registers.map(|b| format!("{name} {a}, {b}, {v}")));
+            }
+            for name in ["lw", "sw", "lt", "st", "jalr"] {
+                lines.extend(registers.map(|b| format!("{name} {a}, {v}({b})")));
+            }
+        }
+    }
+    for a in registers {
+        for b in registers {
+            for c in ["zero", "ra"] {
+                for name in
+                    ["add", "sub", "mul", "div", "cmp", "min", "max", "sh", "tmin", "tmax", "tmul"]
+                {
+                    lines.push(format!("{name} {a}, {b}, {c}"));
+                }
+                lines.push(format!("tlut {a}, {b}, {c}, 5792"));
+                lines.push(format!("sel {a}, {b}, {c}, a1"));
+            }
+            for off in [0, 1, 4, 5, 121, 122] {
+                for off in [off, -off] {
+                    for cond in ["eq", "ne", "gt", "lt", "ge", "le", "eq.likely"] {
+                        lines.push(format!("b{cond} {a}, {b}, .{:+}", 3 * off));
+                    }
+                }
+            }
+        }
+        for off in [0, 1, 3280, 3281] {
+            lines.extend([off, -off].map(|off| format!("jal {a}, .{:+}", 3 * off)));
+        }
+    }
+    lines.extend(
+        ["sys", "tret", "brk", "wfi", "ret", "neg a0, a0", "tabs a0, a0"].map(String::from),
+    );
+    // Beside one that fits; and by hand, beside each other too.
+    let some = if by_hand().is_some() { &["nop\n", ""][..] } else { &["nop\n"] };
+    let mut cases = Vec::new();
+    for first in some {
+        for lines in lines.chunks(700) {
+            let lines: String = lines.iter().map(|l| format!("{first}{l}\n")).collect();
+            cases.push(format!(".compress\n{lines}"));
+        }
+    }
+    each(&cases, |text| {
+        assert!(!same(None, text, Task::Image).trytes.is_empty());
+    });
+}
+
+/// Which instructions share a word.
+const PAIRED: &[&str] = &[
+    // By hand.
+    "c.nop\nc.nop\nc.nop\n",
+    "c.nop\nx: c.nop\n .word x\n",
+    "c.nop\nx:\nc.nop\nc.nop\n",
+    "c.nop\n\n# nothing\nc.nop\n",
+    "c.nop\n .equ x, 1\nc.nop\n",
+    "c.nop\n .assert 1, \"no\"\nc.nop\n",
+    "c.nop\n .tryte\nc.nop\n",
+    "c.nop\n .word 7\nc.nop\n .tryte 1, 2\nc.nop\nc.sys\n",
+    "c.nop\nnop\nc.nop\nc.nop\n",
+    ".section a, 90, 900\nc.nop\n.section text\nc.nop\n.section a\nc.nop\n",
+    // What is wrong with one, and which of two is said to be.
+    "c.nop\nc.lwsp a0, 1\n",
+    "c.lwsp a0, 1\nc.lwsp a0, 2\n",
+    "c.j x\nc.j y\n",
+    "c.nop 1\n",
+    "c.nop\nc.mv a0\n",
+    "c.nop.x\n",
+    "c.li.aq a0, 1\n",
+    "c.zip a0\n",
+    "c.\n",
+    "C.NOP\nC.Mv a0, A1\n",
+    " .org 3812798742492\nc.nop\nc.nop\nc.nop\n",
+    " .org 0\nc.nop\n .org 0\nc.nop\nc.nop\n",
+    // A second slot counts from its word.
+    "c.nop\nc.j .\nc.li a0, .\nc.j .+3\n",
+    ".compress\nnop\nj .\nli a0, .\nbeqz a0, .+3\n",
+    // Unasked.
+    ".compress\nnop\nnop\n.nocompress\nnop\nnop\n",
+    ".compress\nnop\n.compress\nnop\n",
+    ".compress\n.nocompress\nnop\nnop\n",
+    ".compress 1\nnop\n",
+    ".nocompress x, y\n",
+    ".compress\nnop\nc.nop\nnop\nc.nop\n",
+    ".compress\nnop\nli a0, 100000000\nnop\nla a0, 0\nnop\n",
+    ".compress\nnop\nli a0, x\nnop\nx:\n",
+    ".compress\n .equ x, 7\nnop\nli a0, x\nnop\n",
+    ".compress\nnop\n.nothing\nnop\n",
+    ".compress\nnop\nnothing\nnop\n",
+    ".compress\nnop\n.\nnop\n",
+    ".compress\nnop\nmv a0\n",
+    ".compress\nnop\nj x\nnop\n",
+    ".compress\n .gp x\nnop\nla a0, x\nlw a0, x\nsw a0, x\n lt a0, x\nx: nop\n",
+    ".compress\n .gp x-600\nnop\nla a0, x\nlw a0, x\nx: nop\n",
+    ".compress\n .gp .\nnop\nla a0, 9\nnop\nlw a0, 9\n",
+    ".compress\n .gp 0\nnop\nnop\n .nogp\nnop\nlw a0, 3\n",
+    ".compress\n.section a, 900\n.gp 9\nnop\nla a0, 9\n.section text\nnop\nla a0, 9\n.section a\nnop\nla a0, 9\n",
+    // The second of these fits until the first does not: a round more.
+    ".compress\nbeq a0, a1, 1f\nadd a0, a0, a1\naddi a0, a0, 122\nadd a0, a0, a1\nadd a0, a0, a1\n\
+     addi a0, a0, 122\nadd a0, a0, a1\nnop\nnop\n1: nop\n",
+    // Each round starts from nothing: what gp holds, the section, and
+    // whether the last instruction has room beside it.
+    ".compress\nnop\naddi a0, a0, 122\nla a0, 9\n .gp 0\nnop\n",
+    ".compress\nnop\naddi a0, a0, 122\n.section b, 900\nnop\n",
+    "c.nop\n.compress\nnop\naddi a0, a0, 122\nnop\n",
+    // What stands alone is not tried: this fits once it has moved.
+    ".compress\ny: addi a1, a1, 122\nadd a0, a0, a1\naddi a1, a1, 122\nadd a0, a0, a1\n\
+     addi a0, zero, 132 - (x - y)\nx: nop\n",
+    // What is no instruction takes a word of its own.
+    " .org 300\n.compress\nnop\n.nothing\nx: .tryte 1\n .align x\n",
+    " .org 300\nc.nop\nc.nop.x\nx: .tryte 1\n .align x\n",
+    // The names of registers.
+    "c.addi t0, 122\n",
+    "c.addi t6, 122\n",
+    "c.addi a5, 122\n",
+    "c.addi s0, 122\n",
+    "c.addi s8, 122\n",
+    "c.addi tp, 122\n",
+    // What is wrong in a later round only.
+    ".compress\nnop\naddi a0, a0, 122\nnop\nnop\nx:\n .assert x < 8, \"far\"\n .org x\n .zero 6 - x\n .org 1\n",
+];
+
+#[test]
+fn what_shares_a_word() {
+    each(PAIRED, |text| {
+        same(None, text, Task::Both);
+    });
+}
+
+/// Under .compress, branches near the end of their reach, so that one
+/// that does not fit moves others out of it.
+#[test]
+fn random_rounds() {
+    let count = by_hand().unwrap_or(120);
+    let mut random = random(count as u64 + 7);
+    let mut cases = Vec::new();
+    for _ in 0..count {
+        let lines = [20, 60, 300][random(3)];
+        let labels: Vec<usize> = (0..lines).filter(|_| random(4) == 0).collect();
+        let mut text = String::from(".compress\n");
+        for i in 0..lines {
+            if labels.contains(&i) {
+                text.push_str(&format!("x{i}: "));
+            }
+            let near = |random: &mut dyn FnMut(usize) -> usize, reach: usize| {
+                let some: Vec<_> = labels.iter().filter(|l| l.abs_diff(i) <= reach).collect();
+                if some.is_empty() { ".".into() } else { format!("x{}", some[random(some.len())]) }
+            };
+            text.push_str(&match random(12) {
+                0..3 => format!("beq a0, a1, {}", near(&mut random, 12)),
+                3 => format!("bge a0, a1, {}", near(&mut random, 12)),
+                4..6 => format!("bnez a0, {}", near(&mut random, 260)),
+                6 => format!("addi a0, a0, {}", [121, 122][random(2)]),
+                7 => format!("li a0, {} - {}", near(&mut random, 300), near(&mut random, 300)),
+                8 => format!("c.j {}", near(&mut random, 300)),
+                9 => ["div a0, a1, a2", ".word 1", ".nocompress\n.compress"][random(3)].into(),
+                _ => "add a0, a0, a1".into(),
+            });
+            text.push('\n');
+        }
+        cases.push(text);
+    }
+    let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
+    assert!(right * 10 > count * 8, "only {right} of {count} are right");
+    each(&cases, |text| {
+        same(None, text, Task::Image);
+    });
 }
 
 /// What a load or store may name under a .gp, and what it may not.
@@ -1106,8 +1362,9 @@ fn the_global_pointer() {
     let least = "-29074868501520029845195084";
     cases.push(format!(" .gp {open}{least}{close}\n la a0, 1\n"));
     cases.push(format!(" .gp {open}0{close}\n la a0, 3\n lw a0, 3\n"));
-    let compared = each(&cases, |text| same(None, text, Task::Both).is_some());
-    assert_eq!(compared, cases.len());
+    each(&cases, |text| {
+        same(None, text, Task::Both);
+    });
 }
 
 /// A number by its digits, divided. What is left is dropped.
@@ -1317,8 +1574,9 @@ fn floats() {
     for near in ["10000000010999999e-179", "10000000071999999e19"] {
         cases.push(line(near));
     }
-    let compared = each(&cases, |text| same(None, text, Task::Image).is_some());
-    assert_eq!(compared, cases.len());
+    each(&cases, |text| {
+        same(None, text, Task::Image);
+    });
 }
 
 /// Whole programs of random statements, most of them right.
@@ -1407,6 +1665,9 @@ fn random_programs() {
                         ".gp x1 + 9",
                         ".gp far",
                         ".nogp",
+                        ".compress",
+                        ".compress",
+                        ".nocompress",
                         "near:",
                     ],
                 ),
@@ -1418,7 +1679,9 @@ fn random_programs() {
     }
     let right = cases.iter().filter(|c| detrytus_asm::assemble(c, None).is_ok()).count();
     assert!(right * 10 > count, "only {right} of {count} are right");
-    each(&cases, |text| same(None, text, Task::Image).is_some());
+    each(&cases, |text| {
+        same(None, text, Task::Image);
+    });
 }
 
 fn pick(random: &mut impl FnMut(usize) -> usize, from: &[&str]) -> String {
@@ -1512,7 +1775,9 @@ fn random_sources() {
         .collect();
     let read = cases.iter().filter(|c| parse(c, None).is_ok()).count();
     assert!(read > 220, "only {read} are read without an error");
-    each(&cases, |text| same(None, text, Task::Both).is_some());
+    each(&cases, |text| {
+        same(None, text, Task::Both);
+    });
 }
 
 /// Twice the lines take about twice the steps.
@@ -1529,18 +1794,9 @@ fn many_lines_take_no_square_of_their_number() {
         &|n| (0..n as u32).map(|i| format!(" x{}\n", char::from_u32(9142 + i).unwrap())).collect(),
     ];
     each(&shapes, |shape| {
-        let [one, two] = [700, 1400].map(|n| same(None, &shape(n), Task::Image).unwrap().steps);
+        let [one, two] = [700, 1400].map(|n| same(None, &shape(n), Task::Image).steps);
         assert!(two * 10 < one * 24, "{one} steps, and {two} for twice as many: {}", shape(1));
-        true
     });
-}
-
-/// What is not done yet is refused, never passed over.
-#[test]
-fn what_is_for_later_is_refused() {
-    for text in [".compress\n", ".nocompress\n", "c.nop\n"] {
-        assert!(same(None, text, Task::Both).is_none(), "{text}");
-    }
 }
 
 #[test]
@@ -1552,7 +1808,9 @@ fn long_lines_take_no_square_of_their_length() {
             format!(" x {}\n", ",".repeat(5_000)),
             format!(" .word 1{}\n", ", 1".repeat(3_000)),
         ],
-        |text| same(None, text, Task::Both).is_some(),
+        |text| {
+            same(None, text, Task::Both);
+        },
     );
 }
 
@@ -1605,7 +1863,9 @@ fn includes() {
         let blank = "\n".repeat(lines);
         cases.push((Some(path("main.s")), format!("{blank} .include \"n40.s\"\n")));
     }
-    each(&cases, |(name, text)| same(name.as_deref(), text, Task::Both).is_some());
+    each(&cases, |(name, text)| {
+        same(name.as_deref(), text, Task::Both);
+    });
     // Both sides of the limit were met.
     let error = |c: &(Option<String>, String)| parse(&c.1, c.0.as_deref()).err();
     let deep = cases.iter().filter_map(error).filter(|e| e.message.contains("deeply")).count();
@@ -1624,14 +1884,11 @@ fn what_the_compiler_writes() {
         detrytus_tryst::compile_with(&asm.join("bare/main.tst"), &crates, &options),
         detrytus_tryst::compile_tests(&asm.join("lib.tst")),
     ]
-    .map(|output| {
-        let source = output.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly;
-        // ponytail: compressed is for later; then these lines may stay.
-        let kept = |l: &&str| !matches!(l.trim(), ".compress" | ".nocompress");
-        source.lines().filter(kept).map(|l| format!("{l}\n")).collect::<String>()
+    .map(|output| output.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly);
+    assert!(sources.iter().all(|s| s.contains(".compress") && s.lines().count() > 10_000));
+    each(&sources, |text| {
+        same(None, text, Task::Image);
     });
-    assert!(sources.iter().all(|s| s.lines().count() > 10_000));
-    assert_eq!(each(&sources, |text| same(None, text, Task::Image).is_some()), 2);
 }
 
 #[test]
@@ -1641,16 +1898,12 @@ fn files_named_by_hand() {
     let files: Vec<&str> = files.split_whitespace().collect();
     each(&files, |f| {
         let text = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{f}: {e}"));
-        let Some(ran) = same(Some(f), &text, Task::Image) else {
-            println!("{f}: refused");
-            return false;
-        };
+        let ran = same(Some(f), &text, Task::Image);
         let lines = text.lines().count().max(1) as f64;
         println!(
             "{f}: {lines} lines, {:.1} trytes of heap and {:.0} steps a line",
             ran.heap as f64 / lines,
             ran.steps as f64 / lines
         );
-        true
     });
 }

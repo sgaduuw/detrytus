@@ -37,6 +37,9 @@ impl Symbols {
         self.values[name] = Some(v);
     }
 
+    // All undefined again.
+    pub fn clear(inout self) { for i in 0..self.values.len() { self.values[i] = None; } }
+
     pub fn len(self) -> Word { self.values.len() }
 }
 
