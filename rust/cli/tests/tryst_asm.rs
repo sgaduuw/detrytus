@@ -1105,6 +1105,7 @@ fn the_global_pointer() {
     let (open, close) = ("(".repeat(99), ")".repeat(99));
     let least = "-29074868501520029845195084";
     cases.push(format!(" .gp {open}{least}{close}\n la a0, 1\n"));
+    cases.push(format!(" .gp {open}0{close}\n la a0, 3\n lw a0, 3\n"));
     let compared = each(&cases, |text| same(None, text, Task::Both).is_some());
     assert_eq!(compared, cases.len());
 }
