@@ -4,7 +4,7 @@
 
 **Goal:** Tryst has match guards and `let .. else`, a heap that does not slow down as a program grows, an ordered map, and the text functions the assembler starts with.
 
-**Architecture:** A guard and an `else` block are each held as an expression, in `Arm` and in `Stmt::LetPat`, so the walks reach them as they do any other. A guarded `match` tries its arms in order. A guard sees names of its own, read-only views of the same parts; the arm's names are bound, and moves made, only after it holds. The heap gets a list for each small size in front of today's list, which is kept for the rest. The map is a sorted `Vec` of keys beside a `Vec` of values, written in Tryst.
+**Architecture:** A guard and an `else` block are each held as an expression, in `Arm` and in `Stmt::LetPat`, so the walks reach them as they do any other. A guarded `match` tries its arms in order. A guard sees names of its own, read-only views of the same parts; to the checks, the arm's names are bound, and moves made, only after it holds. The code puts the parts in place before it, where the guard reads them. The heap gets a list for each small size in front of today's list, which is kept for the rest. The map is a sorted `Vec` of keys beside a `Vec` of values, written in Tryst.
 
 **Tech Stack:** Rust (workspace edition, no new dependencies) in `detrytus-tryst`; Tryst in `rust/tryst/src/library`.
 
@@ -80,7 +80,7 @@ Approving this plan accepts these. Each settles something the design left open.
 |---|---|
 | `starts_with(self, p: [T]) -> bool`, `ends_with`, on `[T]`, `T: Eq` | whether it begins or ends with `p` |
 | `find(self, p: [T]) -> Option[Word]`, on `[T]`, `T: Eq` | where `p` first is; 0 for an empty one |
-| `trim(s: [Tryte]) -> [Tryte] from s` | without the spaces, tabs, newlines and carriage returns at its ends |
+| `trim(s: [Tryte]) -> [Tryte] from s` | without the spaces, tabs, newlines and carriage returns (13: there is no `'\r'`) at its ends |
 
 ## Who makes it, and who judges it
 
@@ -115,7 +115,7 @@ Each states the expected result and where it is tested.
 
 ---
 
-One branch, one pull request. Each task ends with the workspace's three checks green. The tasks go on the branch in their order: Tasks 1 and 2 are compared with the library unchanged. Tasks 3 and 4 may be built meanwhile, each in a worktree of its own.
+One branch, one pull request. Each task ends with the workspace's three checks green. The tasks go on the branch in their order: Tasks 1 and 2 are compared with the library unchanged. Tasks 3 and 4 may be built meanwhile, each in a worktree of its own; the checks run again when they go on the branch, and Task 4's figures are taken after Task 3 is there.
 
 ### Task 1: The documents, and `let .. else`
 
@@ -125,9 +125,9 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 - [ ] **Step 1:** Compile every golden, and trylobite's Tryst trees, with the compiler before any change, and keep the output outside the repository.
 - [ ] **Step 2:** Write the language table into the documents.
-- [ ] **Step 3: Failing tests, run:** `Some(x)`, `Ok(x)`, a struct, a nested pattern and one with `|`; each way out (`return`, `break`, `continue`, `panic`, a `loop` without end); names used after it, one shadowing an earlier one, which the `else` block still sees; an `inout` place written through; a `String` moved out, and one not matched and dropped before the `else` block, in the order the drops print; in a closure, a generic function and a loop; `let None = e else ..` and a constant; `let Point { x, y } = p;`.
+- [ ] **Step 3: Failing tests, run:** `Some(x)`, `Ok(x)`, a struct, a nested pattern and one with `|`; each way out (`return`, `break`, `continue`, `panic`, a `loop` without end); names used after it, one shadowing an earlier one, which the `else` block still sees; an `inout` place written through; a `String` moved out, and one not matched and dropped before the `else` block, in the order the drops print; in a closure, a generic function and a loop; `let None = e else ..` and a constant; `let x = if a { 1 } else { 2 };`, which stays a plain `let`; `let Point { x, y } = p;`.
 - [ ] **Step 4: Failing tests, refused:** an `else` block that ends; a name of the pattern used in it; `let x = e else ..`, `let _ = e else ..`, `let mut x = e else ..`, `let Some(mut x) = ..`; `e` ending in `}`; a pattern that can fail without `else`, on its own and inside an `else` block; a view of a temporary; use of a moved part.
-- [ ] **Step 5: Run** `cargo test -p detrytus-tryst --test let_else`: FAIL. **Step 6: Implement**, one pass after another in the order they run. After `let`, the parser looks ahead for an `else` only where a lone name stands. Where the pattern failed, `e`'s temporaries are dropped first and then no longer count as open while the `else` block is built; `if let` is no model, since it drops them after its `else`. **Step 7: Run**: PASS.
+- [ ] **Step 5: Run** `cargo test -p detrytus-tryst --test let_else`: FAIL. **Step 6: Implement**, one pass after another in the order they run. After `let`, a lone name is read as today, and its expression too; if an `else` follows that, the name is read again as a pattern. Anything else after `let` is a pattern from the start, which one token of looking ahead tells. Where the pattern failed, `e`'s temporaries are dropped first and then no longer count as open while the `else` block is built; `if let` is no model, since it drops them after its `else`. **Step 7: Run**: PASS.
 - [ ] **Step 8:** Compare with Step 1's output: byte-identical. **Commit** `docs: tryst.md 0.8` and `feat: let .. else`.
 
 ### Task 2: Match guards
@@ -135,7 +135,7 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 **Files:** the same passes as Task 1, `resolve.rs` and `addressed` in `lower.rs` above all, and the depth count in `parse.rs`; Create `rust/tryst/tests/guards.rs`; Modify `tests/missing.rs` (guards leave it), `AGENTS.md`.
 
 - [ ] **Step 1: Failing tests, run:** on a `Word`, a `Tryte`, a `Trit`, a `bool`, an enum, a tuple, a struct and a one-word struct; a guard that uses the arm's names, and one that does not; two arms with one pattern and different guards; every case in Review Focus; and a family from a fixed seed: arms of constants, ranges and `|` with guards on some, each compared at every value with the same thing written as `if`s.
-- [ ] **Step 2: Failing tests, refused:** moving, changing or passing `inout` a name in a guard; changing or moving what is matched; a guard that is no `bool`; `if let` as a guard; a `match` whose guarded arms alone cover it, naming the missing case.
+- [ ] **Step 2: Failing tests, refused:** moving, changing or passing `inout` or `sink` a name in a guard; a local moved in a guard and used in a later arm; one assigned only in a guard and read in a later arm; changing or moving what is matched; a guard that is no `bool`; `if let` as a guard; a `match` whose guarded arms alone cover it, naming the missing case.
 - [ ] **Step 3: Run** `cargo test -p detrytus-tryst --test guards`: FAIL.
 - [ ] **Step 4: Implement.**
   - The resolver gives each name of a guarded arm a second local, which the guard's uses resolve to. One local will not do: `exclusive.rs` keeps one view for each and decides by its uses how long it lives, so uses in the arm would keep the guard's view alive.
@@ -149,7 +149,7 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 **Files:** Modify `rust/tryst/src/library/heap.tst`, `rust/tryst/tests/{heap,whole}.rs` (`a_table_from_text` expects a heap smaller than a piece), `docs/tryst.md` (section 30, "The allocator").
 
 - [ ] **Step 1:** Measure today's heap in Tryst itself, for Step 5: a program that keeps 20,000 blocks of mixed small sizes and frees and takes others, and trylobite's fsd and ipd benchmarks.
-- [ ] **Step 2: Failing tests:** `a_small_block_is_found_at_once` (steps for one allocation with 100 and with 10,000 free blocks of other sizes, equal); `a_freed_small_block_is_the_next_of_its_size`; `small_blocks_are_joined_when_memory_runs_out`; `a_small_block_fits_where_a_piece_does_not`; `a_block_grows_into_small_blocks_when_memory_runs_out`; `a_block_grows_over_the_limit_and_back`; two harts that take and free small blocks at once; and a family from a fixed seed of takes, grows, shrinks and frees across the limit, every block's contents checked and no two overlapping. `LOOK`, which today's tests use to see the free list, joins the lists first; only tests of where a block lands move above the limit, and they keep what they assert.
+- [ ] **Step 2: Failing tests:** `a_small_block_is_found_at_once` (steps for one allocation with 100 and with 10,000 free blocks of other sizes, equal); `a_freed_small_block_is_the_next_of_its_size`; `small_blocks_are_joined_when_memory_runs_out`; `a_small_block_fits_where_a_piece_does_not`; `a_block_grows_into_small_blocks_when_memory_runs_out`; `a_block_grows_over_the_limit_and_back`; and a family from a fixed seed of takes, grows, shrinks and frees across the limit, every block's contents checked and no two overlapping. `LOOK`, which today's tests use to see the free list, joins the lists first; only tests of where a block lands move above the limit, and they keep what they assert.
 - [ ] **Step 3: Run** `cargo test -p detrytus-tryst --test heap`: FAIL. **Step 4: Implement.** A small request takes from its list, or is cut from the piece in hand; what is left of a piece too small to cut from goes on the list of its size. When `tryst_brk` refuses, every list and the rest of the piece are given to `HEAP_GIVEN`, and the request is tried once more at its own size, `heap_grow` in place first. **Run**: PASS.
 - [ ] **Step 5:** Step 1's program and benchmarks again. The figures go in CONTEXT.md, with the replay's; a benchmark that got slower, or a program that grew by more than a piece, is explained before going on.
 - [ ] **Step 6: Commit** `feat: the heap keeps a list for each small size`.
@@ -167,7 +167,7 @@ One branch, one pull request. Each task ends with the workspace's three checks g
 
 - [ ] **Step 1:** In a scratch copy, trylobite's servers, programs and kernel built with this compiler, and its full suite run on them. A name of its own that now meets one of the library's is reported.
 - [ ] **Step 2:** One pass of the Rust compiler, or the assembler's reader of operands, written in Tryst as a trial and thrown away, about 200 lines. It says whether guards, `let .. else`, the map and the text functions are what a port needs, before the assembler's plan is written. What is missing goes in the pull request and is not added here.
-- [ ] **Step 3:** The three checks, each its own command. The over-engineering review, and a fresh reviewer on the whole diff, first of all on moves and drops around a false guard; each finding comes with a test that fails before its fix, and the fixes get a review of their own.
+- [ ] **Step 3:** The three checks, each its own command. The over-engineering review, and a fresh reviewer on the whole diff, first of all on moves and drops around a false guard, and on every use of the heap's lists being under `HEAP_LOCK`, which no test here can show; each finding comes with a test that fails before its fix, and the fixes get a review of their own.
 - [ ] **Step 4:** Open the pull request, "Tryst stage 5, part 1: the ground", with the figures from Tasks 3 and 4, and stop for the owner's merge.
 
 trylobite takes the new heap when its `detrytus.rev` moves, in a pull request of its own there.
