@@ -153,11 +153,11 @@ Each was settled as A. The others are kept for the reasons against them.
 ### 1. What goes first
 
 - **A. The assembler, then the compiler** (chosen, the long-lived order).
-  It is less than a quarter of the size and uses the same things: maps, text, a
-  large heap, files. It shows what the library still lacks, and gives the
-  first real ratio of guest steps to host instructions, before the large
-  part starts. It also has a use of its own: trylobite then assembles its
-  own `.s` files.
+  It is less than a quarter of the size and uses the same things: maps,
+  text, a large heap, files. It shows what the library still lacks, and
+  gives the first real ratio of guest steps to host instructions, before
+  the large part starts. It also has a use of its own: trylobite then
+  assembles its own `.s` files.
 - **B. The compiler first.** The fixed point can be shown sooner, since
   it compares assembly text. But the first try of everything new is then
   on the largest program, and nothing can be built in the guest until the
