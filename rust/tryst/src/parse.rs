@@ -101,6 +101,11 @@ fn describe(t: &Tok) -> String {
     }
 }
 
+/// The refusal of `mut` in a pattern (section 5).
+fn no_mut() -> String {
+    "a pattern binds no `mut` name: bind it without, then write `let mut y = x;`".into()
+}
+
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&'a Tok> {
         self.toks.get(self.pos).map(|t| &t.tok)
@@ -274,9 +279,10 @@ impl<'a> Parser<'a> {
             Stmt::Let { init, ty, .. } => {
                 init.as_ref().map_or(0, |e| self.h(e)).max(ty.as_ref().map_or(0, |t| self.th(t)))
             }
-            Stmt::LetPat { ty, init, .. } => {
-                self.h(init).max(ty.as_ref().map_or(0, |t| self.th(t)))
-            }
+            Stmt::LetPat { ty, init, otherwise, .. } => self
+                .h(init)
+                .max(ty.as_ref().map_or(0, |t| self.th(t)))
+                .max(otherwise.as_ref().map_or(0, |e| self.h(e))),
             Stmt::Expr { expr, .. } => self.h(expr),
         });
         stmts.chain(b.tail.iter().map(|e| self.h(e))).max().unwrap_or(0)
@@ -1060,20 +1066,65 @@ impl<'a> Parser<'a> {
     fn let_stmt(&mut self) -> R<Stmt> {
         let line = self.line();
         self.bump();
-        if self.is_punct("(") {
+        if self.let_pattern_ahead() {
             let pat = self.pattern()?;
             let ty = if self.eat_punct(":") { Some(self.ty(false)?) } else { None };
             self.expect_punct("=")?;
             let init = self.expr()?;
+            let otherwise =
+                if self.is_kw("else") { Some(Box::new(self.let_else()?)) } else { None };
             self.expect_punct(";")?;
-            return Ok(Stmt::LetPat { pat, ty, init, line });
+            return Ok(Stmt::LetPat { pat, ty, init, otherwise, line });
         }
         let mutable = self.eat_kw("mut");
         let name = self.ident()?;
         let ty = if self.eat_punct(":") { Some(self.ty(false)?) } else { None };
         let init = if self.eat_punct("=") { Some(self.expr()?) } else { None };
+        // Only an `else` tells that the lone name was a pattern: `let None
+        // = e else ..` looks for a value where `let none = e;` names one.
+        if self.is_kw("else")
+            && let Some(init) = init
+        {
+            if mutable {
+                return Err(Error::new(self.file, line, no_mut()));
+            }
+            let kind = if name == "_" { PatKind::Wild } else { PatKind::Bind(name) };
+            let pat = Pattern { id: self.fresh_id(), kind, line };
+            let otherwise = Some(Box::new(self.let_else()?));
+            self.expect_punct(";")?;
+            return Ok(Stmt::LetPat { pat, ty, init, otherwise, line });
+        }
         self.expect_punct(";")?;
         Ok(Stmt::Let { id: self.fresh_id(), name, mutable, ty, init, line })
+    }
+
+    /// Whether what follows `let` is a pattern and not a lone name, which
+    /// one token more than the name tells.
+    fn let_pattern_ahead(&self) -> bool {
+        match self.peek() {
+            Some(Tok::Punct("(" | "-") | Tok::Int(_) | Tok::Char(_)) => true,
+            Some(Tok::Keyword("true" | "false")) => true,
+            Some(Tok::Ident(_)) => {
+                matches!(self.peek_at(1), Some(Tok::Punct("(" | "{" | "::" | "|")))
+            }
+            _ => false,
+        }
+    }
+
+    /// The `else` block of a `let`, at `else`.
+    fn let_else(&mut self) -> R<Expr> {
+        // As in Rust, so that nobody has to work out whose `else` it is in
+        // `let P = if a { .. } else { .. } else { .. };`.
+        if matches!(self.toks[self.pos - 1].tok, Tok::Punct("}")) {
+            return self.err(
+                "a value that ends in `}` goes in parentheses before `else`: `let P = (..) else { .. };`",
+            );
+        }
+        self.bump();
+        if !self.is_punct("{") {
+            return Err(self.unexpected("`{`"));
+        }
+        self.block_like()
     }
 
     /// At a token that begins an `if`, loop, `match` or block, which as
@@ -1252,6 +1303,7 @@ impl<'a> Parser<'a> {
     fn pattern_atom(&mut self) -> R<Pattern> {
         let line = self.line();
         let kind = match self.peek() {
+            Some(Tok::Keyword("mut")) => return self.err(no_mut()),
             Some(Tok::Punct("(")) => {
                 self.bump();
                 let mut pats = Vec::new();
@@ -1321,6 +1373,9 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         let fline = self.line();
+                        if self.is_kw("mut") {
+                            return self.err(no_mut());
+                        }
                         let name = self.ident_for("a field name")?;
                         let pat = if self.eat_punct(":") {
                             self.pattern()?

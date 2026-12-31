@@ -1332,13 +1332,21 @@ impl Resolver {
                     self.scopes.push((name.clone(), l));
                 }
                 Stmt::Expr { expr, .. } => self.expr(expr)?,
-                Stmt::LetPat { pat, ty, init, .. } => {
+                Stmt::LetPat { pat, ty, init, otherwise, .. } => {
                     if let Some(t) = ty {
                         self.ty(t)?;
                     }
                     self.expr(init)?;
+                    // Before the pattern: where it does not match, its
+                    // names have no value.
+                    if let Some(e) = otherwise {
+                        self.expr(e)?;
+                    }
                     let mut binder = Binder { reuse: None, introduced: Vec::new() };
                     self.pattern(pat, &mut binder)?;
+                    if otherwise.is_some() {
+                        self.may_fail(pat)?;
+                    }
                     self.scopes.extend(binder.introduced);
                 }
             }
@@ -1492,6 +1500,20 @@ impl Resolver {
         self.scopes.truncate(mark);
         self.closure_locals.insert(id, (LocalId(first), LocalId(self.locals.len() as u32)));
         r
+    }
+
+    /// Refuses `let x = e else { .. };` where `x` is no unit variant or
+    /// constant but a new name, and `_`: every value matches those.
+    fn may_fail(&self, pat: &Pattern) -> R<()> {
+        let name = match &pat.kind {
+            PatKind::Bind(name) if self.bindings.contains_key(&pat.id) => name,
+            PatKind::Wild => "_",
+            _ => return Ok(()),
+        };
+        self.err(
+            pat.line,
+            format!("`{name}` takes every value, so there is nothing for the `else` to catch"),
+        )
     }
 
     /// `f` with the names `pat` binds in scope: a `match` arm, or the

@@ -687,8 +687,8 @@ impl<'a> Lower<'a, '_> {
                     // `let _`, whose value goes at once.
                     self.drops(*id, When::Scope);
                 }
-                Stmt::LetPat { pat, init, .. } => {
-                    self.let_pattern(pat, init)?;
+                Stmt::LetPat { pat, init, otherwise, .. } => {
+                    self.let_pattern(pat, init, otherwise.as_deref())?;
                     self.drops(pat.id, When::Bound);
                 }
                 Stmt::Expr { expr, .. } => {

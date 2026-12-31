@@ -1696,7 +1696,7 @@ impl Checker<'_> {
                 Stmt::Let { id, name, mutable, ty, init, line } => {
                     self.let_stmt(*id, name, *mutable, ty.as_ref(), init.as_ref(), *line)?
                 }
-                Stmt::LetPat { pat, ty, init, .. } => {
+                Stmt::LetPat { pat, ty, init, otherwise, .. } => {
                     let declared = ty.as_ref().map(|t| self.ty(t)).transpose()?;
                     let t = match declared {
                         Some(d) => {
@@ -1707,6 +1707,9 @@ impl Checker<'_> {
                     };
                     let hold = self.hold(init);
                     self.pattern(pat, &t, hold)?;
+                    if let Some(e) = otherwise {
+                        self.let_else(e)?;
+                    }
                     self.types[&init.id].clone()
                 }
                 Stmt::Expr { expr, semi } => {

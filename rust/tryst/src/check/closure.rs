@@ -1005,7 +1005,10 @@ impl<'p> Checker<'p> {
                     self.uses(x, How::Move, caps)
                 }
                 Stmt::Let { init: None, .. } => {}
-                Stmt::LetPat { pat, init, .. } => self.scrutinee_uses(pat, init, caps),
+                Stmt::LetPat { pat, init, otherwise, .. } => {
+                    self.scrutinee_uses(pat, init, caps);
+                    otherwise.iter().for_each(|x| self.uses(x, How::Move, caps));
+                }
             }
         }
         if let Some(t) = &b.tail {

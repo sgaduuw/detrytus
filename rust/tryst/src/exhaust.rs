@@ -61,14 +61,18 @@ impl Matches<'_> {
     fn block(&mut self, body: &Block) -> Result<(), Error> {
         // The `let` patterns of the blocks met so far, by their
         // initialisers, which the walk reaches in source order.
-        let mut lets: HashMap<ExprId, (&Pattern, usize)> = HashMap::new();
+        let mut lets = Lets::new();
         note_lets(body, &mut lets);
         walk_body(body, &mut |e| {
             for b in inner_blocks(e) {
                 note_lets(b, &mut lets);
             }
-            if let Some((pat, line)) = lets.get(&e.id) {
-                self.whole_let(pat, e, *line)?;
+            match lets.get(&e.id) {
+                Some((pat, line, false)) => self.whole_let(pat, e, *line)?,
+                Some((pat, line, true)) if self.takes_all(pat, e) => {
+                    self.warn(*line, "this pattern always matches, so the `else` never runs")
+                }
+                _ => {}
             }
             match &e.kind {
                 ExprKind::Match { scrutinee, arms } => self.one(e, scrutinee, arms),
@@ -97,7 +101,7 @@ impl Matches<'_> {
         };
         let w = w.pop().expect("a witness for the one column");
         let message = format!(
-            "a `let` pattern must match every value: {} is not covered; use `match` or `if let`",
+            "a `let` pattern must match every value: {} is not covered; add an `else {{ .. }}` that leaves, or use `match` or `if let`",
             self.show(&w, ty)
         );
         Err(Error::new(self.file, line, message))
@@ -106,14 +110,19 @@ impl Matches<'_> {
     /// Warns when an `if let` or `while let` pattern matches every value
     /// of its scrutinee: the test it makes is no test.
     fn always(&mut self, pat: &Pattern, scrutinee: &Expr, line: usize, what: &str, fix: &str) {
-        let ty = &self.t.types[&scrutinee.id];
-        let space = Space { t: self.t };
-        if space.useful(vec![vec![self.lower(pat)]], vec![Pat::Wild], vec![ty.clone()]).is_none() {
-            self.warnings.push(format!(
-                "{}:{line}: warning: this `{what}` pattern always matches: {fix}",
-                self.file
-            ));
+        if self.takes_all(pat, scrutinee) {
+            self.warn(line, &format!("this `{what}` pattern always matches: {fix}"));
         }
+    }
+
+    /// Whether `pat` matches every value of `e`.
+    fn takes_all(&self, pat: &Pattern, e: &Expr) -> bool {
+        let tys = vec![self.t.types[&e.id].clone()];
+        Space { t: self.t }.useful(vec![vec![self.lower(pat)]], vec![Pat::Wild], tys).is_none()
+    }
+
+    fn warn(&mut self, line: usize, what: &str) {
+        self.warnings.push(format!("{}:{line}: warning: {what}", self.file));
     }
 
     fn one(&mut self, m: &Expr, scrutinee: &Expr, arms: &[Arm]) -> Result<(), Error> {
@@ -124,10 +133,7 @@ impl Matches<'_> {
         for arm in arms {
             let pat = self.lower(&arm.pat);
             if space.useful(rows.clone(), vec![pat.clone()], tys.clone()).is_none() {
-                self.warnings.push(format!(
-                    "{}:{}: warning: this arm is unreachable: earlier arms cover it",
-                    self.file, arm.line
-                ));
+                self.warn(arm.line, "this arm is unreachable: earlier arms cover it");
             }
             rows.push(vec![pat]);
         }
@@ -308,11 +314,15 @@ impl Matches<'_> {
     }
 }
 
-/// Notes the `let` patterns of block `b` by their initialisers.
-fn note_lets<'a>(b: &'a Block, lets: &mut HashMap<ExprId, (&'a Pattern, usize)>) {
+/// The `let` patterns met, by their initialisers: each with its line and
+/// whether it has an `else`.
+type Lets<'a> = HashMap<ExprId, (&'a Pattern, usize, bool)>;
+
+/// Notes the `let` patterns of block `b`.
+fn note_lets<'a>(b: &'a Block, lets: &mut Lets<'a>) {
     for s in &b.stmts {
-        if let Stmt::LetPat { pat, init, line, .. } = s {
-            lets.insert(init.id, (pat, *line));
+        if let Stmt::LetPat { pat, init, otherwise, line, .. } = s {
+            lets.insert(init.id, (pat, *line, otherwise.is_some()));
         }
     }
 }

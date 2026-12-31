@@ -58,7 +58,11 @@ fn push_block<'a>(work: &mut Vec<&'a Expr>, b: &'a Block, lets: &mut Vec<ExprId>
         match s {
             Stmt::Let { init: Some(e), .. } => work.push(e),
             Stmt::Let { .. } => {}
-            Stmt::LetPat { init, .. } => work.push(init),
+            // The last pushed is the first met: the value, then its `else`.
+            Stmt::LetPat { init, otherwise, .. } => {
+                work.extend(otherwise.as_deref());
+                work.push(init);
+            }
             Stmt::Expr { expr, .. } => work.push(expr),
         }
     }
@@ -192,7 +196,11 @@ fn push_block_mut<'a>(work: &mut Vec<&'a mut Expr>, b: &'a mut Block) {
     for s in &mut b.stmts {
         match s {
             Stmt::Let { init, .. } => work.extend(init.as_mut()),
-            Stmt::LetPat { init, .. } | Stmt::Expr { expr: init, .. } => work.push(init),
+            Stmt::LetPat { init, otherwise, .. } => {
+                work.extend(otherwise.as_deref_mut());
+                work.push(init);
+            }
+            Stmt::Expr { expr, .. } => work.push(expr),
         }
     }
 }

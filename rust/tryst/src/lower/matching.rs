@@ -504,10 +504,26 @@ impl Lower<'_, '_> {
     }
 
     /// `let P = e;` with a pattern, which matches every value (the
-    /// exhaustiveness check holds it to that).
-    pub(super) fn let_pattern(&mut self, p: &Pattern, init: &Expr) -> R<()> {
+    /// exhaustiveness check holds it to that), or `let P = e else { .. };`,
+    /// whose block leaves (the checker holds it to that).
+    pub(super) fn let_pattern(
+        &mut self,
+        p: &Pattern,
+        init: &Expr,
+        otherwise: Option<&Expr>,
+    ) -> R<()> {
         let done = self.new_label();
-        self.test_scrutinee(p, init, &done)?;
+        let Some(otherwise) = otherwise else {
+            self.test_scrutinee(p, init, &done)?;
+            self.label(&done);
+            return Ok(());
+        };
+        let fail = self.new_label();
+        self.test_scrutinee(p, init, &fail)?;
+        self.emit(format!("j     {done}"));
+        self.label(&fail);
+        self.drops(init.id, When::Fail);
+        self.value(otherwise)?;
         self.label(&done);
         Ok(())
     }

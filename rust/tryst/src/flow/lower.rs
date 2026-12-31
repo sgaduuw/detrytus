@@ -777,9 +777,12 @@ impl Lower<'_> {
                     self.own(expr);
                     self.close(expr.id);
                 }
-                Stmt::LetPat { pat, init, .. } => {
+                Stmt::LetPat { pat, init, otherwise, .. } => {
                     self.open(init.id);
                     let m = self.matched(init)?;
+                    if let Some(e) = otherwise {
+                        self.let_else(init, e)?;
+                    }
                     self.bind_pattern(&m, pat)?;
                     self.not_of_temp(init, pat)?;
                     self.close(init.id);
@@ -792,6 +795,22 @@ impl Lower<'_> {
             self.close(tail.id);
         }
         self.close_scope(b.id);
+        Ok(())
+    }
+
+    /// The way on which the pattern of `let P = init else { .. };` does
+    /// not match: the statement's temporaries go, `init`'s value among
+    /// them, and then the `else` block runs, which leaves. The way that
+    /// matches is what goes on from here.
+    fn let_else(&mut self, init: &Expr, otherwise: &Expr) -> R<()> {
+        let from = self.cur;
+        self.cur = self.fork(from);
+        self.end_temps((init.id, When::Fail));
+        // They are gone: what the block leaves by must not end them again.
+        let made = self.take_made();
+        self.value(otherwise, Site::Temp)?;
+        self.put_made(made);
+        self.cur = self.fork(from);
         Ok(())
     }
 
