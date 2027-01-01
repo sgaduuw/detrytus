@@ -247,6 +247,10 @@ pub enum Item {
     Use(Word, Word),                // path, line
 }
 
+// An item's name: for a `use`, of what it brings in.
+#[derive(Copy, Clone)]
+pub struct ItemName { pub name: Word, pub public: bool, pub line: Word }
+
 pub struct Tree {
     pub nodes: Vec[Node],
     pub wide: Vec[DWord],
@@ -300,5 +304,19 @@ impl Tree {
             assoc_types: Rows::new(),
             trait_items: Rows::new(),
         }
+    }
+
+    // None for an `impl`.
+    pub fn item_name(self, item: Item) -> Option[ItemName] {
+        let (name, public, line) = match item {
+            Item::Trait(t) => (t.name, t.public, t.line),
+            Item::Fn(f) | Item::Extern(f) => { let f = self.fns[f]; (f.name, f.public, f.line) }
+            Item::Struct(t) | Item::Enum(t) => (t.name, t.public, t.line),
+            Item::Const(v) | Item::Static(v) => (v.name, v.public, v.line),
+            Item::Mod(name, public, line) => (name, public, line),
+            Item::Use(path, line) => (self.paths.name(path), false, line),
+            Item::Impl(_) => return None,
+        };
+        Some(ItemName { name: name, public: public, line: line })
     }
 }

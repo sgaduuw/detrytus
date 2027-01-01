@@ -42,7 +42,12 @@ pub fn load_with(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Program,
     load_for(root, crates, &Options::default())
 }
 
-/// The same for a build with the options `opts`, which only a case kept
+/// The files that reads, before their names are resolved.
+pub fn files(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<LoadedModule>, Error> {
+    load_modules(root, crates, &mut Case::new(root, crates, &Options::default()))
+}
+
+/// `load_with` for a build with the options `opts`, which only a case kept
 /// of it tells.
 pub(crate) fn load_for(
     root: &FsPath,

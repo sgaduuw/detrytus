@@ -101,6 +101,34 @@ pub const CLONE: Word = 112;            // Clone
 pub const EQUALS: Word = 113;           // Eq
 pub const ORDERS: Word = 114;           // Ord
 pub const UNDERSCORE: Word = 115;       // _
+pub const PRELUDE: Word = 116;          // prelude
+pub const BUILTIN: Word = 117;          // builtin
+pub const SELF_TYPE: Word = 118;        // Self
+pub const TRYST: Word = 119;            // tryst
+
+// The names in scope everywhere: the primitive types, then what panics and
+// the forms.
+pub const BOOL: Word = 120;             // bool
+pub const TRIT: Word = 121;             // Trit
+pub const TRYTE: Word = 122;            // Tryte
+pub const WORD: Word = 123;             // Word
+pub const DWORD: Word = 124;            // DWord
+pub const FLOAT: Word = 125;            // Float
+pub const PANIC: Word = 126;            // panic
+pub const ASSERT: Word = 127;           // assert
+pub const ASSERT_EQ: Word = 128;        // assert_eq
+pub const DEBUG_ASSERT: Word = 129;     // debug_assert
+pub const DEBUG_ASSERT_EQ: Word = 130;  // debug_assert_eq
+pub const FORMAT: Word = 131;           // format
+pub const WRITE: Word = 132;            // write
+pub const PRINT: Word = 133;            // print
+pub const PRINTLN: Word = 134;          // println
+pub const EPRINT: Word = 135;           // eprint
+pub const EPRINTLN: Word = 136;         // eprintln
+
+// From here on, the registers.
+const ZERO: Word = 137;                 // zero
+const LAST: Word = 178;                 // s8
 
 pub fn names() -> Names {
     let mut n = Names::new();
@@ -109,11 +137,19 @@ pub fn names() -> Names {
     n.all("type unsafe use where while from async await dyn");
     n.all("<<= >>= <=> .. :: -> => << >> <= >= == != && || += -= *= /= %= &= |= +");
     n.all("- * / % < > = ! & | : ; , ? ( ) { } [ ] #");
-    n.all("Fn FnMut FnOnce crate test derive Copy Clone Eq Ord _");
+    n.all("Fn FnMut FnOnce crate test derive Copy Clone Eq Ord _ prelude builtin");
+    n.all("Self tryst bool Trit Tryte Word DWord Float panic assert assert_eq");
+    n.all("debug_assert debug_assert_eq format write print println eprint eprintln");
+    n.all("zero fp gp tp ra sp r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13");
+    n.all("a0 a1 a2 a3 a4 a5 t0 t1 t2 t3 t4 t5 t6 s0 s1 s2 s3 s4 s5 s6 s7 s8");
     n
 }
 
 pub fn is_keyword(n: Word) -> bool { n >= AS && n <= DYN }
+
+pub fn is_built_in(n: Word) -> bool { n >= BOOL && n <= EPRINTLN }
+
+pub fn is_register(n: Word) -> bool { n >= ZERO && n <= LAST }
 
 pub fn is_punct(n: Word) -> bool { n >= SHL_SET && n <= HASH || n == DOT }
 
@@ -127,5 +163,8 @@ fn each_has_its_number() {
     assert_eq(n.find("#"), HASH);
     assert_eq(n.find("Fn"), CALLS);
     assert_eq(n.find("_"), UNDERSCORE);
-    assert_eq(n.len(), UNDERSCORE + 1);
+    assert_eq(n.find("bool"), BOOL);
+    assert_eq(n.find("eprintln"), EPRINTLN);
+    assert_eq(n.find("zero"), ZERO);
+    assert_eq(n.len(), LAST + 1);
 }

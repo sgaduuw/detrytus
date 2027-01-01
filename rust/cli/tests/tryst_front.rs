@@ -12,6 +12,8 @@
 //!         --test tryst_front -- --ignored --nocapture
 
 mod bare;
+#[path = "front/programs.rs"]
+mod programs;
 mod random;
 
 use std::fmt::Write;
@@ -260,7 +262,8 @@ fn some_files() {
 }
 
 /// The constants of `known.tst` are the numbers its lists give: each word
-/// stands beside its constant, or is a keyword's name.
+/// stands beside its constant, or is a keyword's name. The last are the
+/// registers, which have none.
 #[test]
 fn the_known_numbers() {
     let path = root().join("tryst/compiler/front/known.tst");
@@ -275,8 +278,10 @@ fn the_known_numbers() {
         let word = word.trim().strip_prefix("// ").map_or(name.to_lowercase(), str::to_string);
         Some((number.parse().ok()?, word))
     });
+    let (words, registers) = words.split_at(112);
     assert_eq!(constants.collect::<Vec<_>>(), words);
-    assert_eq!(words.len(), 91);
+    assert!(registers.iter().all(|(_, r)| detrytus_core::isa::reg_number(r).is_some()));
+    assert_eq!(registers.len(), 42);
 }
 
 /// Forms that are easy to get wrong. The second tryte of a wide character
@@ -548,6 +553,13 @@ fn many_broken_sources() {
     break_some(3000);
 }
 
+/// The cases CASES names the directory of.
+fn cases() -> Vec<String> {
+    let dir = std::env::var("CASES").expect("CASES names the directory");
+    let read = |f: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(f.unwrap().path());
+    std::fs::read_dir(dir).unwrap().map(|f| read(f).unwrap()).collect()
+}
+
 /// The files of one kept case: a program's, or a text by itself.
 fn sources_of(case: &str) -> Sources {
     let mut out = Vec::new();
@@ -566,11 +578,7 @@ fn sources_of(case: &str) -> Sources {
 #[test]
 #[ignore = "takes the cases TRYST_CASES kept, from CASES"]
 fn every_case() {
-    let dir = std::env::var("CASES").expect("CASES names the directory");
-    let mut programs = Vec::new();
-    for f in std::fs::read_dir(dir).unwrap() {
-        programs.push(sources_of(&std::fs::read_to_string(f.unwrap().path()).unwrap()));
-    }
+    let programs: Vec<Sources> = cases().iter().map(|c| sources_of(c)).collect();
     let is_refused = |p: &&Sources| p.iter().any(|s| parsed(s, 0).is_err());
     let refused = with_stack(|| programs.iter().filter(is_refused).count());
     println!("{} cases, {refused} of them refused", programs.len());

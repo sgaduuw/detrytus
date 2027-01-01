@@ -76,6 +76,9 @@ impl Parser {
         Ok(())
     }
 
+    // Ends it: the names and the tree of every file.
+    pub fn done(sink self) -> (Names, Tree) { (self.names, self.tree) }
+
     // The token `n` ahead.
     pub fn peek(self, n: Word) -> Option[Tok] {
         if self.pos + n < self.toks.len() { Some(self.toks[self.pos + n].tok) } else { None }

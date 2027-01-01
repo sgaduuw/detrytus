@@ -5,6 +5,7 @@
 pub mod fault;
 pub mod known;
 pub mod lex;
+pub mod load;
 pub mod parse;
 pub mod paths;
 pub mod rows;

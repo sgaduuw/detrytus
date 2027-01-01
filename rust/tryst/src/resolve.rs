@@ -71,7 +71,7 @@ pub enum Def {
 }
 
 /// A file read and parsed, with its module's place in the program.
-pub(crate) struct LoadedModule {
+pub struct LoadedModule {
     pub path: Path,
     pub file: String,
     /// The line of its `mod` item in the parent's file; 0 for the root.
