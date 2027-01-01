@@ -1,6 +1,6 @@
-//! Loading a program's files: the root, and a file for each `mod name;`
-//! (docs/tryst.md section 6), then each crate named to the compiler, its
-//! root and its `mod`s likewise (section 27).
+//! Loading a program's files: the root and that of each crate named to
+//! the compiler (docs/tryst.md section 27), then a file for each
+//! `mod name;` (section 6) in the order those are met.
 //!
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
@@ -18,7 +18,7 @@ use crate::{Error, Options, resolve::LoadedModule};
 /// The library that ships with the compiler (docs/tryst.md section 17),
 /// loaded after the program's own files: each file's name and text, all
 /// of them the one module `prelude`.
-const LIBRARY: &[(&str, &str)] = &[
+pub const LIBRARY: &[(&str, &str)] = &[
     ("prelude.tst", include_str!("prelude.tst")),
     ("library/heap.tst", include_str!("library/heap.tst")),
     ("library/vec.tst", include_str!("library/vec.tst")),
@@ -42,7 +42,12 @@ pub fn load_with(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Program,
     load_for(root, crates, &Options::default())
 }
 
-/// The same for a build with the options `opts`, which only a case kept
+/// The files that reads, before their names are resolved.
+pub fn files(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<LoadedModule>, Error> {
+    load_modules(root, crates, &mut Case::new(root, crates, &Options::default()))
+}
+
+/// `load_with` for a build with the options `opts`, which only a case kept
 /// of it tells.
 pub(crate) fn load_for(
     root: &FsPath,
@@ -139,7 +144,7 @@ fn is_public(item: &Item) -> bool {
 
 /// An item's name and line; `None` for an `impl`, which has none. A
 /// `use` names what it brings in.
-fn item_name(item: &Item) -> Option<(&String, usize)> {
+pub fn item_name(item: &Item) -> Option<(&String, usize)> {
     Some(match item {
         Item::Trait(t) => (&t.name, t.line),
         Item::Fn(f) => (&f.name, f.line),
@@ -184,8 +189,8 @@ struct Pending {
     origin: Option<Origin>,
 }
 
-/// Every file, the root first, then in the order `mod` items name them,
-/// then each crate's the same way. Expression ids run on from one file to
+/// Every file: the root and each crate's, then those `mod` items name, in
+/// the order the items are met, and the library's last. Expression ids run on from one file to
 /// the next, so each is unique in the program.
 fn load_modules(
     root: &FsPath,

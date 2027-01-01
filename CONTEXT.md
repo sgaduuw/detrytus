@@ -11950,3 +11950,33 @@ is the whole tree and the tokens of the largest file.
 second file of a program, where the numbers go on; a struct literal in
 brackets inside a condition; many things side by side, where only nesting
 was tried; and a part that did not count for its expression's height.
+
+### 2027-01-01 · The compiler in Tryst: a program's files
+
+`tryst/compiler/front/load.tst` reads what `rust/tryst/src/load.rs` reads,
+in its order: the root and each crate's, then what their `mod`s name as
+those are met, level by level, and the library last. That order decides
+which of two errors is the one reported.
+
+- **The list of modules is also the list of what is still to be read.** A
+  module's place in it is its number, and is what tells it from another.
+  Its file's name does not: a program may have a `library/vec.tst` too.
+- **The library comes from a directory the caller names,** through the
+  same trait as all files, where the Rust has it in itself. Its errors
+  still name `library/vec.tst` alone, as the Rust's do.
+- **With a crate given, the library is read twice,** as in the Rust: a
+  crate may not have a name of the library's, which is said before any
+  file is read, and the library's nodes are numbered last. That costs
+  some 16 M steps, a ninth of a second.
+- **The built-in names and the registers are numbers in `known.tst`** from
+  here on, since a crate may not have one. No name may be a register's,
+  which the next pass asks of every one.
+
+MEASURED, the library included: the assembler is 5,573 lines, which take
+13,900 steps and some 170 trytes of heap each, and the front end's test program
+12,800 and as much on 9,315 lines.
+
+**The quick tests have a library of a few lines.** An unoptimised build
+runs some 3 M steps a second, so the real one takes seven seconds to
+read, for every program. With it the new tests took 340 s. The real one is
+read in the optimised run.

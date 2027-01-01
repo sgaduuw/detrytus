@@ -140,7 +140,8 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 
 ### Task 4: files and names
 
-- [ ] `load`: modules, crates, the library; the order items come in. `resolve`: paths, generics, impls, locals, captures.
+- [x] `load`: modules, crates, the library; the order items come in. A pull request of its own.
+- [ ] `resolve`: paths, generics, impls, locals, captures.
 - [ ] Compared: what each name stands for, the items in order, errors. A program's own `library/vec.tst` and the library's stay apart.
 
 ### Task 5: types, constants and items

@@ -5,9 +5,10 @@
 // Before each source is a line with its length, and 1 if it is another
 // file of the same program or 0 for a new one. The disk's task is 0 to
 // write the tokens, the tree and a walk of it, a line each, or what is
-// refused; and 1 only to measure.
+// refused; and 1 only to measure. Task 2 is another: programs.tst.
 
 mod cost;
+mod programs;
 mod tokens;
 mod tree;
 
@@ -47,6 +48,13 @@ fn main() {
     let name = String::of(disk.first());
     let Ok(source) = disk.read(name[..]) else { panic("no first file"); };
     let s = source[..];
+    let end: [Tryte; 1] = [-9841];
+    if disk.task == 2 {
+        programs::programs(inout disk, name[..], s, inout out);
+        out.write(end[..]);
+        out.finish();
+        return;
+    }
     // Reading took the file's size twice. What is free again is kept from
     // use, so that the heap's top says what the trees took.
     let mut hole: Vec[Tryte] = Vec::new();
@@ -84,7 +92,6 @@ fn main() {
         }
         write(inout out, "{} {} {}\n", p.toks.len(), p.tree.nodes.len(), spent);
     }
-    let end: [Tryte; 1] = [-9841];
     write(inout out, "heap {}{}", heap() - before, end[..]);
     out.finish();
 }

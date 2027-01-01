@@ -275,7 +275,7 @@ fn include_path(s: [Tryte], includer: [Tryte]) -> Option[String] {
 }
 
 // Where the last part of a path starts.
-fn file_name(path: [Tryte]) -> Word {
+pub fn file_name(path: [Tryte]) -> Word {
     let mut at = path.len();
     while at > 0 && (path[at - 1] != '/' || text::inside(path, at - 1)) { at -= 1; }
     at

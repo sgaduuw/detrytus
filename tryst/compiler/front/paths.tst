@@ -1,6 +1,8 @@
 // Paths as numbers: each distinct one, `a::b::c`, is held once, as the
 // path before its last name and that name.
 
+use asm::names::Names;
+
 pub const NO_PATH: Word = -1;       // before a path's first name
 
 #[derive(Copy, Clone)]
@@ -32,6 +34,19 @@ impl Paths {
     pub fn before(self, id: Word) -> Word { self.entries[id].before }
 
     pub fn name(self, id: Word) -> Word { self.entries[id].name }
+
+    // As it is written.
+    pub fn text(self, names: Names, path: Word) -> String {
+        let mut parts: Vec[Word] = Vec::new();
+        let mut at = path;
+        while at != NO_PATH { parts.push(self.name(at)); at = self.before(at); }
+        let mut out = String::new();
+        while let Some(name) = parts.pop() {
+            if !out.is_empty() { out.append("::"); }
+            out.append(names.text(name));
+        }
+        out
+    }
 
     fn place(self, before: Word, name: Word) -> Word {
         let size = self.table.len();
