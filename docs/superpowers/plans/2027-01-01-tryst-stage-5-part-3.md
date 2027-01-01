@@ -17,8 +17,8 @@ On detrytus `de1decaf`, 2027-01-01, with an allocator that counts, by the design
 | Input | Source lines, library included | Assembly lines | Held before lowering, M trytes | Finished lines, M trytes | Most for one function, M trytes |
 |---|---:|---:|---:|---:|---:|
 | `tryst/asm` | 5,569 | 36,393 | 4.3 | 2.7 | 0.4 |
-| fsd with tryfs | 22,400 | 27,099 | 11.8 | 2.0 | 0.3 |
-| tryfs, its tests built in | 16,900 | 174,635 | 10.8 | 9.8 | 1.9 |
+| fsd with tryfs | 20,492 | 27,099 | 11.8 | 2.0 | 0.3 |
+| tryfs, its tests built in | 17,302 | 174,635 | 10.8 | 9.8 | 1.9 |
 
 - **The compiler will make about ten lines of assembly for each of its own,** as `tryst/asm` does (36,393 for 3,635). That is the design's worse case, not the kernel's two. At some 25,000 lines it makes about 250,000 (REASONED).
 - **What the Rust holds for finished code can be halved.** It keeps a `String` for each line, 56 to 74 trytes a line, and at the end joins them into a second copy. The text alone is 29 to 30 (MEASURED).
@@ -30,7 +30,7 @@ On detrytus `de1decaf`, 2027-01-01, with an allocator that counts, by the design
 Approving this plan accepts these. Each settles something the design left open, or departs from it.
 
 1. **Limits, each checked as soon as it can be measured, on `tryst/asm` and on tryfs with its tests.** A pull request that passes one stops for the owner's word.
-   - At most 900 trytes for each source line, the library's included, for everything held before the lowering. The Rust's takes 530 to 770.
+   - At most 900 trytes for each source line, the library's included, for everything held before the lowering. The Rust's takes 580 to 770.
    - At most 35 trytes of finished code for each line of assembly.
    - At most 4 M trytes more while one function is lowered.
    - At most 320,000 steps for each line of assembly, of which the back end 220,000. At 250,000 lines that is 80 G steps, just over nine minutes at the 144 M a second measured for the assembler; the design's goal is under ten. The assembler took one step for five host instructions, so there is room, but that ratio is not the compiler's.
