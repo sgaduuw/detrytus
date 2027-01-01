@@ -58,8 +58,8 @@ fn main() {
         words.insert(format("{}-{}", day(i % 7), i), i);
     }
     list[..].sort_by(fn(a, b) b <=> a);
-    let mut big: [Word; 9000] = [1; 9000];
-    big[list[0].abs() % 9000] = 5;
+    let mut big: [Word; 8000000] = [1; 8000000];          // a frame no immediate holds
+    big[list[0].abs() % 8000000] = 5;
     let mut shapes: Vec[Shape] = Vec::new();
     shapes.push(Shape::Ring { r: mean([1.0, 2.5][..]), n: 7 });
     shapes.push(Shape::Text(String::of("text")));

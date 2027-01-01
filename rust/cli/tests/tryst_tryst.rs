@@ -224,18 +224,22 @@ fn ten_of_a_kind() {
         "fn id(x: Word) -> Word {{ if x > 1000 {{ panic(\"far\"); }} id_(x) }}\n\
          fn id_(x: Word) -> Word {{ if x < 0 {{ return id(-x); }} x + 1 }}\n\
          fn spilled(n: Word) -> Word {{\n{}{}    0{}\n}}\n\
-         struct Big {{ a: [Word; 9000], {} }}\n\
-         fn far(inout b: Big) {{\n{}}}\n\
-         static mut B: Big = Big {{ a: [0; 9000], {} }};\n\
-         fn main() {{ unsafe {{ far(inout B); println(\"{{}}\", spilled(B.b3)); }} }}\n",
+         struct Big {{ a: [Word; 8000000], {} }}\n\
+         fn far(b: *mut Big) {{ unsafe {{\n{}}} }}\n\
+         fn main() {{ far(3 as *mut Big); println(\"{{}}\", spilled(3)); }}\n",
         list(&|i| format!("    let v{i} = id(n + {i});\n")),
         list(&|i| format!("    let w{i} = id(v{i} * v{});\n", (i * 7 + 3) % 40)),
         list(&|i| format!(" + v{i} * w{i}")),
         list(&|i| format!("b{i}: Word, ")),
-        list(&|i| format!("    b.b{i} = b.b{} + {i};\n", (i * 7 + 3) % 40)),
-        list(&|i| format!("b{i}: {i}, ")),
+        list(&|i| format!("    (*b).b{i} = {i};\n")),
     );
     let functions = functions_of_text("ten", &text);
+    // A far offset is built by `li`, and a spilled value is loaded again.
+    let count = |name: &str, what: &str| {
+        let f = functions.iter().find(|f| f.name.ends_with(name)).unwrap();
+        f.code.as_ref().unwrap().iter().filter(|l| l.trim_start().starts_with(what)).count()
+    };
+    assert!(count("far", "li ") >= 10 && count("spilled", "lw ") >= 10);
     compare(&[&functions]).unwrap_or_else(|e| panic!("{e}"));
 }
 
