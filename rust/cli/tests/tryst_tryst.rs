@@ -31,6 +31,9 @@ use detrytus_tc::alloc::watch::{Seen, watched};
 use detrytus_tryst::{Options, compile_watched};
 use random::Random;
 
+/// Each crate's name and root.
+type Crates = Vec<(String, PathBuf)>;
+
 /// The back end in Tryst, compiled once.
 fn program() -> &'static Program {
     static PROGRAM: OnceLock<Program> = OnceLock::new();
@@ -132,7 +135,7 @@ fn after<'a>(got: &'a str, f: &Seen) -> Result<&'a str, String> {
 
 /// A program the compiler's tests compile, written into `dir`: its root,
 /// its crates and its options. None for one that is only lexed.
-fn unpack(case: &str, dir: &Path) -> Option<(PathBuf, Vec<(String, PathBuf)>, Options)> {
+fn unpack(case: &str, dir: &Path) -> Option<(PathBuf, Crates, Options)> {
     let mut opts = Options::default();
     let (mut crates, mut root) = (Vec::new(), None);
     let mut rest = case;
@@ -252,7 +255,7 @@ fn ten_of_a_kind() {
 }
 
 /// What the back end cleans up, in a function small enough to copy, whose
-/// cost shows it: a `tins` nothing reads, a far offset that folds into
+/// cost shows it: a `tins` nothing reads, two alike into different words, a far offset that folds into
 /// reach, and two offsets whose sum no word holds. And a call, a jump to
 /// the return and a tail call, which keeps `ra` with no other register.
 #[test]
@@ -260,6 +263,12 @@ fn small_ones() {
     let programs = [
         "fn f(a: Word, b: Word) -> Word { let x = builtin::tins(a, b, 0, 3); a + b }\n\
          fn main() { println(\"{}\", f(3, 4)); }\n",
+        "fn f(a: Word, b: Word, c: Word) -> Word {\n\
+             let x = builtin::tins(a, b, 0, 3);\n\
+             let y = builtin::tins(c, b, 0, 3);\n\
+             x * y\n\
+         }\n\
+         fn main() { println(\"{}\", f(3, 4, 5)); }\n",
         "struct Big { a: [Word; 8000000], b: Word }\n\
          fn g(p: Word) -> Word { unsafe { let q = (p - 3000000) as *mut Big; (*q).b } }\n\
          fn main() { println(\"{}\", g(3)); }\n",

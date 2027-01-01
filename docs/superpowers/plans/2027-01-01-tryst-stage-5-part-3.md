@@ -129,8 +129,8 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 - [x] `back/`: lines, clean-up and folding, liveness, merging copies, colouring, spilling, the frame and its probes, tail calls, cold blocks, inlining.
 - [x] The order of registers: a function with ten spills and one with ten far offsets, whose assembly differs if they are ordered by number.
 - [x] Labels in `asm` text: nothing to do, as Tryst's lowering writes no such text.
-- [x] Compared on every function of every program and case, in release: no difference in 1,755 programs, 25,054 functions, and by hand in trylobite's 90 programs, 13,560 functions. The functions of Trice's and `ll`'s tests too, but for those with instructions Tryst never writes: `ll`'s files in CI, Trice's by hand.
-- [x] Steps and memory against decision 1, with a profile: at most 16,700 steps a line on programs people wrote, of 220,000 allowed; at most 3.7 M trytes of heap for a whole program's functions, of 4 M for one function. One function of thousands of plain statements passes both limits (CONTEXT.md, "The compiler's back end in Tryst").
+- [x] Compared on every function of every program and case, in release: no difference in 1,758 programs, 25,059 functions, and by hand in trylobite's 90 programs, 13,560 functions. The functions of Trice's and `ll`'s tests too, but for those with instructions Tryst never writes: `ll`'s files in CI, Trice's by hand.
+- [x] Steps and memory against decision 1, with a profile: 16,400 to 16,700 steps a line over each set of programs, 17,500 for `tryst/asm` and 21,900 for the back end itself, of 220,000 allowed; at most 3.7 M trytes of heap for a whole program's functions, of 4 M for one function. One function of hundreds to thousands of plain statements exceeds these limits (CONTEXT.md, "The compiler's back end in Tryst").
 
 ### Task 3: tokens and the tree
 

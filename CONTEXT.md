@@ -11862,14 +11862,15 @@ the place to learn that.
 
 MEASURED, on the functions of 1,758 programs of the compiler's tests, and
 of every Tryst program of trylobite, 90 with its tests: 16,400 to 16,700
-steps for a line of assembly. The most heap for a whole program's
+steps for a line of assembly over each set as a whole. Single programs
+differ: the assembler takes 17,500, this back end 21,900. The most heap for a whole program's
 functions is 3.7 M trytes beside the text, for one of 48,000 lines, and
 3.0 M for the file system's tests, 145,000 lines.
 
 **Those figures are of programs people wrote, not a bound.** Two shapes
-cost far more, and both grow with the square of one function's length
-(MEASURED on `fn main` with V variables and N statements
-`a = a * b`):
+cost far more a line, the longer one function is (MEASURED on `fn main`
+with V variables and the statements `v[i % V] = v[i % V] * v[(7 * i + 1)
+% V]` for i below N; which are multiplied matters much):
 
 | V | N | lines of assembly | steps a line | heap, M trytes |
 |---|---|---|---|---|
@@ -11878,10 +11879,11 @@ cost far more, and both grow with the square of one function's length
 | 100 | 1,000 | 4,047 | 202,000 | 11.0 |
 | 200 | 2,000 | 8,447 | 284,000 | 36.4 |
 
-With few variables it is the merging: each merge marks all that is beside
+With few variables the steps grow with nearly the square of N, by the
+merging: each merge marks all that is beside
 the larger class (`mark_near`), where the Rust looks a pair up in a set.
-A set of pairs here would mend that. With many it is the graph: each value
-made has all that is live beside it, and the Rust's graph grows the same
+A set of pairs here would mend that. With many the heap grows with V times N, by the graph: each
+value made has all that is live beside it, and the Rust's graph grows the same
 way. Generated code may look like this; if it comes to matter, start
 there.
 
