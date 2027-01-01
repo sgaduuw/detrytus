@@ -268,8 +268,12 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         let map = map::lines(&reserved).map_err(|i| {
             let (id, s) = reserved_at[i];
             let file = &t.program.meta[id.0].file;
-            let most = crate::types::SIZE_MOST;
-            Error::new(file, s.line, format!("the statics of zeros come to more than a word can count, {most} trytes, with `{}`", s.name))
+            let message = format!(
+                "the zeros of `{}` leave no address for the program: it would begin past {}, the largest word",
+                s.name,
+                crate::types::SIZE_MOST
+            );
+            Error::new(file, s.line, message)
         })?;
         code.splice(1..1, map);
     }

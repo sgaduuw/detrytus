@@ -246,10 +246,10 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
                 i = end;
             }
             let text: String = chars[start..i].iter().collect();
-            if !readable(&text) {
-                return Err("float literal's exponent is too large".into());
+            match readable(&text) {
+                true => Ok(Tok::Float(text)),
+                false => Err("float literal's exponent is too large".into()),
             }
-            Ok(Tok::Float(text))
         } else {
             let text: String = chars[start..i].iter().collect();
             integer(text.parse().ok())
@@ -258,11 +258,11 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
     if chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
         return Err("bad number".into());
     }
+    // That a number is too large is said only of one that is well formed.
     Ok((tok?, i))
 }
 
-/// An integer literal of the value `v`, `None` if past an `i128`. That it
-/// is too large is said only of one that is well formed.
+/// An integer literal of the value `v`, `None` if past an `i128`.
 fn integer(v: Option<i128>) -> Result<Tok, String> {
     v.filter(|v| v.abs() <= DWORD_MAX).map(Tok::Int).ok_or(TOO_BIG.into())
 }
@@ -547,6 +547,14 @@ mod tests {
                     assert_eq!(err(&text).message, TOO_BIG, "{text}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_malformed_float_is_that_however_long() {
+        for n in [1, 18, 19, 400] {
+            let text = format!("1.5e{}", "9".repeat(n));
+            assert_eq!(err(&format!("{text}z")).message, "bad number", "{n}");
         }
     }
 

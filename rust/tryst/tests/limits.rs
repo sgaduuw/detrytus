@@ -41,8 +41,14 @@ fn zero_statics_past_a_word_together_are_refused_at_the_one_too_many() {
     assert_eq!(line, 3, "{message}");
     assert_eq!(
         message,
-        "the statics of zeros come to more than a word can count, 3812798742493 trytes, with `B`"
+        "the zeros of `B` leave no address for the program: it would begin past 3812798742493, the largest word"
     );
+    // So is one alone, if the stack below it leaves too little.
+    let (line, message) = refused_at(
+        "static A: [Tryte; 3812797600000] = [0; 3812797600000];\nfn main() -> Word { A[1] as Word }",
+    );
+    assert_eq!(line, 1);
+    assert!(message.starts_with("the zeros of `A` leave no address"), "{message}");
     // One of them has an address, if more than any RAM holds.
     compiled("static A: [Word; 1000000000000] = [0; 1000000000000];\nfn main() -> Word { A[1] }");
 }

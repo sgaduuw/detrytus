@@ -12,7 +12,7 @@
 
 ## What was measured for this plan
 
-On detrytus `de1decaf`, 2027-01-01, with an allocator that counts, by the design's rules for turning bytes into trytes. `tryst/asm` is the nearest thing there is to the compiler: a program of the same kind, ported the same way.
+On detrytus `de1decaf`, 2027-01-01, with an allocator that counts, by the design's rules for turning bytes into trytes. `tryst/asm` is the nearest thing there is to the compiler: a program of the same kind, ported the same way. Source lines are those of the files read, where the design's table counts whole directories.
 
 | Input | Source lines, library included | Assembly lines | Held before lowering, M trytes | Finished lines, M trytes | Most for one function, M trytes |
 |---|---:|---:|---:|---:|---:|
@@ -36,9 +36,9 @@ Approving this plan accepts these. Each settles something the design left open, 
    - At most 320,000 steps for each line of assembly, of which the back end 220,000. At 250,000 lines that is 80 G steps, just over nine minutes at the 144 M a second measured for the assembler; the design's goal is under ten. The assembler took one step for five host instructions, so there is room, but that ratio is not the compiler's.
 2. **Six small changes to the Rust first,** so that the two can agree without numbers wider than a `DWord` or tables of Unicode. Each changes only what an absurd program gets.
    - A type's size fits a `Word`, 3,812,798,742,493 trytes. Today the limit is all of memory, twice that, which no `Word` can hold.
-   - So does everything the program lays out together. Today two statics that each fit give a `tryst$program` of 6,000,004,792,812, past a `Word` (MEASURED).
+   - So does the address a program begins at, above its statics of zeros. Today two statics that each fit give a `tryst$program` of 6,000,004,792,812, past a `Word` (MEASURED).
    - A function's frame is at most 59,049 pages, all the RAM detrytus gives by default. Today `let a: [Word; 2000000000000] = [0; 2000000000000];` keeps the compiler busy past five minutes, since it writes a store for each page of the frame (MEASURED; 200 million words give 89,445 lines). Trice and `ll` use the same back end and get the same limit.
-   - A malformed number is `bad number` however long it is. Today it is `literal does not fit a dword` from about 39 digits on, where the Rust's own numbers end.
+   - A malformed number, a float's exponent included, is `bad number` however long it is. Today it is `literal does not fit a dword` from about 39 digits on, where the Rust's own numbers end.
    - A tuple field too large to exist is `a tuple has fewer elements than that` however large. Today it changes at the same point.
    - An error that quotes a character shows it as it is, a control character as an escape, and adds the number of one past ASCII: `unexpected character 'é' (U+00E9)`, since a no-break space looks like nothing. Today the Rust looks up in its Unicode tables whether to escape it, as it does a lone accent.
 3. **The back end goes first, before the front.** The design has the passes in the order they run. But the back end is most of the time, and time is the larger risk left. It can also be compared without any other pass: a program's functions, as the Rust's lowering hands them over, go in, callees first, and their assembly comes out. If it is too slow, we know after the second pull request and not the ninth.
@@ -49,7 +49,7 @@ Approving this plan accepts these. Each settles something the design left open, 
 ## Global Constraints
 
 - **The Rust is the reference.** Where the Tryst differs, the Tryst is wrong. A bug found in the Rust is fixed in both, in a pull request of its own.
-- **For every input: the same assembly and the same warnings in the same order, or the same error** with its file, line and message. Left out are the host's own words for a file it cannot read, and running out of memory.
+- **For every input: the same assembly and the same warnings in the same order, or the same error** with its file, line and message. Left out are the host's own words for a file it cannot read, and running out of memory, which a static of 10^12 ones does in the Rust too.
 - No input panics the Tryst compiler or runs it out of stack: an expression 1,000 levels deep compiles, one of 1,001 gives the Rust's message. Out of memory is a message.
 - No new optimisation, no change to the language. What the port finds missing is written down for the owner.
 - No `unsafe` outside the bare test program, unless a limit cannot be met without it. Then it is brought to the owner.
@@ -100,7 +100,7 @@ The compiler needs three things the assembler has: a float literal's value, the 
 
 **What is compared:**
 
-- **Every source the compiler's own tests use,** refused ones included. With `TRYST_CASES=DIR` set, the compiler's entry points keep a copy of the files they read, with the crates, section and options they were given. So a new test is a new case without being listed anywhere. Tests that call the lexer on text have that text kept too. There are 3,724 cases, 3,330 of them programs (MEASURED 2027-01-01).
+- **Every source the compiler's own tests use,** refused ones included, but for the few refused before a file is read. With `TRYST_CASES=DIR` set, the compiler's entry points keep a copy of the files they read, with the crates, section and options they were given. So a new test is a new case without being listed anywhere. Tests that call the lexer on text have that text kept too. There are 3,724 cases, 3,330 of them programs (MEASURED 2027-01-01).
 - **Every Tryst program of the repository,** and by hand before each pull request those of trylobite, sections and `--checks` builds among them.
 - **Broken sources:** a seeded test takes out, doubles or exchanges one token of a good program at a time, and compares the two answers.
 

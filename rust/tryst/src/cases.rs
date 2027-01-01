@@ -31,7 +31,7 @@ pub(crate) struct Case {
 }
 
 fn dir() -> Option<OsString> {
-    std::env::var_os("TRYST_CASES")
+    std::env::var_os("TRYST_CASES").filter(|d| !d.is_empty())
 }
 
 impl Case {
@@ -41,21 +41,19 @@ impl Case {
         if case.dir.is_none() {
             return case;
         }
-        let mut head = String::new();
         if opts.tests {
-            head.push_str("tests\n");
+            case.text += "tests\n";
         }
         if opts.checks {
-            head.push_str("checks\n");
+            case.text += "checks\n";
         }
         if let Some(prefix) = &opts.section {
-            head.push_str(&format!("section {prefix}\n"));
+            case.text += &format!("section {prefix}\n");
         }
         for (name, path) in crates {
-            head.push_str(&format!("crate {name} {}\n", case.shown(path)));
+            case.text += &format!("crate {name} {}\n", case.shown(path));
         }
-        head.push_str(&format!("root {}\n", case.shown(root)));
-        case.text = head;
+        case.text += &format!("root {}\n", case.shown(root));
         case
     }
 
