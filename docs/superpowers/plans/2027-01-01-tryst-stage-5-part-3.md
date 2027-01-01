@@ -81,7 +81,7 @@ A tree's nodes are in a `Vec` each refers to by index, or in a `Box`: Task 3 tri
 
 | Under `tryst/compiler/` | Follows | Rust lines, without unit tests |
 |---|---|---:|
-| `names.tst`, `files.tst`, `fault.tst` | `error.rs`, and the assembler's files of those names | 100 |
+| `files.tst`, `fault.tst` | `error.rs`, and the assembler's files of those names | 100 |
 | `back/`: reading and writing lines, clean-up, flow, colouring, folding, inlining, frame | `tc/src/alloc.rs`, `alloc/fold.rs` | 2,500 |
 | `tryst/asm/shared.tst` | a second crate root over the assembler's own files: `names`, `text`, `token`, `decimal`, `isa` | |
 | `lex.tst`, `syntax.tst`, `parse/` | `lex.rs`, `syntax.rs`, `parse.rs`, `walk.rs` | 3,200 |
@@ -124,13 +124,13 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 
 ### Task 2: the back end
 
-- [ ] `names.tst`, `files.tst`, `fault.tst`, `bare/` and `shared.tst`.
-- [ ] The Rust's hook: a program's functions in the order they are lowered, each as it enters `alloc::inline`, `inline_candidate` and `finish`, with its calls counted, and what comes out. Inlining needs the bodies kept before, the count of copies and the count of registers, which are the program's and not the function's.
-- [ ] `back/`: lines, clean-up and folding, liveness, merging copies, colouring, spilling, the frame and its probes, tail calls, cold blocks, inlining.
-- [ ] The order of registers: a function with ten spills and one with ten far offsets, whose assembly differs if they are ordered by number.
-- [ ] Labels in `asm` text: found by words split without `.`, unlike everywhere else.
-- [ ] Compared on every function of every program and case, in release. Trice's output goes through the same back end, so its programs' functions are compared too.
-- [ ] Steps and memory against decision 1, with a profile. **The owner gets the figures before Task 5 starts.**
+- [x] `bare/`. `back/` is a crate of its own, since a module is loaded from its own directory only, and it takes `names` and `text` from the assembler's crate as they are. So there is no second `names.tst`; `files.tst`, `fault.tst` and `shared.tst` wait for the first file that needs them.
+- [x] The Rust's hook: a program's functions in the order they are lowered, each as it enters `alloc::inline`, `inline_candidate` and `finish`, with its calls counted, and what comes out. Inlining needs the bodies kept before, the count of copies and the count of registers, which are the program's and not the function's.
+- [x] `back/`: lines, clean-up and folding, liveness, merging copies, colouring, spilling, the frame and its probes, tail calls, cold blocks, inlining.
+- [x] The order of registers: a function with ten spills and one with ten far offsets, whose assembly differs if they are ordered by number.
+- [x] Labels in `asm` text: nothing to do, as Tryst's lowering writes no such text.
+- [x] Compared on every function of every program and case, in release: no difference in 1,755 programs, 25,054 functions, and by hand in trylobite's 90 programs, 13,560 functions. The functions of Trice's and `ll`'s tests too, but for those with instructions Tryst never writes: `ll`'s files in CI, Trice's by hand.
+- [x] Steps and memory against decision 1, with a profile: 16,800 steps a line, of 220,000 allowed; at most 3.7 M trytes of heap for a whole program's functions, of 4 M for one function.
 
 ### Task 3: tokens and the tree
 

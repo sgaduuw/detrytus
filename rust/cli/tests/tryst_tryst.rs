@@ -209,7 +209,7 @@ fn functions_of_text(name: &str, text: &str) -> Vec<Seen> {
 /// wide and float values, and what the library does with them.
 #[test]
 fn a_program() {
-    let functions = functions_of_text("program", include_str!("golden/back.tst"));
+    let functions = functions_of_text("program", include_str!("back.tst"));
     assert!(functions.iter().any(|f| f.before.as_ref().is_some_and(|b| b.copies > 0)));
     compare(&[&functions]).unwrap_or_else(|e| panic!("{e}"));
 }

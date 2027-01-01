@@ -55,6 +55,20 @@ jobs:
           git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/tryst rust/tc \
             rust/cli/tests/tryst_asm.rs ||
             cargo test --release -p detrytus-cli --test tryst_asm what_the_compiler_writes -- --ignored
+      # The same for the compiler in Tryst, as far as there is one: every
+      # program the Rust compiler's tests compile, kept by the first
+      # command for the second.
+      - name: Test the compiler in Tryst, release
+        if: runner.arch == 'X64'
+        timeout-minutes: 15
+        env:
+          CASES: ${{ runner.temp }}/cases
+        run: |
+          git diff --quiet HEAD^1 HEAD -- tryst rust/asm rust/core/src rust/tryst rust/tc \
+            rust/cli/tests/tryst_tryst.rs rust/cli/tests/bare ||
+            { mkdir -p "$CASES" &&
+              TRYST_CASES="$CASES" cargo test --release -p detrytus-tryst &&
+              cargo test --release -p detrytus-cli --test tryst_tryst -- --ignored --nocapture; }
       # std::time panics there, so a core change that reads the host's
       # clock or files unguarded shows up only in a browser (docs/wasm.md).
       - name: WebAssembly
