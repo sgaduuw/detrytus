@@ -19,6 +19,8 @@
 //! back end, and `many_random_ones`.
 
 mod bare;
+#[path = "random/functions.rs"]
+mod functions;
 mod random;
 
 use std::path::{Path, PathBuf};
