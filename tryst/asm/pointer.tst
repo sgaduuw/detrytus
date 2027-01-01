@@ -40,6 +40,20 @@ impl Pointers {
         }
     }
 
+    // Whether statement `i` says what section follows, or what gp holds
+    // there.
+    pub fn follow(inout self, ops: Operands, i: Word, inout section: Word, inout args: Vec[Operand]) -> bool {
+        let m = ops.source.stmts[i].mnemonic;
+        if m != names::SECTION && m != names::GP && m != names::NOGP { return false; }
+        ops.list(i, inout args);
+        if m == names::SECTION {
+            section = ops.source.names.find(ops.text(i, args[0])[..]);
+        } else {
+            self.set(section, i, args[..]);
+        }
+        true
+    }
+
     pub fn get(self, section: Word) -> Option[Pointer] { self.all.find(section).map(fn(k) self.all.values()[k]) }
 }
 

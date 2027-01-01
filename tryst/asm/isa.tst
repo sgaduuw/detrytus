@@ -53,20 +53,29 @@ pub const LOGIC: Word = 14;         // to 19: tmin and the other tables of two
 pub const BRANCH_ZERO: Word = 20;   // to 25: beqz and so on
 pub const BRANCH: Word = 26;        // to 31: beq and so on
 
+// What a c. mnemonic stands for (slots.tst): an instruction and, for each
+// of its operands, a letter, then 0.
 #[derive(Copy, Clone)]
-pub enum Mnemonic { Real(Op), Pseudo(Word), Unknown }
+pub struct Form { pub opcode: Word, pub takes: Word, pub args: [Tryte; 4], pub cond: Word }
+
+#[derive(Copy, Clone)]
+pub enum Mnemonic { Real(Op), Pseudo(Word), Slot(Form), Unknown }
 
 // What each name means, by its number, or NONE. One table for each use:
 // lt is an instruction and a condition, tmin a table and an instruction.
 pub struct Known {
     pub ops: Vec[Op],
-    mnemonics: Vec[Word],       // an index in `ops`, or below 0 a pseudo's: -1 - it
+    forms: Vec[Form],
+    // An index in `ops`; below 0 a pseudo's, -1 - it; or from SLOT down
+    // one in `forms`.
+    mnemonics: Vec[Word],
     pub registers: Vec[Word],
     pub csrs: Vec[Word],
     pub tables: Vec[Word],
 }
 
 const NONE: Word = -9841;
+const SLOT: Word = -100;
 
 pub fn get(t: Vec[Word], name: Word) -> Option[Word] {
     if name >= 0 && name < t.len() && t[name] != NONE { Some(t[name]) } else { None }
@@ -75,6 +84,27 @@ pub fn get(t: Vec[Word], name: Word) -> Option[Word] {
 fn set(inout t: Vec[Word], name: Word, v: Word) {
     while t.len() <= name { t.push(NONE); }
     t[name] = v;
+}
+
+// `t`, or none for -, with 0 after it.
+fn letters(t: [Tryte]) -> [Tryte; 4] {
+    let mut out: [Tryte; 4] = [0; 4];
+    for i in t.indices() { if t[i] != '-' { out[i] = t[i]; } }
+    out
+}
+
+// What the disassembler calls a register.
+pub fn register_name(r: Word) -> String {
+    match r {
+        0 => String::of("zero"),
+        -10 => String::of("gp"),
+        -11 => String::of("tp"),
+        -12 => String::of("ra"),
+        -13 => String::of("sp"),
+        _ if r > 6 => format("t{}", r - 7),
+        _ if r > 0 => format("a{}", r - 1),
+        _ => format("s{}", -1 - r),
+    }
 }
 
 // The names of `list` stand for `first` and up.
@@ -103,7 +133,7 @@ fn csr(ring: Word, access: Word, index: Word) -> Word { 6561 * ring + 2187 * acc
 impl Known {
     pub fn new(inout names: Names) -> Known {
         let mut k = Known {
-            ops: Vec::new(), mnemonics: Vec::new(), registers: Vec::new(), csrs: Vec::new(),
+            ops: Vec::new(), forms: Vec::new(), mnemonics: Vec::new(), registers: Vec::new(), csrs: Vec::new(),
             tables: Vec::new(),
         };
         count(inout names, inout k.mnemonics, "nop mv neg not sgn j call ret csrr csrw tabs li la tmap", -1, -1);
@@ -134,6 +164,19 @@ impl Known {
         k.add(inout names, "fence -35 I F fence.i -36 I - fence.vm -37 R st wfi -38 I - brk -39 I -");
         k.add(inout names, "cclean -40 R s cflush -41 R s cinval -42 R s");
         k.add(inout names, "tmove -45 R dst tfill -46 R dst bsum -49 R dst wsum -50 R dst");
+
+        // Operands it takes, and what the full one has for its own: a to c
+        // those, z r g the registers zero ra gp, S and G b(sp) and b(gp),
+        // J 0(a), < > the tables tmin tmax. Last a branch's condition.
+        k.add_forms(inout names, "c.nop 0 34 zz0 0 c.mv 2 34 ab0 0 c.sys 0 -30 - 0 c.tret 0 -31 - 0");
+        k.add_forms(inout names, "c.add 2 1 aab 0 c.sub 2 2 aab 0 c.cmp 2 9 aab 0 c.mul 2 3 aab 0");
+        k.add_forms(inout names, "c.min 2 10 aab 0 c.max 2 11 aab 0 c.tmin 2 19 aab< 0 c.tmax 2 19 aab> 0");
+        k.add_forms(inout names, "c.lw 2 -2 ab 0 c.sw 2 -4 ab 0 c.lt 2 -1 ab 0 c.st 2 -3 ab 0");
+        k.add_forms(inout names, "c.jr 1 -11 zJ 0 c.jalr 1 -11 rJ 0 c.j 1 -10 za 0 c.jal 1 -10 ra 0");
+        k.add_forms(inout names, "c.addi 2 34 aab 0 c.li 2 34 azb 0 c.lip 2 34 azb 0 c.shi 2 30 aab 0");
+        k.add_forms(inout names, "c.cmpi 2 35 aab 0 c.lwsp 2 -2 aS 0 c.swsp 2 -4 aS 0 c.lagp 2 34 agb 0");
+        k.add_forms(inout names, "c.lwgp 2 -2 aG 0 c.swgp 2 -4 aG 0 c.beqz 2 -12 azb 0 c.bnez 2 -12 azb 3");
+        k.add_forms(inout names, "c.beq 3 -12 abc 0 c.bne 3 -12 abc 3 c.blt 3 -12 abc -1 c.ble 3 -12 abc -2");
 
         numbered(inout names, inout k.registers, "r", -13, 13, -13, 1);
         numbered(inout names, inout k.registers, "a", 0, 5, 1, 1);
@@ -173,18 +216,30 @@ impl Known {
             let name = names.id(text::word(list, inout at));
             let opcode = parse_word(text::word(list, inout at)).unwrap();
             let format = text::word(list, inout at)[0];
-            let letters = text::word(list, inout at);
-            let mut syntax: [Tryte; 4] = [0; 4];
-            for i in letters.indices() { if letters[i] != '-' { syntax[i] = letters[i]; } }
+            let syntax = letters(text::word(list, inout at));
             set(inout self.mnemonics, name, self.ops.len());
             self.ops.push(Op { name: name, opcode: opcode, format: format, syntax: syntax });
+        }
+    }
+
+    fn add_forms(inout self, inout names: Names, list: [Tryte]) {
+        let mut at = 0;
+        while at < list.len() {
+            let name = names.id(text::word(list, inout at));
+            let takes = parse_word(text::word(list, inout at)).unwrap();
+            let opcode = parse_word(text::word(list, inout at)).unwrap();
+            let args = letters(text::word(list, inout at));
+            let cond = parse_word(text::word(list, inout at)).unwrap();
+            set(inout self.mnemonics, name, SLOT - self.forms.len());
+            self.forms.push(Form { opcode: opcode, takes: takes, args: args, cond: cond });
         }
     }
 
     pub fn mnemonic(self, name: Word) -> Mnemonic {
         match get(self.mnemonics, name) {
             Some(i) if i >= 0 => Mnemonic::Real(self.ops[i]),
-            Some(i) => Mnemonic::Pseudo(-1 - i),
+            Some(i) if i > SLOT => Mnemonic::Pseudo(-1 - i),
+            Some(i) => Mnemonic::Slot(self.forms[SLOT - i]),
             None => Mnemonic::Unknown,
         }
     }
@@ -228,6 +283,12 @@ fn place(field: Field, format: Tryte) -> (Word, Word) {
     }
 }
 
+// A field of a word in `format`, which has it.
+pub fn field(field: Field, format: Tryte, word: Word) -> Word {
+    let (low, width) = place(field, format);
+    builtin::remr(word >> low, 1 << width)
+}
+
 // A word being encoded, and the first field whose value does not fit.
 pub struct Encoding { op: Op, word: Word, misfit: Option[(Field, DWord)] }
 
@@ -257,10 +318,7 @@ impl Encoding {
         }
     }
 
-    fn get(self, field: Field) -> Word {
-        let (low, width) = place(field, self.op.format);
-        builtin::remr(self.word >> low, 1 << width)
-    }
+    fn get(self, f: Field) -> Word { field(f, self.op.format, self.word) }
 
     // What `decode` refuses. Its other rules are on fields no operand
     // sets, or on values nothing here can give.

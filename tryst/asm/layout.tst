@@ -12,10 +12,12 @@ use names::ALIGN;
 use names::ASCII;
 use names::ASSERT;
 use names::BALIGN;
+use names::COMPRESS;
 use names::EQU;
 use names::FLOAT;
 use names::GLOBAL;
 use names::GP;
+use names::NOCOMPRESS;
 use names::NOGP;
 use names::ORG;
 use names::PART;
@@ -31,6 +33,7 @@ use operands;
 use operands::Operand;
 use operands::Operands;
 use pseudo;
+use slots;
 use source;
 use source::Bad;
 use source::LABEL;
@@ -45,14 +48,20 @@ pub const MOST: DWord = 3812798742493;      // the largest word
 #[derive(Copy, Clone)]
 pub struct Place { loc: DWord, pub shift: DWord }
 
+// So that the first word is at 0.
+static START: Place = Place { loc: -1, shift: 0 };
+
 pub struct Layout {
     pub ops: Operands,
     // For each statement its address; for an instruction of two words 1
-    // more, since a word's address is a multiple of 3.
+    // more, since a word's address is a multiple of 3; and for one in the
+    // second slot of a word 1 less than that word's.
     pub places: Vec[Word],
     pub labels: Vec[Word],              // as they were bound
     pub sections: OrdMap[Word, Place],  // by name, but for the current one
     pub size: DWord,                    // of all that is emitted
+    pub slotted: Vec[bool],             // those that may go in a slot unasked
+    open: bool,                         // the statement before can share its word
     section: Word,
     at: Place,
     pointers: Pointers,
@@ -81,7 +90,10 @@ pub fn split(ops: Operands, name: Word) -> (Mnemonic, Word) {
         Mnemonic::Unknown => {
             let dot = operands::last(t, '.');
             if dot <= 0 { return (known, t.len()); }
-            (ops.known.mnemonic(ops.source.names.find(t[..dot])), dot)
+            match ops.known.mnemonic(ops.source.names.find(t[..dot])) {
+                Mnemonic::Slot(_) => (known, t.len()),      // these take none
+                m => (m, dot),
+            }
         }
         _ => (known, t.len()),
     }
@@ -161,19 +173,49 @@ impl Layout {
         let n = source.stmts.len();
         let mut places: Vec[Word] = Vec::new();
         places.try_reserve(n);
+        let ops = Operands { source: source, known: known, symbols: Symbols::new() };
+        let slotted = slots::compressible(ops);
         Layout {
-            ops: Operands { source: source, known: known, symbols: Symbols::new() },
+            ops: ops, slotted: slotted, open: false,
             places: places, labels: Vec::new(), sections: OrdMap::new(), size: 0,
-            section: names::TEXT, at: Place { loc: -1, shift: 0 }, pointers: Pointers::new(),
+            section: names::TEXT, at: START, pointers: Pointers::new(),
             pending: Vec::new(),
         }
     }
 
+    // The word a statement shares is that of the one before it.
+    pub fn second(self, i: Word) -> bool {
+        i < self.places.len() && self.ops.source.stmts[i].mnemonic >= names::DIRECTIVES && builtin::remr(self.places[i], 3) == -1
+    }
+
+    // Whether an instruction fits a slot is known only once all have
+    // their place, and without one that does not, those after it move. So
+    // this repeats until each fits. Fewer may go in one each time.
+    // ponytail: a chain of branches, each at the end of its reach over the
+    // next, takes a round for every few of them, in the Rust one too, and
+    // where things go depends on these rounds. Compiled code takes about 5.
     pub fn run(inout self) -> Result[(), Bad] {
+        self.round()?;
+        while slots::refuse(inout self) {
+            self.ops.symbols.clear();
+            self.places.truncate(0);
+            self.labels.truncate(0);
+            self.sections = OrdMap::new();
+            self.pointers = Pointers::new();
+            self.size = 0;
+            self.section = names::TEXT;
+            self.at = START;
+            self.open = false;
+            self.round()?;
+        }
+        Ok(())
+    }
+
+    fn round(inout self) -> Result[(), Bad] {
         let mut args: Vec[Operand] = Vec::new();
         for i in 0..self.ops.source.stmts.len() {
             let s = self.ops.source.stmts[i];
-            if self.ops.source.items.len() > s.first && source::kind(self.ops.source.items[s.first]) == LABEL {
+            if self.ops.source.end(i) > s.first && source::kind(self.ops.source.items[s.first]) == LABEL {
                 self.pending.push(i);
             }
             // Where a statement that is not emitted would go, nobody asks.
@@ -203,6 +245,8 @@ impl Layout {
     }
 
     fn lay(inout self, i: Word, mnemonic: Word, inout args: Vec[Operand]) -> Result[(), Bad] {
+        let open = self.open;
+        self.open = false;
         if mnemonic >= names::DIRECTIVES {
             let (m, dot) = split(self.ops, mnemonic);
             let long = match m {
@@ -211,15 +255,26 @@ impl Layout {
                     if self.pointers.get(self.section).is_some() && dot == self.ops.source.names.text(mnemonic).len()
                         && pointer::applies(self.ops, i, m, args[..])
                     {
-                        return self.lay_words(i, 1, false);
-                    }
-                    match pseudo::long(self.ops, p, args[..]) {
-                        Ok(long) => long,
-                        Err(w) => return Err(bad(i, self.ops.message(i, args[1], w))),
+                        false
+                    } else {
+                        match pseudo::long(self.ops, p, args[..]) {
+                            Ok(long) => long,
+                            Err(w) => return Err(bad(i, self.ops.message(i, args[1], w))),
+                        }
                     }
                 }
                 _ => false,
             };
+            let share = match m {
+                Mnemonic::Slot(_) => true,
+                _ => self.slotted[i] && !long,
+            };
+            // A label starts a new word: nothing branches to a second slot.
+            if share && open && self.pending.len() == 0 {
+                self.places[i] = self.places[i - 1] - 1;
+                return Ok(());
+            }
+            self.open = share;
             return self.lay_words(i, if long { 2 } else { 1 }, long);
         }
         self.ops.list(i, inout args);
@@ -297,6 +352,7 @@ impl Layout {
                 if n < 1 { return Err(format(".balign takes a positive number, not {}", n)); }
                 self.at.loc = address(up(self.at.loc, n))?;
             }
+            COMPRESS | NOCOMPRESS => expect(self.ops, i, args, 0)?,
             GP | NOGP => self.pointers.set(self.section, i, args),
             // .assert is checked once every symbol is known, and an
             // .include has become what it includes.
