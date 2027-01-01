@@ -81,6 +81,10 @@ the assembler in Tryst must not keep each line's text and operands as the
 Rust does. Its plan sets a limit in trytes for each line, and measures it
 from the first pull request.
 
+As built, its heap grows by 74 to 79 trytes for each line, the source
+text included (MEASURED, 2027-01-01, the table under "Time"): 13.2 M for
+tryfs with its tests. At that rate 280,000 lines take 22 M (REASONED).
+
 ### The allocator: too slow as it is
 
 `library/heap.tst` keeps free blocks in one list by address, and takes
@@ -113,10 +117,32 @@ until something is ported; from one to three, these follow (REASONED):
 | compiling fsd | 10.6 G | 1 to 3 |
 | the compiler compiling itself, at the kernel's rate | 17 G | 1.5 to 4.5 |
 | the same, at the rate of tryfs with its tests | 50 G | 4 to 13 |
-| assembling the result, 54,000 to 280,000 lines | 5 to 27 G | 0.5 to 7 |
 
-On the host the Rust compiler takes 0.7 s for fsd. So the guest can build
-itself, and the host should not be made to wait for it (decision 5).
+The assembler is ported, and takes the place of the guess for its part
+(MEASURED, 2027-01-01, on the bare machine with its disk; the steps
+include reading the source and writing out the result):
+
+| Assembling | Lines | Heap, M trytes | Guest steps | Host instructions, the Rust one | Steps for each |
+|---|---:|---:|---:|---:|---:|
+| the kernel | 18,388 | 1.4 | 0.25 G | 1.13 G | 0.22 |
+| fsd | 27,099 | 2.1 | 0.44 G | 2.01 G | 0.22 |
+| the assembler itself | 36,393 | 2.8 | 0.64 G | 3.14 G | 0.20 |
+| tryfs, its tests built in | 174,635 | 13.2 | 3.33 G | 17.04 G | 0.20 |
+
+The last takes 23 seconds, 144 M steps a second. So assembling the
+compiler, 54,000 to 280,000 lines, takes 7 to 40 seconds (REASONED).
+
+One step does here what five host instructions do in the Rust one, since
+the two do not do the same work. The Rust one also makes a listing, each
+word disassembled in it, whether asked for or not; it copies all
+statements in each round of `.compress`; and it holds operands as text,
+which it reads again each time (TRACED; what each costs is not measured).
+So the ratio is not one for the compiler, whose estimates above stand
+until its first passes are measured.
+
+The steps are spread out: no function takes more than 7% (MEASURED on the
+first three and on ipd). Dropping a `Vec` of plain values, which walks its
+elements for nothing, takes 2%.
 
 ## What the source uses that Tryst lacks
 
@@ -280,8 +306,9 @@ Each part gets its own plan, and is of use without the next.
   stops for the owner's word. The assembler assembles the result within
   the same limit.
 - The compiler compiles itself in the guest in under ten minutes, and the
-  assembler assembles that in under five. The upper ends of the estimates
-  are past both, so these are goals to work for.
+  assembler assembles that in under five. The largest
+  estimate for the compiler is past the first, so it is a goal to work
+  for. The second holds on the bare machine, by far ("Time").
 - No server, and nothing in trylobite's benchmark, runs in more steps
   because of part 1's allocator.
 
