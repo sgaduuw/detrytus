@@ -12,7 +12,11 @@
 //!
 //!     TRYST_CASES=/tmp/cases cargo test --release -p detrytus-tryst
 //!     CASES=/tmp/cases cargo test --release -p detrytus-cli \
-//!         --test tryst_tryst every_case -- --ignored --nocapture
+//!         --test tryst_tryst -- --ignored --nocapture
+//!
+//! That also runs `the_large_ones`: the programs of the repository
+//! itself, and what `detrytus ll` makes of its tests, which has the same
+//! back end.
 
 mod bare;
 
@@ -21,7 +25,7 @@ use std::sync::{Mutex, OnceLock};
 
 use bare::*;
 use detrytus_core::block::BLOCK_TRYTES;
-use detrytus_tc::alloc::watch::Seen;
+use detrytus_tc::alloc::watch::{Seen, watched};
 use detrytus_tryst::{Options, compile_watched};
 
 /// The back end in Tryst, compiled once.
@@ -182,6 +186,96 @@ fn every_case() {
         }
     });
     let mut programs = programs.into_inner().unwrap();
+    compare_all(&mut programs);
+}
+
+/// The functions of the program with these files as crates.
+fn functions_of(path: &Path, crates: &[(&str, &str)], tests: bool) -> Vec<Seen> {
+    let crates: Vec<_> = crates.iter().map(|(n, p)| (n.to_string(), root().join(p))).collect();
+    let opts = Options { tests, ..Options::default() };
+    compile_watched(path, &crates, &opts).unwrap_or_else(|e| panic!("does not compile: {e}")).1
+}
+
+fn functions_of_text(name: &str, text: &str) -> Vec<Seen> {
+    let path = std::env::temp_dir().join(format!("back-{}-{name}.tst", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let functions = functions_of(&path, &[], false);
+    std::fs::remove_file(&path).unwrap();
+    functions
+}
+
+/// A bit of everything the back end does something about: copies of small
+/// functions, loops, tables of jumps, calls in a row and last, cold ends,
+/// wide and float values, and what the library does with them.
+#[test]
+fn a_program() {
+    let functions = functions_of_text("program", include_str!("golden/back.tst"));
+    assert!(functions.iter().any(|f| f.before.as_ref().is_some_and(|b| b.copies > 0)));
+    compare(&[&functions]).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The registers that hold a spilled value and those that hold a far
+/// offset come in the order of their names as text, `%far10` before
+/// `%far2`. Ten of each, since with nine it is the order of the numbers.
+#[test]
+fn ten_of_a_kind() {
+    let list = |f: &dyn Fn(usize) -> String| (0..40).map(f).collect::<String>();
+    let text = format!(
+        "fn id(x: Word) -> Word {{ if x > 1000 {{ panic(\"far\"); }} id_(x) }}\n\
+         fn id_(x: Word) -> Word {{ if x < 0 {{ return id(-x); }} x + 1 }}\n\
+         fn spilled(n: Word) -> Word {{\n{}{}    0{}\n}}\n\
+         struct Big {{ a: [Word; 9000], {} }}\n\
+         fn far(inout b: Big) {{\n{}}}\n\
+         static mut B: Big = Big {{ a: [0; 9000], {} }};\n\
+         fn main() {{ unsafe {{ far(inout B); println(\"{{}}\", spilled(B.b3)); }} }}\n",
+        list(&|i| format!("    let v{i} = id(n + {i});\n")),
+        list(&|i| format!("    let w{i} = id(v{i} * v{});\n", (i * 7 + 3) % 40)),
+        list(&|i| format!(" + v{i} * w{i}")),
+        list(&|i| format!("b{i}: Word, ")),
+        list(&|i| format!("    b.b{i} = b.b{} + {i};\n", (i * 7 + 3) % 40)),
+        list(&|i| format!("b{i}: {i}, ")),
+    );
+    let functions = functions_of_text("ten", &text);
+    compare(&[&functions]).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// What only `ll` and Trice write: 32-bit loads and stores, calls through
+/// a register, the hypervisor's, and text of their own, which begins with
+/// a character 1. The back end in Tryst does not know these.
+const OTHERS: [&str; 8] =
+    ["bld", "bst ", "callr ", "csrw ", "fence.vm", "hcall ", "hload ", "\u{1}"];
+
+/// The largest programs there are here. Left out of `cargo test`, as an
+/// unoptimised build takes minutes.
+#[test]
+#[ignore = "slow without optimisation"]
+fn the_large_ones() {
+    let asm = ("asm", "tryst/asm/lib.tst");
+    let disk = ("disk", "tryst/asm/bare/disk.tst");
+    let back = ("back", "tryst/compiler/back/lib.tst");
+    let mut programs = vec![
+        (
+            "the assembler".to_string(),
+            functions_of(&root().join("tryst/asm/bare/main.tst"), &[asm], false),
+        ),
+        (
+            "the back end".to_string(),
+            functions_of(&root().join("tryst/compiler/bare/main.tst"), &[asm, disk, back], false),
+        ),
+    ];
+    let ll = root().join("rust/tc/tests/ll");
+    for f in std::fs::read_dir(&ll).unwrap() {
+        let path = f.unwrap().path();
+        if path.extension().is_some_and(|e| e == "ll") {
+            let bare = ll.join("bare.s").display().to_string();
+            let (out, mut functions) = watched(|| detrytus_tc::ll::translate(&[&path], &[bare]));
+            out.unwrap_or_else(|e| panic!("does not translate: {e}"));
+            functions.retain(|f| {
+                !f.body.iter().any(|l| OTHERS.iter().any(|o| l.trim_start().starts_with(o)))
+            });
+            programs.push((path.file_name().unwrap().to_str().unwrap().to_string(), functions));
+        }
+    }
     compare_all(&mut programs);
 }
 
