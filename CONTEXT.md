@@ -12003,8 +12003,8 @@ order.
   nests otherwise takes 79,000 at most. So a later pass that recurses has
   some 4,800 trytes for a level.
 
-MEASURED, the library included: 1,880 steps and some 80 trytes of heap a
-line for the assembler, 1,950 and as much for the front end's own test
+MEASURED, the library included: 1,900 steps and some 80 trytes of heap a
+line for the assembler, 1,970 and as much for the front end's own test
 program. That is a seventh of what reading the files takes. With it the
 front end holds some 250 trytes a line, of the 900 allowed.
 
