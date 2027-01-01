@@ -62,8 +62,7 @@ pub fn load[F: Files](
         at += 1;
     }
     l.library(inout disk, library)?;
-    let (names, tree) = l.parser.done();
-    Ok(Program { names: names, tree: tree, modules: l.modules })
+    Ok(Program { names: l.parser.names, tree: l.parser.tree, modules: l.modules })
 }
 
 fn error(file: [Tryte], line: Word, sink message: String) -> Error {
@@ -122,7 +121,7 @@ impl Loader {
         self.real.push(real);
         self.parse(at, text[..])?;
         if at == 0 { self.check_root_names()?; }
-        self.add_mods(at, directory(file[..])[..])
+        self.add_mods(at, directory(file[..]))
     }
 
     fn add_mods(inout self, at: Word, dir: [Tryte]) -> Result[(), Error] {
@@ -191,40 +190,27 @@ impl Loader {
 
     // Why no crate may have this name.
     fn reserved(inout self, name: [Tryte], prelude: Loader) -> Option[String] {
-        if name.same("_") { return Some(String::of("`_` is not a name, so it cannot name a crate")); }
         let tok = match lex::tokens(name, inout self.parser.names) {
             Ok(toks) if toks.len() == 1 => toks[0].tok,
             _ => Tok::Int(0),
         };
         let n = match tok {
-            Tok::Ident(n) if self.parser.names.text(n).same(name) => n,
+            Tok::Ident(n) if n != known::UNDERSCORE && self.parser.names.text(n).same(name) => n,
             Tok::Fixed(k) if known::is_keyword(k) => {
                 return Some(format("`{}` is a keyword, so it cannot name a crate", name));
             }
             _ => return Some(format("`{}` is not a name, so it cannot name a crate", name)),
         };
-        if n == known::PRELUDE {
-            return Some(String::of("`prelude` is the library that ships with the compiler: a crate may not take its name"));
-        }
-        if n == known::BUILTIN {
-            return Some(String::of("`builtin` names the builtins and may not name a crate"));
-        }
-        if n == known::SELF_TYPE {
-            return Some(String::of("`Self` names the type of the trait or impl it is written in (section 14), so it cannot name a crate"));
-        }
-        if n == known::TRYST {
-            return Some(String::of("`tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name"));
-        }
-        if known::is_register(n) {
-            return Some(format("`{}` is a register name, so it cannot name anything", name));
-        }
-        if known::is_built_in(n) {
-            return Some(format("`{}` is a built-in name, so it cannot name a crate", name));
-        }
-        if prelude.gives(name) {
-            return Some(format("`{}` is a name of the prelude (section 17), so it cannot name a crate", name));
-        }
-        None
+        Some(match n {
+            _ if n == known::PRELUDE => String::of("`prelude` is the library that ships with the compiler: a crate may not take its name"),
+            _ if n == known::BUILTIN => String::of("`builtin` names the builtins and may not name a crate"),
+            _ if n == known::SELF_TYPE => String::of("`Self` names the type of the trait or impl it is written in (section 14), so it cannot name a crate"),
+            _ if n == known::TRYST => String::of("`tryst` begins the compiler's own symbols (`tryst$entry`): a crate may not take its name"),
+            _ if known::is_register(n) => format("`{}` is a register name, so it cannot name anything", name),
+            _ if known::is_built_in(n) => format("`{}` is a built-in name, so it cannot name a crate", name),
+            _ if prelude.gives(name) => format("`{}` is a name of the prelude (section 17), so it cannot name a crate", name),
+            _ => return None,
+        })
     }
 
     // Whether an item that is `pub` has this name.
@@ -241,8 +227,7 @@ impl Loader {
     fn check_root_names(self) -> Result[(), Error] {
         for i in self.parser.tree.items[..] {
             let Some(item) = self.parser.tree.item_name(i) else { continue; };
-            let mut of_crate = fn(m: Module) self.parser.tree.paths.name(m.path) == item.name;
-            let Some(c) = self.modules[1..].position(inout of_crate) else { continue; };
+            let Some(c) = self.modules[1..].position(fn(m) self.parser.tree.paths.name(m.path) == item.name) else { continue; };
             let name = String::of(self.parser.names.text(item.name));
             let message = format(
                 "`{}` names both this item and the crate given as `--crate {}={}`; a crate's name may not be a name of the root module",
@@ -256,22 +241,19 @@ impl Loader {
 
 // The directory of the file at `path`, with a '/' at its end; or empty. As
 // the Rust has it: one '/' before the file's name, and no `.` but the first.
-fn directory(path: [Tryte]) -> String {
+fn directory(path: [Tryte]) -> [Tryte] from path {
     let mut end = file_name(path);
     loop {
         let dir = path[..end];
-        if end > 1 && dir[end - 1] == '/' && !text::inside(dir, end - 1) { end -= 1; }
-        else if ends_with(dir, "/.") && !text::inside(dir, end - 2) { end -= 1; }
-        else { break; }
+        let more = if ends_with(dir, "//") { 1 } else if ends_with(dir, "/./") { 2 } else { return dir; };
+        if text::inside(dir, end - more - 1) { return dir; }
+        end -= more;
     }
-    let mut dir = String::of(path[..end]);
-    if end > 0 && !(end == 1 && path[0] == '/') { dir.append("/"); }
-    dir
 }
 
 #[test]
 fn a_directory_has_one_slash_at_its_end() {
-    let is = fn(path: [Tryte], dir: [Tryte]) assert(directory(path)[..].same(dir));
+    let is = fn(path: [Tryte], dir: [Tryte]) assert(directory(path).same(dir));
     is("a.tst", "");
     is("b/a.tst", "b/");
     is("b//a.tst", "b/");

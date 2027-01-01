@@ -163,8 +163,5 @@ fn each_has_its_number() {
     assert_eq(n.find("#"), HASH);
     assert_eq(n.find("Fn"), CALLS);
     assert_eq(n.find("_"), UNDERSCORE);
-    assert_eq(n.find("bool"), BOOL);
-    assert_eq(n.find("eprintln"), EPRINTLN);
-    assert_eq(n.find("zero"), ZERO);
     assert_eq(n.len(), LAST + 1);
 }

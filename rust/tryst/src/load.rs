@@ -18,7 +18,7 @@ use crate::{Error, Options, resolve::LoadedModule};
 /// The library that ships with the compiler (docs/tryst.md section 17),
 /// loaded after the program's own files: each file's name and text, all
 /// of them the one module `prelude`.
-const LIBRARY: &[(&str, &str)] = &[
+pub const LIBRARY: &[(&str, &str)] = &[
     ("prelude.tst", include_str!("prelude.tst")),
     ("library/heap.tst", include_str!("library/heap.tst")),
     ("library/vec.tst", include_str!("library/vec.tst")),
@@ -144,7 +144,7 @@ fn is_public(item: &Item) -> bool {
 
 /// An item's name and line; `None` for an `impl`, which has none. A
 /// `use` names what it brings in.
-fn item_name(item: &Item) -> Option<(&String, usize)> {
+pub fn item_name(item: &Item) -> Option<(&String, usize)> {
     Some(match item {
         Item::Trait(t) => (&t.name, t.line),
         Item::Fn(f) => (&f.name, f.line),

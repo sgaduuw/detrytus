@@ -11972,8 +11972,8 @@ the library last.
   which the next pass asks of every one.
 
 MEASURED, the library included: the assembler is 5,569 lines, which take
-13,800 steps and 155 trytes of heap each, and the front end's test program
-12,700 and 159 on 9,338 lines.
+13,800 steps and 172 trytes of heap each, and the front end's test program
+12,700 and 165 on 9,315 lines.
 
 **The quick tests have a library of a few lines.** An unoptimised build
 runs some 3 M steps a second, so the real one takes seven seconds to

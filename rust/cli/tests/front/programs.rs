@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use detrytus_core::block::BLOCK_TRYTES;
-use detrytus_tryst::load::files;
+use detrytus_tryst::load::{LIBRARY, files, item_name};
 use detrytus_tryst::syntax::Item;
 
 use super::bare::*;
@@ -32,9 +32,7 @@ impl Case {
         };
         Case { files: owned(files), crates: owned(crates), root: files[0].0.to_string() }
     }
-}
 
-impl Case {
     /// A case TRYST_CASES kept: none if it is no program, or has a file
     /// outside its directory.
     fn kept(case: &str) -> Option<Case> {
@@ -67,70 +65,40 @@ impl Case {
 }
 
 fn name(item: &Item) -> String {
-    let (name, line) = match item {
-        Item::Trait(t) => (&t.name, t.line),
-        Item::Fn(f) => (&f.name, f.line),
-        Item::Extern(f) => (&f.name, f.line),
-        Item::Struct(s) => (&s.name, s.line),
-        Item::Enum(e) => (&e.name, e.line),
-        Item::Const(c) => (&c.name, c.line),
-        Item::Static(s) => (&s.name, s.line),
-        Item::Mod { name, line, .. } => (name, *line),
-        Item::Use { path, line } => (path.last().unwrap(), *line),
-        Item::Impl(_) => return " impl".into(),
-    };
-    format!(" {name} {line}")
+    item_name(item).map_or(" impl".into(), |(name, line)| format!(" {name} {line}"))
 }
 
 /// The library's files in order, each a name and a text.
-type Library = Vec<(String, String)>;
-
-/// The real one.
-fn library() -> Library {
-    let src = root().join("rust/tryst/src");
-    let dir = tempdir();
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("main.tst"), "").unwrap();
-    let modules = files(&dir.join("main.tst"), &[]).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    let read = |file: String| {
-        let text = std::fs::read_to_string(src.join(&file)).unwrap();
-        (file, text)
-    };
-    modules.into_iter().skip(1).map(|m| read(m.file)).collect()
-}
+type Library = [(&'static str, &'static str)];
 
 /// One of the same files with next to nothing in them.
-fn small() -> Library {
+fn small() -> Vec<(&'static str, &'static str)> {
     let text = |file: &str| match file {
         "prelude.tst" => "use Option::None;\npub enum Option { None }\nfn print_end() {}",
         "library/vec.tst" => "pub struct Vec {}\nimpl Vec {}",
         _ => "",
     };
-    library().into_iter().map(|(f, _)| (f.clone(), text(&f).to_string())).collect()
+    LIBRARY.iter().map(|&(f, _)| (f, text(f))).collect()
 }
 
 /// What `bare/programs.tst` should write of a program.
 fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> String {
-    let loaded = files(root, crates).map(|mut modules| {
-        let own = modules.len() - library.len();
-        let mut next_id = own.checked_sub(1).map_or(0, |last| modules[last].ast.next_expr_id);
-        for (m, (_, text)) in modules[own..].iter_mut().zip(library) {
-            m.ast = parsed(text, next_id).unwrap();
-            next_id = m.ast.next_expr_id;
-        }
-        modules
-    });
-    match loaded {
+    match files(root, crates) {
         // After these are the host's own words.
         Err(e) => format!("{e}\n").replace(" (os error 2)", ""),
-        Ok(modules) => {
+        Ok(mut modules) => {
+            let own = modules.len() - library.len();
+            let mut next_id = modules[own - 1].ast.next_expr_id;
+            for (m, (_, text)) in modules[own..].iter_mut().zip(library) {
+                m.ast = parsed(text, next_id).unwrap();
+                next_id = m.ast.next_expr_id;
+            }
             let mut out = String::new();
             for m in &modules {
                 let items: String = m.ast.items.iter().map(name).collect();
                 out.push_str(&format!("{} {} {}:{items}\n", m.path.join("::"), m.file, m.mod_line));
             }
-            out + &format!("{} nodes\n", modules.last().unwrap().ast.next_expr_id)
+            out + &format!("{next_id} nodes\n")
         }
     }
 }
@@ -138,9 +106,12 @@ fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> Str
 /// Compares some programs in one run. Gives the steps each took and the
 /// most heap one did, or what is wrong.
 fn compare(cases: &[Case], library: &Library) -> Result<(Vec<u64>, u64), String> {
-    let dir = tempdir();
+    // With no link in it, as the disk has none.
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    let dir = dir.join(format!("front-{}-{:?}", std::process::id(), std::thread::current().id()));
     let mut entries = vec![("/library/".to_string(), String::new())];
-    entries.extend(library.iter().map(|(name, text)| (format!("/library/{name}"), text.clone())));
+    entries
+        .extend(library.iter().map(|(name, text)| (format!("/library/{name}"), text.to_string())));
     let mut want = Vec::new();
     for (i, case) in cases.iter().enumerate() {
         let here = dir.join(i.to_string());
@@ -187,14 +158,6 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<u64>, u64), String>
     }
     let heap = got.strip_prefix("heap ").and_then(|h| h.parse().ok()).ok_or("no heap")?;
     Ok((costs, heap))
-}
-
-fn tempdir() -> PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let n = COUNT.fetch_add(1, Ordering::Relaxed);
-    // With no link in it, as the disk has none.
-    std::env::temp_dir().canonicalize().unwrap().join(format!("front-{}-{n}", std::process::id()))
 }
 
 fn check(cases: &[Case], library: &Library) {
@@ -320,20 +283,15 @@ fn refused_crates() {
 #[test]
 #[ignore = "slow without optimisation"]
 fn a_crate_named_as_in_the_library() {
-    let library = library();
     let mut cases = Vec::new();
-    for (_, text) in &library {
-        for item in &parsed(text, 0).unwrap().items {
-            let name = name(item);
-            let name = name.trim().split(' ').next().unwrap();
-            if name != "impl" {
-                cases.push(Case::of(&[("main.tst", "fn")], &[(name, "main.tst")]));
-            }
+    for (_, text) in LIBRARY {
+        for (name, _) in parsed(text, 0).unwrap().items.iter().filter_map(item_name) {
+            cases.push(Case::of(&[("main.tst", "fn")], &[(name, "main.tst")]));
         }
     }
     assert!(cases.len() > 100, "{}", cases.len());
     let runs: Vec<&[Case]> = cases.chunks(20).collect();
-    each(&runs, |run| check(run, &library));
+    each(&runs, |run| check(run, LIBRARY));
 }
 
 /// Those of more than one file, or with a crate: how one file is read is
@@ -347,8 +305,7 @@ fn every_program() {
     println!("{} programs of some files", some.len());
     assert!(some.len() > 100, "too few");
     let runs: Vec<&[Case]> = some.chunks(20).collect();
-    let library = library();
-    each(&runs, |run| check(run, &library));
+    each(&runs, |run| check(run, LIBRARY));
 }
 
 /// The compiler's front end and the assembler, as their tests build them,
@@ -377,7 +334,7 @@ fn the_repositorys() {
     {
         let crates = crates[..count].iter().map(|(n, p)| (n.to_string(), p.to_string())).collect();
         let case = Case { files: files.clone(), crates, root: main.into() };
-        let (steps, heap) = compare(&[case], &library()).unwrap_or_else(|e| panic!("{e}"));
+        let (steps, heap) = compare(&[case], LIBRARY).unwrap_or_else(|e| panic!("{e}"));
         println!("{main}: {} steps, {heap} trytes", steps[0]);
     }
 }
