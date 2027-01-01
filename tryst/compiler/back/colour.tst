@@ -164,18 +164,9 @@ pub fn colour(body: Body, returns: Word, made: Word, inout labels: Vec[Word]) ->
         }
         let mut c = partner(moves, r, taken, given[..]);
         if c < 0 { c = operand(body, lines, r, taken, given[..]); }
-        if c < 0 {
-            c = free;
-            // A saved register that is used already costs no more.
-            if free >= SAVED {
-                for s in free..COLOURS {
-                    if !has(taken, s) && has(saved, s) {
-                        c = s;
-                        break;
-                    }
-                }
-            }
-        }
+        // The Rust looks for a saved one that is used already, which costs
+        // no more: they are given lowest first, so that is this one too.
+        if c < 0 { c = free; }
         if c >= SAVED { saved = builtin::bor(saved, colour_bit(c)); }
         given[r] = c;
     }

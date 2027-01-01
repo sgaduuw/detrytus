@@ -14,19 +14,22 @@
 //!     CASES=/tmp/cases cargo test --release -p detrytus-cli \
 //!         --test tryst_tryst -- --ignored --nocapture
 //!
-//! That also runs `the_large_ones`: the programs of the repository
-//! itself, and what `detrytus ll` makes of its tests, which has the same
-//! back end.
+//! That also runs `the_large_ones`, the programs of the repository
+//! itself and what `detrytus ll` makes of its tests, which has the same
+//! back end, and `many_random_ones`.
 
 mod bare;
+mod random;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use bare::*;
 use detrytus_core::block::BLOCK_TRYTES;
+use detrytus_tc::alloc::finish;
 use detrytus_tc::alloc::watch::{Seen, watched};
 use detrytus_tryst::{Options, compile_watched};
+use random::Random;
 
 /// The back end in Tryst, compiled once.
 fn program() -> &'static Program {
@@ -250,7 +253,8 @@ fn ten_of_a_kind() {
 
 /// What the back end cleans up, in a function small enough to copy, whose
 /// cost shows it: a `tins` nothing reads, a far offset that folds into
-/// reach, and two offsets whose sum no word holds.
+/// reach, and two offsets whose sum no word holds. And a call, a jump to
+/// the return and a tail call, which keeps `ra` with no other register.
 #[test]
 fn small_ones() {
     let programs = [
@@ -266,6 +270,11 @@ fn small_ones() {
              *r\n\
          } }\n\
          fn main() { println(\"{}\", g(3 as *mut Big)); }\n",
+        "static mut LAST: Word = 0;\n\
+         fn up(n: Word) { println(\"{} {} {}\", n, n + 1, n + 2); println(\"{} {}\", n, n + 3); }\n\
+         fn down(n: Word) { println(\"{} {} {}\", n, n - 1, n - 2); println(\"{} {}\", n, n - 3); }\n\
+         fn both(n: Word) { if n > 0 { up(n); unsafe { LAST = 7; } } else { down(n); } }\n\
+         fn main() { both(1); both(-1); both(2); up(3); down(4); }\n",
     ];
     let wrong: Vec<String> = programs
         .iter()
@@ -295,6 +304,33 @@ fn refused() {
         assert!(functions.iter().any(|f| f.code.is_err()), "{name} is not refused");
         compare(&[&functions]).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+}
+
+/// Random functions, whose registers are in each other's way as no
+/// program's are.
+#[test]
+fn random_ones() {
+    random_functions(20);
+}
+
+#[test]
+#[ignore = "slow without optimisation"]
+fn many_random_ones() {
+    random_functions(600);
+}
+
+/// SEED names others, for a longer hunt.
+fn random_functions(count: usize) {
+    let seed = std::env::var("SEED").map_or(1, |s| s.parse().unwrap());
+    let mut random = Random(seed * 7919 + 88_172_645_463_325_252);
+    let ((), seen) = watched(|| {
+        for i in 0..count {
+            // Refused or not, it is seen.
+            let _ = finish(random.function(&format!("f{i}")));
+        }
+    });
+    assert_eq!(seen.len(), count);
+    compare(&[&seen]).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
 }
 
 /// What only `ll` and Trice write: 32-bit loads and stores, calls through

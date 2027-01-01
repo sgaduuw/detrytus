@@ -11860,11 +11860,36 @@ the place to learn that.
   saves `ra` as a call does. It costs a store and a load and is not wrong.
   The two change together or not at all.
 
-MEASURED, on the functions of 1,755 programs of the compiler's tests, and
-of every Tryst program of trylobite, 90 with its tests: 16,500 to 16,800
+MEASURED, on the functions of 1,758 programs of the compiler's tests, and
+of every Tryst program of trylobite, 90 with its tests: 16,400 to 16,700
 steps for a line of assembly. The most heap for a whole program's
 functions is 3.7 M trytes beside the text, for one of 48,000 lines, and
 3.0 M for the file system's tests, 145,000 lines.
+
+**Those figures are of programs people wrote, not a bound.** Two shapes
+cost far more, and both grow with the square of one function's length
+(MEASURED on `fn main` with V variables and N statements
+`a = a * b`):
+
+| V | N | lines of assembly | steps a line | heap, M trytes |
+|---|---|---|---|---|
+| 20 | 500 | 795 | 229,000 | 1.2 |
+| 20 | 2,000 | 2,295 | 672,000 | 5.6 |
+| 100 | 1,000 | 4,047 | 202,000 | 11.0 |
+| 200 | 2,000 | 8,447 | 284,000 | 36.4 |
+
+With few variables it is the merging: each merge marks all that is beside
+the larger class (`mark_near`), where the Rust looks a pair up in a set.
+A set of pairs here would mend that. With many it is the graph: each value
+made has all that is live beside it, and the Rust's graph grows the same
+way. Generated code may look like this; if it comes to matter, start
+there.
+
+**What the comparison cannot see unless it is made to** (each was missed
+once): a refused program, whose functions were thrown away with the
+refusal; an instruction no test wrote with its result unread (`tins`);
+offsets far enough to wrap a word. So refusals are compared too, and
+random functions (`rust/cli/tests/random`) go beside the programs.
 
 **The comparison runs many programs at a time.** Each start of the
 machine costs the JIT some 0.2 s of work, more than most programs take.

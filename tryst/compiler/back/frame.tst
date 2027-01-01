@@ -87,11 +87,11 @@ pub fn finish(f: Func, sink mut body: Body, inout labels: Vec[Word]) -> Result[B
         tidy(inout body, inout labels);
     }
     let n = body.lines.len();
-    let jumped = n > 0 && body.lines[n - 1].op == LABEL && body.lines[n - 1].v[0] == f.ret;
     let mut last = n - 1;
     while last >= 0 && body.lines[last].op == TEXT { last -= 1; }
-    // Whether control reaches the end: not when that is a tail call.
-    let reached = jumped || last < 0 || body.lines[last].op != ops::TAIL;
+    // Whether control reaches the end: not when that is a tail call. The
+    // return's label, if a jump needs it, is still there and is none.
+    let reached = last < 0 || body.lines[last].op != ops::TAIL;
     let inside = replace(inout body.lines, Vec::new());
     if pointer {
         let words = 2 + memory + bits(saved);
