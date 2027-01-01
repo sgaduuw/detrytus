@@ -10,6 +10,7 @@
 // there this says how many steps its functions took, but for reading and
 // writing. Last is the trytes of heap they all took beside the file.
 
+mod cost;
 mod read;
 
 use asm::names::Names;
@@ -20,23 +21,11 @@ use back::inline;
 use back::inline::Kept;
 use back::show;
 use back::show::Mnemonics;
+use cost::heap;
+use cost::steps;
 use disk::Disk;
 use disk::Out;
 use read::Reader;
-
-extern fn tryst_brk(end: Word) -> Word;
-
-fn heap() -> Word {
-    // SAFETY: 0 only asks where memory ends.
-    unsafe { tryst_brk(0) }
-}
-
-const INSTRET: Word = -8746;
-
-fn steps() -> Word {
-    // SAFETY: reading it changes nothing.
-    unsafe { builtin::csrr(INSTRET) }
-}
 
 const INLINE_MAX: Word = 40;        // lower.rs
 

@@ -100,7 +100,9 @@ and hides a failure.
 | `tryst/asm/` | the assembler in Tryst (stage 5): all of the Rust one but objects, listings and the linker. `source` with `text`, `token` and `names` reads source to statements, `layout` and `emit` are the two passes, with `expr`, `operands`, `pseudo`, `pointer` (`.gp`: a register's name cannot name a module), `decimal` (`.float`), `slots` (compressed instructions) and `isa`, the instruction tables; `files` is the trait the target reads files through, `fault` an error; `bare/` is the program the comparison runs, with the disk by polling |
 | `rust/cli/tests/tryst_asm.rs` | that assembler, run on the bare machine, against `rust/asm` on the same sources; files of one's own through TRYST_ASM_FILES; `bare/` holds what such comparisons share: a Tryst program run on the bare machine, its input and its result on a disk |
 | `tryst/compiler/back/` | the back end of the Tryst compiler in Tryst (stage 5), a crate that uses `asm` for names and text. Each file follows a part of `rust/tc/src/alloc.rs`: `ops` (the instructions, and what each does with its operands), `line` (a line as numbers, and a body), `clean`, `fold`, `flow` (blocks and what is live), `graph` (what may not share a register), `merge` (copies made one), `colour`, `spill`, `tidy`, `cold` (code that only panics), `frame` (the whole of it, `finish`), `inline` and `show` (lines as text). `tryst/compiler/bare/` is the program the comparison runs |
+| `tryst/compiler/front/` | the front end of that compiler, as far as there is one: `lex`, source to tokens, with `known` (names and signs with fixed numbers) and `fault`, an error. `bare/front.tst` is the program the comparison runs, and `bare/tokens.tst` writes tokens as Rust's `{:?}` does |
 | `rust/cli/tests/tryst_tryst.rs` | that back end, run on the bare machine, against `rust/tc`'s on the same functions, which `compile_watched` hands out (`rust/tc/src/alloc/watch.rs`); `back.tst` is its sample, `random/` writes random functions. In release, every program `TRYST_CASES` kept, the large ones and more random ones |
+| `rust/cli/tests/tryst_front.rs` | that front end, run on the bare machine, against `rust/tryst`'s. `front.tst` has each kind of token, `front_refused.txt` a refused source on each line. In release, every program `TRYST_CASES` kept, the Tryst of this repository (or that in SOURCES), and good programs broken in one place |
 | `rust/cli/tests/golden/` | recorded transcripts of the command's output |
 | `rust/cli/tests/pace.rs` | idle time: paced, as the web page does, or waited for in real time, as a live console does (the link's looks included), on both RAM layouts |
 | `rust/cli/tests/idle_key.rs`, `idle_plug.rs`, `idle_wake.rs` | in real time, a key fed or a hot-plug change due while every hart waits wakes a hart in that round, and the machine is then not idle, even if the woken hart stops and goes or waits again at once |
@@ -186,6 +188,10 @@ by hand:
   `rust/tc/src/alloc.rs` and in `tryst/compiler/back/` in the same pull
   request: `tryst_tryst.rs` compares the two, line for line. A new
   instruction goes in `ops.tst` too, if Tryst's lowering writes it.
+- **What the lexer takes, makes or refuses** changes in
+  `rust/tryst/src/lex.rs` and in `tryst/compiler/front/` in the same
+  pull request: `tryst_front.rs` compares the two. A new token goes in
+  `front.tst`, and a new refusal in `front_refused.txt`.
 - **Arithmetic, encoding and parsing details** get unit tests next to
   the code.
 

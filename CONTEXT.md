@@ -11895,3 +11895,22 @@ random functions (`rust/cli/tests/random`) go beside the programs.
 
 **The comparison runs many programs at a time.** Each start of the
 machine costs the JIT some 0.2 s of work, more than most programs take.
+
+### 2027-01-01 · The compiler in Tryst: from source to tokens
+
+`tryst/compiler/front/` begins the compiler's front end, with what
+`rust/tryst/src/lex.rs` does.
+
+- **A word in a token is a number,** from the table the assembler uses
+  for its names. What the compiler knows by name (keywords, signs, `Copy`)
+  goes in first, so its numbers are constants and a `match` can be on
+  them (`known.tst`).
+- **What is compared is the text Rust's `{:?}` gives,** which the test
+  program writes too (`bare/tokens.tst`). So the Rust side needs nothing
+  of its own, and what is added to a token there cannot be forgotten.
+- **Broken programs are compared too:** a good one with a piece taken
+  out, doubled, or exchanged for another.
+
+MEASURED on this repository's 8,924 lines of Tryst: 4,400 steps a line,
+and 142 trytes of heap if a whole program's tokens are kept. The parser
+need keep only one file's.
