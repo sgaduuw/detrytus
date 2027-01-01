@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 
-use crate::lex::{Tok, tokens};
+use crate::cases::Case;
+use crate::lex::{Tok, tokens_of};
 use crate::parse::parse_from;
 use crate::resolve::{self, PRELUDE, Path, Program};
 use crate::syntax::{Item, Module};
-use crate::{Error, resolve::LoadedModule};
+use crate::{Error, Options, resolve::LoadedModule};
 
 /// The library that ships with the compiler (docs/tryst.md section 17),
 /// loaded after the program's own files: each file's name and text, all
@@ -38,8 +39,19 @@ pub fn load(root: &FsPath) -> Result<Program, Error> {
 /// The same with the crates `crates` names, each a name and its root file
 /// (section 27). A crate's modules have paths that begin with its name.
 pub fn load_with(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Program, Error> {
+    load_for(root, crates, &Options::default())
+}
+
+/// The same for a build with the options `opts`, which only a case kept
+/// of it tells.
+pub(crate) fn load_for(
+    root: &FsPath,
+    crates: &[(String, PathBuf)],
+    opts: &Options,
+) -> Result<Program, Error> {
     let names: Vec<String> = crates.iter().map(|(name, _)| name.clone()).collect();
-    resolve::resolve(load_modules(root, crates)?, names)
+    let mut case = Case::new(root, crates, opts);
+    resolve::resolve(load_modules(root, crates, &mut case)?, names)
 }
 
 /// A crate's name: an identifier, not one the compiler gives a meaning,
@@ -55,7 +67,7 @@ fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
         if name == "_" {
             return fail("`_` is not a name, so it cannot name a crate".into());
         }
-        match tokens(name, "--crate").ok().as_deref() {
+        match tokens_of(name, "--crate").ok().as_deref() {
             Some([t]) if matches!(&t.tok, Tok::Ident(n) if n == name) => {}
             Some([t]) if matches!(t.tok, Tok::Keyword(_)) => {
                 return fail(format!("`{name}` is a keyword, so it cannot name a crate"));
@@ -104,7 +116,7 @@ fn check_crate_names(crates: &[(String, PathBuf)]) -> Result<(), Error> {
 fn prelude_names() -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
     for (file, source) in LIBRARY {
-        let ast = parse_from(&tokens(source, file)?, file, 0)?;
+        let ast = parse_from(&tokens_of(source, file)?, file, 0)?;
         let public = ast.items.iter().filter(|i| is_public(i));
         names.extend(public.filter_map(item_name).map(|(n, _)| n.clone()));
     }
@@ -175,7 +187,11 @@ struct Pending {
 /// Every file, the root first, then in the order `mod` items name them,
 /// then each crate's the same way. Expression ids run on from one file to
 /// the next, so each is unique in the program.
-fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<LoadedModule>, Error> {
+fn load_modules(
+    root: &FsPath,
+    crates: &[(String, PathBuf)],
+    case: &mut Case,
+) -> Result<Vec<LoadedModule>, Error> {
     check_crate_names(crates)?;
     let mut loaded: Vec<LoadedModule> = Vec::new();
     let mut seen: HashMap<PathBuf, Path> = HashMap::new();
@@ -195,6 +211,7 @@ fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<Loade
         at += 1;
         let file = fs.display().to_string();
         let source = read(&fs, &file, &module, origin.as_ref())?;
+        case.file(&fs, &source);
         let canonical = std::fs::canonicalize(&fs).unwrap_or_else(|_| fs.clone());
         if let Some(first) = seen.get(&canonical) {
             // A crate's root has no `mod` item to name: the error is the file's.
@@ -213,7 +230,7 @@ fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<Loade
             ));
         }
         seen.insert(canonical, module.clone());
-        let ast: Module = parse_from(&tokens(&source, &file)?, &file, next_id)?;
+        let ast: Module = parse_from(&tokens_of(&source, &file)?, &file, next_id)?;
         next_id = ast.next_expr_id;
         if module.is_empty() {
             check_root_names(&file, &ast, crates)?;
@@ -255,7 +272,7 @@ fn load_modules(root: &FsPath, crates: &[(String, PathBuf)]) -> Result<Vec<Loade
         });
     }
     for (file, source) in LIBRARY {
-        let ast = parse_from(&tokens(source, file)?, file, next_id)?;
+        let ast = parse_from(&tokens_of(source, file)?, file, next_id)?;
         next_id = ast.next_expr_id;
         loaded.push(LoadedModule {
             path: vec![PRELUDE.to_string()],

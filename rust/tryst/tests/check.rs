@@ -689,15 +689,18 @@ fn a_pattern_cannot_bind_a_slice() {
 }
 
 #[test]
-fn a_type_larger_than_memory_is_refused() {
-    // M5: 3^27 trytes is all the memory a Word addresses.
-    refused("fn f(a: [[Word; 3812798742493]; 3812798742493]) {}", "larger than memory");
-    refused("struct S { a: [Tryte; 3812798742493] }\nfn f(a: [S; 3]) {}", "larger than memory");
+fn a_type_larger_than_a_word_counts_is_refused() {
+    // M5: a size is a `Word`.
+    refused("fn f(a: [[Word; 3812798742493]; 3812798742493]) {}", "larger than a word can count");
+    refused(
+        "struct S { a: [Tryte; 3812798742493] }\nfn f(a: [S; 3]) {}",
+        "larger than a word can count",
+    );
     refused(
         "struct S { a: [Tryte; 3812798742493], b: [Tryte; 3812798742493], c: Tryte, d: Tryte }",
-        "larger than memory",
+        "larger than a word can count",
     );
-    refused("fn f() { let a = [[0; 3812798742493]; 3]; }", "larger than memory");
+    refused("fn f() { let a = [[0; 3812798742493]; 3]; }", "larger than a word can count");
     checked("fn f(a: [Tryte; 3812798742493]) {}");
 }
 

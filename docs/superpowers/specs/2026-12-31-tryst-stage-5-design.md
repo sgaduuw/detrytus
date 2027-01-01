@@ -68,10 +68,13 @@ of assembly. For the compiler compiling itself, some 27,000 lines, that
 is about 25 M at the kernel's rate of two lines of assembly for each of
 source, and 31 M with the rounding of the allocator below. At the rate of
 tryfs with its tests, ten for one, it is 59 M and 70 M, which does not
-fit (REASONED). Which of the two the compiler is like is not known until
-some of it is ported. So names are held once and referred to by number,
-where the Rust holds a `String` in each place, and there is a limit to
-hold (Goals).
+fit (REASONED). The assembler in Tryst, the program most like it, makes
+ten for one (36,393 lines from 3,635, MEASURED 2027-01-01), so the larger
+figure is the one to plan for. Names and types are therefore held once and referred to by
+number, where the Rust holds a `String` or a tree in each place, and
+finished code is one text, at 29 to 30 trytes a line where the Rust's
+`String`s take 56 to 74. That should bring it to 44 to 46 M (REASONED).
+Part 3's plan has the limits that hold it there.
 
 **The assembler** needs more. On the 174,339 lines of tryfs with its
 tests the Rust one peaks at 135 M trytes, near 800 for each line
@@ -283,6 +286,11 @@ Each part gets its own plan, and is of use without the next.
   starts.
 - The fixed point, on the bare machine: Rust builds compiler 1; 1 builds
   2; 2 builds 3. The assembly of all three is the same.
+- Part 3's plan changes two of these. The back end comes first, since it
+  is 71% of the time (MEASURED on the assembler) and can be compared
+  without any other pass. And CI runs compiler 1 only: if it writes its
+  own source as the Rust does, compiler 2 is the same program, and its run
+  the same run.
 
 ### Part 4: in the guest (trylobite)
 

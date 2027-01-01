@@ -1169,14 +1169,14 @@ fn endless_instantiation_through_a_trait_impl_is_refused() {
 }
 
 #[test]
-fn an_instance_larger_than_memory_is_refused() {
+fn an_instance_larger_than_a_word_counts_is_refused() {
     // Each type as written fits; `[T; 4782969]` at `T = [Word; 1594323]`
-    // is 3^28 trytes, which the checker refuses when it is written out.
+    // is 3^28 trytes, past a `Word`, which the checker refuses when it is written out.
     let src = "
         fn wide[T: Copy](x: T) -> Word { let a = [x; 4782969]; 0 }
         fn main() -> Word { let b = [1; 1594323]; wide(b) }";
     let got = refusal_within(src, 10);
-    assert!(matches!(&got, Ok(m) if m.contains("larger than memory")), "{got:?}");
+    assert!(matches!(&got, Ok(m) if m.contains("larger than a word can count")), "{got:?}");
 }
 
 #[test]

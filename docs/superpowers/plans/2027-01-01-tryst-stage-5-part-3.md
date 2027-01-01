@@ -40,7 +40,7 @@ Approving this plan accepts these. Each settles something the design left open, 
    - A function's frame is at most 59,049 pages, all the RAM detrytus gives by default. Today `let a: [Word; 2000000000000] = [0; 2000000000000];` keeps the compiler busy past five minutes, since it writes a store for each page of the frame (MEASURED; 200 million words give 89,445 lines). Trice and `ll` use the same back end and get the same limit.
    - A malformed number is `bad number` however long it is. Today it is `literal does not fit a dword` from about 39 digits on, where the Rust's own numbers end.
    - A tuple field too large to exist is `a tuple has fewer elements than that` however large. Today it changes at the same point.
-   - An error that quotes a character shows it as it is, and only a control character as an escape. Today the Rust looks up in its Unicode tables whether to escape it, as it does a lone accent.
+   - An error that quotes a character shows it as it is, a control character as an escape, and adds the number of one past ASCII: `unexpected character 'é' (U+00E9)`, since a no-break space looks like nothing. Today the Rust looks up in its Unicode tables whether to escape it, as it does a lone accent.
 3. **The back end goes first, before the front.** The design has the passes in the order they run. But the back end is most of the time, and time is the larger risk left. It can also be compared without any other pass: a program's functions, as the Rust's lowering hands them over, go in, callees first, and their assembly comes out. If it is too slow, we know after the second pull request and not the ninth.
 4. **The library's files come through the files trait, not in the compiler's image.** A string cannot span lines in Tryst, and the image would need a generated file. Under test they are on the disk with the rest. Where `bin/tryst` keeps them in trylobite is part 4's to settle. `start.s` and the two pieces of start code beside it come the same way.
 5. **The fixed point takes one run, not two.** If compiler 1 gives for its own source the assembly the Rust gives, then compiler 2 is compiler 1, tryte for tryte, as long as both are given the same path, crates and options (the path is in the output). Then running it again repeats the same run. The full chain is run once by hand when part 3 ends. CI runs compiler 1 on its own source.
@@ -100,7 +100,7 @@ The compiler needs three things the assembler has: a float literal's value, the 
 
 **What is compared:**
 
-- **Every source the compiler's own tests use,** refused ones included. With `TRYST_CASES=DIR` set, the compiler's entry points keep a copy of the files they read, with the crates, section and options they were given. So a new test is a new case without being listed anywhere. Of some 1,140 tests about 120 call the lexer or the parser on text, and those two keep that text as well.
+- **Every source the compiler's own tests use,** refused ones included. With `TRYST_CASES=DIR` set, the compiler's entry points keep a copy of the files they read, with the crates, section and options they were given. So a new test is a new case without being listed anywhere. Tests that call the lexer on text have that text kept too. There are 3,724 cases, 3,330 of them programs (MEASURED 2027-01-01).
 - **Every Tryst program of the repository,** and by hand before each pull request those of trylobite, sections and `--checks` builds among them.
 - **Broken sources:** a seeded test takes out, doubles or exchanges one token of a good program at a time, and compares the two answers.
 
@@ -116,11 +116,11 @@ Each is one detrytus pull request. One whose Tryst passes 3,000 lines is split i
 
 Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/src/alloc.rs`, `rust/tryst/tests/`, `docs/tryst.md`, the design.
 
-- [ ] Tests that fail today: a type one tryte past a `Word`, and one at the limit, which must work; a frame past the limit, in a second and with the function's line; the same through a generic function's instance; two statics past a `Word` together; a long malformed number, a long tuple field, a lone accent.
-- [ ] The changes of decision 2, and `docs/tryst.md` says the limits. The unit test that accepts a type of exactly 3^27 trytes changes with it.
-- [ ] `TRYST_CASES`, in the compiler's entry points and not in the tests' helpers. A test counts the cases kept against the tests that ran.
-- [ ] The comparison's shared module, with the assembler's tests moved onto it and unchanged in what they check.
-- [ ] The measurements above go in the design, in place of the estimates they settle.
+- [x] Tests that fail today: a type one tryte past a `Word`, and one at the limit, which must work; a frame past the limit, in a second and with the function's line; the same through a generic function's instance; two statics past a `Word` together; a long malformed number, a long tuple field, a lone accent.
+- [x] The changes of decision 2, and `docs/tryst.md` says the limits. The unit test that accepts a type of exactly 3^27 trytes changes with it.
+- [x] `TRYST_CASES`, in the compiler's entry points and not in the tests' helpers. A test compiles some and compares what is kept.
+- [x] The comparison's shared module, with the assembler's tests moved onto it and unchanged in what they check.
+- [x] The measurements above go in the design, in place of the estimates they settle.
 
 ### Task 2: the back end
 
@@ -195,7 +195,7 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 - **Order.** Wherever the Rust walks a `BTreeMap`, sorts or takes the first of several, the Tryst must choose the same. Each such place is listed in its task's pull request.
 - **Refusals in code no case reaches.** There are some 400 places that make an error. Each pull request counts those in its pass that no case reaches, and adds a case or says why none can.
 - **Large functions.** The Rust has functions of several hundred lines. In Tryst one such makes more than 1,000 lines of assembly, and a `br3` reaches 3,280 words. They are split as they are ported.
-- **CI time.** Some two thousand runs of a large program. They share a build and run side by side; the limit of a minute in `cargo test` decides the sample.
+- **CI time.** Some 3,700 runs of a large program. They share a build and run side by side; the limit of a minute in `cargo test` decides the sample.
 
 ## Self-review
 

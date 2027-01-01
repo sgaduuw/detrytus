@@ -11803,3 +11803,30 @@ digits near the smallest floats 59,000.
 MEASURED on the largest compiled program with its `.compress` lines,
 174,635 lines: 76 trytes of heap and 19,000 steps a line, where without
 them it takes 75 and 9,000.
+
+### 2027-01-01 · Before the compiler in Tryst: limits the two can share
+
+The compiler in Tryst must give what the Rust one gives, for every
+program. Where the Rust leaned on numbers or tables that Tryst has not,
+the Rust changed, since only absurd programs see it:
+
+- **A type's size is at most the largest `Word`,** half of memory, where
+  it was all of it: a size is a `Word` in Tryst. The zero statics
+  together end below the largest address for the same reason; two of them
+  could pass it before, and the program began at no address.
+- **A frame is at most 59,049 pages,** the RAM `detrytus` gives by
+  default. The back end writes up to three lines for each page of a
+  frame, so a local of 2 x 10^12 words kept it busy for minutes. It is
+  the back end's limit, so Trice and `ll` have it too.
+- **A number's errors no longer depend on 2^127.** A malformed one is
+  `bad number` and a tuple field too large is past the tuple, however
+  many digits they have.
+- **A character in an error is shown as it is, with its number if it is
+  past ASCII.** Rust's own form asks Unicode tables which ones to escape.
+  Rejected: the character alone, since a no-break space pasted from a web
+  page then looks like nothing.
+
+**`TRYST_CASES` is in the compiler and not in its tests' helpers.** The
+tests write their sources in some ten ways, with crates and options given
+after the files are written. The loader sees all of it, and a new test is
+a case without being listed.
