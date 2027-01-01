@@ -5,28 +5,18 @@
 // Before each source is a line with its length. The disk's task is 0 to
 // write the tokens, or what is refused; and 1 only to measure.
 
+mod cost;
 mod tokens;
 
 use asm::names::Names;
 use asm::text;
+use cost::heap;
+use cost::steps;
 use disk::Disk;
 use disk::Out;
 use front::lex;
+use front::lex::Token;
 use front::known;
-
-extern fn tryst_brk(end: Word) -> Word;
-
-fn heap() -> Word {
-    // SAFETY: 0 only asks where memory ends.
-    unsafe { tryst_brk(0) }
-}
-
-const INSTRET: Word = -8746;
-
-fn steps() -> Word {
-    // SAFETY: reading it changes nothing.
-    unsafe { builtin::csrr(INSTRET) }
-}
 
 fn main() {
     let mut disk = Disk::new();
@@ -40,6 +30,7 @@ fn main() {
     if !hole.try_reserve(s.len()) { panic("no memory"); }
     let before = heap();
     let mut names = known::names();
+    let mut kept: Vec[Vec[Token]] = Vec::new();
     let mut at = 0;
     while at < s.len() {
         let end = text::line_end(s, at);
@@ -52,7 +43,8 @@ fn main() {
         match done {
             Ok(toks) => {
                 count = toks.len();
-                if disk.task == 0 { tokens::tokens(names, toks[..], inout out); }
+                // Kept, so that the heap says what a program's tokens take.
+                if disk.task == 0 { tokens::tokens(names, toks[..], inout out); } else { kept.push(toks); }
             }
             Err(e) => write(inout out, "{}: {}", e.line, e.message),
         }

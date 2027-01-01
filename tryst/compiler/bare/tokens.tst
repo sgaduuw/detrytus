@@ -24,7 +24,7 @@ pub fn tokens(names: Names, toks: [Token], inout w: Out) {
             Tok::Ident(n) => write(inout w, "Ident(\"{}\")", names.text(n)),
             Tok::Int(n) => write(inout w, "Int({})", n),
             Tok::Float(n) => write(inout w, "Float(\"{}\")", names.text(n)),
-            Tok::Str(n) => { w.write("Str("); trytes(names, n, inout w); w.write(")"); }
+            Tok::Str(n) => write(inout w, "Str({})", Vec::of(names.text(n))),
             Tok::Char(c) => write(inout w, "Char({})", c),
             Tok::Fixed(k) => {
                 w.write(if known::is_keyword(k) { "Keyword" } else { "Punct" });
@@ -33,9 +33,4 @@ pub fn tokens(names: Names, toks: [Token], inout w: Out) {
         }
         write(inout w, ", line: {} }}", toks[i].line);
     });
-}
-
-pub fn trytes(names: Names, n: Word, inout w: Out) {
-    let s = names.text(n);
-    all(inout w, s.len(), fn(inout w, i) write(inout w, "{}", s[i]));
 }

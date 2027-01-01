@@ -161,6 +161,55 @@ fn every_token() {
     compare(&[sample]).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// The constants of `known.tst` are the numbers its lists give: each word
+/// stands beside its constant, or is a keyword's name.
+#[test]
+fn the_known_numbers() {
+    let path = root().join("tryst/compiler/front/known.tst");
+    let text = std::fs::read_to_string(path).unwrap();
+    let lists =
+        text.lines().filter_map(|l| l.trim().strip_prefix("n.all(\"")?.strip_suffix("\");"));
+    let words: Vec<(usize, String)> =
+        (25..).zip(lists.flat_map(str::split_whitespace).map(str::to_string)).collect();
+    let constants = text.lines().filter_map(|l| {
+        let (name, rest) = l.strip_prefix("pub const ")?.split_once(": Word = ")?;
+        let (number, word) = rest.split_once(';')?;
+        let word = word.trim().strip_prefix("// ").map_or(name.to_lowercase(), str::to_string);
+        Some((number.parse().ok()?, word))
+    });
+    assert_eq!(constants.collect::<Vec<_>>(), words);
+    assert_eq!(words.len(), 91);
+}
+
+/// Forms that are easy to get wrong. The second tryte of a wide character
+/// may be a line end's (U+267C), or that of `*` (U+269C), `"` (U+2694),
+/// `'` (U+2699) or `\` (U+26CE).
+#[test]
+fn easy_to_get_wrong() {
+    let sources = [
+        "/* \u{267c} */ x",
+        "// \u{267c} x\ny",
+        "/* \u{269c}/ */ x",
+        "/*\n\n*/ x",
+        "\"\u{267c}\u{2694}\u{26ce}\" x",
+        "'\u{2699}' '\u{267c}' '\u{10ffff}'",
+        "a\u{c}b\rc\td",
+        "a\u{b}b",
+        "/* \0*/ x",
+        "0X1f 0T+-",
+        "1..2 1..2.5 1..0x1 x.1.5 t.0.1 1.x 1.5e3",
+        "x.99999999999999999999999999999",
+        "99999999999999999999999999999z",
+        "x\n/* \n\n",
+        "29074868501520029845195084",
+        "29074868501520029845195085",
+        "async await dyn",
+        "",
+        "\n",
+    ];
+    compare_all(sources.map(String::from).to_vec());
+}
+
 /// Sources refused, a line each; `\n` in one is a line's end.
 const REFUSED: &str = include_str!("front_refused.txt");
 

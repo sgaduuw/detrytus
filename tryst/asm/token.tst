@@ -70,9 +70,9 @@ pub fn escape(c: Tryte) -> Option[Tryte] {
     }
 }
 
-fn is_hex(c: Tryte) -> bool { is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+pub fn is_hex(c: Tryte) -> bool { is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
 
-fn is_trit(c: Tryte) -> bool { c == '-' || c == '0' || c == '+' }
+pub fn is_trit(c: Tryte) -> bool { c == '-' || c == '0' || c == '+' }
 
 // The number `t` writes, or None past what a DWord holds.
 pub fn digits(t: [Tryte], radix: DWord) -> Option[DWord] {

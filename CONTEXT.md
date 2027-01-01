@@ -11911,5 +11911,6 @@ machine costs the JIT some 0.2 s of work, more than most programs take.
 - **Broken programs are compared too:** a good one with a piece taken
   out, doubled, or exchanged for another.
 
-MEASURED on this repository's 8,943 lines of Tryst: 4,300 steps and 17
-trytes of heap a line.
+MEASURED on this repository's 8,924 lines of Tryst: 4,400 steps a line,
+and 142 trytes of heap if a whole program's tokens are kept. The parser
+need keep only one file's.

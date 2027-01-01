@@ -50,7 +50,7 @@ impl Names {
     }
 
     // Meets each word of `list`.
-    fn all(inout self, list: [Tryte]) {
+    pub fn all(inout self, list: [Tryte]) {
         let mut at = 0;
         while at < list.len() { self.id(text::word(list, inout at)); }
     }

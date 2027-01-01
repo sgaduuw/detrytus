@@ -69,7 +69,7 @@ jobs:
         run: |
           git diff --quiet HEAD^1 HEAD -- tryst rust/asm rust/core/src rust/jit rust/tryst rust/tc \
             rust/cli/tests/tryst_tryst.rs rust/cli/tests/tryst_front.rs rust/cli/tests/front* \
-            rust/cli/tests/bare rust/cli/tests/random ||
+            rust/cli/tests/back.tst rust/cli/tests/bare rust/cli/tests/random ||
             cargo test --release -p detrytus-cli --test tryst_tryst --test tryst_front -- \
               --ignored --nocapture
       # std::time panics there, so a core change that reads the host's

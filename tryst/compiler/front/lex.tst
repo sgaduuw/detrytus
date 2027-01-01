@@ -26,9 +26,9 @@ pub struct Token { pub tok: Tok, pub line: Word }
 
 const DWORD_MAX: DWord = 29074868501520029845195084;
 
-fn fail[T](line: Word, sink message: String) -> Result[T, Fault] {
-    Err(Fault { line: line, message: message })
-}
+fn at_line(line: Word, sink message: String) -> Fault { Fault { line: line, message: message } }
+
+fn fail[T](line: Word, sink message: String) -> Result[T, Fault] { Err(at_line(line, message)) }
 
 // The tryte at `i`, or 0 past the end, which is no character looked for.
 fn at(s: [Tryte], i: Word) -> Tryte { if i < s.len() { s[i] } else { 0 } }
@@ -66,19 +66,15 @@ pub fn tokens(s: [Tryte], inout names: Names) -> Result[Vec[Token], Fault] {
                 i = end;
                 Tok::Int(n)
             }
-            '0'..='9' => match number(s, i, inout names) {
-                Ok((tok, end)) => { i = end; tok }
-                Err(message) => return fail(line, message),
-            },
+            '0'..='9' => {
+                let (tok, end) = number(s, i, inout names).map_err(fn(sink m) at_line(line, m))?;
+                i = end;
+                tok
+            }
             '\'' => {
                 if next == '\'' { return fail(line, String::of("empty character literal")); }
-                let (c, end) = if next == '\n' { (0, i + 1) } else {
-                    match character(s, i + 1) {
-                        Ok(c) => c,
-                        Err(message) => return fail(line, message),
-                    }
-                };
-                if at(s, end) != '\'' {
+                let (c, end) = character(s, i + 1).map_err(fn(sink m) at_line(line, m))?;
+                if next == '\n' || at(s, end) != '\'' {
                     return fail(line, String::of("character literal not closed"));
                 }
                 i = end + 1;
@@ -147,10 +143,9 @@ fn string(s: [Tryte], inout i: Word, line: Word) -> Result[String, Fault] {
         }
         if s[i] == '"' { break; }
         if s[i] == '\\' {
-            match character(s, i) {
-                Ok((c, end)) => { out.push(c); i = end; }
-                Err(message) => return fail(line, message),
-            }
+            let (c, end) = character(s, i).map_err(fn(sink m) at_line(line, m))?;
+            out.push(c);
+            i = end;
         } else {
             let end = run(s, i, fn(c) c != '"' && c != '\\' && c != '\n');
             out.append(s[i..end]);
@@ -215,11 +210,11 @@ fn hex(inout out: String, n: Word, width: Word, digits: [Tryte]) {
 fn number(s: [Tryte], i: Word, inout names: Names) -> Result[(Tok, Word), String] {
     let next = at(s, i + 1);
     let (tok, end) = if s[i] == '0' && (next == 't' || next == 'T') {
-        let end = run(s, i + 2, fn(c) c == '+' || c == '0' || c == '-');
+        let end = run(s, i + 2, token::is_trit);
         if end == i + 2 { return Err(String::of("0t needs trits")); }
         (integer(s[i + 2..end], 3), end)
     } else if s[i] == '0' && (next == 'x' || next == 'X') {
-        let end = run(s, i + 2, fn(c) is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F');
+        let end = run(s, i + 2, token::is_hex);
         if end == i + 2 { return Err(String::of("bad hexadecimal literal")); }
         (integer(s[i + 2..end], 16), end)
     } else {

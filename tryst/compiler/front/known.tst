@@ -4,7 +4,6 @@
 
 use asm::names;
 use asm::names::Names;
-use asm::text;
 
 // The assembler has this one already.
 pub const DOT: Word = names::HERE;
@@ -105,18 +104,13 @@ pub const UNDERSCORE: Word = 115;       // _
 
 pub fn names() -> Names {
     let mut n = Names::new();
-    all(inout n, "as break const continue else enum extern false fn for if impl in inout");
-    all(inout n, "let loop match mod mut pub return self sink static struct trait true");
-    all(inout n, "type unsafe use where while from async await dyn");
-    all(inout n, "<<= >>= <=> .. :: -> => << >> <= >= == != && || += -= *= /= %= &= |= +");
-    all(inout n, "- * / % < > = ! & | : ; , ? ( ) { } [ ] #");
-    all(inout n, "Fn FnMut FnOnce crate test derive Copy Clone Eq Ord _");
+    n.all("as break const continue else enum extern false fn for if impl in inout");
+    n.all("let loop match mod mut pub return self sink static struct trait true");
+    n.all("type unsafe use where while from async await dyn");
+    n.all("<<= >>= <=> .. :: -> => << >> <= >= == != && || += -= *= /= %= &= |= +");
+    n.all("- * / % < > = ! & | : ; , ? ( ) { } [ ] #");
+    n.all("Fn FnMut FnOnce crate test derive Copy Clone Eq Ord _");
     n
-}
-
-fn all(inout n: Names, list: [Tryte]) {
-    let mut at = 0;
-    while at < list.len() { n.id(text::word(list, inout at)); }
 }
 
 pub fn is_keyword(n: Word) -> bool { n >= AS && n <= DYN }
