@@ -243,10 +243,19 @@ fn every_kind() {
 fn some_files() {
     let (a, b) = (include_str!("front.tst"), include_str!("back.tst"));
     let of = |files: &[&str]| files.iter().map(|f| f.to_string()).collect();
-    // One file's heights are nothing to the next.
-    let [high, low] = [900, 200].map(|n| format!("fn f() {{ 1{} }}", " + 1".repeat(n)));
-    compare(&[of(&[b, a, "", b]), of(&[b, "fn f() {\n"]), of(&[&high, &low])])
-        .unwrap_or_else(|e| panic!("{e}"));
+    // One file's heights are nothing to the next, nor how deep in a block
+    // or a condition it was when it was refused.
+    let high = format!("fn f() {{ 1{} }}", " + 1".repeat(998));
+    let low = format!("fn f() {{ 1; {} }}", "(a as T)???;".repeat(400));
+    let deep = format!("fn f() {{ {}", "{".repeat(60));
+    let programs = [
+        of(&[b, a, "", b]),
+        of(&[b, "fn f() {\n"]),
+        of(&[&high, &low]),
+        of(&[&deep, "fn g() { ((1)) }"]),
+        of(&["fn f() { if } }", "fn g() { 1 } const A: S = S { a: 1 };"]),
+    ];
+    compare(&programs).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The constants of `known.tst` are the numbers its lists give: each word
@@ -298,13 +307,48 @@ fn easy_to_get_wrong() {
     compare_all(sources.map(|s| vec![s.to_string()]).to_vec());
 }
 
+/// Sources taken, each of which tells the parser from one with a mistake
+/// that the sample does not show. Lines as in REFUSED.
+const TAKEN: &str = r"fn f() { if fn() S { a: 1 } {} }
+fn f() { if [1; S { a: 1 }.a] {} }
+fn f() { if a as [Word; S { a: 1 }.a] {} }
+fn f() { return continue; }
+fn f() { 1..continue; }
+fn f() { return ..2; }
+fn f() { return { 1 }; }
+fn f() { let a | b = c; let a::b = c; }
+fn f() { if let 1 = a {} if let 1 = a {} -1; unsafe {} unsafe {} 1 }
+fn f() { if S { a; } {} }
+fn f() { if match a { b => S { a: 1 } } {} }
+fn f() { for\ni in a {} }
+fn f() { a\n+ b\n.. c\n+ d\n}
+fn f() { \n..\nc }
+fn f() { a as T < 1 }
+fn f() { let S { _ } = b; }
+fn f() { let _ = a else {}; }
+fn f() { if a {} else\nif let 1 = b {} }
+fn f() { let a: [Word; 1] = 2; 3 as [Word; 4]; }";
+
+#[test]
+fn every_form() {
+    let mut programs = lines_of(TAKEN);
+    let bad: Vec<_> = programs.iter().filter(|p| parsed(&p[0], 0).is_err()).collect();
+    assert!(bad.is_empty(), "refused: {bad:?}");
+    // Too high by the operator on the line before the last.
+    programs.push(vec![format!("fn f() {{ 1{}\n+ 1\n}}", " + 1".repeat(999))]);
+    compare_all(programs);
+}
+
+fn lines_of(list: &str) -> Vec<Sources> {
+    list.lines().map(|l| vec![l.replace("\\n", "\n")]).collect()
+}
+
 /// Sources refused, a line each; `\n` in one is a line's end.
 const REFUSED: &str = include_str!("front_refused.txt");
 
 #[test]
 fn every_refusal() {
-    let mut programs: Vec<Sources> =
-        REFUSED.lines().map(|l| vec![l.replace("\\n", "\n")]).collect();
+    let mut programs = lines_of(REFUSED);
     // Each of these is shown in its own way.
     for c in (1..32).chain(127..162).chain([9841, 9842, 0x10ffff]).filter_map(char::from_u32) {
         if !"\n\t".contains(c) {
@@ -344,6 +388,9 @@ fn deep() {
         programs.push(f(format!("let {} = 1;", around("(", "a", ", b)", n))));
         programs.push(f(format!("let x: {};", around("[", "Word", "]", n))));
         programs.push(around("/*", "", "*/", n));
+        // With an operator of each level before each, which takes most stack.
+        let ladder = "1 || 1 && 1 == 1 <=> 1 | 1 & 1 << 1 + 1 * ";
+        programs.push(f(around(&format!("{ladder}("), "1", ")", n.min(200))));
     }
     // Side by side they are no deeper.
     for s in [
@@ -523,13 +570,9 @@ fn every_case() {
     for f in std::fs::read_dir(dir).unwrap() {
         programs.push(sources_of(&std::fs::read_to_string(f.unwrap().path()).unwrap()));
     }
-    let refused = Mutex::new(0);
-    each(&programs, |p| {
-        if with_stack(|| p.iter().any(|s| parsed(s, 0).is_err())) {
-            *refused.lock().unwrap() += 1;
-        }
-    });
-    println!("{} cases, {} of them refused", programs.len(), refused.into_inner().unwrap());
+    let is_refused = |p: &&Sources| p.iter().any(|s| parsed(s, 0).is_err());
+    let refused = with_stack(|| programs.iter().filter(is_refused).count());
+    println!("{} cases, {refused} of them refused", programs.len());
     assert!(programs.len() > 3000, "too few");
     compare_all(programs);
 }

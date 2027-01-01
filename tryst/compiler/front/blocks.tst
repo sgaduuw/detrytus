@@ -95,7 +95,7 @@ impl Parser {
         if self.is(known::ELSE) {
             // As in Rust, so that nobody has to work out whose `else` it is
             // in `let P = if a { .. } else { .. } else { .. };`.
-            if matches_brace(self.toks[self.pos - 1].tok) {
+            if self.fixed(-1) == known::CLOSE_BRACE {
                 return self.fail("a value that ends in `}` goes in parentheses before `else`: `let P = (..) else { .. };`");
             }
             self.bump();
@@ -265,12 +265,5 @@ impl Parser {
         self.bump();
         self.no_struct = outside;
         Some(self.tree.arms.add(list[..]))
-    }
-}
-
-fn matches_brace(t: Tok) -> bool {
-    match t {
-        Tok::Fixed(k) => k == known::CLOSE_BRACE,
-        _ => false,
     }
 }

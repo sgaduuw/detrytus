@@ -58,12 +58,15 @@ impl Parser {
     }
 
     // Adds the file `text` to the program. Its items are those there are
-    // more of after this.
+    // more of after this. What was read of one that is refused stays in
+    // the tree, and another may follow it.
     pub fn file(inout self, text: [Tryte]) -> Result[(), Fault] {
         self.toks = lex::tokens(text, inout self.names)?;
         self.pos = 0;
         self.first = self.tree.nodes.len();
         self.heights.truncate(0);
+        self.depth = 0;
+        self.no_struct = false;
         while self.pos < self.toks.len() {
             match self.item() {
                 Some(item) => self.tree.items.push(item),

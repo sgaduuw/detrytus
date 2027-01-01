@@ -308,3 +308,34 @@ fn f() { let x: V[A = 1; }
 fn f() { f(fn(x y); }
 fn f() { f(fn(x, = 1) }
 fn f() { match a 1 => 2 } }
+fn f() { 1..=
+fn f() { 1..= =
+fn f() { a[](1) }
+impl\n[T]\nfor\nX {}
+impl\n()\n{}
+fn f() { let (a\n)\n= 1; }
+struct S[\n]\n{}
+fn f() { return &1; }
+fn f() { 1..\n..2 }
+fn f() { return fn() 1; }
+fn f() { a.4294967296 }
+impl [T] {}
+fn f() { if S { a, b: 1 } {} }
+const mut A: T = 1;
+fn f() from x {}
+fn f() { let async = 1; }
+fn f() { if match a {} S { a: 1 }
+fn f() { if { } == S { a: 1 } {} }
+fn f() { if a[1] == S { a: 1 } {} }
+pub unsafe impl A for B {}
+#[test] pub extern fn f();
+unsafe impl A for B { type C = D; }
+trait A<T> {}
+#[test]\n#[test]\nstruct S {}
+#\n[test]\nstruct S {}
+#[test] #\n[derive(Eq)]\nfn f() {}
+impl A { fn f(self, self) {} }
+fn f() { let S { mut a } = b; }
+fn f() { let a: T = b {} else {}; }
+fn f() { let a: T = { b } else {}; }
+impl\nA[B]\nfor C {}

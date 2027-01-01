@@ -16,7 +16,7 @@ pub const NO: Word = -1;            // in place of a node, a name or a path
 pub struct Node {
     pub kind: Kind,
     // Where it began, except for an operator (binary, assignment, cast,
-    // call, index, field, method call), which has its operator's line.
+    // call, index, field, method call, `?`), which has its operator's line.
     pub line: Word,
 }
 

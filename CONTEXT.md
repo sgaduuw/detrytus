@@ -11933,16 +11933,17 @@ makes, with the same ids, lines and refusals.
   find a node by its number.
 - **One loop reads all binary operators, by how tightly each holds,**
   where the Rust has a function for each level. Nesting then costs less
-  stack. MEASURED: parentheses, closures and blocks nested as deep as is allowed take
-  some 55,000 trytes of a stack of 4.8 M, and a chain, as `a + b + c`,
-  takes none.
+  stack. MEASURED on some fifteen shapes nested as deep as is allowed: the
+  most is 104,000 trytes of a stack of 4.8 M, for struct literals in each
+  other with an operator of every level before each; closures alone take
+  57,000. A chain, as `a + b + c`, takes none.
 - **The tree is compared as Rust's `{:?}` text, as the tokens are**
   (`bare/tree.tst`). What that text lacks is not compared: of a `for`'s
   variable, which is a node of its own here, the program itself checks the
   rest.
 
-MEASURED on the 71,918 lines of trylobite: 134 trytes of heap a line,
-and 9,700 steps; on this repository's 11,908, 132 and 10,700. That
+MEASURED on the 71,918 lines of trylobite: 135 trytes of heap a line,
+and 9,700 steps; on this repository's 11,893, 132 and 10,700. That
 is the whole tree and the tokens of the largest file.
 
 **What the comparison missed until mutants of the Tryst showed it:** the

@@ -3,6 +3,7 @@
 use fault::not_yet;
 use known;
 use known::CONST;
+use known::CRATE;
 use known::ENUM;
 use known::EXTERN;
 use known::FN;
@@ -132,11 +133,10 @@ impl Parser {
                 let what = format("a type alias, `type {} = ..`,", self.names.text(name));
                 return self.fail(not_yet(what[..], "no stage planned")[..]);
             }
-            IMPL => self.impl_def(public, line)?,
-            UNSAFE if self.fixed(1) == IMPL => self.impl_def(public, line)?,
-            UNSAFE => {
+            UNSAFE if self.fixed(1) != IMPL => {
                 return self.fail("`unsafe fn` is not supported; use an `unsafe` block");
             }
+            IMPL | UNSAFE => self.impl_def(public, line)?,
             _ => {
                 self.no_macro()?;
                 return self.unexpected("an item");
@@ -176,16 +176,13 @@ impl Parser {
 
     fn extern_item(inout self, public: bool, line: Word) -> Option[Item] {
         self.bump();
-        match self.peek(0) {
-            Some(Tok::Ident(n)) if n == known::CRATE => {
-                self.bump();
-                let name = self.name()?;
-                return self.fail(format(
-                    "`extern crate {}`: a crate is named with `--crate NAME=PATH`, not declared in the program",
-                    self.names.text(name)
-                )[..]);
-            }
-            _ => {}
+        if let Some(Tok::Ident(CRATE)) = self.peek(0) {
+            self.bump();
+            let name = self.name()?;
+            return self.fail(format(
+                "`extern crate {}`: a crate is named with `--crate NAME=PATH`, not declared in the program",
+                self.names.text(name)
+            )[..]);
         }
         // Written and read as a `static mut`, and defined by the host.
         if self.eat(STATIC) {

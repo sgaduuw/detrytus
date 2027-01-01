@@ -373,11 +373,8 @@ impl Parser {
     // the bound the closure meets.
     fn closure(inout self) -> Option[Kind] {
         self.bump();
-        match self.peek(0) {
-            Some(Tok::Ident(_)) => {
-                return self.fail("a `fn` item is not allowed inside a block: put it at module level");
-            }
-            _ => {}
+        if let Some(Tok::Ident(_)) = self.peek(0) {
+            return self.fail("a `fn` item is not allowed inside a block: put it at module level");
         }
         self.expect(OPEN)?;
         let mut list: Vec[Word] = Vec::new();

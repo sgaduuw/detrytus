@@ -14,7 +14,7 @@ pub struct Paths {
 impl Paths {
     pub fn new() -> Paths {
         let mut p = Paths { entries: Vec::new(), table: Vec::new() };
-        p.grow(1001);
+        p.grow(101);
         p
     }
 

@@ -79,8 +79,8 @@ fn item(p: Parser, it: Item, inout w: Out) {
             let items = p.tree.trait_items.row(t.items);
             all(inout w, items.len(), fn(inout w, i) match items[i] {
                 TraitItem::Fn(f) => {
-                    w.write("Fn(TraitFn { ");
-                    signature(p, p.tree.fns[f], inout w);
+                    write(inout w, "Fn(TraitFn {{ name: \"{}\", ", p.names.text(p.tree.fns[f].name));
+                    rest(p, p.tree.fns[f], inout w);
                     write(inout w, ", body: ");
                     maybe(p, p.tree.fns[f].body, inout w);
                     write(inout w, ", line: {} }})", p.tree.fns[f].line);
@@ -201,12 +201,7 @@ fn function(p: Parser, f: FnDef, inout w: Out) {
     write(inout w, ", line: {} }}", f.line);
 }
 
-// What a function and one of a trait have alike, with the name here.
-fn signature(p: Parser, f: FnDef, inout w: Out) {
-    write(inout w, "name: \"{}\", ", p.names.text(f.name));
-    rest(p, f, inout w);
-}
-
+// What a function and one of a trait have alike, after the name.
 fn rest(p: Parser, f: FnDef, inout w: Out) {
     w.write("generics: ");
     generics(p, f.generics, inout w);
