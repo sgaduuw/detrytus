@@ -320,6 +320,7 @@ struct S {}\nimpl S { fn g() {} fn f[Self]() { Self::g(); } }
 struct Self {}\nfn f(x: Self) {}
 mod a;\nuse a::Self;\nfn f(x: Self) {} ## a: pub struct Self {}
 enum Self { A }\nfn f(x: Self::A) {}
+fn f[Self](x: Self[Word]) {}
 
 = taken
 mod a; ## a: trait T {}\nimpl T for Word {}\nstruct S {}\nunsafe impl Sync for S {}
@@ -399,3 +400,4 @@ trait A { fn k(); }\ntrait T { fn f[Self: A]() { Self::k(); } }
 struct S[T] { a: T }\nimpl[Self] S[Self] { fn f(x: Self) {} }
 struct Self {}\nimpl Self { fn f() { Self::f(); } }\nfn f() { Self::f(); }
 struct Self[T] { a: T }\nfn f(x: Self[Word]) {}
+struct Self {}\nstruct S {}\nimpl S { fn f(x: Self[Word]) { Self {}; } }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use detrytus_core::block::BLOCK_TRYTES;
 use detrytus_tryst::load::{LIBRARY, files, is_public, item_name};
-use detrytus_tryst::resolve::resolve;
+use detrytus_tryst::resolve::{LoadedModule, resolve};
 use detrytus_tryst::syntax::{FnDef, Item, TraitItem, TypeKind, Variant, VariantKind};
 
 use super::bare::*;
@@ -253,10 +253,6 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String
     Ok((costs, heap))
 }
 
-fn resolving(costs: &[Cost]) -> usize {
-    costs.iter().filter(|c| c.last.starts_with("modules ")).count()
-}
-
 fn check(cases: &[Case], library: &Library) {
     compare(cases, library).unwrap_or_else(|e| panic!("{e}"));
 }
@@ -394,6 +390,22 @@ fn a_crate_named_as_in_the_library() {
     each(&runs, |run| check(run, &library));
 }
 
+/// What the Rust says of a program of one file with the real library:
+/// nothing, or why it is refused. None if it does not load.
+fn refusal(case: &Case) -> Option<String> {
+    let mut modules: Vec<LoadedModule> = Vec::new();
+    for (file, text) in
+        std::iter::once(("main.tst", case.files[0].1.as_str())).chain(LIBRARY.iter().copied())
+    {
+        let next = modules.last().map_or(0, |m| m.ast.next_expr_id);
+        let path = if modules.is_empty() { vec![] } else { vec!["prelude".into()] };
+        let ast = parsed(text, next).ok()?;
+        modules.push(LoadedModule { path, file: file.into(), mod_line: 0, ast });
+    }
+    let has_mod = modules[0].ast.items.iter().any(|i| matches!(i, Item::Mod { .. }));
+    (!has_mod).then(|| resolve(modules, vec![]).err().map_or(String::new(), |e| e.to_string()))
+}
+
 /// The sources of the compiler's own tests.
 #[test]
 #[ignore = "takes the cases TRYST_CASES kept, from CASES"]
@@ -401,19 +413,27 @@ fn every_program() {
     let all: Vec<Case> = cases().iter().filter_map(|c| Case::kept(c)).collect();
     println!("{} programs", all.len());
     assert!(all.len() > 3000, "too few");
-    let (count, resolved) = (all.len(), AtomicUsize::new(0));
     let (some, one): (Vec<Case>, Vec<Case>) =
         all.into_iter().partition(|c| c.files.len() != 1 || !c.crates.is_empty());
-    for (cases, library) in [(some, whole()), (one, hollow())] {
-        let runs: Vec<&[Case]> = cases.chunks(20).collect();
-        each(&runs, |run| {
-            let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
-            resolved.fetch_add(resolving(&costs), Relaxed);
-        });
-    }
-    let resolved = resolved.into_inner();
-    println!("{resolved} of them resolve");
-    assert!(resolved * 5 > count * 4);
+    let library = whole();
+    each(&some.chunks(20).collect::<Vec<_>>(), |run| check(run, &library));
+    let (library, same) = (hollow(), AtomicUsize::new(0));
+    each(&one.chunks(20).collect::<Vec<_>>(), |run| {
+        let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
+        for (case, cost) in run.iter().zip(&costs) {
+            let Some(real) = refusal(case) else { continue };
+            // Without numbers: a line may be one of the library's.
+            let why = |s: &str| -> String {
+                let text = s.split_once(": ").map_or("", |(_, why)| why);
+                text.chars().filter(|c| !c.is_ascii_digit()).collect()
+            };
+            assert_eq!(why(&cost.last), why(&real), "the hollow library differs: {:?}", case.files);
+            same.fetch_add(1, Relaxed);
+        }
+    });
+    let same = same.into_inner();
+    println!("{same} of one file as with the real library");
+    assert!(same > 3000, "too few");
 }
 
 /// The compiler's front end and the assembler, as their tests build them,
@@ -573,7 +593,8 @@ fn many_misnamed() {
     let resolved = AtomicUsize::new(0);
     each(&runs, |run| {
         let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
-        resolved.fetch_add(resolving(&costs), Relaxed);
+        let some = costs.iter().filter(|c| c.last.starts_with("modules ")).count();
+        resolved.fetch_add(some, Relaxed);
     });
     let resolved = resolved.into_inner();
     println!("{resolved} of {} resolve", all.len());

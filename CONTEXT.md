@@ -12015,8 +12015,8 @@ every name of the real one with nothing in it, which takes the 3,752
 programs from more than eight minutes to 72 s. It has to keep the
 signature of an `extern fn`, which a program may declare too, and which of
 a trait's functions have a body. Without that it refused 44 good programs,
-and as both compilers did, nothing showed it: so the test now counts how
-many resolve.
+and as both compilers did, nothing showed it: so the test now asks the
+Rust about each with the real library too.
 
 **Mutants made by rule, not by choice, showed what the list lacked:** each
 comparison turned, each condition made true and false, each `?` and many
