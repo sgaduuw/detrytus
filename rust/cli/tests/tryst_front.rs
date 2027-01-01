@@ -244,7 +244,8 @@ fn some_files() {
     let (a, b) = (include_str!("front.tst"), include_str!("back.tst"));
     let of = |files: &[&str]| files.iter().map(|f| f.to_string()).collect();
     // One file's heights are nothing to the next, nor how deep in a block
-    // or a condition it was when it was refused.
+    // or a condition it was when it was refused. (Refused before any node,
+    // since those stay in the tree here and the Rust has none.)
     let high = format!("fn f() {{ 1{} }}", " + 1".repeat(998));
     let low = format!("fn f() {{ 1; {} }}", "(a as T)???;".repeat(400));
     let deep = format!("fn f() {{ {}", "{".repeat(60));
@@ -388,9 +389,9 @@ fn deep() {
         programs.push(f(format!("let {} = 1;", around("(", "a", ", b)", n))));
         programs.push(f(format!("let x: {};", around("[", "Word", "]", n))));
         programs.push(around("/*", "", "*/", n));
-        // With an operator of each level before each, which takes most stack.
-        let ladder = "1 || 1 && 1 == 1 <=> 1 | 1 & 1 << 1 + 1 * ";
-        programs.push(f(around(&format!("{ladder}("), "1", ")", n.min(200))));
+        // With an operator of each level before each, this takes most stack.
+        let open = "1 || 1 && 1 == 1 <=> 1 | 1 & 1 << 1 + 1 * S { a: ";
+        programs.push(f(around(open, "1", " }", n.min(200))));
     }
     // Side by side they are no deeper.
     for s in [

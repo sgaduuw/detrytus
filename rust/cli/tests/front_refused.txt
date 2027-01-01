@@ -339,3 +339,5 @@ fn f() { let S { mut a } = b; }
 fn f() { let a: T = b {} else {}; }
 fn f() { let a: T = { b } else {}; }
 impl\nA[B]\nfor C {}
+extern a b;
+#[derive(crate)] struct S {}
