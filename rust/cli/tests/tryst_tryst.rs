@@ -285,6 +285,7 @@ fn the_large_ones() {
 
 /// Compares every program, the largest first, and prints what they cost.
 fn compare_all(programs: &mut [(String, Vec<Seen>)]) {
+    assert!(!programs.is_empty(), "no programs");
     let size = |p: &(String, Vec<Seen>)| p.1.iter().map(|f| f.body.len()).sum::<usize>();
     programs.sort_by_cached_key(|p| std::cmp::Reverse(size(p)));
     // As many to a run as make it worth starting one.
