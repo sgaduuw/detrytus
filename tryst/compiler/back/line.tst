@@ -19,9 +19,7 @@ pub struct Line { pub op: Word, pub v: [Word; 4] }
 // colour c is register -1 - c, then the rest. The allocator tracks those
 // a call may change.
 pub const T0: Word = -1;
-pub const A5: Word = -8;
 pub const A0: Word = -13;
-pub const S1: Word = -14;
 pub const S8: Word = -21;
 pub const FIXED: Word = 13;         // tracked
 pub const COLOURS: Word = 21;
@@ -42,20 +40,18 @@ pub const S0: Word = -24;
 pub const RA: Word = -25;
 
 // Sets of colours, and so of tracked registers, as binary numbers.
-pub static BIT: [Word; COLOURS] = [
-    1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072,
-    262144, 524288, 1048576,
-];
 pub const TEMPS: Word = 127;
 pub const ARGS: Word = 8064;
 pub const CLOBBERED: Word = 8191;
 
-pub fn bit(r: Word) -> Word { BIT[-1 - r] }
+pub fn bit(r: Word) -> Word { colour_bit(-1 - r) }
 
-pub fn has(set: Word, c: Word) -> bool { builtin::band(set, BIT[c]) != 0 }
+pub fn colour_bit(c: Word) -> Word { builtin::bsh(1, c) }
+
+pub fn has(set: Word, c: Word) -> bool { builtin::band(set, colour_bit(c)) != 0 }
 
 // The registers of the first `n` arguments.
-pub fn arguments(n: Word) -> Word { if n >= 6 { ARGS } else { 8192 - 8192 / BIT[n] } }
+pub fn arguments(n: Word) -> Word { if n >= 6 { ARGS } else { 8192 - colour_bit(13 - n) } }
 
 pub struct Body {
     pub lines: Vec[Line],

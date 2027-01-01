@@ -5,6 +5,7 @@ use asm::names::Names;
 use asm::text;
 use back::line::Body;
 use back::line::Line;
+use back::line::zeros;
 use back::line::REGISTERS;
 use back::line::ZERO;
 use back::ops;
@@ -24,7 +25,7 @@ impl Reader {
         let mut body = Body::new();
         let mut made: OrdMap[Word, Word] = OrdMap::new();
         for _ in 0..n {
-            let end = text::run(s, at, fn(c) c != '\n');
+            let end = text::line_end(s, at);
             let l = s[at..end];
             at = end + 1;
             let start = text::skip(l, 0);
@@ -38,10 +39,10 @@ impl Reader {
         }
         // %99999998 is made before %99999997.
         let last = made.len() - 1;
-        let mut place: OrdMap[Word, Word] = OrdMap::new();
-        for i in 0..made.len() { place.insert(made.values()[i], last - i); }
+        let mut place = zeros(made.len());
+        for i in 0..made.len() { place[made.values()[i]] = last - i; }
         body.regs = made.len();
-        body.rename(fn(r) place.values()[r]);
+        body.rename(fn(r) place[r]);
         body
     }
 

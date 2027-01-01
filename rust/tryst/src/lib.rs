@@ -110,15 +110,15 @@ pub fn compile_with(
 }
 
 /// The same, and what the back end was given for it and made of that, for
-/// holding another back end to this one.
+/// holding another back end to this one: also when it refuses the program,
+/// as far as it got.
 pub fn compile_watched(
     path: &Path,
     crates: &[(String, PathBuf)],
     opts: &Options,
-) -> Result<(Output, Vec<Seen>), Failure> {
+) -> Result<(Result<Output, Failure>, Vec<Seen>), Failure> {
     on_a_thread(path, crates, opts, |path, crates, opts| {
-        let (output, seen) = watched(|| pipeline(path, crates, opts));
-        output.map(|o| (o, seen))
+        Ok(watched(|| pipeline(path, crates, opts)))
     })
 }
 

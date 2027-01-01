@@ -1663,8 +1663,8 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
     let Func { name, results, slots, stack_params, ref body } = f;
     let (name, body) = (name.to_string(), body.clone());
     let code = finished(f);
-    let seen = code.clone();
-    watch::see(watch::Seen { name, results, slots, stack_params, body, code: seen, before: None });
+    let (seen, before) = (code.clone(), None);
+    watch::see(watch::Seen { name, results, slots, stack_params, body, code: seen, before });
     code
 }
 

@@ -29,6 +29,10 @@ pub const MOST: Word = 21523360;
 
 pub fn fits(v: Word) -> bool { v <= MOST && v >= -MOST }
 
+// Whether `a + b` does, and is not small only because it wrapped: that
+// takes two far ones of the same sign.
+fn sum_fits(a: Word, b: Word) -> bool { fits(a.wrapping_add(b)) && (fits(a) || (a < 0) != (b < 0)) }
+
 // What the registers written once hold, as far as it is used: a constant,
 // or another such register and a constant.
 struct Known { kind: Vec[Word], base: Vec[Word], value: Vec[Word] }
@@ -117,15 +121,14 @@ fn folded(l: Line, known: Known) -> Folded {
             match known.kind(a) {
                 CONSTANT => to(ops::LI, d, known.value[a].wrapping_add(b), 0),
                 _ if b == 0 => to(ops::MV, d, a, 0),
-                OFFSET if fits(known.value[a] + b) => to(ADDI, d, known.base[a], known.value[a] + b),
+                OFFSET if sum_fits(known.value[a], b) => to(ADDI, d, known.base[a], known.value[a] + b),
                 _ => Folded::No,
             }
         }
         SHI if is_tracked(d) && b == 0 => to(ops::MV, d, a, 0),
         NEG if is_tracked(d) && known.kind(a) == CONSTANT => to(ops::LI, d, -known.value[a], 0),
         LW | LT | SW | ST if known.kind(a) == OFFSET => {
-            let off = b.wrapping_add(known.value[a]);
-            if fits(b) && fits(off) { to(op, d, known.base[a], off) } else { Folded::No }
+            if sum_fits(b, known.value[a]) { to(op, d, known.base[a], b + known.value[a]) } else { Folded::No }
         }
         _ if op >= BEQ && op <= BGT => compared(op, d, a, b, known),
         _ if op >= ops::BEQZ && op <= ops::BGTZ && known.kind(d) == CONSTANT => {

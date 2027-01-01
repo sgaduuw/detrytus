@@ -56,8 +56,8 @@ jobs:
         if: runner.arch == 'X64'
         timeout-minutes: 15
         run: |
-          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/tryst rust/tc \
-            rust/cli/tests/tryst_asm.rs ||
+          git diff --quiet HEAD^1 HEAD -- tryst/asm rust/asm rust/core/src rust/jit rust/tryst \
+            rust/tc rust/cli/tests/tryst_asm.rs rust/cli/tests/bare ||
             cargo test --release -p detrytus-cli --test tryst_asm what_the_compiler_writes -- --ignored
       # The same for the compiler in Tryst, as far as there is one: every
       # program the tests above compiled.
@@ -67,7 +67,7 @@ jobs:
         env:
           CASES: ${{ runner.temp }}/cases
         run: |
-          git diff --quiet HEAD^1 HEAD -- tryst rust/asm rust/core/src rust/tryst rust/tc \
+          git diff --quiet HEAD^1 HEAD -- tryst rust/asm rust/core/src rust/jit rust/tryst rust/tc \
             rust/cli/tests/tryst_tryst.rs rust/cli/tests/bare ||
             cargo test --release -p detrytus-cli --test tryst_tryst -- --ignored --nocapture
       # std::time panics there, so a core change that reads the host's

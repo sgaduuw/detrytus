@@ -25,7 +25,7 @@ pub fn take(inout body: Body, inout labels: Vec[Word]) -> Vec[Line] {
     }
     let mut same: OrdMap[Word, Word] = OrdMap::new();   // by hash: the last block of it
     let mut blocks: Vec[Block] = Vec::new();
-    let mut moved = false;
+    let mut gone: Vec[Word] = Vec::new();       // the labels of those not kept
     let n = body.lines.len();
     let mut to = 0;
     let mut fallen = true;          // whether control goes on to line i
@@ -58,21 +58,25 @@ pub fn take(inout body: Body, inout labels: Vec[Word]) -> Vec[Line] {
             same.insert(h, blocks.len());
             blocks.push(Block { start: start, end: cold.len(), label: first, next: chain });
         } else {
-            for l in block { if l.op == LABEL { labels[l.v[0]] = first; } }
-            moved = true;
+            for l in block {
+                if l.op == LABEL {
+                    labels[l.v[0]] = first;
+                    gone.push(l.v[0]);
+                }
+            }
         }
         i = end + 1;
     }
-    if moved {
+    if !gone.is_empty() {
         for k in 0..to {
             change_targets(inout body.lines[k], inout body.tables, fn(t) if labels[t] >= 0 { labels[t] } else { t });
         }
     }
-    for l in body.lines[..] {
-        if l.op == LABEL { labels[l.v[0]] = -1; }
-        each_target(l, body.tables[..], fn(t) labels[t] = -1);
-    }
     body.lines.truncate(to);
+    for l in body.lines[..] {
+        if l.op == ops::BR3 { each_target(l, body.tables[..], fn(t) labels[t] = -1); }
+    }
+    for t in gone[..] { labels[t] = -1; }
     cold
 }
 
@@ -91,7 +95,7 @@ fn matches(a: [Line], b: [Line]) -> bool {
         while j < b.len() && !is_code(b[j]) { j += 1; }
         if i == a.len() || j == b.len() { return i == a.len() && j == b.len(); }
         let (x, y) = (a[i], b[j]);
-        if x.op != y.op || x.v[0] != y.v[0] || x.v[1] != y.v[1] || x.v[2] != y.v[2] || x.v[3] != y.v[3] { return false; }
+        if x.op != y.op || !x.v[..].same(y.v[..]) { return false; }
         i += 1;
         j += 1;
     }

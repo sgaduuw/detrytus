@@ -23,7 +23,6 @@ fn key(kind: Word, n: Word) -> Word {
     let mut ten = 1;
     while ten * 10 <= n { ten *= 10; }
     let mut k = kind;
-    let mut ten = ten;
     for _ in 0..9 {
         k *= 11;
         if ten > 0 { k += n / ten % 10 + 1; }

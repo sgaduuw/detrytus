@@ -60,8 +60,9 @@ fn main() {
     let mut at = 0;
     while at < s.len() {
         let mut head: [Word; 6] = [0; 6];
-        let end = text::run(s, at, fn(c) c != '\n');
+        let end = text::line_end(s, at);
         if s[at] == '-' {
+            if labels[..].any(fn(l) l != -1) { panic("a label left behind"); }
             write(inout out, "- {}\n", spent);
             spent = 0;
             kept = Kept::new();

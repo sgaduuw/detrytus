@@ -19,7 +19,8 @@ pub const SHI: Word = 27;
 pub const CMPI: Word = 28;
 pub const NEG: Word = 30;
 pub const LI: Word = 36;
-pub const LA: Word = 37;            // those after it stay, whatever reads them
+pub const LA: Word = 37;            // those after it stay, whatever reads them, but for TINS
+pub const TINS: Word = 54;
 pub const TMOVE: Word = 55;
 pub const BSUM: Word = 57;
 pub const LW: Word = 58;
@@ -66,7 +67,6 @@ pub fn names() -> String {
 // register it writes, reads or both, n a number, l a label, s a symbol.
 // m is a register read for an address, whose offset is the next word,
 // and p one that is the whole address.
-pub const FORMS: Word = 23;
 static LETTERS: [Tryte; 92] = [
     0, 0, 0, 0,             // 0: ret, a comment or a label
     'w', 'r', 'r', 0,       // 1
@@ -133,7 +133,7 @@ pub fn ends(op: Word) -> bool { op >= BEQ && (op <= RET || op >= CALLNR) }
 
 // Whether it may go when nothing reads its result: all others trap,
 // reach memory, raise a flag or jump.
-pub fn is_pure(op: Word) -> bool { op >= ADD && op <= LA && (op < DIV || op > REMR) }
+pub fn is_pure(op: Word) -> bool { op >= ADD && op <= LA && (op < DIV || op > REMR) || op == TINS }
 
 pub fn commutes(op: Word) -> bool { op >= ADD && op <= TMAX }
 

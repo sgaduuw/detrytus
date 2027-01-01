@@ -12,7 +12,6 @@ use line::Line;
 use line::A0;
 use line::FIXED;
 use line::TEMPS;
-use line::T0;
 use ops;
 use ops::LABEL;
 
@@ -78,7 +77,7 @@ fn same(a: Line, b: Line) -> bool {
 // Whether `l` computes a value that depends only on what it names, and
 // that it does not change itself.
 fn is_value(l: Line, form: Word) -> bool {
-    if !(ops::is_pure(l.op) || l.op >= ops::DIV && l.op <= ops::REMR) || l.op == ops::MV || l.v[0] < 0 {
+    if !(ops::is_pure(l.op) || l.op >= ops::DIV && l.op <= ops::REMR) || l.op == ops::MV || l.op == ops::TINS || l.v[0] < 0 {
         return false;
     }
     for k in 1..4 {

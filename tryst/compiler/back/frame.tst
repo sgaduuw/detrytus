@@ -6,6 +6,7 @@ use cold;
 use colour;
 use colour::Coloured;
 use fold::fits;
+use graph::bits;
 use line::arguments;
 use line::has;
 use line::is_tracked;
@@ -93,7 +94,7 @@ pub fn finish(f: Func, sink mut body: Body, inout labels: Vec[Word]) -> Result[B
     let reached = jumped || last < 0 || body.lines[last].op != ops::TAIL;
     let inside = replace(inout body.lines, Vec::new());
     if pointer {
-        let words = 2 + memory + count(saved);
+        let words = 2 + memory + bits(saved);
         if words > MOST {
             return Err(format(
                 "the function's locals need {} trytes of stack, more than {}, 59049 pages",
@@ -146,12 +147,6 @@ fn leave(inout body: Body, keep: [Word]) {
     if frame > 0 { body.push(ops::ADDI, SP, SP, frame); }
 }
 
-fn count(saved: Word) -> Word {
-    let mut n = 0;
-    for c in SAVED..COLOURS { if has(saved, c) { n += 1; } }
-    n
-}
-
 // A frame with a pointer: ra at -3 from s0, the caller's s0 at -6, the
 // locals and spills below, then the saved registers.
 fn enter(inout body: Body, frame: Word) {
@@ -194,7 +189,7 @@ fn probes(inout body: Body, frame: Word) {
 // Stores or loads the saved registers, from s0, or from t0 past an
 // immediate's reach: it holds nothing on entry or at the return.
 fn saves(inout body: Body, op: Word, saved: Word, memory: Word) {
-    let n = count(saved);
+    let n = bits(saved);
     let first = -3 * (3 + memory);
     let near = fits(-3 * (3 + memory + n));
     if !near && n > 0 {

@@ -47,7 +47,11 @@ pub fn on() -> bool {
 }
 
 pub(super) fn see(s: Seen) {
-    SEEN.with_borrow_mut(|all| all.iter_mut().for_each(|all| all.push(s.clone())));
+    SEEN.with_borrow_mut(|all| {
+        if let Some(all) = all {
+            all.push(s);
+        }
+    });
 }
 
 /// What the function finished last was before.

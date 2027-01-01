@@ -8,7 +8,7 @@ use line::has;
 use line::nones;
 use line::zeros;
 use line::Body;
-use line::BIT;
+use line::colour_bit;
 use line::COLOURS;
 use line::S8;
 use line::SAVED;
@@ -152,7 +152,7 @@ pub fn colour(body: Body, returns: Word, made: Word, inout labels: Vec[Word]) ->
         let mut i = g.beside.first(r);
         while i >= 0 {
             let c = given[g.beside.at(i)];
-            if c >= 0 { taken = builtin::bor(taken, BIT[c]); }
+            if c >= 0 { taken = builtin::bor(taken, colour_bit(c)); }
             i = g.beside.after(i);
         }
         let mut free = 0;
@@ -176,7 +176,7 @@ pub fn colour(body: Body, returns: Word, made: Word, inout labels: Vec[Word]) ->
                 }
             }
         }
-        if c >= SAVED { saved = builtin::bor(saved, BIT[c]); }
+        if c >= SAVED { saved = builtin::bor(saved, colour_bit(c)); }
         given[r] = c;
     }
     if spills.is_empty() { Coloured::All(given, saved) } else { Coloured::Spill(spills) }

@@ -181,25 +181,30 @@ fn every_case() {
         let Some((root, crates, opts)) = unpack(&case, &dir) else { return };
         let compiled = compile_watched(&root, &crates, &opts);
         let _ = std::fs::remove_dir_all(&dir);
-        if let Ok((_, functions)) = compiled {
+        // One refused before the back end has no functions.
+        if let Ok((_, functions)) = compiled
+            && !functions.is_empty()
+        {
             programs.lock().unwrap().push((name.to_string(), functions));
         }
     });
     let mut programs = programs.into_inner().unwrap();
+    println!("{} of {} cases reach the back end", programs.len(), cases.len());
     compare_all(&mut programs);
 }
 
-/// The functions of the program with these files as crates.
-fn functions_of(path: &Path, crates: &[(&str, &str)], tests: bool) -> Vec<Seen> {
+/// What the back end is given for a program with these files as crates.
+fn functions_of(path: &Path, crates: &[(&str, &str)]) -> Vec<Seen> {
     let crates: Vec<_> = crates.iter().map(|(n, p)| (n.to_string(), root().join(p))).collect();
-    let opts = Options { tests, ..Options::default() };
-    compile_watched(path, &crates, &opts).unwrap_or_else(|e| panic!("does not compile: {e}")).1
+    let (out, functions) = compile_watched(path, &crates, &Options::default()).unwrap();
+    assert!(!functions.is_empty(), "does not get that far: {}", out.err().unwrap());
+    functions
 }
 
 fn functions_of_text(name: &str, text: &str) -> Vec<Seen> {
     let path = std::env::temp_dir().join(format!("back-{}-{name}.tst", std::process::id()));
     std::fs::write(&path, text).unwrap();
-    let functions = functions_of(&path, &[], false);
+    let functions = functions_of(&path, &[]);
     std::fs::remove_file(&path).unwrap();
     functions
 }
@@ -243,6 +248,55 @@ fn ten_of_a_kind() {
     compare(&[&functions]).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// What the back end cleans up, in a function small enough to copy, whose
+/// cost shows it: a `tins` nothing reads, a far offset that folds into
+/// reach, and two offsets whose sum no word holds.
+#[test]
+fn small_ones() {
+    let programs = [
+        "fn f(a: Word, b: Word) -> Word { let x = builtin::tins(a, b, 0, 3); a + b }\n\
+         fn main() { println(\"{}\", f(3, 4)); }\n",
+        "struct Big { a: [Word; 8000000], b: Word }\n\
+         fn g(p: Word) -> Word { unsafe { let q = (p - 3000000) as *mut Big; (*q).b } }\n\
+         fn main() { println(\"{}\", g(3)); }\n",
+        "struct Big { a: [Tryte; 3812798742000], b: [Word; 2] }\n\
+         fn g(p: *mut Big) -> Word { unsafe {\n\
+             let q = builtin::addr((*p).b) as *mut Big;\n\
+             let r = builtin::addr((*q).b) as *mut Word;\n\
+             *r\n\
+         } }\n\
+         fn main() { println(\"{}\", g(3 as *mut Big)); }\n",
+    ];
+    let wrong: Vec<String> = programs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| compare(&[&functions_of_text(&format!("small{i}"), p)]).err())
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// What the back end refuses, with the same words: a frame larger than the
+/// RAM, and more far offsets at a time than there are registers, which it
+/// cannot keep in the frame.
+#[test]
+fn refused() {
+    let list = |f: &dyn Fn(usize) -> String| (0..40).map(f).collect::<String>();
+    let frame = "fn big() -> Word { let a = [1; 1000000000000]; a[1] }\n\
+                 fn main() { println(\"{}\", big()); }\n";
+    let far = format!(
+        "struct Big {{ a: [Word; 8000000], {} }}\n\
+         fn far(b: *mut Big) {{ unsafe {{\n{}}} }}\n\
+         fn main() {{ far(3 as *mut Big); }}\n",
+        list(&|i| format!("b{i}: Word, ")),
+        list(&|i| format!("    (*b).b{i} = (*b).b{} + {i};\n", (i * 7 + 3) % 40)),
+    );
+    for (name, text) in [("frame", frame), ("far", &far)] {
+        let functions = functions_of_text(name, text);
+        assert!(functions.iter().any(|f| f.code.is_err()), "{name} is not refused");
+        compare(&[&functions]).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
 /// What only `ll` and Trice write: 32-bit loads and stores, calls through
 /// a register, the hypervisor's, and text of their own, which begins with
 /// a character 1. The back end in Tryst does not know these.
@@ -260,26 +314,34 @@ fn the_large_ones() {
     let mut programs = vec![
         (
             "the assembler".to_string(),
-            functions_of(&root().join("tryst/asm/bare/main.tst"), &[asm], false),
+            functions_of(&root().join("tryst/asm/bare/main.tst"), &[asm]),
         ),
         (
             "the back end".to_string(),
-            functions_of(&root().join("tryst/compiler/bare/main.tst"), &[asm, disk, back], false),
+            functions_of(&root().join("tryst/compiler/bare/main.tst"), &[asm, disk, back]),
         ),
     ];
     let ll = root().join("rust/tc/tests/ll");
+    let (mut all, mut left) = (0, 0);
     for f in std::fs::read_dir(&ll).unwrap() {
         let path = f.unwrap().path();
         if path.extension().is_some_and(|e| e == "ll") {
             let bare = ll.join("bare.s").display().to_string();
             let (out, mut functions) = watched(|| detrytus_tc::ll::translate(&[&path], &[bare]));
             out.unwrap_or_else(|e| panic!("does not translate: {e}"));
+            all += functions.len();
             functions.retain(|f| {
                 !f.body.iter().any(|l| OTHERS.iter().any(|o| l.trim_start().starts_with(o)))
             });
+            left += functions.len();
+            if functions.is_empty() {
+                continue;
+            }
             programs.push((path.file_name().unwrap().to_str().unwrap().to_string(), functions));
         }
     }
+    println!("{left} of the {all} functions of ll's tests");
+    assert!(left >= 70);
     compare_all(&mut programs);
 }
 
@@ -321,7 +383,7 @@ fn compare_all(programs: &mut [(String, Vec<Seen>)]) {
         steps / n.max(1)
     );
     for (steps, n, heap, name) in costs.iter().rev().take(10) {
-        println!("{name}: {steps} steps, {n} lines, {heap} trytes of heap");
+        println!("{name}: {steps} steps, {n} lines; its run took {heap} trytes of heap");
     }
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{} runs wrong:\n{}", wrong.len(), wrong.join("\n\n"));
