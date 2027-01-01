@@ -286,11 +286,11 @@ fn a_generic_function_that_moves_a_borrow_is_refused_at_the_call() {
 }
 
 #[test]
-fn a_value_larger_than_memory_is_refused() {
+fn a_value_larger_than_a_word_counts_is_refused() {
     let src = "
         fn size_of[T](p: *const T) -> Word { unsafe { builtin::size(p) } }
         fn main() -> Word { size_of(0 as *const [[Word; 3000000]; 3000000]) }";
     let (line, message) = refused_at(src);
     assert_eq!(line, 3, "{message}");
-    assert!(message.contains("larger than memory"), "{message}");
+    assert!(message.contains("larger than a word can count"), "{message}");
 }

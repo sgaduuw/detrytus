@@ -314,7 +314,9 @@ each function as assembly over those registers:
   bundle.
 - **Frames.** A function with nothing to keep has no frame; one that
   calls, or uses saved registers, keeps them from `sp`; only one with
-  memory locals or more than six parameters keeps a frame pointer.
+  memory locals or more than six parameters keeps a frame pointer. A
+  frame of more than 59,049 pages, all the RAM `detrytus run` gives by
+  default, is an error.
 - **Tail calls.** A call the return follows with nothing between, in a
   function with no frame pointer and no `asm`, is a jump: the function
   gives back `ra` and its saved registers, raises `sp`, and jumps to the

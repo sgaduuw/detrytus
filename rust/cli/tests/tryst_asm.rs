@@ -13,76 +13,26 @@
 //!     TRYST_ASM_FILES="a.s b.s" cargo test --release -p detrytus-cli \
 //!         --test tryst_asm files_named_by_hand -- --ignored --nocapture
 
+mod bare;
+
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
+use bare::*;
 use detrytus_asm::disasm::{disassemble, disassemble_slot};
 use detrytus_asm::expr::{Token, read_tokens};
 use detrytus_asm::source::{parse, resolve};
-use detrytus_core::block::{BLOCK_TRYTES, Disk, MemoryDisk};
+use detrytus_core::block::BLOCK_TRYTES;
 use detrytus_core::{Machine, Outcome, compressed, isa};
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
-}
-
-/// The program: its trytes and the RAM pages it needs.
-fn program() -> &'static (BTreeMap<i64, i64>, i64) {
-    static PROGRAM: OnceLock<(BTreeMap<i64, i64>, i64)> = OnceLock::new();
+/// The assembler in Tryst, compiled once.
+fn program() -> &'static Program {
+    static PROGRAM: OnceLock<Program> = OnceLock::new();
     PROGRAM.get_or_init(|| {
         let asm = root().join("tryst/asm");
-        let crates = [("asm".to_string(), asm.join("lib.tst"))];
-        let output = detrytus_tryst::compile_with(
-            &asm.join("bare/main.tst"),
-            &crates,
-            &detrytus_tryst::Options::default(),
-        )
-        .unwrap_or_else(|e| panic!("does not compile: {e}"));
-        let image = detrytus_asm::assemble(&output.assembly, Some("main.s")).unwrap();
-        let (&top, _) = image.trytes.last_key_value().unwrap();
-        (image.trytes, (top + BLOCK_TRYTES as i64 / 2).div_euclid(BLOCK_TRYTES as i64))
+        Program::of(&asm.join("bare/main.tst"), &[("asm".to_string(), asm.join("lib.tst"))])
     })
-}
-
-/// Text as Tryst holds it: a character past 9,841 is two trytes.
-fn trytes(text: &str) -> Vec<i16> {
-    let mut out = Vec::with_capacity(text.len());
-    for c in text.chars().map(|c| c as i32) {
-        if c <= 9841 {
-            out.push(c as i16);
-        } else {
-            out.extend([(-1 - (c - 9842) / 9842) as i16, ((c - 9842) % 9842) as i16]);
-        }
-    }
-    out
-}
-
-fn text(trytes: &[i16]) -> String {
-    let mut out = String::new();
-    let mut lead = None;
-    for &t in trytes {
-        let t = i32::from(t);
-        match lead.take() {
-            Some(l) => out.push(char::from_u32(((-1 - l) * 9842 + t + 9842) as u32).unwrap()),
-            None if t < 0 => lead = Some(t),
-            None => out.push(char::from_u32(t as u32).unwrap()),
-        }
-    }
-    out
-}
-
-fn words(values: &[usize]) -> Vec<i16> {
-    let mut out = Vec::new();
-    for &v in values {
-        let mut v = v as i64;
-        for _ in 0..3 {
-            let t = (v + 9841).rem_euclid(19683) - 9841;
-            out.push(t as i16);
-            v = (v - t) / 19683;
-        }
-    }
-    out
 }
 
 /// Source to assemble: the text of the file `name`, or of none.
@@ -152,30 +102,11 @@ fn run_program(case: &Case, task: Task, size: usize) -> (String, Vec<i16>, u64) 
         data.extend(t);
     }
     let steps = 100_000_000 + 6_000 * data.len() as u64 + 500 * size as u64;
-    data.resize(data.len().next_multiple_of(BLOCK_TRYTES), 0);
     let more = size.div_ceil(BLOCK_TRYTES) as i64;
-    let blocks = (data.len() / BLOCK_TRYTES) as i64;
+    let blocks = data.len().div_ceil(BLOCK_TRYTES) as i64;
     // The result says more than the source: names in place of 1b.
-    let mut disk = MemoryDisk::new(5 * blocks + more + 4);
-    disk.write(0, &data);
-
-    let (image, pages) = program();
-    let mut machine = Machine::with_harts(pages + 16 * blocks + more + 30, 1, 1);
-    for (&addr, &tryte) in image {
-        machine.bus.poke(addr, tryte);
-    }
-    machine.bus.block.disk = Some(Box::new(disk));
-    let steps = match machine.run(steps) {
-        Outcome::Exit { code: 0, steps } => steps,
-        other => {
-            panic!("{other:?}: {}\n{:?}\n{}", machine.bus.console.text(), case.name, case.text)
-        }
-    };
-    let disk = machine.bus.block.disk.as_mut().unwrap();
-    let mut out = disk.read(0, disk.blocks());
-    let end = out.iter().position(|&t| t == -9841).expect("a -9841 ends the text");
-    let rest = out.split_off(end + 1);
-    (text(&out[..end]), rest, steps)
+    let limits = Limits { blocks: 4 * blocks + more + 4, pages: 16 * blocks + more + 30, steps };
+    program().run(data, limits).unwrap_or_else(|e| panic!("{e}\n{:?}\n{}", case.name, case.text))
 }
 
 /// What the Tryst assembler makes of a case, whose image has `size` trytes.
@@ -318,23 +249,6 @@ fn same(name: Option<&str>, text: &str, task: Task) -> Ran {
     let count = (ran.trytes.len(), want.len());
     assert!(ran.trytes == want, "trytes {count:?}, first apart {first:?}\n{name:?}\n{text}");
     ran
-}
-
-/// Runs f on each case, some at a time.
-fn each<T: Sync, R>(cases: &[T], f: impl Fn(&T) -> R + Sync) {
-    program();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) {
-            s.spawn(|| {
-                while let Some(c) =
-                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
-                    f(c);
-                }
-            });
-        }
-    });
 }
 
 #[test]

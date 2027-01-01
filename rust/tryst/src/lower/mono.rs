@@ -2,7 +2,7 @@
 //! makes of the program's functions, found from the ones that are not
 //! generic along their calls; each instance's types, signature and
 //! symbol; and the instances refused: a chain too deep, a loop of calls
-//! that would never end, and a value larger than memory.
+//! that would never end, and a value larger than a word can count.
 //!
 //! A generic body is checked once, in its own parameters (crate::check).
 //! An instance is that body at one set of type arguments: every type in it
@@ -20,7 +20,7 @@ use crate::lower::drop;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE};
 use crate::syntax::*;
 use crate::types::{
-    self, ClosureId, DEPTH, MEMORY_TRYTES, NoLayout, PARTS, Ty, any_part, map_params, parts,
+    self, ClosureId, DEPTH, NoLayout, PARTS, SIZE_MOST, Ty, any_part, map_params, parts,
 };
 use crate::walk::{walk_body, walk_expr, walk_with_lets};
 
@@ -529,7 +529,7 @@ fn moved_borrow(t: &Typed, inst: &Instance, who: &str) -> Option<String> {
 /// generic, then what their calls make, breadth first, so each instance's
 /// depth is its shortest chain. A chain deeper than `DEPTH` (a limit of
 /// this compiler, section 13), one that would grow without end, one whose
-/// types pass `PARTS`, and an instance with a value larger than memory, or
+/// types pass `PARTS`, and an instance with a value larger than a word can count, or
 /// of a type whose parts never end, are refused at the call that makes it.
 /// `PARTS` is a backstop: a loop of calls whose types grow that `endless`
 /// cannot tell grows (it gives up rather than guess) reaches it long
@@ -688,10 +688,11 @@ fn holes(ty: &Ty, out: &mut Vec<u32>) {
     }
 }
 
-/// Why a type in `inst`, at its types, is refused, larger than memory or
-/// of parts that never end, and the line of the code that has it: a parameter, the result, a local or the value
-/// of an expression. A closure's code is part of the body it is written
-/// in, whose instance at the same types has looked.
+/// Why a type in `inst`, at its types, is refused, too large or
+/// of parts that never end, and the line of the code that has it: a
+/// parameter, the result, a local or the value of an expression. A
+/// closure's code is part of the body it is written in, whose instance at
+/// the same types has looked.
 fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     if inst.drops {
         // The `impl` is for every instance of the type, and this one may
@@ -709,8 +710,8 @@ fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
         let name = |ty| types::name(ty, &t.program);
-        if t.try_layout(&ty) == Err(NoLayout::LargerThanMemory) {
-            Some(format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", name(&ty)))
+        if t.try_layout(&ty) == Err(NoLayout::TooLarge) {
+            Some(format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", name(&ty)))
         } else if any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
             && t.endless(&ty)
         {

@@ -19,7 +19,7 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, ClosureId, Derived, EnumLayout, Field, Layout, MEMORY_TRYTES, NoLayout, TRYTE_TRITS, Ty,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, NoLayout, SIZE_MOST, TRYTE_TRITS, Ty,
     WORD_TRITS, holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
@@ -776,7 +776,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Refuses a type larger than memory, once sizes can be computed.
+    /// Refuses a type larger than a word can count, once sizes can be computed.
     fn sized(&mut self, ty: &Ty, line: usize) -> R<()> {
         if self.adts_ready {
             let file = self.body.file.clone();
@@ -820,11 +820,11 @@ impl Checker<'_> {
         // A generic type's size is its instances' (lowering's).
         let impls = self.impls();
         let size = self.adts.try_layout(ty, &|x| impls.normalize(x));
-        if !is_generic(ty) && size == Err(NoLayout::LargerThanMemory) {
+        if !is_generic(ty) && size == Err(NoLayout::TooLarge) {
             return Err(Error::new(
                 file,
                 line,
-                format!("`{}` is larger than memory, {MEMORY_TRYTES} trytes", self.show(ty)),
+                format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", self.show(ty)),
             ));
         }
         Ok(())

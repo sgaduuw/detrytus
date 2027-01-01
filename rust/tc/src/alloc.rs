@@ -1648,6 +1648,11 @@ fn probes(frame: i128) -> Vec<String> {
         .collect()
 }
 
+/// The most trytes a frame may have: all the RAM `detrytus` gives unless
+/// told otherwise, 59,049 pages. No program could run one larger there,
+/// and each page of a frame costs up to three lines of probes.
+const FRAME_MOST: i128 = 59049 * PAGE;
+
 /// Allocate registers for a function and build its frame: the lines
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
@@ -1802,6 +1807,11 @@ pub fn finish(f: Func) -> Result<Vec<String>, String> {
         // locals and spills below, then the saved registers.
         let save_at = |k: usize| -3 * (2 + memory + k as i128 + 1);
         let frame = 3 * (2 + memory + saved.len() as i128);
+        if frame > FRAME_MOST {
+            return Err(format!(
+                "the function's locals need {frame} trytes of stack, more than {FRAME_MOST}, 59049 pages"
+            ));
+        }
         // The saved registers' stores or loads, from s0; past an
         // immediate's reach, from t0, which holds nothing on entry or at
         // the return (abi.md 2.1, 2.3).
@@ -2642,6 +2652,18 @@ mod tests {
         );
         // Under a page, no probe.
         assert_eq!(prologue(6561 - 3), ["addi  sp, sp, -19680"]);
+    }
+
+    #[test]
+    fn a_frame_may_take_all_the_ram_and_no_more() {
+        // Two words of each frame are ra and the caller's s0.
+        let most = FRAME_MOST / 3 - 2;
+        let body = |slots| {
+            finish(Func { name: "f", results: 0, slots, stack_params: false, body: vec![] })
+        };
+        assert!(body(most).is_ok());
+        let e = body(most + 1).unwrap_err();
+        assert!(e.contains("need 1162261470 trytes of stack, more than 1162261467"), "{e}");
     }
 
     /// What makes the probes a guard: the caller's lowest store may be up

@@ -56,7 +56,14 @@ const PUNCTS: &[&str] = &[
 /// plus one, which is also the divisor of the string encoding).
 const ONE_TRYTE_END: i64 = TRYTE_MAX as i64 + 1;
 
+/// The tokens of a text on its own.
 pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
+    crate::cases::text(src, file);
+    tokens_of(src, file)
+}
+
+/// The tokens of a file of the program.
+pub(crate) fn tokens_of(src: &str, file: &str) -> Result<Vec<Token>, Error> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -116,16 +123,12 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
                 i += 1;
             }
             let digits: String = chars[start..i].iter().collect();
-            let n =
-                digits.parse::<i128>().map_err(|_| err(line, "tuple field out of range".into()))?;
+            // One past any tuple's is refused by the parser, which knows
+            // that it is a field; the largest literal stands for it.
+            let n = digits.parse().map_or(DWORD_MAX, |n: i128| n.min(DWORD_MAX));
             out.push(Token { tok: Tok::Int(n), line });
         } else if c.is_ascii_digit() {
             let (tok, next) = number(&chars, i).map_err(|m| err(line, m))?;
-            if let Tok::Int(v) = tok
-                && v.abs() > DWORD_MAX
-            {
-                return Err(err(line, TOO_BIG.into()));
-            }
             out.push(Token { tok, line });
             i = next;
         } else if c == '\'' {
@@ -163,7 +166,7 @@ pub fn tokens(src: &str, file: &str) -> Result<Vec<Token>, Error> {
         } else {
             let rest: String = chars[i..chars.len().min(i + 3)].iter().collect();
             let Some(p) = PUNCTS.iter().find(|p| rest.starts_with(**p)) else {
-                return Err(err(line, format!("unexpected character {c:?}")));
+                return Err(err(line, format!("unexpected character {}", shown(c, "'"))));
             };
             out.push(Token { tok: Tok::Punct(p), line });
             i += p.chars().count();
@@ -197,7 +200,7 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
     };
     let tok = if chars[start] == '0' && prefix('t') {
         i += 2;
-        let mut v: i128 = 0;
+        let mut v = Some(0i128);
         let digits = i;
         while let Some(d) = chars.get(i).and_then(|c| match c {
             '+' => Some(1),
@@ -205,13 +208,13 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
             '-' => Some(-1),
             _ => None,
         }) {
-            v = v.checked_mul(3).and_then(|v| v.checked_add(d)).ok_or(TOO_BIG)?;
+            v = v.and_then(|v| v.checked_mul(3)?.checked_add(d));
             i += 1;
         }
         if i == digits {
             return Err("0t needs trits".into());
         }
-        Tok::Int(v)
+        integer(v)
     } else if chars[start] == '0' && prefix('x') {
         i += 2;
         let digits = i;
@@ -222,7 +225,7 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
         if text.is_empty() {
             return Err("bad hexadecimal literal".into());
         }
-        Tok::Int(i128::from_str_radix(&text, 16).map_err(|_| TOO_BIG)?)
+        integer(i128::from_str_radix(&text, 16).ok())
     } else {
         i = digits_from(start);
         // A point makes a float only before a digit: `0..5` and `1.x`
@@ -243,19 +246,36 @@ fn number(chars: &[char], start: usize) -> Result<(Tok, usize), String> {
                 i = end;
             }
             let text: String = chars[start..i].iter().collect();
-            if !readable(&text) {
-                return Err("float literal's exponent is too large".into());
+            match readable(&text) {
+                true => Ok(Tok::Float(text)),
+                false => Err("float literal's exponent is too large".into()),
             }
-            Tok::Float(text)
         } else {
             let text: String = chars[start..i].iter().collect();
-            Tok::Int(text.parse().map_err(|_| TOO_BIG)?)
+            integer(text.parse().ok())
         }
     };
     if chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
         return Err("bad number".into());
     }
-    Ok((tok, i))
+    // That a number is too large is said only of one that is well formed.
+    Ok((tok?, i))
+}
+
+/// An integer literal of the value `v`, `None` if past an `i128`.
+fn integer(v: Option<i128>) -> Result<Tok, String> {
+    v.filter(|v| v.abs() <= DWORD_MAX).map(Tok::Int).ok_or(TOO_BIG.into())
+}
+
+/// A character for a message, in `quote`s: as it is, but a control
+/// character as its escape, and with its number if it is past ASCII,
+/// since many of those look like another or like nothing.
+fn shown(c: char, quote: &str) -> String {
+    match c {
+        _ if c.is_control() => format!("{quote}{}{quote}", c.escape_debug()),
+        _ if c.is_ascii() => format!("{quote}{c}{quote}"),
+        _ => format!("{quote}{c}{quote} (U+{:04X})", c as u32),
+    }
 }
 
 /// Whether the assembler's `.float`, which converts a float literal
@@ -278,7 +298,7 @@ fn escaped(chars: &[char], i: usize) -> Result<(i64, usize), String> {
                 Some('\\') => '\\',
                 Some('\'') => '\'',
                 Some('"') => '"',
-                Some(other) => return Err(format!("unknown escape \\{}", other.escape_debug())),
+                Some(other) => return Err(format!("unknown escape \\{}", shown(*other, ""))),
                 None => return Err("literal not closed".into()),
             };
             Ok((v as i64, i + 2))
@@ -375,8 +395,8 @@ mod tests {
     #[test]
     fn whitespace_is_ascii() {
         assert_eq!(toks("a \t\r\n b").len(), 2);
-        assert_eq!(err("a\u{a0}b").message, "unexpected character '\\u{a0}'");
-        assert_eq!(err("a\u{2028}b").message, "unexpected character '\\u{2028}'");
+        assert_eq!(err("a\u{a0}b").message, "unexpected character '\u{a0}' (U+00A0)");
+        assert_eq!(err("a\u{2028}b").message, "unexpected character '\u{2028}' (U+2028)");
     }
 
     #[test]
@@ -509,10 +529,46 @@ mod tests {
         // Elsewhere a float and a range are what they were.
         assert_eq!(toks("0.1"), vec![Tok::Float("0.1".into())]);
         assert_eq!(toks("a..0"), vec![id("a"), Tok::Punct(".."), Tok::Int(0)]);
-        assert_eq!(
-            err("t.99999999999999999999999999999999999999999").message,
-            "tuple field out of range"
-        );
+        // However large, the parser says that no tuple has it.
+        for nines in [29, 42, 400] {
+            let field = format!("t.{}", "9".repeat(nines));
+            assert_eq!(toks(&field)[2], Tok::Int(DWORD_MAX), "{nines}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_number_is_that_however_long() {
+        for n in [1, 60, 400] {
+            for text in
+                ["9".repeat(n), format!("0x{}", "f".repeat(n)), format!("0t{}", "+".repeat(n))]
+            {
+                assert_eq!(err(&format!("{text}z")).message, "bad number", "{text}");
+                if n > 1 {
+                    assert_eq!(err(&text).message, TOO_BIG, "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_float_is_that_however_long() {
+        for n in [1, 18, 19, 400] {
+            let text = format!("1.5e{}", "9".repeat(n));
+            assert_eq!(err(&format!("{text}z")).message, "bad number", "{n}");
+        }
+    }
+
+    #[test]
+    fn a_character_in_a_message_is_told_from_those_like_it() {
+        let says = |src: &str, want: &str| assert_eq!(err(src).message, want);
+        says("\\", "unexpected character '\\'");
+        says("é", "unexpected character 'é' (U+00E9)");
+        says("\u{301}", "unexpected character '\u{301}' (U+0301)");
+        says("𝄞", "unexpected character '𝄞' (U+1D11E)");
+        says("\u{7f}", "unexpected character '\\u{7f}'");
+        says("\u{85}", "unexpected character '\\u{85}'");
+        says("'\\é'", "unknown escape \\é (U+00E9)");
+        says("\"\\\n\"", "unknown escape \\\\n");
     }
 
     #[test]

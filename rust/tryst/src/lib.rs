@@ -6,6 +6,7 @@
 //! modules are public only so the integration tests (tests/) can run a
 //! pass on its own; they are internal and may change.
 
+mod cases;
 pub mod check;
 pub(crate) mod consts;
 mod emit;
@@ -109,13 +110,11 @@ pub fn compile_with(
     };
     let owned = path.to_path_buf();
     let crates = crates.to_vec();
-    let tests = opts.tests;
-    // A test image runs the debug asserts (section 11).
-    let checks = opts.checks || opts.tests;
+    let opts = Options { section, ..opts.clone() };
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, &crates, tests, checks, section))
+        .spawn(move || pipeline(&owned, &crates, opts))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))
@@ -149,15 +148,11 @@ fn section_prefix(path: &Path, prefix: &str, tests: bool) -> Result<String, Fail
     Ok(prefix.to_string())
 }
 
-fn pipeline(
-    path: &Path,
-    crates: &[(String, PathBuf)],
-    tests: bool,
-    checks: bool,
-    section: Option<String>,
-) -> Result<Output, Failure> {
-    let mut typed = check::check(load::load_with(path, crates)?)?;
-    typed.section = section;
+fn pipeline(path: &Path, crates: &[(String, PathBuf)], opts: Options) -> Result<Output, Failure> {
+    let mut typed = check::check(load::load_for(path, crates, &opts)?)?;
+    // A test image runs the debug asserts (section 11).
+    let checks = opts.checks || opts.tests;
+    typed.section = opts.section;
     let warnings = exhaust::check_matches(&typed)?;
     let mut rest = || {
         typed.moves = moves::check_moves(&typed)?;
@@ -168,7 +163,7 @@ fn pipeline(
         if !checks && strip::debug_asserts(&mut typed) {
             typed.moves = moves::check_moves(&typed)?;
         }
-        emit::module(&typed, tests)
+        emit::module(&typed, opts.tests)
     };
     match rest() {
         Ok(assembly) => Ok(Output { assembly, warnings }),

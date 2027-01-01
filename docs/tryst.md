@@ -818,7 +818,9 @@ image. Only an initialiser written as zeros counts: `false` is −1
 (abi.md 1.1), so a static of `false` is stored, and so are zeros behind
 a `const fn` (`UnsafeCell::new([0; N])`), in full. A reserved static
 has no label, so the debugger's `where` shows its addresses unnamed;
-its name still works in the debugger's expressions. (A crate's or the
+its name still works in the debugger's expressions. Together they may
+reach no further than an address can: if the program would begin past
+the largest `Word`, the error is at the static that is too many. (A crate's or the
 prelude's static that nothing uses has no symbol at all.)
 
 A static of the prelude or of a crate (section 27) is part of the output
@@ -844,7 +846,9 @@ fault (cause +3), before anything is written over the program, its
 data or the device pages below the boot page. A frame of a page or more
 could step over the boot page in one move, so the back end probes it
 before `sp` moves: a store to the word just below `sp`, then one a page
-lower at a time, top down, then one at the frame's bottom. The guard
+lower at a time, top down, then one at the frame's bottom. A frame of
+more than 59,049 pages, the RAM `detrytus run` gives by default, is an
+error at its function. The guard
 rests on three facts: a frame under a page stores its first save (`ra`,
 or in a leaf its first saved register) within a word of its caller's
 `sp`; a larger frame's first probe is within a word of `sp` too, with no
@@ -1105,8 +1109,9 @@ instance, and each is a limit of this compiler, not of the language:
   makes types of more than 65536 parts`. This is the backstop for a
   growing loop the check above cannot see, so that no program makes the
   compiler build types past its memory;
-- an instance with a value larger than memory, an error naming the
-  type.
+- an instance with a value larger than a word can count,
+  3,812,798,742,493 trytes, an error naming the type. (A type written
+  out that is as large is refused where it is written.)
 
 A struct or enum may hold itself behind a raw pointer, a `Box` or a
 `Vec`, directly or through other types. One that does so at larger

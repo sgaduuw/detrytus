@@ -234,6 +234,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
     }
     // A static of zeros is reserved by the memory map, the rest stored.
     let mut reserved = Vec::new();
+    let mut reserved_at = Vec::new();
     for (id, s, own) in statics {
         // As a function is code only where called, a static of the
         // prelude or of a crate is data only where code names it: a
@@ -248,6 +249,7 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
             statics::zero_data(t, id, m.data);
         } else if statics::is_zero(t, id, s) {
             reserved.push((symbol(t, Def::Static(id)), t.layout(&t.statics[&id])));
+            reserved_at.push((id, s));
         } else {
             statics::static_data(t, id, s, m.data)?;
         }
@@ -263,7 +265,17 @@ pub(crate) fn module(t: &Typed, tests: bool) -> Result<String, Error> {
         code.splice(after..after, extra);
         // The map goes before the start code, which places the stack and
         // the program by it.
-        code.splice(1..1, map::lines(&reserved));
+        let map = map::lines(&reserved).map_err(|i| {
+            let (id, s) = reserved_at[i];
+            let file = &t.program.meta[id.0].file;
+            let message = format!(
+                "the zeros of `{}` leave no address for the program: it would begin past {}, the largest word",
+                s.name,
+                crate::types::SIZE_MOST
+            );
+            Error::new(file, s.line, message)
+        })?;
+        code.splice(1..1, map);
     }
     let mut out = code.join("\n");
     out.push('\n');
