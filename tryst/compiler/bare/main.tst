@@ -8,8 +8,7 @@
 // -1 for one nothing is copied into, how often it is called, or -1 for
 // one never copied, and its name. A line of `-` ends a program, and
 // there this says how many steps its functions took, but for reading and
-// writing. Last is the trytes of heap all took beside the file (or the
-// file's, if that is more: reading takes it twice).
+// writing. Last is the trytes of heap they all took beside the file.
 
 mod read;
 
@@ -44,10 +43,14 @@ const INLINE_MAX: Word = 40;        // lower.rs
 fn main() {
     let mut disk = Disk::new();
     let mut out = Out::new();
-    let before = heap();
     let name = String::of(disk.first());
     let Ok(source) = disk.read(name[..]) else { panic("no first file"); };
     let s = source[..];
+    // Reading took the file's size twice. What is free again is kept from
+    // use, so that the heap's top says what the functions took.
+    let mut hole: Vec[Tryte] = Vec::new();
+    if !hole.try_reserve(s.len()) { panic("no memory"); }
+    let before = heap();
     let mnemonics = Mnemonics::new();
     let reader = Reader::new(mnemonics);
     let mut names = Names::new();
@@ -97,6 +100,6 @@ fn main() {
         }
     }
     let end: [Tryte; 1] = [-9841];
-    write(inout out, "heap {}{}", heap() - before - s.len(), end[..]);
+    write(inout out, "heap {}{}", heap() - before, end[..]);
     out.finish();
 }
