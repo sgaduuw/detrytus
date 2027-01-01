@@ -1,5 +1,5 @@
-// What `every_token` of tryst_front.rs gives to both front ends: each form
-// of each token, in programs that parse.
+// What `every_kind` of tryst_front.rs gives to both front ends: each kind
+// of node and each part of an item at least once. It only has to parse.
 
 /* a comment /* in another */ */
 mod other;

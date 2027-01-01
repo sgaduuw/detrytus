@@ -29,5 +29,315 @@ fn f() { 	# ~ }
 1.5f
 1.5e99999999999999999999999999
 99999999999999999999999999
+3812798742494
+0xffffffffffffffffffff
+fn
+fn 1() {}
+fn if() {}
+fn async() {}
+fn f
+fn f(
+fn f() 
+fn f();
+fn f() {
+fn f() { let
+fn f() { let x
+fn f() { let x = 1 }
+fn f() { 1 2 }
+fn f() { a b }
+fn f() { (1, 2) 3 }
+fn f() -> { }
+fn f(x) {}
+fn f(1: Word) {}
+fn f(mut x: Word) {}
+fn f(inout mut x: Word) {}
+fn f(self) {}
+fn f(x: Word y: Word) {}
+fn f() -> Word from 1 {}
+fn f[]() {}
+fn f<T>() {}
+fn f[1]() {}
+fn f[T: 1]() {}
+fn f[T: Fn]() { let x: Fn(A); }
+fn f[T: Fn(]() {}
+fn f() where {}
+fn f() where T {}
+fn f() where T: {}
+fn f(x: fn()) {}
+fn f(x: &Word) {}
+fn f(x: &&Word) {}
+fn f(x: *Word) {}
+fn f(x: (Word)) {}
+fn f(x: (Word,)) {}
+fn f(x: [Word; ]) {}
+fn f(x: [Word) {}
+fn f(x: Vec[]) {}
+fn f(x: Vec<Word>) {}
+fn f(x: a::<b>) {}
+fn f(x: a::1) {}
+fn f(x: Fn(Word)) {}
+fn f(x: FnMut(Word)) {}
+fn f(x: FnOnce(Word)) {}
+fn f(x: 1) {}
+fn f(x: dyn Shown) {}
+#[test] struct S {}
+#[test] extern fn f();
+#[test] extern static X: Word;
+#[derive(Copy)] fn f() {}
+#[derive(Copy)] const fn f() {}
+\n#[derive(Copy)]\n\nfn f() {}
+#[derive()] struct S {}
+#[derive(Show)] struct S {}
+#[derive(1)] struct S {}
+#[derive] struct S {}
+#[inline] fn f() {}
+#[1] fn f() {}
+#[test fn f() {}
+# fn f() {}
+struct
+struct S;
+struct S(Word);
+struct S { a }
+struct S { a: Word b: Word }
+struct S { 1: Word }
+struct S<T> {}
+enum E
+enum E { 1 }
+enum E { A B }
+enum E { A(Word }
+enum E { A { a } }
+const X = 1;
+const X: Word;
+const X: Word = 1
+const fn
+static X: Word;
+static mut: Word = 1;
+extern
+extern crate std;
+extern crate 1;
+extern static X: Word = 1;
+extern static X: Word
+extern fn f[T]();
+extern fn f<T>();
+extern fn f() {}
+extern fn f(self);
+extern struct S {}
+mod
+mod m {}
+mod 1;
+mod m
+use
+use a::*;
+use a::{b, c};
+use {a};
+use *;
+use a::b{c};
+use a as b;
+use a::1;
+pub use a::b;
+type T = Word;
+pub type T;
+unsafe fn f() {}
+unsafe struct S {}
+pub impl S {}
+pub unsafe impl T for S {}
+impl
+impl S
+impl (A, B) {}
+impl () {}
+impl [Word; 3] {}
+impl *const Word {}
+impl Shown[T] for S {}
+impl (A, B) for S {}
+impl T for S { type K; }
+impl T for S { type = 1; }
+impl T for S { x }
+impl S { #[test] fn f() {} }
+impl S { fn f(x: Word, self) {} }
+impl S { fn f(self, self) {} }
+impl S { pub x: Word }
+impl S { fn f(mut self) {} }
+unsafe impl T for S { fn f() {} }
+unsafe impl T for S { type K = Word; }
+trait
+trait T[A] {}
+trait T<A> {}
+trait T { #[test] fn f(); }
+trait T { pub fn f(); }
+trait T { const X: Word; }
+trait T { type K = Word; }
+trait T { type 1; }
+trait T { fn f() }
+trait T { fn f();
+println!("x");
+foo
+async fn f() {}
+;
+}
+fn f() {} }
+fn f() { println!("x") }
+fn f() { a = b = c }
+fn f() { a = b += c }
+fn f() { a += b = c }
+fn f() { a < b < c }
+fn f() { a == b != c }
+fn f() { a <=> b <=> c }
+fn f() { a <=> b < c < d }
+fn f() { a..b..c }
+fn f() { ....}
+fn f() { a..=b }
+fn f() { ..=b }
+fn f() { a..= }
+fn f() { inout x }
+fn f() { &x }
+fn f() { &mut x }
+fn f() { &&x }
+fn f() { &&mut x }
+fn f() { f(&inout x) }
+fn f() { f(1 2) }
+fn f() { f(1 }
+fn f() { x[1 }
+fn f() { x[] }
+fn f() { x. }
+fn f() { x.if }
+fn f() { x.4294967296 }
+fn f() { x.0x1ffffffff }
+fn f() { (1 }
+fn f() { (1,) }
+fn f() { (1, 2 }
+fn f() { (,) }
+fn f() { [1 }
+fn f() { [1; }
+fn f() { [1; 2, 3] }
+fn f() { |x| x }
+fn f() { || x }
+fn f() { fn g() {} }
+fn f() { fn(1) x }
+fn f() { fn(mut x) x }
+fn f() { fn(inout mut x) x }
+fn f() { fn(x) -> Word { x } }
+fn f() { fn( }
+fn f() { a::<b>() }
+fn f() { a::1 }
+fn f() { a[Word]::<b> }
+fn f() { S[Word] { a: 1 } }
+fn f() { S { a } }
+fn f() { S { 1: 2 } }
+fn f() { S { a: 1 b: 2 } }
+fn f() { if S { a: 1 } {} }
+fn f() { while S { a: 1 } {} }
+fn f() { for x in S { a: 1 } {} }
+fn f() { match S { a: 1 } {} }
+fn f() { if a b }
+fn f() { if a {} else b }
+fn f() { if let 1 a {} }
+fn f() { while let = 1 {} }
+fn f() { for 1 in x {} }
+fn f() { for x of y {} }
+fn f() { for mut x in y {} }
+fn f() { loop 1 }
+fn f() { unsafe 1 }
+fn f() { match x { 1 } }
+fn f() { match x { 1 => } }
+fn f() { match x { 1 => 2 3 => 4 } }
+fn f() { match x { 1 if let 2 = 3 => 4 } }
+fn f() { match x { mut y => 1 } }
+fn f() { match x { S { mut y } => 1 } }
+fn f() { match x { (mut y, z) => 1 } }
+fn f() { match x { 1..2 => 1 } }
+fn f() { match x { 1..= => 1 } }
+fn f() { match x { -x => 1 } }
+fn f() { match x { (1) => 1 } }
+fn f() { match x { () => 1 } }
+fn f() { match x { (..) => 1 } }
+fn f() { match x { (1,) => 1 } }
+fn f() { match x { (1, .., 2) => 1 } }
+fn f() { match x { A(.., 2) => 1 } }
+fn f() { match x { A { .., a } => 1 } }
+fn f() { match x { A { 1 } => 1 } }
+fn f() { match x { A { a: } => 1 } }
+fn f() { match x { "a" => 1 } }
+fn f() { match x { 1 | => 1 } }
+fn f() { match x { a::<b> => 1 } }
+fn f() { let mut (a, b) = c; }
+fn f() { let mut x = 1 else { return }; }
+fn f() { let\n mut x = 1\n else { return }; }
+fn f() { let (mut a, b) = c; }
+fn f() { let (a, b); }
+fn f() { let x = {} else { return }; }
+fn f() { let (a, b) = S {} else { return }; }
+fn f() { let (a, b) = 1 else return; }
+fn f() { let (a, b) = 1 else if c {}; }
+fn f() { let x: = 1; }
+fn f() { let 1 }
+fn f() { return return return ] }
+fn f() { break 1 }
+fn f() { await }
+fn f() { x.await }
+fn f() { use a; }
+fn f() { struct S {} }
+fn f() { ] }
+/* \n\n */ ]
 /*\n*/\n "\n
+fn from() {}
+fn while() {}
+fn where() {}
+fn await() {}
+fn dyn() {}
+fn f() { return
+fn f() { 1..
+fn f() { let (a, b) = 1 }
+fn f() { let (a, b) = 1 else { return } }
+fn f() { let a | b; }
+fn f(x: (A, B] {}
+fn f[T: Fn(A]() {}
+fn f() { fn [x] 1 }
+fn f() { if { 1 } == S { a: 1 } {} }
+fn f() { if f(1) == S { a: 1 } {} }
+fn f() { if x[1] == S { a: 1 } {} }
+fn f() { if match a {} == S { a: 1 } {} }
+fn f() { if a { 1 } else if S { a: 1 } {} }
 0t++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+fn f() { a 'b' }
+fn f() { a "b" }
+fn f() { a 1.5 }
+fn f() { let x: (A, B = 1; }
+fn f() { let x: [A; 1 = 1; }
+fn f() { let x: [A = 1; }
+fn f() { let x: V[A = 1; }
+fn f() { f(fn(x y); }
+fn f() { f(fn(x, = 1) }
+fn f() { match a 1 => 2 } }
+fn f() { 1..=
+fn f() { 1..= =
+fn f() { a[](1) }
+impl\n[T]\nfor\nX {}
+impl\n()\n{}
+fn f() { let (a\n)\n= 1; }
+struct S[\n]\n{}
+fn f() { return &1; }
+fn f() { 1..\n..2 }
+fn f() { return fn() 1; }
+fn f() { a.4294967296 }
+impl [T] {}
+fn f() { if S { a, b: 1 } {} }
+const mut A: T = 1;
+fn f() from x {}
+fn f() { let async = 1; }
+fn f() { if match a {} S { a: 1 }
+fn f() { if { } == S { a: 1 } {} }
+fn f() { if a[1] == S { a: 1 } {} }
+pub unsafe impl A for B {}
+#[test] pub extern fn f();
+unsafe impl A for B { type C = D; }
+trait A<T> {}
+#[test]\n#[test]\nstruct S {}
+#\n[test]\nstruct S {}
+#[test] #\n[derive(Eq)]\nfn f() {}
+impl A { fn f(self, self) {} }
+fn f() { let S { mut a } = b; }
+fn f() { let a: T = b {} else {}; }
+fn f() { let a: T = { b } else {}; }
+impl\nA[B]\nfor C {}
+extern a b;
+#[derive(crate)] struct S {}

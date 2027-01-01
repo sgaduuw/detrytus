@@ -75,7 +75,7 @@ Approving this plan accepts these. Each settles something the design left open, 
 | finished code, a `String` for each line | one text for the program, and where each function starts and ends in it. Three places read it back: a `br3`'s reach, which functions anything names (comments count), and which pieces of start code are needed (comments do not). They scan the text, as the Rust does |
 | an error's text | made where the error is found, as in the Rust |
 
-A tree's nodes are in a `Vec` each refers to by index, or in a `Box`: Task 3 tries both on its parser and keeps the smaller.
+A tree's nodes are in a `Vec` each refers to by index. In a `Box` each they would take about as much (by count, not built), could not be found by number, and a deep tree would be dropped by recursion.
 
 ## Files
 
@@ -134,9 +134,9 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 
 ### Task 3: tokens and the tree
 
-- [ ] `lex`, with each of its errors. `syntax`, `parse`, `walk`.
-- [ ] Depth: 1,000 levels in a chain, 128 nested otherwise. How much stack a level takes on the bare machine, where the stack is 4.8 M trytes. Each later pass that recurses measures its own.
-- [ ] Compared: tokens, trees, errors. Trytes held for each source line.
+- [x] `lex`, with each of its errors. `syntax`, `parse`, `walk`.
+- [x] Depth: 1,000 levels in a chain, 128 nested otherwise. How much stack a level takes on the bare machine, where the stack is 4.8 M trytes. Each later pass that recurses measures its own.
+- [x] Compared: tokens, trees, errors. Trytes held for each source line.
 
 ### Task 4: files and names
 

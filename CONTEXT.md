@@ -11914,3 +11914,39 @@ machine costs the JIT some 0.2 s of work, more than most programs take.
 MEASURED on this repository's 8,924 lines of Tryst: 4,400 steps a line,
 and 142 trytes of heap if a whole program's tokens are kept. The parser
 need keep only one file's.
+
+### 2027-01-01 · The compiler in Tryst: from tokens to a tree
+
+`tryst/compiler/front/` makes of tokens the tree `rust/tryst/src/parse.rs`
+makes, with the same ids, lines and refusals.
+
+- **A node is 15 trytes: what it is, three words, and its line.** Its
+  number is the Rust's `ExprId`, so what a later pass learns of it goes in
+  a `Vec`. What does not fit in three words is a list elsewhere
+  (`rows.tst`): arguments, arms, links.
+- **Nodes are in one `Vec`, not each in a `Box`.** REASONED from counted
+  nodes, not built: a boxed node holds its number too, so it takes 18
+  trytes at least, 4.2 M for the 231,131 nodes of trylobite's Tryst, where
+  they take 3.5 M in the `Vec`, which may have as much again to spare while
+  it grows. So the sizes do not settle it. Two other things do: a tree of
+  boxes 1,000 deep is dropped by recursion, and a later pass could not
+  find a node by its number.
+- **One loop reads all binary operators, by how tightly each holds,**
+  where the Rust has a function for each level. Nesting then costs less
+  stack. MEASURED on some fifteen shapes nested as deep as is allowed: the
+  most is 104,000 trytes of a stack of 4.8 M, for struct literals in each
+  other with an operator of every level before each; closures alone take
+  57,000. A chain, as `a + b + c`, takes none.
+- **The tree is compared as Rust's `{:?}` text, as the tokens are**
+  (`bare/tree.tst`). What that text lacks is not compared: of a `for`'s
+  variable, which is a node of its own here, the program itself checks the
+  rest.
+
+MEASURED on the 71,918 lines of trylobite: 135 trytes of heap a line,
+and 9,700 steps; on this repository's 11,893, 132 and 10,700. That
+is the whole tree and the tokens of the largest file.
+
+**What the comparison missed until mutants of the Tryst showed it:** the
+second file of a program, where the numbers go on; a struct literal in
+brackets inside a condition; many things side by side, where only nesting
+was tried; and a part that did not count for its expression's height.

@@ -23,7 +23,7 @@ pub mod resolve;
 mod strip;
 pub mod syntax;
 pub mod types;
-pub(crate) mod walk;
+pub mod walk;
 
 use std::path::{Path, PathBuf};
 
