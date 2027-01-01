@@ -6,6 +6,7 @@ pub trait Files {
     // file, whichever way it is reached.
     fn real(inout self, path: [Tryte]) -> String;
 
-    // The text of the file at `path`, or why it cannot be read.
+    // The text of the file at `path`, or why it cannot be read: `No such
+    // file or directory`, in these words, if there is none.
     fn read(inout self, path: [Tryte]) -> Result[String, String];
 }

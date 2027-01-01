@@ -1,4 +1,4 @@
-// The compiler's front end: a program's text into tokens and a tree. The
+// The compiler's front end: a program's files into tokens and a tree. The
 // Rust one, rust/tryst/src, is the reference: this gives the same for
 // every input, errors included.
 

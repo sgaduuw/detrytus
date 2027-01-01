@@ -103,7 +103,7 @@ fn library() -> Library {
 /// One of the same files with next to nothing in them.
 fn small() -> Library {
     let text = |file: &str| match file {
-        "prelude.tst" => "pub enum Option { None }\nfn print_end() {}",
+        "prelude.tst" => "use Option::None;\npub enum Option { None }\nfn print_end() {}",
         "library/vec.tst" => "pub struct Vec {}\nimpl Vec {}",
         _ => "",
     };
@@ -211,7 +211,7 @@ fn files_in_order() {
                 ("main.tst", "mod b;\nuse b::c;\nfn f() {}\nmod library;\nimpl S {}\npub mod a;"),
                 ("b.tst", "pub mod c;\nconst K: Word = 1 + 2;"),
                 ("library.tst", "mod d;"),
-                ("a.tst", ""),
+                ("a.tst", "fn fs() {}"),
                 ("c.tst", "trait T {}\nenum E { A }\nextern static X: Word;"),
                 ("d.tst", "struct S {}"),
                 ("fs/lib.tst", "pub mod vec;\nextern fn g();\nstatic Y: Word = 1;"),
@@ -262,6 +262,7 @@ fn refused_crates() {
         "_",
         "",
         "a b",
+        "if x",
         "1",
         "+",
         "a//",
@@ -286,6 +287,7 @@ fn refused_crates() {
         "Option",
         "max",
         // Taken, and then refused for what is in them.
+        "None",
         "Zero",
         "r14",
         "S1",
@@ -308,6 +310,7 @@ fn refused_crates() {
     }
     let twice = [("main.tst", ""), ("c.tst", "mod d;"), ("d.tst", "\nmod c;")];
     cases.push(Case::of(&twice, &[("x", "c.tst"), ("y", "c.tst")]));
+    cases.push(Case::of(&twice, &[("x", "c.tst"), ("y", "./c.tst")]));
     cases.push(Case::of(&twice, &[("x", "c.tst")]));
     cases.push(Case::of(&twice, &[("x", "main.tst")]));
     check(&cases, &small());

@@ -58,7 +58,7 @@ pub fn load[F: Files](
     }
     let mut at = 0;
     while at < l.modules.len() {
-        l.read(inout disk, at, crates.len())?;
+        l.read(inout disk, at)?;
         at += 1;
     }
     l.library(inout disk, library)?;
@@ -94,9 +94,8 @@ impl Loader {
         Ok(())
     }
 
-    // Reads the file of module `at`, and adds those its `mod`s name. The
-    // modules after the root are `crates` crates.
-    fn read[F: Files](inout self, inout disk: F, at: Word, crates: Word) -> Result[(), Error] {
+    // Reads the file of module `at`, and adds those its `mod`s name.
+    fn read[F: Files](inout self, inout disk: F, at: Word) -> Result[(), Error] {
         let m = self.modules[at];
         let file = String::of(self.parser.names.text(m.file));
         let real = disk.real(file[..]);
@@ -122,7 +121,7 @@ impl Loader {
         }
         self.real.push(real);
         self.parse(at, text[..])?;
-        if at == 0 { self.check_root_names(crates)?; }
+        if at == 0 { self.check_root_names()?; }
         self.add_mods(at, directory(file[..])[..])
     }
 
@@ -237,12 +236,13 @@ impl Loader {
     }
 
     // A path that starts at a name both the root module and a crate have
-    // would mean either (section 27).
-    fn check_root_names(self, crates: Word) -> Result[(), Error] {
+    // would mean either (section 27). As yet the crates are all there is
+    // after the root.
+    fn check_root_names(self) -> Result[(), Error] {
         for i in self.parser.tree.items[..] {
             let Some(item) = self.parser.tree.item_name(i) else { continue; };
             let mut of_crate = fn(m: Module) self.parser.tree.paths.name(m.path) == item.name;
-            let Some(c) = self.modules[1..crates + 1].position(inout of_crate) else { continue; };
+            let Some(c) = self.modules[1..].position(inout of_crate) else { continue; };
             let name = String::of(self.parser.names.text(item.name));
             let message = format(
                 "`{}` names both this item and the crate given as `--crate {}={}`; a crate's name may not be a name of the root module",
