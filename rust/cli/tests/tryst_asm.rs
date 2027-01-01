@@ -1866,7 +1866,14 @@ fn what_the_compiler_writes() {
     ]
     .map(|output| output.unwrap_or_else(|e| panic!("does not compile: {e}")).assembly);
     assert!(sources.iter().all(|s| s.contains(".compress") && s.lines().count() > 10_000));
-    each(&sources, |text| same(None, text, Task::Image));
+    each(&sources, |text| {
+        let ran = same(None, text, Task::Image);
+        // At the first, 280,000 lines, the most the compiler is thought to
+        // make of itself, take less than half of what a process has.
+        let lines = text.lines().count() as i64;
+        assert!(ran.heap <= 100 * lines, "{} trytes of heap for {lines} lines", ran.heap);
+        assert!(ran.steps as i64 <= 130_000 * lines, "{} steps for {lines} lines", ran.steps);
+    });
 }
 
 #[test]
