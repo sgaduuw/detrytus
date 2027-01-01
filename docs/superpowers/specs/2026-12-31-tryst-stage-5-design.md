@@ -133,17 +133,16 @@ The last takes 23 seconds, 144 M steps a second. So assembling the
 compiler, 54,000 to 280,000 lines, takes 7 to 40 seconds (REASONED).
 
 One step does here what five host instructions do in the Rust one, since
-the two are not the same program inside: the Rust one holds text for each
-operand and reads it again in each round of `.compress`, and this one
-reads it once (REASONED). So the ratio is not one for the compiler, whose
-estimates above stand until its first passes are measured.
+the two do not do the same work. The Rust one also makes a listing, each
+word disassembled in it, whether asked for or not; it copies all
+statements in each round of `.compress`; and it holds operands as text,
+which it reads again each time (TRACED; what each costs is not measured).
+So the ratio is not one for the compiler, whose estimates above stand
+until its first passes are measured.
 
-No function takes more than about 6% of the steps. The one thing the
-profile shows that is not the assembler's own is dropping a `Vec` of plain
-values, which walks its elements: 2%.
-
-On the host the Rust compiler takes 0.7 s for fsd. So the guest can build
-itself, and the host should not be made to wait for it (decision 5).
+The steps are spread out: no function takes more than 7% (MEASURED on the
+first three and on ipd). Dropping a `Vec` of plain values, which walks its
+elements for nothing, takes 2%.
 
 ## What the source uses that Tryst lacks
 
@@ -307,8 +306,8 @@ Each part gets its own plan, and is of use without the next.
   stops for the owner's word. The assembler assembles the result within
   the same limit.
 - The compiler compiles itself in the guest in under ten minutes, and the
-  assembler assembles that in under five. The upper ends of the
-  estimates for the compiler are past the first, so it is a goal to work
+  assembler assembles that in under five. The largest
+  estimate for the compiler is past the first, so it is a goal to work
   for. The second holds on the bare machine, by far ("Time").
 - No server, and nothing in trylobite's benchmark, runs in more steps
   because of part 1's allocator.
