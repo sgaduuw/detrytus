@@ -11980,3 +11980,43 @@ MEASURED, the library included: the assembler is 5,573 lines, which take
 runs some 3 M steps a second, so the real one takes seven seconds to
 read, for every program. With it the new tests took 340 s. The real one is
 read in the optimised run.
+
+### 2027-01-01 · The compiler in Tryst: what names stand for
+
+`tryst/compiler/front/resolve.tst` and the files it names find what
+`rust/tryst/src/resolve.rs` finds, and refuse what it refuses, in its
+order.
+
+- **What a node stands for is in one list by node** (`Defs.nodes`), the
+  uses and the bindings both, where the Rust has a map for each: no node
+  is both. What few nodes have (a closure's locals, a guard's copies, the
+  type before a projection) is in ordered maps.
+- **An item's number is its place in the tree,** `mod`s and `use`s
+  counted, where the Rust numbers what is left without them. The
+  comparison translates. A type parameter's number is its place among all
+  the program's, not its item and its place there.
+- **A name is looked up by a number that holds the module and whether it
+  is a type or a value,** in the same kind of table as the paths'.
+- **The walk of the bodies recurses, as the Rust's does.** MEASURED: a
+  chain of 1,000, as deep as a tree may be, takes 580,000 trytes of a
+  stack of 4.8 M, 580 a level, where the parser takes none for it. What
+  nests otherwise takes 79,000 at most. So a later pass that recurses has
+  some 4,800 trytes for a level.
+
+MEASURED, the library included: 1,770 steps and some 80 trytes of heap a
+line for the assembler, 1,840 and as much for the front end's own test
+program. That is a seventh of what reading the files takes. With it the
+front end holds some 250 trytes a line, of the 900 allowed.
+
+**The cases the Rust's tests keep have one library in common, and that was
+nearly all of the work:** 16 M steps to read it for a program of three
+lines. In `every_program` those of one file have a library that declares
+every name of the real one with nothing in it, which takes the 3,752 of
+them from more than eight minutes to 72 s.
+
+**Mutants made by rule, not by choice, showed what the list lacked:** each
+comparison turned, each condition made true and false, each `?` and each
+statement taken out, 903 in all. The 41 that lived were all in lines the
+list of programs did reach. Most were an error of something nested that
+nothing else repeats: in the first of two alternatives, a `struct`'s own
+parameters, the body of a `while let`.

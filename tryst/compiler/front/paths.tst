@@ -35,6 +35,27 @@ impl Paths {
 
     pub fn name(self, id: Word) -> Word { self.entries[id].name }
 
+    // The number of a path, if it has one.
+    pub fn find(self, before: Word, name: Word) -> Option[Word] {
+        let id = self.table[self.place(before, name)];
+        if id < 0 { None } else { Some(id) }
+    }
+
+    // How many names a path has.
+    pub fn len(self, path: Word) -> Word {
+        let mut n = 0;
+        let mut at = path;
+        while at != NO_PATH { n += 1; at = self.before(at); }
+        n
+    }
+
+    // The path of its first `n` names.
+    pub fn first(self, path: Word, n: Word) -> Word {
+        let mut at = path;
+        for _ in n..self.len(path) { at = self.before(at); }
+        at
+    }
+
     // As it is written.
     pub fn text(self, names: Names, path: Word) -> String {
         let mut parts: Vec[Word] = Vec::new();

@@ -8,11 +8,14 @@
 use std::path::{Path, PathBuf};
 
 use detrytus_core::block::BLOCK_TRYTES;
-use detrytus_tryst::load::{LIBRARY, files, item_name};
-use detrytus_tryst::syntax::Item;
+use detrytus_tryst::load::{LIBRARY, files, is_public, item_name};
+use detrytus_tryst::resolve::resolve;
+use detrytus_tryst::syntax::{FnDef, Item, TraitItem, TypeKind, Variant, VariantKind};
 
 use super::bare::*;
-use super::{cases, parsed, program};
+use super::names::{Places, names};
+use super::random::Random;
+use super::{cases, parsed, pieces, program};
 
 /// A program's files in a directory of its own; the root's path and the
 /// crates' are in it too. The first file is the root, unless `root` names
@@ -53,7 +56,12 @@ impl Case {
                     out.files.push((path.into(), rest[..n].into()));
                     rest = &rest[n + 1..];
                 }
-                "text" => return None,
+                "text" => {
+                    let n: usize = arg.split_once(' ')?.0.parse().ok()?;
+                    out.files.push(("main.tst".into(), rest[..n].into()));
+                    out.root = "main.tst".into();
+                    rest = &rest[n + 1..];
+                }
                 _ => {}
             }
         }
@@ -69,16 +77,73 @@ fn name(item: &Item) -> String {
 }
 
 /// The library's files in order, each a name and a text.
-type Library = [(&'static str, &'static str)];
+type Library = [(&'static str, String)];
+
+fn whole() -> Vec<(&'static str, String)> {
+    LIBRARY.iter().map(|&(f, text)| (f, text.to_string())).collect()
+}
+
+/// The library with every name a program reaches, and nothing in it.
+fn hollow() -> Vec<(&'static str, String)> {
+    let text = |text| parsed(text, 0).unwrap().items.iter().map(declared).collect();
+    LIBRARY.iter().map(|&(f, t)| (f, text(t))).collect()
+}
+
+fn declared(item: &Item) -> String {
+    let public = if item_name(item).is_some() && is_public(item) { "pub " } else { "" };
+    let text = match item {
+        Item::Use { path, .. } => format!("use {};", path.join("::")),
+        Item::Fn(f) => format!("fn {}() {{}}", f.name),
+        Item::Extern(f) => format!("extern fn {}();", f.name),
+        Item::Struct(s) => format!("struct {} {{}}", s.name),
+        Item::Const(c) => format!("const {}: Word = 0;", c.name),
+        Item::Static(c) => format!("static {}: Word = 0;", c.name),
+        Item::Enum(e) => {
+            let variant = |v: &Variant| match v.kind {
+                VariantKind::Unit => format!("{}, ", v.name),
+                _ => format!("{}(Word), ", v.name),
+            };
+            format!("enum {} {{ {}}}", e.name, e.variants.iter().map(variant).collect::<String>())
+        }
+        Item::Trait(t) => {
+            let one = |i: &TraitItem| match i {
+                TraitItem::Fn(f) => format!("fn {}(); ", f.name),
+                TraitItem::Type { name, .. } => format!("type {name}; "),
+            };
+            format!("trait {} {{ {}}}", t.name, t.items.iter().map(one).collect::<String>())
+        }
+        Item::Impl(i) if i.trait_.is_none() => {
+            let ty = match &i.self_ty.kind {
+                TypeKind::Path(p) | TypeKind::Generic(p, _) => format!(" {}", p.join("::")),
+                _ => "[T] [T]".into(),
+            };
+            let one =
+                |m: &FnDef| format!("{}fn {}() {{}} ", if m.public { "pub " } else { "" }, m.name);
+            format!("impl{ty} {{ {}}}", i.methods.iter().map(one).collect::<String>())
+        }
+        Item::Impl(_) => return String::new(),
+        Item::Mod { .. } => unreachable!("the library has no modules"),
+    };
+    format!("{public}{text}\n")
+}
 
 /// One of the same files with next to nothing in them.
-fn small() -> Vec<(&'static str, &'static str)> {
-    let text = |file: &str| match file {
-        "prelude.tst" => "use Option::None;\npub enum Option { None }\nfn print_end() {}",
-        "library/vec.tst" => "pub struct Vec {}\nimpl Vec {}",
+fn small() -> Vec<(&'static str, String)> {
+    let text = |file: &str| {
+        match file {
+        "prelude.tst" => {
+            "use Option::None;\nuse Option::Some;\npub enum Option { None, Some(Word) }
+             pub trait Copy {}\npub trait Clone {}\npub trait Eq {}\npub trait Ord {}
+             pub trait Sync {}\npub trait Show {}\nfn print_end() { tail(); Vec::grow(); }\nextern fn tryst_brk(at: Word) -> Word;"
+        }
+        "library/vec.tst" => {
+            "pub struct Vec {}\nfn tail() {}\nimpl Show for Word {}\nimpl Vec { pub fn new() {} fn grow() {} }
+             impl[T] [T] { pub fn same() { Vec::grow(); print_end(); } }"
+        }
         _ => "",
+    }
     };
-    LIBRARY.iter().map(|&(f, _)| (f, text(f))).collect()
+    LIBRARY.iter().map(|&(f, _)| (f, text(f).to_string())).collect()
 }
 
 /// What `bare/programs.tst` should write of a program.
@@ -90,7 +155,7 @@ fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> Str
             let own = modules.len() - library.len();
             let mut next_id = modules[own - 1].ast.next_expr_id;
             for (m, (_, text)) in modules[own..].iter_mut().zip(library) {
-                m.ast = parsed(text, next_id).unwrap();
+                m.ast = parsed(text, next_id).unwrap_or_else(|e| panic!("{e:?} in {text}"));
                 next_id = m.ast.next_expr_id;
             }
             let mut out = String::new();
@@ -98,14 +163,29 @@ fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> Str
                 let items: String = m.ast.items.iter().map(name).collect();
                 out.push_str(&format!("{} {} {}:{items}\n", m.path.join("::"), m.file, m.mod_line));
             }
-            out + &format!("{next_id} nodes\n")
+            let places = Places::of(&modules);
+            let crates = crates.iter().map(|(name, _)| name.clone()).collect();
+            let found = match resolve(modules, crates) {
+                Ok(p) => names(&p, &places),
+                Err(e) => format!("{e}\n"),
+            };
+            out + &format!("{next_id} nodes\n{found}")
         }
     }
 }
 
-/// Compares some programs in one run. Gives the steps each took and the
-/// most heap one did, or what is wrong.
-fn compare(cases: &[Case], library: &Library) -> Result<(Vec<u64>, u64), String> {
+#[derive(Debug)]
+struct Cost {
+    /// To load it, and if it loads to resolve its names.
+    steps: Vec<u64>,
+    /// The last line of what it gave: the modules of its items, or what is
+    /// refused.
+    last: String,
+}
+
+/// Compares some programs in one run. Gives what each cost, and the most
+/// heap one took, or what is wrong.
+fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String> {
     // With no link in it, as the disk has none.
     let dir = std::env::temp_dir().canonicalize().unwrap();
     let dir = dir.join(format!("front-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -150,10 +230,15 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<u64>, u64), String>
         let Some(rest) = got.strip_prefix(want.as_str()).and_then(|r| r.strip_prefix("= ")) else {
             let end = got.find("\n= ").unwrap_or(got.len());
             let got = &got[..end];
-            return Err(format!("Tryst has\n{got}\nand Rust\n{want}of {:?}", case.files));
+            let differ = got.lines().zip(want.lines()).position(|(g, w)| g != w);
+            let at = differ.unwrap_or(got.lines().count().min(want.lines().count()));
+            let from = |s: &str| s.lines().skip(at).take(3).collect::<Vec<_>>().join("\n");
+            let (got, want) = (from(got), from(&want));
+            return Err(format!("Tryst has\n{got}\nand Rust\n{want}\nof {:?}", case.files));
         };
         let (steps, rest) = rest.split_once('\n').ok_or("no steps")?;
-        costs.push(steps.parse().map_err(|_| "no steps")?);
+        let steps = steps.split(' ').map(|n| n.parse().unwrap()).collect();
+        costs.push(Cost { steps, last: want.lines().last().unwrap().into() });
         got = rest;
     }
     let heap = got.strip_prefix("heap ").and_then(|h| h.parse().ok()).ok_or("no heap")?;
@@ -293,21 +378,23 @@ fn a_crate_named_as_in_the_library() {
     }
     assert!(cases.len() > 100, "{}", cases.len());
     let runs: Vec<&[Case]> = cases.chunks(20).collect();
-    each(&runs, |run| check(run, LIBRARY));
+    let library = whole();
+    each(&runs, |run| check(run, &library));
 }
 
-/// Those of more than one file, or with a crate: how one file is read is
-/// `every_case`'s in tryst_front.rs.
+/// The sources of the compiler's own tests.
 #[test]
 #[ignore = "takes the cases TRYST_CASES kept, from CASES"]
 fn every_program() {
     let all: Vec<Case> = cases().iter().filter_map(|c| Case::kept(c)).collect();
-    let some: Vec<Case> =
-        all.into_iter().filter(|c| c.files.len() != 1 || !c.crates.is_empty()).collect();
-    println!("{} programs of some files", some.len());
-    assert!(some.len() > 100, "too few");
-    let runs: Vec<&[Case]> = some.chunks(20).collect();
-    each(&runs, |run| check(run, LIBRARY));
+    println!("{} programs", all.len());
+    assert!(all.len() > 3000, "too few");
+    let (some, one): (Vec<Case>, Vec<Case>) =
+        all.into_iter().partition(|c| c.files.len() != 1 || !c.crates.is_empty());
+    for (cases, library) in [(some, whole()), (one, hollow())] {
+        let runs: Vec<&[Case]> = cases.chunks(20).collect();
+        each(&runs, |run| check(run, &library));
+    }
 }
 
 /// The compiler's front end and the assembler, as their tests build them,
@@ -336,7 +423,141 @@ fn the_repositorys() {
     {
         let crates = crates[..count].iter().map(|(n, p)| (n.to_string(), p.to_string())).collect();
         let case = Case { files: files.clone(), crates, root: main.into() };
-        let (steps, heap) = compare(&[case], LIBRARY).unwrap_or_else(|e| panic!("{e}"));
-        println!("{main}: {} steps, {heap} trytes", steps[0]);
+        let (costs, heap) = compare(&[case], &whole()).unwrap_or_else(|e| panic!("{e}"));
+        println!("{main}: {:?} steps, {heap} trytes", costs[0].steps);
     }
+}
+
+/// The programs of one part of names.txt.
+fn listed(part: &str) -> Vec<Case> {
+    let (_, list) = include_str!("names.txt").split_once(&format!("= {part}\n")).unwrap();
+    let lines = list.lines().take_while(|l| !l.is_empty());
+    let case = |line: &str| {
+        let line = line.replace("\\n", "\n");
+        let mut files = line.split(" ## ");
+        let mut case = Case::of(&[("main.tst", files.next().unwrap())], &[]);
+        for file in files {
+            let (name, text) = file.split_once(':').unwrap();
+            let path = format!("{}.tst", name.trim_start_matches('+'));
+            if let Some(name) = name.strip_prefix('+') {
+                case.crates.push((name.into(), path.clone()));
+            }
+            case.files.push((path, text.into()));
+        }
+        case
+    };
+    lines.map(case).collect()
+}
+
+/// Compares them, and sees that each loads, and that all or none resolve.
+fn names_of(part: &str, resolve: bool) {
+    let library = small();
+    let cases = listed(part);
+    each(&cases.chunks(cases.len().div_ceil(8)).collect::<Vec<_>>(), |cases| {
+        let (costs, _) = compare(cases, &library).unwrap_or_else(|e| panic!("{e}"));
+        let good = |c: &Cost| c.steps.len() == 2 && c.last.starts_with("modules ") == resolve;
+        let wrong = cases.iter().zip(&costs).filter(|(_, c)| !good(c));
+        let wrong: String =
+            wrong.map(|(case, c)| format!("{}\n  {:?}\n", c.last, case.files)).collect();
+        assert!(wrong.is_empty(), "{wrong}");
+    });
+}
+
+/// Each way a name can be wrong.
+#[test]
+fn refused_names() {
+    names_of("refused", false);
+}
+
+/// And what comes close, or tells the resolver from one with a mistake.
+#[test]
+fn resolved_names() {
+    names_of("taken", true);
+}
+
+/// Bodies and types as deep as a tree may be.
+#[test]
+#[ignore = "slow without optimisation"]
+fn deep_names() {
+    let around = |open: &str, mid: &str, close: &str| {
+        // The most levels the parser takes.
+        let of = |n: usize| {
+            let nested = format!("{}{mid}{}", open.repeat(n), close.repeat(n));
+            format!("struct S {{ a: Word }}\nfn f(x: Word) {{ {nested}; }}\n")
+        };
+        let (mut good, mut bad) = (1, 1001);
+        while bad - good > 1 {
+            let n = (good + bad) / 2;
+            if parsed(&of(n), 0).is_ok() { good = n } else { bad = n }
+        }
+        Case::of(&[("main.tst", &of(good))], &[])
+    };
+    let cases: Vec<Case> = [
+        around("", "x", " + x"),
+        around("x + (", "x", ")"),
+        around("", "x", ".f(x)"),
+        around("if x == x { x } else ", "{ x }", ""),
+        around("{ let y = ", "x", "; y }"),
+        around("[", "x", "]"),
+        around("f(", "x", ")"),
+        around("fn(z) ", "x", ""),
+        around("fn(z) { x; ", "x", " }"),
+        around("match x { y if y == x => ", "x", " }"),
+        around("if let y = x { ", "x", " }"),
+        around("while x == x { ", "x;", " }"),
+        around("for y in x { ", "x;", " }"),
+        around("unsafe { ", "x", " }"),
+        around("S { a: ", "x", " }"),
+        around("-", "x", ""),
+        around("[1; ", "1", "]"),
+        around("x as [", "Word", "]"),
+        around("x as (", "Word", ", Word)"),
+        around("match x { (", "_", ", _) => 1 }"),
+        around("1 || 1 && 1 == 1 <=> 1 | 1 & 1 << 1 + 1 * S { a: ", "x", " }"),
+    ]
+    .into();
+    let (costs, _) = compare(&cases, &small()).unwrap_or_else(|e| panic!("{e}"));
+    for (case, cost) in cases.iter().zip(costs) {
+        assert!(cost.last.starts_with("modules "), "{}: {:?}", cost.last, case.files);
+    }
+}
+
+/// Good programs with one or two names put in another's place. SEED,
+/// in the environment, gives other ones.
+#[test]
+#[ignore = "slow without optimisation"]
+fn many_misnamed() {
+    let seed = std::env::var("SEED").map_or(1, |s| s.parse().unwrap());
+    let mut random = Random(seed);
+    let good = listed("taken");
+    let is_name = |p: &str| p.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let all: Vec<Case> = (0..4000)
+        .map(|_| {
+            let mut case = good[random.below(good.len())].clone();
+            let texts: Vec<String> = case.files.iter().map(|(_, t)| t.clone()).collect();
+            let names: Vec<&str> =
+                texts.iter().flat_map(|t| pieces(t)).filter(|p| is_name(p)).collect();
+            for _ in 0..1 + random.below(2) {
+                let (_, text) = &mut case.files[random.below(texts.len())];
+                let mut parts = pieces(text);
+                let places: Vec<usize> = (0..parts.len()).filter(|&i| is_name(parts[i])).collect();
+                if !places.is_empty() {
+                    parts[random.of(&places)] = random.of(&names);
+                    *text = parts.concat();
+                }
+            }
+            case
+        })
+        .collect();
+    let library = small();
+    let runs: Vec<&[Case]> = all.chunks(50).collect();
+    let resolved = std::sync::atomic::AtomicUsize::new(0);
+    each(&runs, |run| {
+        let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
+        let some = costs.iter().filter(|c| c.last.starts_with("modules ")).count();
+        resolved.fetch_add(some, std::sync::atomic::Ordering::Relaxed);
+    });
+    let resolved = resolved.into_inner();
+    println!("{resolved} of {} resolve", all.len());
+    assert!(resolved * 8 > all.len() && resolved * 2 < all.len());
 }

@@ -1,0 +1,388 @@
+# Programs for what names stand for, a line each: `\n` is a line's end, and
+# after ` ## ` is another file, `NAME: text`, or a crate's, `+NAME: text`.
+
+= refused
+struct zero { x: Word }
+struct S { a: Word,\n r0: Word }
+enum E { A, t1 }
+enum E { A { a: Word, a: Word } }
+struct S { a: Word,\n b: Word,\n a: Word }
+enum E { A,\n A }
+fn builtin() {}
+mod builtin; ## builtin:
+struct Word {}
+trait bool {}
+fn panic() {}
+fn debug_assert_eq() {}
+fn f() {}\nfn f() {}
+struct S {}\nenum S {}
+const f: Word = 1;\n\nfn f() {}
+trait T { fn a(); type a; }
+trait T { type A;\n type A; }
+trait T { type sp; }
+use a::b;
+use prelude::Vec;
+use a::b; ## a: fn c() {}
+mod a;\nuse a::b; ## a: fn c() {}
+mod a;\nuse a::c; ## a: fn c() {}
+mod a;\nuse a::c; ## a: struct c {}\nfn c() {}
+mod a;\nuse a::b::c; ## a:
+mod a;\nuse a::b::c; ## a: mod b; ## b: pub fn c() {}
+struct S {}\nuse S::x;
+struct S {}\nuse S::x::y;
+enum E { A }\nuse E::B;
+enum E { A }\nuse E::A::B;
+enum E { A }\nuse E::A;\nfn A() {}
+enum E { A }\nuse E::A;\nstruct A {}
+enum E { A }\nuse E::A;\nuse E::A;
+mod a;\nuse a::f;\n\nfn f() {} ## a: pub fn f() {}
+use x::f; ## +x: fn f() {}
+use x::f; ## +x: fn g() {}
+use x::a::f; ## +x: mod a; ## a: pub fn f() {}
+use x::a::f; ## +x: pub mod a; ## a: fn f() {}
+fn f() { x::a::g(); } ## +x: pub mod a; ## a: pub fn f() {}
+fn f() { x::a::f(); } ## +x: pub mod a; ## a: fn f() {}
+mod a;\nfn f() {} ## a: use y::z;
+fn g() {} ## +x: use y::z;
+fn g() {} ## +x: mod a; ## a: use y::z;
+mod a;\nuse a::g; ## a: use a::b::g;\nmod b; ## b: pub fn g() {}
+mod a;\nfn f() { a::g(); } ## a: use a::b::g;\nmod b; ## b: pub fn g() {}
+fn f() { x; }
+fn f() {\n let y = x; }
+fn f() { let y = y; }
+fn f() { { let x = 1; } x; }
+fn f() { self; }
+fn f() { Self::x; }
+fn f() { let x: Self = 1; }
+fn f() -> Send {}
+fn f[T: Add]() {}
+fn f[T: BitOrAssign]() {}
+fn f() { std::x(); }
+fn f() { core::x(); }
+fn f() { alloc::x(); }
+fn f() { prelude::x(); }
+fn f() { builtin::x(); }
+fn f() { builtin::abs::x(); }
+fn f() -> builtin::abs {}
+fn f() { builtin; }
+fn f() { Word; }
+fn f() { Word::x; }
+fn f() { Trit::x; }
+fn f() { Trit::Neg::x; }
+fn f() -> Trit::Neg {}
+fn g() {}\nfn f() { g::x; }
+struct S {}\nfn f() { S; }
+struct S {}\nfn f() { S::x(); }
+struct S {}\nfn f() { S::drop(); }
+enum E { A }\nfn f() { E; }
+enum E { A }\nfn f() { E::x; }
+enum E { A }\nfn f() { E::A::x; }
+enum E { A }\nfn f() { E {}; }
+enum E { A }\nfn f() -> E::A {}
+fn g() {}\nfn f() { g {}; }
+trait T { type A; fn g(); }\nfn f() { T; }
+trait T { type A; fn g(); }\nfn f() { T::A; }
+trait T { type A; fn g(); }\nfn f() { T::h; }
+trait T {}\nfn f(x: T) {}
+struct S {}\nfn f[T: S]() {}
+mod a;\nfn f() { a; } ## a:
+mod a;\nfn f() -> a {} ## a:
+mod a;\nfn f() { a::g(); } ## a: fn g() {}
+mod a;\nfn f() { a::h(); } ## a: fn g() {}
+mod a;\nfn f() { a::S::g(); } ## a: pub struct S {}\nimpl S { fn g() {} }
+mod a;\nfn f() { a::b::g(); } ## a: pub mod b; ## b: fn g() {}
+mod a;\nfn f() { a::b::g(); } ## a: mod b; ## b: pub fn g() {}
+mod a;\nmod b; ## a: fn g() {} ## b: use a::g;
+fn f() { Vec::grow(); }
+fn f() { print_end(); }
+fn f() { None::x; }
+extern fn f(a: Word, a: Word);
+extern fn f(s0: Word);
+fn f(a: Word,\n a: Word) {}
+fn f(a: Word,\n fp: Word) {}
+fn f() -> [Word] from x { }
+fn f(x: [Word]) -> [Word] from self { x }
+fn f() { let a7 = 1;\n let a5 = 1; }
+fn f() { for a5 in 0..1 {} }
+fn f() { let g = fn(a, a) a; }
+fn f() { let g = fn(a5) a; }
+fn f() { let g = fn(a: X) a; }
+fn f() { let g = fn(a) b; }
+fn f() { let g = fn(a) a; a; }
+fn f(n: Word) -> [Word; n] {}
+fn f(n: Word) { [0; n]; }
+fn f(n: Word) { [0; { let m = 1; m }]; }
+fn f() { [0; 1]; n; }
+fn f(x: Word[Word]) {}
+fn f(x: [X]) {}
+fn f(x: (Word, X)) {}
+fn f(x: *mut X) {}
+fn f(x: Vec[X]) {}
+fn f(x: [Word; X]) {}
+fn f[T](x: T[Word]) {}
+fn f[T](x: T::A) {}
+fn f[T](x: T::A::B) {}
+fn f[Word]() {}
+fn f[T, T]() {}
+fn f[a0]() {}
+fn f[T, U: X]() {}
+fn f[T]() where T: X {}
+fn f[T]() where X: Eq {}
+fn f[T]() where Vec: X {}
+struct S[T] {}\nimpl[T] S[T] { fn f[T]() {} }
+fn f[T]() {}\nfn g(x: T) {}
+fn f[F: Fn(X)]() {}
+fn f[F: Fn() -> X]() {}
+fn f[F]() where F: Fn(X) {}
+fn f[F]() where Word: Fn() {}
+fn f[F]() where X: Fn() {}
+fn f[F]() where X: Fn(), F: Eq, F: Y {}
+fn f[F: Fn(X)]() where Y: Fn() {}
+trait A { type K; }\ntrait B { type K; }\nfn f[T: A + B](x: T::K) {}
+trait A { fn k(); }\ntrait B { fn k(); }\nfn f[T: A + B]() { T::k(); }
+trait A { fn k(); type T; }\nfn f[T: A]() { T::T; }
+trait A { fn k(); }\nfn f[T: A](x: T::k) {}
+trait A { type K; }\nfn f[T](x: T::K) where T::K: A, T: Eq {}
+trait A { fn g(self) { Self::h(); } }
+trait A { fn g(self) { x; } }
+trait A { fn g(self); fn h() { self; } }
+trait A { fn g(x: X); }
+trait A { fn g(s0: Word); }
+trait A { type K; fn g() -> Self::J; }
+struct S { x: X }
+enum E { A(X) }
+enum E { A { x: X } }
+const X: Y = 1;
+const X: Word = y;
+static X: Word = y;
+extern static X: Y;
+impl X {}
+impl Word {}
+impl[T] [T] {}
+impl Vec {}
+impl[T] T {}
+impl x::S {} ## +x: pub struct S {}
+fn g() {} ## +x: impl y::S {} ## +y: pub struct S {}
+unsafe impl Vec {}
+trait T {}\nunsafe impl T for Vec {}
+trait Sync {}\nstruct S {}\nunsafe impl Sync for S {}
+struct S {}\nimpl Sync for S {}
+unsafe impl Sync for Word {}
+mod a;\nunsafe impl Sync for a::S {} ## a: pub struct S {}
+struct S {}\nimpl Copy for S {}
+struct S {}\nimpl Ord for S {}
+struct S {}\nimpl S for S {}
+struct S {}\nimpl X for S {}
+trait T {}\nimpl T for X {}
+mod a;\nimpl a::T for a::S {} ## a: pub trait T {}\npub struct S {}
+mod a;\nimpl a::T for Word {} ## a: pub trait T {}
+trait T { fn a(); }\nimpl T for Word {}
+trait T { type A; }\nimpl T for Word {}
+trait T { type A; fn b(); }\nimpl T for (Word, Word) {}
+trait T {}\nimpl T for [Word; 2] { fn a() {} }
+trait T { fn a(); }\nimpl T for [Word] { type a = Word; fn a() {} }
+trait T { type a; }\nimpl T for () { type a = Word; fn a() {} }
+trait T { fn a(); }\nimpl T for () { fn a() {}\n fn a() {} }
+trait T { type A; }\nimpl T for () { type A = Word;\n type A = Word; }
+trait T {}\nimpl T for () { type a1 = Word; }
+trait T { type A; }\nimpl T for () { type A = X; }
+struct S {}\nimpl S { fn a() {} }\nimpl S { fn a() {} }
+enum E { A }\nimpl E { fn A() {} }
+struct S {}\nimpl S { fn a() { b(); } }
+struct S {}\nimpl S { fn a() { Self::b(); } }
+struct S {}\nimpl S { fn a(x: Self::B) {} }
+struct S {}\nimpl S { fn a() { Self; } }
+struct S {}\nimpl S {}\nfn f() -> Self {}
+trait T { fn a() { b(); } }
+trait T { type A; fn b(); }\nimpl T for () { type A = Word; fn b() { Self::A; } }
+trait T {}\nimpl T for () {}\nfn f() { Self::x; }
+fn f() { if x {} }
+fn f() { if true { x; } }
+fn f() { if true {} else { x; } }
+fn f() { if true {} else if x {} }
+fn f() { while x {} }
+fn f() { while true { x; } }
+fn f() { loop { x; } }
+fn f() { for i in i {} }
+fn f() { for i in 0..1 {} i; }
+fn f() { if let y = 1 { } y; }
+fn f() { if let y = 1 { } else { y; } }
+fn f() { if let y = y { } }
+fn f() { while let y = 1 { } y; }
+fn f() { while let y = y { } }
+fn f() { match 1 { y => {} } y; }
+fn f() { match 1 { y if x => {} } }
+fn f() { match 1 { y if true => {}, _ => y } }
+fn f() { match y { y => {} } }
+fn f() { x as Word; }
+fn f() { 1 as X; }
+fn f() { x + y; }
+fn f() { 1 + y; }
+fn f() { x = y; }
+fn f() { let mut a = 1; a += y; }
+fn f() { x.a; }
+fn f() { x.0; }
+fn f() { x?; }
+fn f() { x.a(y); }
+fn f() { f(1, inout y); }
+fn f() { x[y]; }
+fn f() { f[y]; }
+fn f() { -x; }
+fn f() { x..y; }
+fn f() { 1..y; }
+fn f() { return x; }
+fn f() { (1, x); }
+fn f() { [1, x]; }
+fn f() { [x; 1]; }
+fn f() { [1; x]; }
+fn f() { unsafe { x; } }
+fn f() { { x; } }
+fn f() { Vec { a: 1, b: x }; }
+fn f() { X { a: y }; }
+fn f() { f[X](); }
+fn f() { Vec[X]::new(); }
+fn f() { Vec::new[X](); }
+fn f() { let x: X = y; }
+fn f() { let (x, y): X = z; }
+fn f() { let (x, y) = x; }
+fn f() { let Some(x) = 1 else { x; }; }
+fn f() { let x = 1 else { return; }; }
+fn f() { let _ = 1 else { return; }; }
+fn f() { let (x, x) = 1; }
+fn f() { let (x, (y,\n x)) = 1; }
+fn f() { match 1 { Some => {} } }
+fn f() { let Some(x) = 1;\n let (Some, a) = x; }
+fn f() { let X(x) = 1; }
+fn f() { let Vec(x) = 1; }
+fn f() { let Word(x) = 1; }
+fn f() { let X { x } = 1; }
+fn f() { let f { x } = 1; }
+fn f() { let Vec { x, y: x } = 1; }
+fn f() { match 1 { a::b => {} } }
+fn f() { match 1 { Vec::new => {} } }
+fn f() { match 1 { Trit::Up => {} } }
+fn f() { match 1 { (a, 1) | (1, b) => {} } }
+fn f() { match 1 { (a, b) |\n (a, 1) => {} } }
+fn f() { match 1 { (a, b) | (a, a) => {} } }
+fn f() { match 1 { (Some(a) | None, 1) => {} } }
+fn f() { match 1 { a2 => {} } }
+fn putc() {}
+static _start: Word = 1;
+extern static tryst_write: Word;
+fn tryst_brk() {}
+extern fn g();\nfn g() {}
+fn g() {}\nextern fn g();
+fn g() {}\nmod a; ## a: extern fn g();
+static g: Word = 1;\nmod a; ## a: extern static g: Word;
+mod a;\nmod b; ## a: extern fn g(); ## b: \nextern fn g(x: Word);
+mod a;\nmod b; ## a: extern fn g(x: Word); ## b: extern fn g(x: Tryte);
+mod a;\nmod b; ## a: extern fn g(x: Word); ## b: extern fn g(inout x: Word);
+mod a;\nmod b; ## a: extern fn g() -> Word; ## b: extern fn g();
+mod a;\nmod b; ## a: extern fn g(); ## b: extern fn g() -> Word;
+mod a;\nmod b; ## a: extern fn g() -> Word; ## b: extern fn g() -> Tryte;
+mod a;\nmod b; ## a: extern static g: Word; ## b: extern static g: Tryte;
+mod a;\nmod b; ## a: extern static g: Word; ## b: extern fn g();
+mod a;\nmod b; ## a: extern fn g(); ## b: extern static g: Word;
+mod a;\nmod b; ## a: extern static g: *mut Word; ## b: extern static g: *const Word;
+mod a;\nmod b; ## a: extern static g: [Word; 1]; ## b: extern static g: [Word; 2];
+mod a;\nmod b; ## a: extern static g: [Word; 1]; ## b: extern static g: [Tryte; 1];
+mod a;\nmod b; ## a: extern static g: [Word; 1]; ## b: const N: Word = 1;\nextern static g: [Word; N];
+mod a;\nmod b; ## a: extern static g: [Word; 1 + 1]; ## b: extern static g: [Word; 1 + 1];
+mod a;\nmod b; ## a: extern fn g(x: (Word, Word)); ## b: extern fn g(x: (Word, Word));
+\nextern fn tryst_brk(at: Tryte) -> Word;
+impl Show for Word {}
+impl[T] Show for T {}
+trait A { type K; }\nstruct S[T] { x: T }\nimpl[T] S[T] { fn f() where T: A {} fn g(x: T::K) {} }
+fn f() where X: Fn() {}
+trait T {}\nfn f() -> Self {}
+struct S {}\nimpl S {}\ntrait A { fn g(self) { Self::h(); } }
+fn g(x: Word) {}\nfn f() { x; }
+struct S {}\nimpl S {}\nfn f() { Self::x; }
+struct S {}\nimpl S {}\nfn f() -> Self {}
+mod a;\nfn f() { a::b::c(); } ## a: pub fn b() {}
+mod a;\nuse a::c; ## a: struct c {}
+fn f() { match 1 { a::b | 1 => {} } }
+trait A { type K; }\nfn f[T: A, U](x: U::K) {}
+struct S[T, T] {}
+enum E[T, T] { A }
+struct S[T] {}\nimpl[T, T] S[T] {}
+struct S[T] {}\nimpl S[X] {}
+trait T {}\nimpl T for (Word, X) {}
+trait A { fn g() { Self {}; } }
+fn f(x: [X; 2]) {}
+fn f() { g[Word](1); }
+fn f() { while let y = 1 { x; } }
+fn f() { for y in 1 { x; } }
+fn f() { if let y = 1 { x; } }
+mod a;\nfn f() { g(); } ## a: pub fn g() {}
+fn f() { x; } ## +x: fn g() {}
+trait T { fn a();\n fn a(); }
+
+= taken
+mod a; ## a: trait T {}\nimpl T for Word {}\nstruct S {}\nunsafe impl Sync for S {}
+trait A { type T; }\nfn f[T: A]() where T::T: Eq {}
+struct S {}\nfn f(S: Word) { S; S {}; let y: S = S; }
+mod a;\nfn f(a: Word) { a::g(); a; } ## a: pub fn g() {}
+fn f(a: Word) { fn(a) a; fn(a) a; }
+struct S {}\nimpl Show for S {}
+struct C {}\nconst C: Word = 1;\nfn f() { match 1 { C => C } }
+trait T { type A; fn a(); }\nimpl T for () { type A = Word; fn a() {} }\nimpl T for Word { type A = Word; fn a() {} }
+trait A { type K; }\nfn f[T: A]() where T::K: Eq, T::K: Ord {}
+struct S {}\nstruct R {}\nimpl S { fn a() { Self::a(); } }\nimpl R { fn b() { Self::b(); } }
+fn r14() {}\nstruct Zero {}\nfn S1() {}
+trait T { fn zero(); fn bool(); }\nimpl T for () { fn zero() {} fn bool() {} }
+struct S { builtin: Word, panic: Word, Word: Word }
+fn print() {}\nfn format() {}\nfn f() { print(); format(); }
+const panic: Word = 1;\nfn Word() {}\nfn f() { panic; Word(); let x: Word = 1; }
+struct f {}\nfn f() {}\nfn g(x: f) { f(); }
+mod a;\nuse a::c;\nfn f(x: c) { c(); } ## a: pub struct c {}\npub fn c() {}
+mod a;\nuse a::c;\nfn c() {}\nfn f(x: c) { c(); } ## a: pub struct c {}\nfn c() {}
+mod a;\nuse a::b;\nuse a::b::c;\nfn f() { b::c(); c(); } ## a: pub mod b; ## b: pub fn c() {}
+mod a;\nfn f() { g(); } \nfn g() {} ## a: fn h() { f(); }\nuse f;
+mod a;\nfn g() {} ## a: mod b;\nfn g() {} ## b: use a::g;\nuse a;\nfn h() { g(); a::g(); }
+use x::S;\nfn f(s: S, t: x::S) { x::a::g(); S::n(); } ## +x: pub struct S {}\nimpl S { pub fn n() {} }\npub mod a;\nfn h() {} ## a: pub fn g() { h(); }\nuse h;
+use x::g;\nfn f() { let x = 1; x; g(); } ## +x: pub fn g() { y::h(); } ## +y: pub fn h() {}
+enum E { A, B(Word) }\nuse E::A;\nuse E::B;\nfn f() { A; B(1); E::A; match A { A => 1, B(x) => x }; }
+fn f(x: Word) { x; let x = x; x; { let x = x; x; } x; }
+fn f(x: Word) { let g = fn(y) x + y; g(x); let h = fn(a: Word, b) { let c = a; fn() c }; h; }
+fn f(n: Word) { let k = [n; 3]; [k; { 4 }]; n; }
+const N: Word = 3;\nstatic M: [Word; N] = [N; N];\nfn f() { N; M; let x: [Word; N] = M; }
+fn f() { Trit::Neg; Trit::Zero; Trit::Pos; match 1 { Trit::Neg | Trit::Pos => {} Trit::Zero => {} } }
+fn f() { panic("x"); assert(true); assert_eq(1, 1); builtin::abs(1); builtin::csrr(1); builtin::float(1); }
+fn f() -> Option { Some(1); None; Option::None; Option::Some(1); Vec::new() }
+struct Option {}\nfn f() -> Option { None }
+struct S { a: Word }\nfn f() { let S { a } = S { a: 1 }; let S { a: b } = S { a: a }; b; }
+const C: Word = 1;\nfn f() { match 1 { C => C, D => D } }
+const C: Word = 1;\nstruct S { C: Word }\nfn f() { let S { C } = S { C: C }; C; }
+static C: Word = 1;\nfn f() { let C = C; C; }
+enum E { A }\nuse E::A;\nfn f() { let A = A else { return; }; }
+fn f() { let Some(x) = Some(1) else { return; }; x; let None | Some(_) = None; }
+fn f() { match 1 { (a, b) | (b, a) => a + b } }
+fn f() { match 1 { ((a, 1) | (1, a), b) | ((b, _), a) => a + b } }
+fn f() { match 1 { (a, b) if a > b => a, (Some(a) | a, _) if fn() a => a, _ if true => 1, _ => 2 } }
+fn f(a: Word) { match a { b if { let c = b; c > a } => b + a, a if a == a => a, _ => a } }
+fn f() { if let Some(x) = Some(1) { x; } else { } while let Some(x) = Some(1) { x; } for x in 0..3 { x; } }
+fn f() { if true { 1 } else if false { 2 } else { 3 }; loop { break; } while true { continue; } return; }
+fn f[T](x: T) -> T { x }\nfn g() { f[Word](1); }
+fn f[T: Eq + Copy, U](x: T, y: U) where U: Eq, T: Clone {}
+trait A { type K; fn z() -> Self::K; fn y(self) { Self::z(); self; } }\nfn f[T: A](x: T::K) -> T::K where T::K: Eq { T::z(); x }
+trait A { type K; }\nfn f[T](x: T::K) where T::K: A, T: A {}
+trait A { fn k(); }\ntrait B { type k; }\nfn f[T: A + B](x: T::k) { T::k(); }
+trait A { type K; }\nfn f[T: A + A](x: T::K) where T: A {}
+trait A { type K; }\nstruct S[T] { x: T }\nimpl[T] S[T] { fn f(self, x: T::K) where T: A {} fn g[U: A](x: U::K, y: T) {} }
+trait A { type K; }\nimpl[T: A] A for T { type K = T::K; }
+trait A { type K; fn f(); fn g(); }\nstruct S {}\nimpl A for S { type K = Word; fn f() { Self::f(); Self::h(); let x: Self::K = 1; Self {}; } fn g() {} }\nimpl S { fn h() -> Self { Self::h(); S::h() } }
+enum E { A, B }\nimpl E { fn f(self) -> Self { match self { Self::A => E::B, E::B => Self::A } } }
+trait A {}\nimpl A for Word {}\nimpl A for [Word] {}\nimpl A for (Word, Word) {}\nimpl A for Vec {}
+struct S {}\nunsafe impl Sync for S {}
+trait Copy {}\nstruct S {}\nimpl Copy for S {}
+mod a;\ntrait T {}\nimpl T for a::S {} ## a: pub struct S {}
+mod a;\nstruct S {}\nimpl a::T for S {} ## a: pub trait T {}
+mod a;\nimpl a::S { fn f() {} }\nfn g() { a::S::f(); } ## a: pub struct S {}\nfn h() { S::f(); }
+fn f[F: Fn(Word, inout Tryte) -> Word](f: F) {}\nfn g[F, G](f: F) where F: FnMut(G) -> G, G: FnOnce() {}
+struct S[T] { x: T }\nimpl[T: Fn()] S[T] { fn f[F: Fn(T)](f: F) where T: Fn(F) {} fn g[F]() {} }
+struct P[T, U] { x: T, y: U }\nenum Q[T] { A(T, P[T, T]), B { x: [T] } }\nfn f(x: *mut Word, y: *const P[Word, Q[Word]], z: ()) {}
+extern fn g(x: Word) -> Word;\nmod a;\nmod b; ## a: extern fn g(y: Word) -> Word; ## b: fn g() {}
+mod a;\nmod b; ## a: const N: Word = 1;\nextern fn g(x: *const Word, y: [Tryte], z: *mut [Word; 3]) -> ();\nextern static s: [Word; 2]; ## b: extern fn g(a: *const Word, b: [Tryte], c: *mut [Word; 3]) -> ();\nextern static s: [Word; 2];
+extern fn putc(c: Word);\nextern fn tryst_brk(x: Word) -> Word;\nmod a; ## a: fn putc() {}\nstatic tryst_write: Word = 1;
+fn f(x: [Word]) -> [Word] from x { x }\nstruct S {}\nimpl S { fn g(self) -> [Word] from self { self } }

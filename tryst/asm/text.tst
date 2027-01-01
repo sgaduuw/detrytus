@@ -68,6 +68,22 @@ pub fn word(list: [Tryte], inout at: Word) -> [Tryte] from list {
     list[start..end]
 }
 
+// Whether `name` is one of the words of `list`.
+pub fn has_word(list: [Tryte], name: [Tryte]) -> bool {
+    let mut at = 0;
+    while at < list.len() {
+        if word(list, inout at).same(name) { return true; }
+    }
+    false
+}
+
+#[test]
+fn a_word_of_a_list_is_whole() {
+    assert(has_word("ab cd ef", "ab") && has_word("ab cd ef", "ef"));
+    assert(!has_word("ab cd ef", "c") && !has_word("ab cd ef", "b cd"));
+    assert(!has_word("", "ab"));
+}
+
 #[test]
 fn blanks_and_line_ends_go_by_characters() {
     // U+2692 is -1, 32; U+267C is -1, 10.

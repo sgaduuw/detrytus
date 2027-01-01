@@ -244,7 +244,7 @@ impl Program {
 // --- what the program declares ------------------------------------------------
 
 /// The builtins `builtin::NAME` reaches (docs/tryst.md section 9).
-const BUILTINS: &[&str] = &[
+pub const BUILTINS: &[&str] = &[
     "abs", "min", "max", "divr", "remr", "tmul", "tsum", "tcons", "tany", "tabs", "tlut", "tex",
     "tins", "lzt", "tzt", "nzt", "band", "bor", "bxor", "bsh", "sys", "fsqrt", "fma", "fmin",
     "fmax", "fclass", "fround", "trits", "float", "lr", "sc", "cas", "amoswap", "amoadd", "amomin",
@@ -444,7 +444,7 @@ struct Declared {
     impls: Vec<(ItemId, usize)>,
 }
 
-pub(crate) fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Program> {
+pub fn resolve(modules: Vec<LoadedModule>, crates: Vec<String>) -> R<Program> {
     let mut r = Resolver {
         mods: Vec::new(),
         item_names: Vec::new(),
