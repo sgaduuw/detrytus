@@ -36,6 +36,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod fold;
+pub mod watch;
 pub(crate) use fold::pow3_exponent;
 use fold::{IMM_MAX, fold};
 
@@ -1656,6 +1657,18 @@ const FRAME_MOST: i128 = 59049 * PAGE;
 /// Allocate registers for a function and build its frame: the lines
 /// after its label.
 pub fn finish(f: Func) -> Result<Vec<String>, String> {
+    if !watch::on() {
+        return finished(f);
+    }
+    let Func { name, results, slots, stack_params, ref body } = f;
+    let (name, body) = (name.to_string(), body.clone());
+    let code = finished(f);
+    let (seen, before) = (code.clone(), None);
+    watch::see(watch::Seen { name, results, slots, stack_params, body, code: seen, before });
+    code
+}
+
+fn finished(f: Func) -> Result<Vec<String>, String> {
     let mut lines = parse(f.body);
     let mut fresh = 0;
     legalise(&mut lines, &mut fresh);

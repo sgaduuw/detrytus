@@ -343,6 +343,7 @@ it.
 | `rust/tc/` | the Trice compiler and the LLVM IR translator |
 | `rust/cli/` | the `detrytus` command |
 | `tryst/asm/` | the assembler again, in Tryst, for use on detrytus itself (being built) |
+| `tryst/compiler/` | the Tryst compiler again, in Tryst, for the same (begun: its back end) |
 | `rust/conformance/` | runs the conformance suite |
 | `conformance/` | the conformance suite, as data |
 | `docs/` | the specification and manuals |

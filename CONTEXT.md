@@ -11830,3 +11830,68 @@ the Rust changed, since only absurd programs see it:
 tests write their sources in some ten ways, with crates and options given
 after the files are written. The loader sees all of it, and a new test is
 a case without being listed.
+
+### 2027-01-01 · The compiler's back end in Tryst
+
+`tryst/compiler/back/` gives what `rust/tc/src/alloc.rs` gives, line for
+line. It came before the front end, out of the order the passes run in:
+it is most of the time a compile takes, so if it were too slow, this was
+the place to learn that.
+
+- **What is compared is a function as the lowering hands it over,** not a
+  program from its source, since there is no front end yet.
+  `alloc::watch` is the one hook for it: nothing is kept unless a caller
+  asks.
+- **A line is numbers, not text:** an operation and four words, 15
+  trytes. The Rust one parses and writes text between its passes. So
+  registers are ordered here as their names would be as text, where the
+  Rust's order comes from that: `%far10` is before `%far2`
+  (`spill.tst`, `key`).
+- **Merging copies keeps counts** of each register's neighbours and of
+  its busy ones, as the Rust does. The first version here counted them
+  again for each copy, and 1,000 lines of `s = s + r(s)` took 280 M
+  steps, where they take 37 M now.
+  What was merged away leaves a list when a walk meets it, or a long list
+  is walked over and over for the few left in it.
+- **It uses the assembler's `names` and `text` as they are,** from the
+  crate `asm`. A smaller crate root over the same files would save what
+  loading the assembler takes; nothing needs that yet.
+- **An oddity is kept:** a block operation that writes two registers
+  saves `ra` as a call does. It costs a store and a load and is not wrong.
+  The two change together or not at all.
+
+MEASURED, on the functions of 1,758 programs of the compiler's tests, and
+of every Tryst program of trylobite, 90 with its tests: 16,400 to 16,700
+steps for a line of assembly over each set as a whole. Single programs
+differ: the assembler takes 17,500, this back end 21,900. The most heap for a whole program's
+functions is 3.7 M trytes beside the text, for one of 48,000 lines, and
+3.0 M for the file system's tests, 145,000 lines.
+
+**Those figures are of programs people wrote, not a bound.** Two shapes
+cost far more a line, the longer one function is (MEASURED on `fn main`
+with V variables and the statements `v[i % V] = v[i % V] * v[(7 * i + 1)
+% V]` for i below N; which are multiplied matters much):
+
+| V | N | lines of assembly | steps a line | heap, M trytes |
+|---|---|---|---|---|
+| 20 | 500 | 795 | 229,000 | 1.2 |
+| 20 | 2,000 | 2,295 | 672,000 | 5.6 |
+| 100 | 1,000 | 4,047 | 202,000 | 11.0 |
+| 200 | 2,000 | 8,447 | 284,000 | 36.4 |
+
+With few variables the steps grow with nearly the square of N, by the
+merging: each merge marks all that is beside
+the larger class (`mark_near`), where the Rust looks a pair up in a set.
+A set of pairs here would mend that. With many the heap grows with V times N, by the graph: each
+value made has all that is live beside it, and the Rust's graph grows the same
+way. Generated code may look like this; if it comes to matter, start
+there.
+
+**What the comparison cannot see unless it is made to** (each was missed
+once): a refused program, whose functions were thrown away with the
+refusal; an instruction no test wrote with its result unread (`tins`);
+offsets far enough to wrap a word. So refusals are compared too, and
+random functions (`rust/cli/tests/random`) go beside the programs.
+
+**The comparison runs many programs at a time.** Each start of the
+machine costs the JIT some 0.2 s of work, more than most programs take.

@@ -358,20 +358,28 @@ impl<'a, 'm> Lower<'a, 'm> {
             self.body.pop();
         }
         let Lower { body, slots, m, sym, file, .. } = self;
+        let before = alloc::watch::on().then(|| (body.clone(), m.inlined));
         let vregs = &mut *m.vregs;
         let body = alloc::inline(body, &m.inlinable, &mut m.inlined, &mut || {
             *vregs += 1;
             alloc::vreg(*vregs)
         });
-        if !main
-            && let Some((copy, cost)) =
-                alloc::inline_candidate(&sym, &body, results, slots, stack_params)
+        let copy = match main {
+            true => None,
+            false => alloc::inline_candidate(&sym, &body, results, slots, stack_params),
+        };
+        let cost = copy.as_ref().map(|c| c.1);
+        if let Some((copy, cost)) = copy
             && (cost <= INLINE_MAX || m.sites.get(&sym) == Some(&1))
         {
             m.inlinable.insert(sym.clone(), alloc::Inline { body: copy });
         }
-        let done = alloc::finish(alloc::Func { name: &sym, results, slots, stack_params, body })
-            .map_err(|e| Error::new(&file, line, e))?;
+        let done = alloc::finish(alloc::Func { name: &sym, results, slots, stack_params, body });
+        if let Some((body, copies)) = before {
+            let calls = (!main).then(|| m.sites.get(&sym).copied().unwrap_or(0));
+            alloc::watch::came_from(alloc::watch::Before { body, copies, calls, cost });
+        }
+        let done = done.map_err(|e| Error::new(&file, line, e))?;
         let mut out = vec![format!("{sym}:")];
         out.extend(br3_reach(&sym, done));
         Ok(out)

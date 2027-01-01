@@ -27,6 +27,8 @@ pub(crate) mod walk;
 
 use std::path::{Path, PathBuf};
 
+use detrytus_tc::alloc::watch::{Seen, watched};
+
 pub use emit::START;
 pub use error::Error;
 pub use load::load;
@@ -104,6 +106,31 @@ pub fn compile_with(
     crates: &[(String, PathBuf)],
     opts: &Options,
 ) -> Result<Output, Failure> {
+    on_a_thread(path, crates, opts, pipeline)
+}
+
+/// The same, and what the back end was given for it and made of that, for
+/// holding another back end to this one: also when it refuses the program,
+/// as far as it got.
+pub fn compile_watched(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    opts: &Options,
+) -> Result<(Result<Output, Failure>, Vec<Seen>), Failure> {
+    on_a_thread(path, crates, opts, |path, crates, opts| {
+        Ok(watched(|| pipeline(path, crates, opts)))
+    })
+}
+
+/// What compiles a program once it has the stack for it.
+type Run<T> = fn(&Path, &[(String, PathBuf)], Options) -> Result<T, Failure>;
+
+fn on_a_thread<T: Send + 'static>(
+    path: &Path,
+    crates: &[(String, PathBuf)],
+    opts: &Options,
+    run: Run<T>,
+) -> Result<T, Failure> {
     let section = match &opts.section {
         Some(prefix) => Some(section_prefix(path, prefix, opts.tests)?),
         None => None,
@@ -114,7 +141,7 @@ pub fn compile_with(
     let worker = std::thread::Builder::new()
         .name("tryst".into())
         .stack_size(STACK)
-        .spawn(move || pipeline(&owned, &crates, opts))
+        .spawn(move || run(&owned, &crates, opts))
         .map_err(|e| {
             let file = path.display().to_string();
             Failure::from(Error::new(&file, 0, format!("cannot start the compiler's thread: {e}")))

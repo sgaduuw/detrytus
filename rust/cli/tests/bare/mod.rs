@@ -48,6 +48,10 @@ impl Program {
             machine.bus.poke(addr, tryte);
         }
         machine.bus.block.disk = Some(Box::new(disk));
+        // Unoptimised, compiling the code takes longer than it saves.
+        if !cfg!(debug_assertions) {
+            machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
+        }
         let steps = match machine.run(more.steps) {
             Outcome::Exit { code: 0, steps } => steps,
             other => return Err(format!("{other:?}: {}", machine.bus.console.text())),
