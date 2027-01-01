@@ -10,6 +10,7 @@ use fault::refuse;
 use known;
 use load::Program;
 use lookup::Want;
+use lookup::self_outside;
 use paths::NO_PATH;
 use resolve::Bound;
 use resolve::Resolver;
@@ -154,10 +155,14 @@ impl Resolver {
         Def::No
     }
 
-    // A type parameter, or `Self` inside a trait or an `impl`; or No.
+    // A type parameter, which may be named `Self` too, or `Self` inside a
+    // trait or an `impl`; or No.
     fn base(self, name: Word) -> Def {
-        if name == known::SELF_TYPE && self.within.item != NO { return Def::SelfType(self.within.item); }
-        self.param(name)
+        let param = self.param(name);
+        if param == Def::No && name == known::SELF_TYPE && self.within.item != NO {
+            return Def::SelfType(self.within.item);
+        }
+        param
     }
 
     pub fn type_path(inout self, p: Program, n: Word, path: Word) -> Result[(), Fault] {
@@ -166,6 +171,8 @@ impl Resolver {
         let head = p.tree.paths.name(p.tree.paths.first(path, 1));
         let base = self.base(head);
         self.defs.nodes[n] = if base == Def::No {
+            // Even if an item has that name.
+            if head == known::SELF_TYPE { return self_outside(line); }
             self.path(p, path, Want::Type, line)?
         } else if count == 1 {
             base

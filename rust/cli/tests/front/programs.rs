@@ -6,6 +6,7 @@
 //! a small one, and the others the real one.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use detrytus_core::block::BLOCK_TRYTES;
 use detrytus_tryst::load::{LIBRARY, files, is_public, item_name};
@@ -83,18 +84,24 @@ fn whole() -> Vec<(&'static str, String)> {
     LIBRARY.iter().map(|&(f, text)| (f, text.to_string())).collect()
 }
 
-/// The library with every name a program reaches, and nothing in it.
+/// The library with every name a program reaches, and nothing in it. What
+/// a program may declare or implement itself is as in the real one: the
+/// signature of an `extern fn`, and which of a trait's functions have a
+/// body.
 fn hollow() -> Vec<(&'static str, String)> {
-    let text = |text| parsed(text, 0).unwrap().items.iter().map(declared).collect();
+    let text = |text| parsed(text, 0).unwrap().items.iter().map(|i| declared(i, text)).collect();
     LIBRARY.iter().map(|&(f, t)| (f, text(t))).collect()
 }
 
-fn declared(item: &Item) -> String {
+fn declared(item: &Item, source: &str) -> String {
     let public = if item_name(item).is_some() && is_public(item) { "pub " } else { "" };
     let text = match item {
         Item::Use { path, .. } => format!("use {};", path.join("::")),
         Item::Fn(f) => format!("fn {}() {{}}", f.name),
-        Item::Extern(f) => format!("extern fn {}();", f.name),
+        Item::Extern(f) => {
+            let (_, rest) = source.split_once(&format!("extern fn {}(", f.name)).unwrap();
+            format!("extern fn {}({};", f.name, rest.split_once(';').unwrap().0)
+        }
         Item::Struct(s) => format!("struct {} {{}}", s.name),
         Item::Const(c) => format!("const {}: Word = 0;", c.name),
         Item::Static(c) => format!("static {}: Word = 0;", c.name),
@@ -107,6 +114,7 @@ fn declared(item: &Item) -> String {
         }
         Item::Trait(t) => {
             let one = |i: &TraitItem| match i {
+                TraitItem::Fn(f) if f.body.is_some() => format!("fn {}() {{}} ", f.name),
                 TraitItem::Fn(f) => format!("fn {}(); ", f.name),
                 TraitItem::Type { name, .. } => format!("type {name}; "),
             };
@@ -243,6 +251,10 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String
     }
     let heap = got.strip_prefix("heap ").and_then(|h| h.parse().ok()).ok_or("no heap")?;
     Ok((costs, heap))
+}
+
+fn resolving(costs: &[Cost]) -> usize {
+    costs.iter().filter(|c| c.last.starts_with("modules ")).count()
 }
 
 fn check(cases: &[Case], library: &Library) {
@@ -389,12 +401,19 @@ fn every_program() {
     let all: Vec<Case> = cases().iter().filter_map(|c| Case::kept(c)).collect();
     println!("{} programs", all.len());
     assert!(all.len() > 3000, "too few");
+    let (count, resolved) = (all.len(), AtomicUsize::new(0));
     let (some, one): (Vec<Case>, Vec<Case>) =
         all.into_iter().partition(|c| c.files.len() != 1 || !c.crates.is_empty());
     for (cases, library) in [(some, whole()), (one, hollow())] {
         let runs: Vec<&[Case]> = cases.chunks(20).collect();
-        each(&runs, |run| check(run, &library));
+        each(&runs, |run| {
+            let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
+            resolved.fetch_add(resolving(&costs), Relaxed);
+        });
     }
+    let resolved = resolved.into_inner();
+    println!("{resolved} of them resolve");
+    assert!(resolved * 5 > count * 4);
 }
 
 /// The compiler's front end and the assembler, as their tests build them,
@@ -551,11 +570,10 @@ fn many_misnamed() {
         .collect();
     let library = small();
     let runs: Vec<&[Case]> = all.chunks(50).collect();
-    let resolved = std::sync::atomic::AtomicUsize::new(0);
+    let resolved = AtomicUsize::new(0);
     each(&runs, |run| {
         let (costs, _) = compare(run, &library).unwrap_or_else(|e| panic!("{e}"));
-        let some = costs.iter().filter(|c| c.last.starts_with("modules ")).count();
-        resolved.fetch_add(some, std::sync::atomic::Ordering::Relaxed);
+        resolved.fetch_add(resolving(&costs), Relaxed);
     });
     let resolved = resolved.into_inner();
     println!("{resolved} of {} resolve", all.len());

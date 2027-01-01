@@ -234,9 +234,7 @@ impl Resolver {
     }
 
     fn unknown[T](self, p: Program, name: Word, line: Word) -> Result[T, Fault] {
-        if name == known::SELF_TYPE {
-            return refuse(line, String::of("`Self` is only available inside a trait or an impl"));
-        }
+        if name == known::SELF_TYPE { return self_outside(line); }
         let text = p.names.text(name);
         refuse(line, missing_name(text).unwrap_or_else(fn() format("unknown name `{}`", text)))
     }
@@ -280,4 +278,8 @@ impl Resolver {
         if known::is_builtin(name) { return Ok(Def::Builtin(name)); }
         refuse(line, format("unknown builtin `{}`", p.tree.paths.text(p.names, path)))
     }
+}
+
+pub fn self_outside[T](line: Word) -> Result[T, Fault] {
+    refuse(line, String::of("`Self` is only available inside a trait or an impl"))
 }
