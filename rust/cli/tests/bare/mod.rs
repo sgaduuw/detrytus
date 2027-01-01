@@ -48,6 +48,7 @@ impl Program {
             machine.bus.poke(addr, tryte);
         }
         machine.bus.block.disk = Some(Box::new(disk));
+        machine.set_accelerator(Some(Box::new(detrytus_jit::Jit::new())));
         let steps = match machine.run(more.steps) {
             Outcome::Exit { code: 0, steps } => steps,
             other => return Err(format!("{other:?}: {}", machine.bus.console.text())),

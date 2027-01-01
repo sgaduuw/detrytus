@@ -34,14 +34,17 @@ impl Lists {
             if f(self.of[i]) {
                 n += 1;
                 last = i;
-            } else if last < 0 {
-                self.head[list] = next;
             } else {
-                self.next[last] = next;
+                self.skip(list, last, next);
             }
             i = next;
         }
         n
+    }
+
+    // Makes `i` the place after `last`, or the first if that is -1.
+    pub fn skip(inout self, list: Word, last: Word, i: Word) {
+        if last < 0 { self.head[list] = i; } else { self.next[last] = i; }
     }
 
     // Puts all of list `b` before those of `a`.

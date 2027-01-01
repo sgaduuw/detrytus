@@ -6,10 +6,12 @@
 //! `detrytus_tc::alloc` makes, line for line.
 //!
 //! `every_case` takes the programs the compiler's own tests compile, kept
-//! in a directory by TRYST_CASES, and prints what they cost:
+//! in a directory by TRYST_CASES, and prints what they cost. It has a
+//! variable of its own, since with TRYST_CASES set the compiler would
+//! keep what this compiles too:
 //!
 //!     TRYST_CASES=/tmp/cases cargo test --release -p detrytus-tryst
-//!     TRYST_CASES=/tmp/cases cargo test --release -p detrytus-cli \
+//!     CASES=/tmp/cases cargo test --release -p detrytus-cli \
 //!         --test tryst_tryst every_case -- --ignored --nocapture
 
 mod bare;
@@ -35,14 +37,6 @@ fn program() -> &'static Program {
         let crates = crates.map(|(name, path)| (name.to_string(), tryst.join(path)));
         Program::of(&tryst.join("compiler/bare/main.tst"), &crates)
     })
-}
-
-/// What a program's functions cost, in steps and trytes of heap.
-struct Cost {
-    steps: u64,
-    /// Of those, what reading the text took.
-    reading: u64,
-    heap: i64,
 }
 
 /// The functions as `bare/main.tst` reads them.
@@ -83,42 +77,50 @@ fn expected(f: &Seen) -> String {
     out
 }
 
-fn run(functions: &[Seen], task: usize) -> Result<(String, u64), String> {
-    let source = trytes(&source(functions));
-    let mut data = words(&[task, 1, 1, 1, source.len()]);
-    data.extend(trytes("/"));
-    data.extend(trytes("f"));
+/// Holds the back end to the Rust one on the functions of some programs.
+/// Gives the steps each took and the heap all did, and what is wrong.
+fn compare(programs: &[&[Seen]]) -> Result<(Vec<u64>, i64), String> {
+    let mut text: String = programs.iter().map(|p| source(p) + "-\n").collect();
+    // A file is not empty.
+    text.push_str("-\n");
+    let source = trytes(&text);
+    let mut data = words(&[0, 1, 1, 1, source.len()]);
+    data.extend(trytes("/f"));
     data.extend(&source);
     let blocks = data.len().div_ceil(BLOCK_TRYTES) as i64;
     let steps = 1_000_000_000 + 100_000 * source.len() as u64;
     let limits = Limits { blocks: 4 * blocks + 4, pages: 100 * blocks + 200, steps };
-    program().run(data, limits).map(|(text, _, steps)| (text, steps))
-}
-
-/// Holds the back end to the Rust one on a program's functions.
-fn compare(functions: &[Seen]) -> Result<Cost, String> {
-    let (text, steps) = run(functions, 0)?;
-    let (got, heap) = text.rsplit_once("heap ").ok_or("no end")?;
-    let mut got = got;
-    for f in functions {
-        let want = expected(f);
-        let Some(rest) = got.strip_prefix(want.as_str()) else {
-            let end = got[1..].find("\n= ").map_or(got.len(), |i| i + 2);
-            let (got, want): (Vec<_>, Vec<_>) =
-                (got[..end].lines().collect(), want.lines().collect());
-            let at = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
-            let show = |l: &[&str]| l[at.saturating_sub(4)..(at + 4).min(l.len())].join("\n");
-            return Err(format!(
-                "{} differs at line {at}: Tryst has\n{}\nand Rust\n{}",
-                f.name,
-                show(&got),
-                show(&want)
-            ));
-        };
+    let (text, ..) = program().run(data, limits)?;
+    let mut got = text.as_str();
+    let mut steps = Vec::new();
+    for functions in programs {
+        for f in *functions {
+            got = after(got, f)?;
+        }
+        let (line, rest) = got.split_once('\n').ok_or("no end")?;
+        steps.push(line.strip_prefix("- ").and_then(|n| n.parse().ok()).ok_or(line)?);
         got = rest;
     }
-    let (_, reading) = run(functions, 1)?;
-    Ok(Cost { steps, reading, heap: heap.parse().unwrap() })
+    let heap = got.strip_prefix("- 0\nheap ").and_then(|n| n.parse().ok());
+    Ok((steps, heap.ok_or(got)?))
+}
+
+/// What comes after function `f` in `got`, if that is right.
+fn after<'a>(got: &'a str, f: &Seen) -> Result<&'a str, String> {
+    let want = expected(f);
+    if let Some(rest) = got.strip_prefix(want.as_str()) {
+        return Ok(rest);
+    }
+    let end = got.find("\n= ").unwrap_or(got.len());
+    let (got, want): (Vec<_>, Vec<_>) = (got[..end].lines().collect(), want.lines().collect());
+    let at = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
+    let show = |l: &[&str]| l[at.saturating_sub(4)..(at + 4).min(l.len())].join("\n");
+    Err(format!(
+        "{} differs at line {at}: Tryst has\n{}\nand Rust\n{}",
+        f.name,
+        show(&got),
+        show(&want)
+    ))
 }
 
 /// A program the compiler's tests compile, written into `dir`: its root,
@@ -163,16 +165,11 @@ fn lines(functions: &[Seen]) -> u64 {
 }
 
 #[test]
-#[ignore = "takes the cases TRYST_CASES kept"]
+#[ignore = "takes the cases TRYST_CASES kept, from CASES"]
 fn every_case() {
-    let dir = std::env::var("TRYST_CASES").expect("TRYST_CASES names the directory");
-    let mut cases: Vec<PathBuf> =
-        std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
-    cases.sort();
-    // Programs, functions, lines, steps and steps of reading.
-    let all = Mutex::new([0u64; 5]);
-    let worst = Mutex::new((0u64, String::new()));
-    let wrong = Mutex::new(Vec::new());
+    let dir = std::env::var("CASES").expect("CASES names the directory");
+    let cases: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+    let programs = Mutex::new(Vec::new());
     each(&cases, |path| {
         let name = path.file_name().unwrap().to_str().unwrap();
         let dir = std::env::temp_dir().join(format!("back-{}-{name}", std::process::id()));
@@ -180,25 +177,53 @@ fn every_case() {
         let Some((root, crates, opts)) = unpack(&case, &dir) else { return };
         let compiled = compile_watched(&root, &crates, &opts);
         let _ = std::fs::remove_dir_all(&dir);
-        let Ok((_, functions)) = compiled else { return };
-        match compare(&functions) {
-            Ok(c) => {
-                let n = lines(&functions);
-                let more = [1, functions.len() as u64, n, c.steps, c.reading];
-                all.lock().unwrap().iter_mut().zip(more).for_each(|(a, b)| *a += b);
-                let each = (c.steps - c.reading) / n.max(1);
-                let mut worst = worst.lock().unwrap();
-                if each > worst.0 {
-                    *worst = (each, format!("{name}, {n} lines, {} trytes of heap", c.heap));
-                }
-            }
-            Err(e) => wrong.lock().unwrap().push(format!("{name}: {e}")),
+        if let Ok((_, functions)) = compiled {
+            programs.lock().unwrap().push((name.to_string(), functions));
         }
     });
+    let mut programs = programs.into_inner().unwrap();
+    compare_all(&mut programs);
+}
+
+/// Compares every program, the largest first, and prints what they cost.
+fn compare_all(programs: &mut [(String, Vec<Seen>)]) {
+    let size = |p: &(String, Vec<Seen>)| p.1.iter().map(|f| f.body.len()).sum::<usize>();
+    programs.sort_by_cached_key(|p| std::cmp::Reverse(size(p)));
+    // As many to a run as make it worth starting one.
+    let mut runs: Vec<&[(String, Vec<Seen>)]> = Vec::new();
+    let mut rest = &programs[..];
+    while !rest.is_empty() {
+        let mut total = 0;
+        let n = rest.iter().take_while(|p| total < 20_000 && (total += size(p), true).1).count();
+        let (run, after) = rest.split_at(n);
+        runs.push(run);
+        rest = after;
+    }
+    let costs = Mutex::new(Vec::new());
+    let wrong = Mutex::new(Vec::new());
+    each(&runs, |run| {
+        let functions: Vec<&[Seen]> = run.iter().map(|p| &p.1[..]).collect();
+        match compare(&functions) {
+            Ok((steps, heap)) => {
+                let all =
+                    steps.iter().zip(*run).map(|(s, p)| (*s, lines(&p.1), heap, p.0.as_str()));
+                costs.lock().unwrap().extend(all);
+            }
+            Err(e) => wrong.lock().unwrap().push(format!("{} or one after: {e}", run[0].0)),
+        }
+    });
+    let mut costs = costs.into_inner().unwrap();
+    costs.sort();
+    let (steps, n) = costs.iter().fold((0, 0), |(s, n), c| (s + c.0, n + c.1));
+    let functions: usize = programs.iter().map(|p| p.1.len()).sum();
+    println!(
+        "{} programs, {functions} functions, {n} lines, {} steps a line",
+        programs.len(),
+        steps / n.max(1)
+    );
+    for (steps, n, heap, name) in costs.iter().rev().take(10) {
+        println!("{name}: {steps} steps, {n} lines, {heap} trytes of heap");
+    }
     let wrong = wrong.into_inner().unwrap();
-    let [programs, functions, n, steps, reading] = all.into_inner().unwrap();
-    println!("{programs} programs, {functions} functions, {n} lines");
-    println!("{} steps a line, and {} reading", (steps - reading) / n.max(1), reading / n.max(1));
-    println!("worst: {:?}", worst.lock().unwrap());
-    assert!(wrong.is_empty(), "{} wrong, the first:\n{}", wrong.len(), wrong[..wrong.len().min(5)].join("\n\n"));
+    assert!(wrong.is_empty(), "{} runs wrong:\n{}", wrong.len(), wrong.join("\n\n"));
 }
