@@ -25,9 +25,6 @@ use syntax::TraitItem;
 use syntax::TypeDef;
 
 #[derive(Copy, Clone)]
-pub struct Named { pub name: Word, pub local: Word }
-
-#[derive(Copy, Clone)]
 pub struct Bound { pub param: Word, pub trait_: Word }
 
 pub struct Resolver {
@@ -37,7 +34,7 @@ pub struct Resolver {
     pub crates: Word,           // how many: their roots come after the root
     pub prelude: Word,          // the first of its files, which are the last
     pub here: Word,             // the module being walked
-    pub scopes: Vec[Named],     // the locals in scope, innermost last
+    pub scopes: Vec[Word],      // the locals in scope, innermost last
     pub in_const: bool,         // in an array's length: no local may be read
     pub params: Vec[Word],      // the type parameters in scope, and their traits
     pub bounds: Vec[Bound],

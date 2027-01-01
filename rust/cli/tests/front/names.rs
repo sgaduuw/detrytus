@@ -4,30 +4,23 @@
 //! An item is known by its place among all the program's, `mod`s and
 //! `use`s too, which the Rust's numbers leave out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use detrytus_tryst::resolve::{Def, ItemId, LoadedModule, LocalId, Program};
 use detrytus_tryst::syntax::{ExprId, FnBound, Item};
 
-pub struct Places {
-    /// Where each item is, and its module.
-    items: Vec<(usize, usize)>,
-}
-
-impl Places {
-    pub fn of(modules: &[LoadedModule]) -> Places {
-        let all =
-            modules.iter().enumerate().flat_map(|(m, l)| l.ast.items.iter().map(move |i| (m, i)));
-        let items =
-            all.enumerate().filter(|(_, (_, i))| !matches!(i, Item::Mod { .. } | Item::Use { .. }));
-        Places { items: items.map(|(at, (m, _))| (at, m)).collect() }
-    }
+/// Where each item is, and its module.
+pub fn places(modules: &[LoadedModule]) -> Vec<(usize, usize)> {
+    let all = modules.iter().enumerate().flat_map(|(m, l)| l.ast.items.iter().map(move |i| (m, i)));
+    let items =
+        all.enumerate().filter(|(_, (_, i))| !matches!(i, Item::Mod { .. } | Item::Use { .. }));
+    items.map(|(at, (m, _))| (at, m)).collect()
 }
 
 struct Writer<'a> {
     p: &'a Program,
-    places: &'a Places,
+    places: &'a [(usize, usize)],
     /// The number of each item's first type parameter.
     params: HashMap<ItemId, usize>,
 }
@@ -36,15 +29,13 @@ fn or_none(n: Option<usize>) -> i64 {
     n.map_or(-1, |n| n as i64)
 }
 
-fn sorted<T>(map: &HashMap<ExprId, T>) -> Vec<(ExprId, &T)> {
-    let mut all: Vec<_> = map.iter().map(|(k, v)| (*k, v)).collect();
-    all.sort_by_key(|(k, _)| *k);
-    all
+fn sorted<T>(map: &HashMap<ExprId, T>) -> BTreeMap<ExprId, &T> {
+    map.iter().map(|(k, v)| (*k, v)).collect()
 }
 
 impl Writer<'_> {
     fn item(&self, i: ItemId) -> usize {
-        self.places.items[i.0].0
+        self.places[i.0].0
     }
 
     fn items(&self, list: &[ItemId]) -> String {
@@ -90,7 +81,7 @@ fn nodes(p: &Program) -> HashMap<ExprId, Def> {
     all
 }
 
-pub fn names(p: &Program, places: &Places) -> String {
+pub fn names(p: &Program, places: &[(usize, usize)]) -> String {
     let mut params = HashMap::new();
     let mut count = 0;
     for i in (0..p.items.len()).map(ItemId) {
@@ -117,7 +108,7 @@ pub fn names(p: &Program, places: &Places) -> String {
     }
     w.impls(&mut out);
     w.bounds(&mut out);
-    let modules: String = w.places.items.iter().map(|(_, m)| format!(" {m}")).collect();
+    let modules: String = places.iter().map(|(_, m)| format!(" {m}")).collect();
     writeln!(out, "modules{modules}").unwrap();
     out
 }

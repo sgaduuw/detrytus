@@ -10,7 +10,6 @@ use fault::refuse;
 use known;
 use load::Program;
 use lookup::Want;
-use resolve::Named;
 use resolve::Resolver;
 use resolve::no_impl;
 use syntax::FnDef;
@@ -131,7 +130,7 @@ impl Resolver {
     // The same, in scope from here on.
     fn declare_local(inout self, p: Program, n: Word, name: Word) -> Result[(), Fault] {
         let l = self.bind(p, n, name)?;
-        self.scopes.push(Named { name: name, local: l });
+        self.scopes.push(l);
         Ok(())
     }
 
@@ -205,9 +204,9 @@ impl Resolver {
         self.maybe(p, l.otherwise)?;
         self.open(p, l.pat)?;
         if l.otherwise == NO { return Ok(()); }
-        let name = match p.tree.nodes[l.pat].kind {
-            Kind::Bind(name) if self.defs.nodes[l.pat].is_local() => name,
-            Kind::Wild => known::UNDERSCORE,
+        let name = match (p.tree.nodes[l.pat].kind, self.defs.nodes[l.pat]) {
+            (Kind::Bind(name), Def::Local(_)) => name,
+            (Kind::Wild, _) => known::UNDERSCORE,
             _ => return Ok(()),
         };
         refuse(p.tree.nodes[l.pat].line, format(
@@ -257,14 +256,12 @@ impl Resolver {
             | Kind::Loop(a) | Kind::Block(a) | Kind::Unsafe(a) | Kind::Return(a) => self.maybe(p, a),
             Kind::Tuple(list) | Kind::Array(list) => self.exprs(p, list),
             Kind::Body(..) => self.block(p, n),
-            Kind::IfLet(pat, a, blocks) => self.if_let(p, pat, a, p.tree.lists.row(blocks)),
-            Kind::WhileLet(pat, a, body) => {
-                self.expr(p, a)?;
-                let mark = self.open(p, pat)?;
-                self.block(p, body)?;
-                self.scopes.truncate(mark);
-                Ok(())
+            Kind::IfLet(pat, a, blocks) => {
+                let blocks = p.tree.lists.row(blocks);
+                self.if_let(p, pat, a, blocks[0])?;
+                if blocks.len() == 2 { self.block(p, blocks[1]) } else { Ok(()) }
             }
+            Kind::WhileLet(pat, a, body) => self.if_let(p, pat, a, body),
             Kind::StructLit(path, fields) => {
                 self.defs.nodes[n] = self.path(p, path, Want::Adt, p.tree.nodes[n].line)?;
                 for f in p.tree.inits.row(fields) { self.expr(p, f.value)?; }
@@ -292,12 +289,13 @@ impl Resolver {
         }
     }
 
-    fn if_let(inout self, p: Program, pat: Word, a: Word, blocks: [Word]) -> Result[(), Fault] {
+    // That of a `while let` too: `body` is where it matches.
+    fn if_let(inout self, p: Program, pat: Word, a: Word, body: Word) -> Result[(), Fault] {
         self.expr(p, a)?;
         let mark = self.open(p, pat)?;
-        self.block(p, blocks[0])?;
+        self.block(p, body)?;
         self.scopes.truncate(mark);
-        if blocks.len() == 2 { self.block(p, blocks[1]) } else { Ok(()) }
+        Ok(())
     }
 
     fn match_(inout self, p: Program, a: Word, arms: Word) -> Result[(), Fault] {
@@ -316,9 +314,10 @@ impl Resolver {
         let mark = self.scopes.len();
         let start = self.defs.locals.len();
         for i in first..mark {
-            let s = self.scopes[i];
-            self.scopes.push(Named { name: s.name, local: self.defs.locals.len() });
-            self.defs.locals.push(Local { name: s.name, line: self.defs.locals[s.local].line, of: s.local });
+            let of = self.scopes[i];
+            let l = self.defs.locals[of];
+            self.scopes.push(self.defs.locals.len());
+            self.defs.locals.push(Local { name: l.name, line: l.line, of: of });
         }
         self.defs.guards.insert(pat, Span { first: start, end: self.defs.locals.len() });
         self.expr(p, n)?;

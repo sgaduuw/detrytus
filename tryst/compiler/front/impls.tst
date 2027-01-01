@@ -19,8 +19,6 @@ use syntax::Kind;
 use syntax::NO;
 use syntax::TraitItem;
 
-const SLICE: Word = NO;         // where `methods` has a slice's
-
 // A type in a message: its path, without what it is given.
 fn label(p: Program, ty: Word) -> String {
     String::of(match p.tree.nodes[ty].kind {
@@ -31,10 +29,6 @@ fn label(p: Program, ty: Word) -> String {
         Kind::TySlice(_) => "a slice",
         _ => "a pointer",
     })
-}
-
-fn is_slice(p: Program, ty: Word) -> bool {
-    if let Kind::TySlice(_) = p.tree.nodes[ty].kind { true } else { false }
 }
 
 impl Resolver {
@@ -67,22 +61,20 @@ impl Resolver {
         })
     }
 
-    fn in_prelude(self, m: Word) -> bool { m >= self.prelude }
-
     // One of no trait goes with its type.
     fn check_own(self, p: Program, i: ImplDef, adt: Word) -> Result[(), Fault] {
         if i.unsafe_ { return only_sync(i.line); }
         let what = label(p, i.self_ty);
         if adt == NO {
-            if !is_slice(p, i.self_ty) {
+            let Kind::TySlice(_) = p.tree.nodes[i.self_ty].kind else {
                 return refuse(i.line, format("`{}` is not a struct or an enum, so it cannot have methods", what));
-            }
-            if self.in_prelude(self.here) { return Ok(()); }
+            };
+            if self.here >= self.prelude { return Ok(()); }
             return refuse(i.line, String::of("a slice's methods are the prelude's: a program cannot add to them"));
         }
         let home = self.roots[self.defs.item_mod[adt]];
         if home == self.roots[self.here] { return Ok(()); }
-        let place = if self.in_prelude(home) { String::of("the prelude") } else { self.module_name(p, home) };
+        let place = if home >= self.prelude { String::of("the prelude") } else { self.module_name(p, home) };
         refuse(i.line, format("an impl belongs with its type: `{}` is declared in {}", what, place))
     }
 
@@ -101,8 +93,7 @@ impl Resolver {
             let d = Decl {
                 def: Def::Method(item, at), public: f.public, imported: false, module: self.here, line: f.line,
             };
-            let place = if adt == NO { SLICE } else { adt };
-            let Some(old) = self.defs.methods.add(place, f.name, d) else { continue; };
+            let Some(old) = self.defs.methods.add(adt, f.name, d) else { continue; };
             return refuse(f.line, if adt == NO {
                 format("a slice already has `{}`", name)
             } else {
@@ -118,7 +109,7 @@ impl Resolver {
         let what = label(p, i.self_ty);
         let trait_mod = self.defs.item_mod[tr];
         let sync = p.names.text(name).same("Sync");
-        if self.in_prelude(trait_mod) {
+        if trait_mod >= self.prelude {
             if sync { return self.check_sync(p, i, adt); }
             if name >= known::COPY && name <= known::ORDERS {
                 let name = p.names.text(name);
@@ -132,7 +123,7 @@ impl Resolver {
             return refuse(line, String::of("an `unsafe impl` is only for the prelude's `Sync`, and this `Sync` is the program's own trait"));
         }
         // The library is one module in several files.
-        let here = fn(m: Word) m == self.here || self.in_prelude(m) && self.in_prelude(self.here);
+        let here = fn(m: Word) m == self.here || m >= self.prelude && self.here >= self.prelude;
         let type_mod = if adt == NO { NO } else { self.defs.item_mod[adt] };
         if !here(trait_mod) && (adt == NO || !here(type_mod)) {
             let of_type = if adt == NO { String::new() } else {

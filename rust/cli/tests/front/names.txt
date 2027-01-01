@@ -298,7 +298,6 @@ trait T {}\nfn f() -> Self {}
 struct S {}\nimpl S {}\ntrait A { fn g(self) { Self::h(); } }
 fn g(x: Word) {}\nfn f() { x; }
 struct S {}\nimpl S {}\nfn f() { Self::x; }
-struct S {}\nimpl S {}\nfn f() -> Self {}
 mod a;\nfn f() { a::b::c(); } ## a: pub fn b() {}
 mod a;\nuse a::c; ## a: struct c {}
 fn f() { match 1 { a::b | 1 => {} } }
@@ -386,3 +385,7 @@ extern fn g(x: Word) -> Word;\nmod a;\nmod b; ## a: extern fn g(y: Word) -> Word
 mod a;\nmod b; ## a: const N: Word = 1;\nextern fn g(x: *const Word, y: [Tryte], z: *mut [Word; 3]) -> ();\nextern static s: [Word; 2]; ## b: extern fn g(a: *const Word, b: [Tryte], c: *mut [Word; 3]) -> ();\nextern static s: [Word; 2];
 extern fn putc(c: Word);\nextern fn tryst_brk(x: Word) -> Word;\nmod a; ## a: fn putc() {}\nstatic tryst_write: Word = 1;
 fn f(x: [Word]) -> [Word] from x { x }\nstruct S {}\nimpl S { fn g(self) -> [Word] from self { self } }
+trait T { type a; }\ntrait U { fn a(); }\nimpl T for () { type a = Word; }\nimpl U for () { fn a() {} }
+mod a;\nfn f() { a::c(); } ## a: pub struct c {}\npub fn c() {}
+mod a;\nfn f() { a::c(); } ## a: struct c {}\npub fn c() {}
+fn f() { let _ = 1; let (_, x): (Word, Word) = 1; x; }

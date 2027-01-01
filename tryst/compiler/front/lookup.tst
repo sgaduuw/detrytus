@@ -194,13 +194,9 @@ impl Resolver {
         }
     }
 
-    fn local(self, name: Word) -> Option[Word] {
-        let mut i = self.scopes.len() - 1;
-        while i >= 0 {
-            if self.scopes[i].name == name { return Some(self.scopes[i].local); }
-            i -= 1;
-        }
-        None
+    // The last of these locals that has this name.
+    pub fn local(self, list: [Word], name: Word) -> Option[Word] {
+        list.rposition(fn(l) self.defs.locals[l].name == name).map(fn(i) list[i])
     }
 
     fn is_not[T](self, p: Program, path: Word, want: Want, line: Word) -> Result[T, Fault] {
@@ -212,7 +208,7 @@ impl Resolver {
         let count = p.tree.paths.len(path);
         let head = p.tree.paths.name(p.tree.paths.first(path, 1));
         if count == 1 && want == Want::Value {
-            if let Some(l) = self.local(head) {
+            if let Some(l) = self.local(self.scopes[..], head) {
                 if self.in_const { return refuse(line, String::of("an array length must be a constant")); }
                 return Ok(Def::Local(l));
             }

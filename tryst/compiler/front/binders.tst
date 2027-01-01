@@ -5,7 +5,6 @@ use fault::Fault;
 use fault::refuse;
 use load::Program;
 use lookup::Want;
-use resolve::Named;
 use resolve::Resolver;
 use syntax::Item;
 use syntax::Kind;
@@ -13,25 +12,14 @@ use syntax::Parts;
 
 // What was bound so far. A later alternative of `a | b` binds the locals
 // of the first again, which are then in `known`.
-struct Binder { again: bool, known: Vec[Named], bound: Vec[Named] }
-
-impl Binder {
-    fn new() -> Binder { Binder { again: false, known: Vec::new(), bound: Vec::new() } }
-}
-
-fn find(list: [Named], name: Word) -> Option[Word] {
-    match list.position(fn(n) n.name == name) {
-        Some(i) => Some(list[i].local),
-        None => None,
-    }
-}
+struct Binder { again: bool, known: Vec[Word], bound: Vec[Word] }
 
 impl Resolver {
     // Brings the names of the pattern `n` into scope. Gives how many were
     // in scope before.
     pub fn open(inout self, p: Program, n: Word) -> Result[Word, Fault] {
         let mark = self.scopes.len();
-        let mut b = Binder::new();
+        let mut b = Binder { again: false, known: Vec::new(), bound: Vec::new() };
         self.pattern(p, n, inout b)?;
         self.scopes.append(b.bound[..]);
         Ok(mark)
@@ -64,12 +52,12 @@ impl Resolver {
         inout self, p: Program, n: Word, name: Word, inout b: Binder
     ) -> Result[(), Fault] {
         let line = p.tree.nodes[n].line;
-        if find(b.bound[..], name).is_some() {
+        if self.local(b.bound[..], name).is_some() {
             return refuse(line, format("`{}` is bound more than once in this pattern", p.names.text(name)));
         }
         let local = if !b.again {
             self.bind(p, n, name)?
-        } else if let Some(l) = find(b.known[..], name) {
+        } else if let Some(l) = self.local(b.known[..], name) {
             self.defs.nodes[n] = Def::Local(l);
             l
         } else {
@@ -77,7 +65,7 @@ impl Resolver {
                 "`{}` is not bound in the first alternative of this pattern", p.names.text(name)
             ));
         };
-        b.bound.push(Named { name: name, local: local });
+        b.bound.push(local);
         Ok(())
     }
 
@@ -125,10 +113,11 @@ impl Resolver {
         for n in list[1..] {
             let mut other = Binder { again: true, known: Vec::of(b.bound[start..]), bound: Vec::new() };
             self.pattern(p, n, inout other)?;
-            for k in other.known[..] {
-                if find(other.bound[..], k.name).is_some() { continue; }
+            for l in other.known[..] {
+                if other.bound[..].any(fn(b) b == l) { continue; }
+                let name = p.names.text(self.defs.locals[l].name);
                 return refuse(p.tree.nodes[n].line, format(
-                    "`{}` is bound in the first alternative but not in this one", p.names.text(k.name)
+                    "`{}` is bound in the first alternative but not in this one", name
                 ));
             }
         }

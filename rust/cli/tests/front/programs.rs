@@ -13,7 +13,7 @@ use detrytus_tryst::resolve::resolve;
 use detrytus_tryst::syntax::{FnDef, Item, TraitItem, TypeKind, Variant, VariantKind};
 
 use super::bare::*;
-use super::names::{Places, names};
+use super::names::{names, places};
 use super::random::Random;
 use super::{cases, parsed, pieces, program};
 
@@ -163,7 +163,7 @@ fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> Str
                 let items: String = m.ast.items.iter().map(name).collect();
                 out.push_str(&format!("{} {} {}:{items}\n", m.path.join("::"), m.file, m.mod_line));
             }
-            let places = Places::of(&modules);
+            let places = places(&modules);
             let crates = crates.iter().map(|(name, _)| name.clone()).collect();
             let found = match resolve(modules, crates) {
                 Ok(p) => names(&p, &places),

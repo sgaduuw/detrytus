@@ -17,11 +17,9 @@ struct Symbol { name: Word, line: Word, defines: bool, data: bool }
 
 fn symbol(p: Program, item: Item, root: bool) -> Option[Symbol] {
     Some(match item {
-        Item::Fn(f) if root => {
-            Symbol { name: p.tree.fns[f].name, line: p.tree.fns[f].line, defines: true, data: false }
-        }
-        Item::Extern(f) => {
-            Symbol { name: p.tree.fns[f].name, line: p.tree.fns[f].line, defines: false, data: false }
+        Item::Fn(f) | Item::Extern(f) if root || p.tree.fns[f].body == NO => {
+            let f = p.tree.fns[f];
+            Symbol { name: f.name, line: f.line, defines: f.body != NO, data: false }
         }
         Item::Static(v) if root || v.value == NO => {
             Symbol { name: v.name, line: v.line, defines: v.value != NO, data: true }

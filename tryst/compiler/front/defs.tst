@@ -27,10 +27,6 @@ pub enum Def {
     Module(Word),               // on the way to another, never a node's
 }
 
-impl Def {
-    pub fn is_local(self) -> bool { if let Def::Local(_) = self { true } else { false } }
-}
-
 // A binding: a parameter, a `let`, a loop's or a pattern's name. In an
 // arm's guard each of the pattern's names is a local of its own, since a
 // guard only looks at what the arm will take: `of` is then the arm's.
@@ -129,9 +125,6 @@ impl Table {
     }
 
     pub fn find(self, place: Word, name: Word) -> Option[Decl] {
-        match self.keys.find(place, name) {
-            Some(at) => Some(self.decls[at]),
-            None => None,
-        }
+        self.keys.find(place, name).map(fn(at) self.decls[at])
     }
 }

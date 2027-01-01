@@ -12003,8 +12003,8 @@ order.
   nests otherwise takes 79,000 at most. So a later pass that recurses has
   some 4,800 trytes for a level.
 
-MEASURED, the library included: 1,770 steps and some 80 trytes of heap a
-line for the assembler, 1,840 and as much for the front end's own test
+MEASURED, the library included: 1,880 steps and some 80 trytes of heap a
+line for the assembler, 1,950 and as much for the front end's own test
 program. That is a seventh of what reading the files takes. With it the
 front end holds some 250 trytes a line, of the 900 allowed.
 
@@ -12015,8 +12015,9 @@ every name of the real one with nothing in it, which takes the 3,752 of
 them from more than eight minutes to 72 s.
 
 **Mutants made by rule, not by choice, showed what the list lacked:** each
-comparison turned, each condition made true and false, each `?` and each
-statement taken out, 903 in all. The 41 that lived were all in lines the
-list of programs did reach. Most were an error of something nested that
-nothing else repeats: in the first of two alternatives, a `struct`'s own
-parameters, the body of a `while let`.
+comparison turned, each condition made true and false, each `?` and many
+statements taken out, 929 in all, of which 65 lived. Much of it was an
+error in something nested that nothing else repeats: in the first of two
+alternatives, a `struct`'s own parameters, the body of a `while let`. With
+programs for those 21 live, which by reading change nothing a program
+shows.

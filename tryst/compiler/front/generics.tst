@@ -20,10 +20,6 @@ use syntax::Generics;
 use syntax::Kind;
 use syntax::NO;
 
-// How many parameters and bounds were in scope.
-#[derive(Copy, Clone)]
-pub struct Mark { params: Word, bounds: Word }
-
 // Which of `params` the type at node `ty` is.
 fn own(p: Program, params: [GenericParam], ty: Word) -> Option[Word] {
     let Kind::TyPath(path) = p.tree.nodes[ty].kind else { return None; };
@@ -32,11 +28,12 @@ fn own(p: Program, params: [GenericParam], ty: Word) -> Option[Word] {
 }
 
 impl Resolver {
-    pub fn mark(self) -> Mark { Mark { params: self.params.len(), bounds: self.bounds.len() } }
+    // How many parameters and bounds are in scope.
+    pub fn mark(self) -> (Word, Word) { (self.params.len(), self.bounds.len()) }
 
-    pub fn leave(inout self, m: Mark) {
-        self.params.truncate(m.params);
-        self.bounds.truncate(m.bounds);
+    pub fn leave(inout self, m: (Word, Word)) {
+        self.params.truncate(m.0);
+        self.bounds.truncate(m.1);
     }
 
     // Brings the parameters of `owner` into scope, or those of its method
@@ -48,9 +45,10 @@ impl Resolver {
         if g.params == EMPTY && g.wheres == EMPTY && g.fn_wheres == EMPTY { return Ok(()); }
         let first = self.defs.params.len();
         let params = p.tree.generics.row(g.params);
+        self.new_list();
         for i in params.indices() {
             let q = params[i];
-            self.check_param(p, q, params[..i])?;
+            self.check_param(p, q)?;
             self.params.push(first + i);
             self.defs.params.push(TypeParam {
                 name: q.name, line: q.line, owner: owner, method: method, bounds: EMPTY,
@@ -78,10 +76,9 @@ impl Resolver {
             if own(p, params, w.ty).is_some() { continue; }
             self.ty(p, w.ty)?;
             for b in p.tree.lists.row(w.bounds) {
-                traits.push(self.trait_named(p, b, p.tree.nodes[w.ty].line)?);
-            }
-            if let Def::TypeParam(param) = self.defs.nodes[w.ty] {
-                for t in traits[..] { self.bounds.push(Bound { param: param, trait_: t }); }
+                let t = self.trait_named(p, b, p.tree.nodes[w.ty].line)?;
+                traits.push(t);
+                if let Def::TypeParam(q) = self.defs.nodes[w.ty] { self.bounds.push(Bound { param: q, trait_: t }); }
             }
             let bounds = self.defs.traits.add(traits[..]);
             self.defs.where_bounds.push(WhereBound { owner: owner, ty: w.ty, bounds: bounds, method: method });
@@ -90,15 +87,13 @@ impl Resolver {
         Ok(())
     }
 
-    fn check_param(self, p: Program, q: GenericParam, before: [GenericParam]) -> Result[(), Fault] {
+    fn check_param(inout self, p: Program, q: GenericParam) -> Result[(), Fault] {
         self.check_ident(p, q.name, q.line)?;
         let name = p.names.text(q.name);
         if known::is_prim(q.name) {
             return refuse(q.line, format("`{}` is a built-in name and may not be redeclared", name));
         }
-        if before.any(fn(o) o.name == q.name) {
-            return refuse(q.line, format("type parameter `{}` is declared twice", name));
-        }
+        self.once(p, "type parameter", q.name, q.line)?;
         if self.param(q.name) != Def::No {
             return refuse(q.line, format("type parameter `{}` hides an outer one", name));
         }
@@ -225,8 +220,9 @@ impl Resolver {
         let line = p.tree.nodes[n].line;
         if p.tree.paths.len(path) == 2 {
             let base = self.base(p.tree.paths.name(p.tree.paths.before(path)));
-            let of_type = base == Def::SelfType(self.within.item) && self.within.trait_ != self.within.item
-                && !self.trait_has_fn(p, p.tree.paths.name(path));
+            let tr = self.within.trait_;
+            let of_type = base == Def::SelfType(self.within.item) && tr != self.within.item
+                && (tr == NO || self.trait_item(p, tr, p.tree.paths.name(path)).is_none_or(is_type));
             if base != Def::No && !of_type {
                 self.defs.nodes[n] = self.of_bounds(p, base, path, false, line)?;
                 self.defs.assoc_of.insert(n, base);
@@ -235,14 +231,6 @@ impl Resolver {
         }
         self.defs.nodes[n] = self.path(p, path, Want::Value, line)?;
         Ok(())
-    }
-
-    fn trait_has_fn(self, p: Program, name: Word) -> bool {
-        if self.within.trait_ == NO { return false; }
-        match self.trait_item(p, self.within.trait_, name) {
-            Some(def) => !is_type(def),
-            None => false,
-        }
     }
 }
 
