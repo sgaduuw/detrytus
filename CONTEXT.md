@@ -11972,9 +11972,9 @@ which of two errors is the one reported.
   here on, since a crate may not have one. No name may be a register's,
   which the next pass asks of every one.
 
-MEASURED, the library included: the assembler is 5,569 lines, which take
-13,800 steps and some 170 trytes of heap each, and the front end's test program
-12,700 and as much on 9,315 lines.
+MEASURED, the library included: the assembler is 5,573 lines, which take
+13,900 steps and some 170 trytes of heap each, and the front end's test program
+12,800 and as much on 9,315 lines.
 
 **The quick tests have a library of a few lines.** An unoptimised build
 runs some 3 M steps a second, so the real one takes seven seconds to
