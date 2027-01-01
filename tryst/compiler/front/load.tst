@@ -1,6 +1,6 @@
-// Loading a program's files (load.rs): the root, and a file for each
-// `mod name;` (docs/tryst.md section 6), then each crate named to the
-// compiler likewise (section 27), and the library last.
+// Loading a program's files (load.rs): the root and that of each crate
+// named to the compiler (docs/tryst.md section 27), then a file for each
+// `mod name;` (section 6) in the order those are met, and the library last.
 
 use asm::files::Files;
 use asm::names::Names;
@@ -97,8 +97,7 @@ impl Loader {
     fn read[F: Files](inout self, inout disk: F, at: Word) -> Result[(), Error] {
         let m = self.modules[at];
         let file = String::of(self.parser.names.text(m.file));
-        let real = disk.real(file[..]);
-        let text = match disk.read(real[..]) {
+        let text = match disk.read(file[..]) {
             Ok(text) => text,
             Err(why) if m.parent == NO => return self.at_mod(m, format("cannot read {}: {}", file, why)),
             Err(why) => {
@@ -108,7 +107,7 @@ impl Loader {
                 return self.at_mod(m, what);
             }
         };
-        let real = self.parser.names.id(real[..]);
+        let real = self.parser.names.id(disk.real(file[..])[..]);
         if let Some(i) = self.real[..].position(fn(r) r == real) {
             let path = self.modules[i].path;
             let first = if path == NO_PATH {
@@ -157,8 +156,7 @@ impl Loader {
         let mut i = 0;
         while i < files.len() {
             let file = format("{}.tst", text::word(files, inout i));
-            let real = disk.real(format("{}{}", dir, file)[..]);
-            let text = disk.read(real[..]).map_err(fn(sink why) error(file[..], 0, format("cannot read {}{}: {}", dir, file, why)))?;
+            let text = disk.read(format("{}{}", dir, file)[..]).map_err(fn(sink why) error(file[..], 0, format("cannot read {}{}: {}", dir, file, why)))?;
             self.add(path, file[..], NO, 0);
             self.parse(self.modules.len() - 1, text[..])?;
         }
@@ -246,7 +244,6 @@ fn directory(path: [Tryte]) -> [Tryte] from path {
     loop {
         let dir = path[..end];
         let more = if ends_with(dir, "//") { 1 } else if ends_with(dir, "/./") { 2 } else { return dir; };
-        if text::inside(dir, end - more - 1) { return dir; }
         end -= more;
     }
 }
@@ -266,5 +263,5 @@ fn a_directory_has_one_slash_at_its_end() {
     is("b/.//./a.tst", "b/");
     is("b/c./a.tst", "b/c./");
     is("b/../a.tst", "b/../");
-    is("♼/a.tst", "♼/");
+    is("⚡/a.tst", "⚡/");
 }

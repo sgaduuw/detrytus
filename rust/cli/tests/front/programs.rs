@@ -164,8 +164,8 @@ fn check(cases: &[Case], library: &Library) {
     compare(cases, library).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The root's modules level by level, then each crate's, then the library:
-/// with a module in each that has another's name.
+/// The root and each crate's, then their modules level by level, then the
+/// library: with a module in each that has another's name.
 #[test]
 fn files_in_order() {
     check(
@@ -200,6 +200,7 @@ fn refused_files() {
         of(&[("main.tst", "mod prelude;")], &[]),
         of(&[("main.tst", "fn f() {}\nmod main;")], &[]),
         of(&[("main.tst", "mod a;"), ("a.tst", "mod b;"), ("b.tst", "\nmod a;")], &[]),
+        of(&[("main.tst", "mod a;\nmod b;\n\nmod b;")], &[]),
         // What is wrong in a file comes before what its `mod`s name, and
         // that in the order they are read.
         of(&[("main.tst", "mod prelude;\nfn")], &[]),
@@ -267,6 +268,7 @@ fn refused_crates() {
         &[("x", "c.tst"), ("if", "d.tst"), ("x", "c.tst")],
         &[("c", "c.tst"), ("b", "c.tst")],
         &[("x", "c.tst"), ("b", "./c.tst")],
+        &[("y", "c.tst"), ("c", "d.tst")],
         &[("y", "none.tst")],
     ] {
         cases.push(Case::of(&lib, crates));

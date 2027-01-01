@@ -11954,8 +11954,9 @@ was tried; and a part that did not count for its expression's height.
 ### 2027-01-01 · The compiler in Tryst: a program's files
 
 `tryst/compiler/front/load.tst` reads what `rust/tryst/src/load.rs` reads,
-in its order: the root, its `mod`s level by level, each crate likewise,
-the library last.
+in its order: the root and each crate's, then what their `mod`s name as
+those are met, level by level, and the library last. That order decides
+which of two errors is the one reported.
 
 - **The list of modules is also the list of what is still to be read.** A
   module's place in it is its number, and is what tells it from another.
@@ -11966,14 +11967,14 @@ the library last.
 - **With a crate given, the library is read twice,** as in the Rust: a
   crate may not have a name of the library's, which is said before any
   file is read, and the library's nodes are numbered last. That costs
-  some 20 M steps, a seventh of a second.
+  some 16 M steps, a ninth of a second.
 - **The built-in names and the registers are numbers in `known.tst`** from
   here on, since a crate may not have one. No name may be a register's,
   which the next pass asks of every one.
 
 MEASURED, the library included: the assembler is 5,569 lines, which take
-13,800 steps and 172 trytes of heap each, and the front end's test program
-12,700 and 165 on 9,315 lines.
+13,800 steps and some 170 trytes of heap each, and the front end's test program
+12,700 and as much on 9,315 lines.
 
 **The quick tests have a library of a few lines.** An unoptimised build
 runs some 3 M steps a second, so the real one takes seven seconds to

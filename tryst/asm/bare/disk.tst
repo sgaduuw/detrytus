@@ -102,7 +102,8 @@ impl Disk {
 }
 
 impl Files for Disk {
-    // There are no links here.
+    // There are no links here, and no directories: in `a/../b` there need
+    // be no `a`.
     fn real(inout self, path: [Tryte]) -> String {
         let mut all = String::new();
         if path.len() == 0 || path[0] != '/' { all.append(self.current[..]); all.append("/"); }
@@ -128,7 +129,9 @@ impl Files for Disk {
     }
 
     fn read(inout self, path: [Tryte]) -> Result[String, String] {
-        let Some(i) = self.entries[..].position(fn(e) e.name[..].same(path)) else {
+        let real = self.real(path);
+        let mut named = fn(e: Entry) e.name[..].same(path) || e.name[..].same(real[..]);
+        let Some(i) = self.entries[..].position(inout named) else {
             return Err(String::of("No such file or directory"));
         };
         Ok(read(self.entries[i].at, self.entries[i].len))
