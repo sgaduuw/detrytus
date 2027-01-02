@@ -18,3 +18,21 @@ fn an_impl_for_a_type_that_is_not_a_path_is_an_error_not_a_panic() {
         assert!(e.contains("main.tst:1:"), "{src:?}: {e}");
     }
 }
+
+/// `Self` is the type an `impl` is for, so it cannot be part of it.
+#[test]
+fn self_in_the_type_an_impl_is_for_is_an_error_not_a_panic() {
+    for (items, line) in [
+        ("struct S[T] { a: T }\nimpl S[Self] {}", 2),
+        ("struct S[T, U] { a: T, b: U }\nimpl S[\n Word,\n Self\n] {}", 4),
+        ("struct S[T] { a: T }\ntrait T {}\nimpl T for S[Self] {}", 3),
+        ("struct S[T] { a: T }\ntrait T { type A; }\nimpl T for S[Self::A] { type A = Word; }", 3),
+        ("trait T {}\nimpl T for [Self] {}", 2),
+        ("struct Self {}\nimpl Self {}", 2),
+    ] {
+        let src = format!("{items}\nfn main() -> Word {{ 0 }}");
+        let e = with_file(&src, |p| compile(p)).expect_err(&src).to_string();
+        let want = format!("main.tst:{line}: `Self` cannot be part of the type its `impl` is for");
+        assert!(e.ends_with(&want), "{src:?}: {e}");
+    }
+}

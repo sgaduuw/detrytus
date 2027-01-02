@@ -615,11 +615,11 @@ impl Checker<'_> {
                     Ty::Adt(id, Vec::new())
                 }
                 Def::TypeParam(item, i) => Ty::Param(item, i),
-                Def::SelfTy(i) => self.self_ty(i),
+                Def::SelfTy(i) => self.self_ty(i, t.line)?,
                 Def::AssocType(tr, i) => {
                     let base = match self.p.assoc_of[&t.id] {
                         Def::TypeParam(item, n) => Ty::Param(item, n),
-                        Def::SelfTy(x) => self.self_ty(x),
+                        Def::SelfTy(x) => self.self_ty(x, t.line)?,
                         other => unreachable!("a projection of a parameter, not {other:?}"),
                     };
                     self.normalize(&Ty::Assoc(Box::new(base), tr, i))
@@ -696,11 +696,15 @@ impl Checker<'_> {
 
     /// `Self` as a type: an impl's type, or the parameter a trait has for
     /// the type it is for.
-    fn self_ty(&self, item: ItemId) -> Ty {
-        match &self.p.items[item.0].1 {
-            Item::Trait(_) => self.trait_self(item),
-            _ => self.impl_self[&item].clone(),
+    fn self_ty(&self, item: ItemId, line: usize) -> R<Ty> {
+        if let Item::Trait(_) = &self.p.items[item.0].1 {
+            return Ok(self.trait_self(item));
         }
+        // None yet only while that type itself is read.
+        self.impl_self.get(&item).cloned().map_or_else(
+            || self.err(line, "`Self` cannot be part of the type its `impl` is for"),
+            Ok,
+        )
     }
 
     /// `Self` in trait `tr`: its parameter after its methods' own.

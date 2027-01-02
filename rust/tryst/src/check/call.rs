@@ -122,7 +122,7 @@ impl Checker<'_> {
                 if let Some(&base) = self.p.assoc_of.get(&callee.id) {
                     let ty = match base {
                         Def::TypeParam(item, i) => Ty::Param(item, i),
-                        Def::SelfTy(x) => self.self_ty(x),
+                        Def::SelfTy(x) => self.self_ty(x, line)?,
                         other => unreachable!("a function of a parameter, not {other:?}"),
                     };
                     self.unify(&me, &ty);
