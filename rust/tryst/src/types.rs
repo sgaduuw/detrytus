@@ -415,13 +415,17 @@ fn held_again(
         Ty::Array(t, _) => return held_again(t, adts, norm, path, done),
         Ty::Tuple(ts) => return ts.iter().find_map(|t| held_again(t, adts, norm, path, done)),
         Ty::Adt(id, args) if !done.contains(ty) => {
+            if path.contains(ty) {
+                return Some(ty.clone());
+            }
             let size = parts(ty);
-            let before = path.iter().filter(|t| matches!(t, Ty::Adt(i, _) if i == id));
-            // One that grows is named as it was when first met.
-            let first = before.clone().next().unwrap_or(ty);
-            let grown = before.filter(|t| parts(t) < size).count() > DEPTH;
-            if path.contains(ty) || grown || size > PARTS {
-                return Some(first.clone());
+            let of =
+                |id: ItemId| path.iter().filter(move |t| matches!(t, Ty::Adt(i, _) if *i == id));
+            let smaller = of(*id).filter(|t| parts(t) < size).count();
+            if smaller > DEPTH || smaller > 0 && size > PARTS {
+                // It grows: named is the first that came back, as it was.
+                let twice = |t: &&Ty| matches!(t, Ty::Adt(i, _) if of(*i).count() > 1);
+                return Some(path.iter().find(twice).unwrap_or(ty).clone());
             }
             adts.variants(*id).iter().flatten().map(|f| norm(&subst(&f.ty, args))).collect()
         }
@@ -438,6 +442,21 @@ fn held_again(
 /// The refusal of a type `inside_itself` found.
 pub(crate) fn no_size(name: &str) -> String {
     format!("`{name}` contains itself, so it has no size")
+}
+
+/// Why `ty` is refused for its size, if it is; `name` writes a type.
+pub(crate) fn bad_size(
+    ty: &Ty,
+    adts: &Adts,
+    norm: Norm,
+    name: &dyn Fn(&Ty) -> String,
+) -> Option<String> {
+    if let Some(t) = inside_itself(ty, adts, norm) {
+        return Some(no_size(&name(&t)));
+    }
+    // A generic type's size is its instances' (lowering's).
+    (!is_generic(ty) && adts.try_layout(ty, norm) == Err(NoLayout::TooLarge))
+        .then(|| format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", name(ty)))
 }
 
 /// How many types `ty` is made of, itself included.

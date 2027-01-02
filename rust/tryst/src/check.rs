@@ -19,8 +19,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, ClosureId, Derived, EnumLayout, Field, Layout, NoLayout, SIZE_MOST, TRYTE_TRITS, Ty,
-    WORD_TRITS, holds_borrow, inside_itself, is_generic, may_give_read_only, name, no_size, subst,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, TRYTE_TRITS, Ty, WORD_TRITS, bad_size,
+    holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -331,10 +331,10 @@ impl Typed {
         crate::types::endless(ty, &self.adts, &|x| i.normalize(x))
     }
 
-    /// The type in `ty` that contains itself (`types::inside_itself`).
-    pub(crate) fn inside_itself(&self, ty: &Ty) -> Option<Ty> {
+    /// Why `ty` is refused for its size (`types::bad_size`).
+    pub(crate) fn bad_size(&self, ty: &Ty) -> Option<String> {
         let i = self.impls();
-        inside_itself(ty, &self.adts, &|x| i.normalize(x))
+        bad_size(ty, &self.adts, &|x| i.normalize(x), &|t| name(t, &self.program))
     }
 
     /// The element of an array in `ty` that holds a borrow, which no
@@ -357,11 +357,6 @@ impl Typed {
 
     // The layouts lowering reads, each field's projections made the types
     // their `impl`s give: the one way fields are laid out and read.
-
-    pub(crate) fn try_layout(&self, ty: &Ty) -> Result<Layout, NoLayout> {
-        let i = self.impls();
-        self.adts.try_layout(ty, &|x| i.normalize(x))
-    }
 
     pub(crate) fn layout(&self, ty: &Ty) -> Layout {
         let i = self.impls();
@@ -827,20 +822,10 @@ impl Checker<'_> {
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
-        // A generic type's size is its instances' (lowering's).
-        let impls = self.impls();
-        if let Some(t) = inside_itself(ty, &self.adts, &|x| impls.normalize(x)) {
-            return Err(Error::new(file, line, no_size(&self.show(&t))));
+        match bad_size(ty, &self.adts, &|x| self.normalize(x), &|t| self.show(t)) {
+            Some(message) => Err(Error::new(file, line, message)),
+            None => Ok(()),
         }
-        let size = self.adts.try_layout(ty, &|x| impls.normalize(x));
-        if !is_generic(ty) && size == Err(NoLayout::TooLarge) {
-            return Err(Error::new(
-                file,
-                line,
-                format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", self.show(ty)),
-            ));
-        }
-        Ok(())
     }
 
     /// Refuses moving a non-Copy value out of an array or slice element,

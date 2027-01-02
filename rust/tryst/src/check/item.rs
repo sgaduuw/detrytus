@@ -45,12 +45,12 @@ impl Checker<'_> {
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.adt(ItemId(i)))?;
         }
+        let types: Vec<_> = (items.iter().enumerate())
+            .filter(|(_, (_, item))| matches!(item, Item::Struct(_) | Item::Enum(_)))
+            .collect();
         // Before any size is asked for. Of an associated type nothing is
         // known yet: `fits_memory` asks again.
-        for (i, (_, item)) in items.iter().enumerate() {
-            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
-                continue;
-            }
+        for &(i, _) in &types {
             let ty = self.own_type(ItemId(i));
             if let Some(Ty::Adt(id, _)) = inside_itself(&ty, &self.adts, &as_written) {
                 let (path, item) = &items[id.0];
@@ -65,21 +65,11 @@ impl Checker<'_> {
         for (el, file, line) in std::mem::take(&mut self.to_collect) {
             self.collects_no_borrow(&el, &file, line)?;
         }
-        for (i, (_, item)) in items.iter().enumerate() {
-            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
-                continue;
-            }
-            let file = self.p.meta[i].file.clone();
-            self.fits_memory(&self.own_type(ItemId(i)), &file, item_line(item))?;
-        }
         self.derive_all()?;
         self.impl_types()?;
         self.coherent()?;
         self.drop_impls()?;
-        for (i, (path, item)) in items.iter().enumerate() {
-            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
-                continue;
-            }
+        for (i, (path, item)) in types {
             let (ty, file) = (self.own_type(ItemId(i)), &self.p.meta[i].file);
             self.fits_memory(&ty, file, item_line(item))?;
             if endless(&ty, &self.adts, &|x| self.normalize(x)) {

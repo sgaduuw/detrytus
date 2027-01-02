@@ -19,9 +19,7 @@ use crate::emit;
 use crate::lower::drop;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE};
 use crate::syntax::*;
-use crate::types::{
-    self, ClosureId, DEPTH, NoLayout, PARTS, SIZE_MOST, Ty, any_part, map_params, parts,
-};
+use crate::types::{self, ClosureId, DEPTH, PARTS, Ty, any_part, map_params, parts};
 use crate::walk::{walk_body, walk_expr, walk_with_lets};
 
 /// A function, method or trait default body at one set of type
@@ -709,19 +707,12 @@ fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     let b = body(t, inst.def)?;
     let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
-        let name = |ty| types::name(ty, &t.program);
-        if let Some(x) = t.inside_itself(&ty) {
-            Some(types::no_size(&name(&x)))
-        } else if t.try_layout(&ty) == Err(NoLayout::TooLarge) {
-            Some(format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", name(&ty)))
-        } else if any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
-            && t.endless(&ty)
-        {
+        t.bad_size(&ty).or_else(|| {
             // The checker has asked it of each type that is not generic.
-            Some(types::grows_for_ever(&name(&ty)))
-        } else {
-            None
-        }
+            (any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
+                && t.endless(&ty))
+            .then(|| types::grows_for_ever(&types::name(&ty, &t.program)))
+        })
     };
     let sig = &t.sigs[&inst.def];
     let at_sig = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
