@@ -1117,8 +1117,9 @@ A struct or enum may hold itself behind a raw pointer, a `Box` or a
 `Vec`, directly or through other types. One that does so at larger
 arguments each time, `struct S[T] { p: Vec[S[(T, T)]] }`, is made of
 types that never end, and is refused where it is declared, as holding
-types that grow without end. (When only an associated type makes it
-grow, the error is at the instance.)
+types that grow without end. One that holds itself in any other way has
+no size, and is refused there too. (When only an associated type makes
+it grow or hold itself, the error is at the instance.)
 
 ## 14. Traits
 
@@ -1162,7 +1163,9 @@ inside an `impl`. A trait method with no body must be given one by every
 `impl`; one with a body is the default, used by an `impl` that does not
 write its own. `type Key;` declares an associated type, `type Key =
 Word;` in the `impl` gives it, and `S::Key` names it for a parameter `S`
-bounded by the trait (`Self::Key` inside the trait). An `impl` that
+bounded by the trait (`Self::Key` inside the trait and the `impl`). One
+may be given by another of the same `impl`, but not, in the end, by
+itself. An `impl` that
 leaves out a method with no default, gives an extra one, or changes a
 signature, is an error naming the trait and the method. A method's
 signature is compared with the trait's after the `impl`'s associated

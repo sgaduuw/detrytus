@@ -20,7 +20,7 @@ use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
     Adts, ClosureId, Derived, EnumLayout, Field, Layout, NoLayout, SIZE_MOST, TRYTE_TRITS, Ty,
-    WORD_TRITS, holds_borrow, is_generic, may_give_read_only, name, subst,
+    WORD_TRITS, holds_borrow, inside_itself, is_generic, may_give_read_only, name, no_size, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -329,6 +329,12 @@ impl Typed {
     pub(crate) fn endless(&self, ty: &Ty) -> bool {
         let i = self.impls();
         crate::types::endless(ty, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// The type in `ty` that contains itself (`types::inside_itself`).
+    pub(crate) fn inside_itself(&self, ty: &Ty) -> Option<Ty> {
+        let i = self.impls();
+        inside_itself(ty, &self.adts, &|x| i.normalize(x))
     }
 
     /// The element of an array in `ty` that holds a borrow, which no
@@ -823,6 +829,9 @@ impl Checker<'_> {
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
         // A generic type's size is its instances' (lowering's).
         let impls = self.impls();
+        if let Some(t) = inside_itself(ty, &self.adts, &|x| impls.normalize(x)) {
+            return Err(Error::new(file, line, no_size(&self.show(&t))));
+        }
         let size = self.adts.try_layout(ty, &|x| impls.normalize(x));
         if !is_generic(ty) && size == Err(NoLayout::TooLarge) {
             return Err(Error::new(

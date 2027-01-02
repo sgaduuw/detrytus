@@ -389,6 +389,57 @@ impl<R> Search<'_, R> {
     }
 }
 
+/// The type in `ty` that has no size, since a value of it holds another
+/// not through a pointer: met again inside itself, or taken to grow without
+/// end as `Search` does. One that `ty` only names, behind a pointer or as
+/// an argument, counts: what has such a pointer may ask for its size.
+pub(crate) fn inside_itself(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
+    let found = std::cell::OnceCell::new();
+    any_part(ty, &|t| {
+        held_again(t, adts, norm, &mut Vec::new(), &mut HashSet::new())
+            .is_some_and(|x| found.set(x).is_ok())
+    });
+    found.into_inner()
+}
+
+/// The walk of `inside_itself` over what a value of `ty` is made of: `path`
+/// has the structs and enums it is inside, `done` those it is through.
+fn held_again(
+    ty: &Ty,
+    adts: &Adts,
+    norm: Norm,
+    path: &mut Vec<Ty>,
+    done: &mut HashSet<Ty>,
+) -> Option<Ty> {
+    let fields: Vec<Ty> = match ty {
+        Ty::Array(t, _) => return held_again(t, adts, norm, path, done),
+        Ty::Tuple(ts) => return ts.iter().find_map(|t| held_again(t, adts, norm, path, done)),
+        Ty::Adt(id, args) if !done.contains(ty) => {
+            let size = parts(ty);
+            let before = path.iter().filter(|t| matches!(t, Ty::Adt(i, _) if i == id));
+            // One that grows is named as it was when first met.
+            let first = before.clone().next().unwrap_or(ty);
+            let grown = before.filter(|t| parts(t) < size).count() > DEPTH;
+            if path.contains(ty) || grown || size > PARTS {
+                return Some(first.clone());
+            }
+            adts.variants(*id).iter().flatten().map(|f| norm(&subst(&f.ty, args))).collect()
+        }
+        // What a closure keeps is a type in the code it is written in.
+        _ => return None,
+    };
+    path.push(ty.clone());
+    let found = fields.iter().find_map(|f| held_again(f, adts, norm, path, done));
+    path.pop();
+    done.insert(ty.clone());
+    found
+}
+
+/// The refusal of a type `inside_itself` found.
+pub(crate) fn no_size(name: &str) -> String {
+    format!("`{name}` contains itself, so it has no size")
+}
+
 /// How many types `ty` is made of, itself included.
 pub(crate) fn parts(ty: &Ty) -> usize {
     1 + match ty {

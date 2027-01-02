@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::infer::Inst;
 use super::*;
 use crate::syntax::TraitItem;
-use crate::types::{At, Derived, missing, search};
+use crate::types::{At, Derived, any_part, missing, search};
 
 /// How deep a bound may lead through impls' own bounds before it is taken
 /// as not holding: `impl[T: A] B for T` and `impl[T: B] A for T` would
@@ -222,21 +222,12 @@ impl Checker<'_> {
     /// element or a variant, not behind a pointer. Such a type is never
     /// `Clone`, since a copy of a cell is a second cell.
     pub(super) fn holds_cell(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Array(t, _) | Ty::Slice(t) => self.holds_cell(t),
-            Ty::Tuple(ts) => ts.iter().any(|t| self.holds_cell(t)),
-            Ty::Adt(id, args) => {
-                if Some(*id) == self.unsafe_cell {
-                    return true;
-                }
-                self.adts
-                    .variants(*id)
-                    .iter()
-                    .flatten()
-                    .any(|f| self.holds_cell(&self.normalize(&subst(&f.ty, args))))
-            }
-            _ => false,
-        }
+        let at = |t: &Ty| match t {
+            Ty::Adt(id, _) if Some(*id) == self.unsafe_cell => At::Found(()),
+            Ty::Closure(..) => At::Past,
+            _ => At::Held,
+        };
+        matches!(search(ty, &self.adts, &|x| self.normalize(x), &at), Ok(Some(())))
     }
 
     // --- impls -----------------------------------------------------------------
@@ -279,7 +270,39 @@ impl Checker<'_> {
                 })?;
                 given.push((a.name.clone(), ty));
             }
+            self.assoc_types_end(id, imp, &given)?;
             self.impl_assoc.insert(id, given);
+        }
+        Ok(())
+    }
+
+    /// Refuses an associated type of `imp` that its own definition needs:
+    /// putting in what it is would never end. Only `Self::A` can lead back,
+    /// since a parameter's type is always a smaller one; and those are not
+    /// known yet, so they stand in `given` as written.
+    fn assoc_types_end(&self, id: ItemId, imp: &ImplDef, given: &[(String, Ty)]) -> R<()> {
+        let me = self.normalize(&self.impl_self[&id]);
+        let needs = |a: usize, b: usize| {
+            any_part(&given[a].1, &|t| {
+                matches!(t, Ty::Assoc(of, tr, i)
+                    if **of == me && self.impls().assoc_name(*tr, *i) == given[b].0)
+            })
+        };
+        for (start, a) in imp.assoc_types.iter().enumerate() {
+            let mut reached = vec![start];
+            let mut next = 0;
+            while let Some(&at) = reached.get(next) {
+                if needs(at, start) {
+                    let message = format!("`{}` is defined by itself, so it is no type", a.name);
+                    return Err(Error::new(&self.p.meta[id.0].file, a.line, message));
+                }
+                for b in 0..given.len() {
+                    if needs(at, b) && !reached.contains(&b) {
+                        reached.push(b);
+                    }
+                }
+                next += 1;
+            }
         }
         Ok(())
     }

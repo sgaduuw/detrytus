@@ -710,7 +710,9 @@ fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
     let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
         let name = |ty| types::name(ty, &t.program);
-        if t.try_layout(&ty) == Err(NoLayout::TooLarge) {
+        if let Some(x) = t.inside_itself(&ty) {
+            Some(types::no_size(&name(&x)))
+        } else if t.try_layout(&ty) == Err(NoLayout::TooLarge) {
             Some(format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", name(&ty)))
         } else if any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
             && t.endless(&ty)

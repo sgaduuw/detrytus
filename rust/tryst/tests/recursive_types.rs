@@ -147,3 +147,103 @@ fn a_struct_that_holds_itself_directly_is_refused() {
     says("struct P[T] { a: T } struct S { x: P[S] } fn main() {}", "`S` contains itself");
     says("struct S { x: S } fn main() {}", "`S` contains itself");
 }
+
+/// The whole message, and its line: the first after `HOLD` is 2.
+fn says_at(line: usize, src: &str, want: &str) {
+    let src = format!("{HOLD}{src}");
+    let got = within(60, move || refused_at(&src)).expect("the compiler ends");
+    assert_eq!(got, (line, want.to_string()));
+}
+
+const ITSELF: &str = "is defined by itself, so it is no type";
+
+/// Used or not: the `impl` is what is wrong.
+#[test]
+fn an_associated_type_defined_by_itself_is_refused() {
+    let one = |of: &str, more: &str| {
+        format!(
+            "struct S[T] {{ a: T }} struct P {{}} trait T {{ type A; type B; type C; }}
+             impl{of} {{ type C = Word;\n{more} }} fn main() {{}}"
+        )
+    };
+    for (of, more, name) in [
+        (" T for P", "type A = Self::A; type B = Word;", "A"),
+        (" T for P", "type A = Word; type B = S[(Word, *const Self::B)];", "B"),
+        (" T for P", "type A = Self::B; type B = Self::A;", "A"),
+        ("[U] T for S[U]", "type A = Word; type B = [Self::B; 2];", "B"),
+    ] {
+        says_at(4, &one(of, more), &format!("`{name}` {ITSELF}"));
+    }
+    // One that leads into a cycle is not in it.
+    says_at(5, &one(" T for P", "type A = Self::B;\ntype B = Self::B;"), &format!("`B` {ITSELF}"));
+}
+
+#[test]
+fn associated_types_that_name_others_compile() {
+    exits(
+        "trait T { type A; type B; type C; fn f() -> Self::A; }
+         struct S[U] { a: U } struct P {}
+         impl T for P { type A = (Self::B, Self::C); type B = Self::C; type C = Word;
+             fn f() -> Self::A { (3, 4) } }
+         impl[U: T] T for S[U] { type A = U::A; type B = S[U::A]; type C = Self::B;
+             fn f() -> Self::A { U::f() } }
+         fn g[X: T]() -> X::A { X::f() }
+         fn main() -> Word { let (a, b) = g[S[S[P]]](); a + b }",
+        7,
+    );
+}
+
+const Z: &str = "trait One { type A; } struct P { a: Word } struct Z[T: One] { a: T::A }
+    impl One for P { type A = Z[P]; }";
+
+/// Only at the arguments that make it so, and where those are given.
+#[test]
+fn a_struct_that_contains_itself_through_an_associated_type_is_refused() {
+    for user in [
+        "fn k(z: Z[P]) {} fn main() {}",
+        "fn k() -> Option[Z[P]] { None } fn main() {}",
+        "fn k() { let x = Option[Z[P]]::None; } fn main() {}",
+        "static X: Option[Z[P]] = Option::None; fn main() {}",
+        "struct Y { z: Z[P] } fn main() {}",
+        "struct Y[T: One] { z: Z[T] } fn k(y: Y[P]) {} fn main() {}",
+        "fn main() { let x = Vec[Z[P]]::new(); }",
+        "fn g[T: One]() { let x = Option[Z[T]]::None; } fn main() { g[P](); }",
+        "fn g[T: One]() { let x = Vec[Z[T]]::new(); } fn main() { g[P](); }",
+        "fn g(z: Vec[Z[P]]) { for x in z[..] {} } fn main() {}",
+    ] {
+        says_at(4, &format!("{Z}\n{user}"), "`Z[P]` contains itself, so it has no size");
+    }
+    // By way of another, and one that grows.
+    says(
+        "trait One { type A; } enum E { V(Word) } struct Z[T: One] { a: T::A }
+         struct Y[T: One] { z: Option[Z[T]] }
+         impl One for E { type A = Y[E]; } fn k(z: Y[E]) {} fn main() {}",
+        "`Y[E]` contains itself",
+    );
+    says(
+        "trait One { type A; } struct Z[T: One] { a: T::A }
+         impl One for Word { type A = Z[(Word, Word)]; }
+         impl[T] One for (T, T) { type A = Z[((T, T), (T, T))]; }
+         fn k(z: Z[Word]) {} fn main() {}",
+        "contains itself",
+    );
+}
+
+/// Behind a pointer it has a size, and growing is not yet endless.
+#[test]
+fn a_struct_that_reaches_itself_through_an_associated_type_compiles() {
+    exits(
+        "trait One { type A; } struct P { a: Word } struct Q {}
+         struct Z[T: One] { a: *const T::A, b: Vec[T::A], c: Word }
+         impl One for P { type A = Z[P]; }
+         struct Y[T: One] { a: T::A }
+         impl One for Word { type A = Y[(Word, Word)]; }
+         impl One for (Word, Word) { type A = Word; }
+         fn main() -> Word {
+             let z: Z[P] = Z { a: 0 as *const Z[P], b: Vec::new(), c: 3 };
+             let y: Y[Word] = Y { a: Y { a: 4 } };
+             z.c + y.a.a
+         }",
+        7,
+    );
+}

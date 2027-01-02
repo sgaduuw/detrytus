@@ -5,7 +5,7 @@
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
 use crate::syntax::TraitItem;
-use crate::types::{any_part, endless, grows_for_ever};
+use crate::types::{as_written, endless, grows_for_ever, inside_itself, no_size};
 
 impl Checker<'_> {
     pub(super) fn in_item<T>(&mut self, id: ItemId, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -45,10 +45,17 @@ impl Checker<'_> {
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.adt(ItemId(i)))?;
         }
-        let mut done = vec![false; items.len()];
+        // Before any size is asked for. Of an associated type nothing is
+        // known yet: `fits_memory` asks again.
         for (i, (_, item)) in items.iter().enumerate() {
-            if matches!(item, Item::Struct(_) | Item::Enum(_)) {
-                self.contains_itself(&self.own_type(ItemId(i)), &mut Vec::new(), &mut done)?;
+            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
+                continue;
+            }
+            let ty = self.own_type(ItemId(i));
+            if let Some(Ty::Adt(id, _)) = inside_itself(&ty, &self.adts, &as_written) {
+                let (path, item) = &items[id.0];
+                let file = &self.p.meta[id.0].file;
+                return Err(Error::new(file, item_line(item), no_size(&path.join("::"))));
             }
         }
         self.adts_ready = true;
@@ -70,10 +77,12 @@ impl Checker<'_> {
         self.coherent()?;
         self.drop_impls()?;
         for (i, (path, item)) in items.iter().enumerate() {
-            if matches!(item, Item::Struct(_) | Item::Enum(_))
-                && endless(&self.own_type(ItemId(i)), &self.adts, &|x| self.normalize(x))
-            {
-                let file = &self.p.meta[i].file;
+            if !matches!(item, Item::Struct(_) | Item::Enum(_)) {
+                continue;
+            }
+            let (ty, file) = (self.own_type(ItemId(i)), &self.p.meta[i].file);
+            self.fits_memory(&ty, file, item_line(item))?;
+            if endless(&ty, &self.adts, &|x| self.normalize(x)) {
                 return Err(Error::new(file, item_line(item), grows_for_ever(&path.join("::"))));
             }
         }
@@ -251,59 +260,6 @@ impl Checker<'_> {
     /// (section 26): where that type may go is the move check's.
     fn field_ty(&mut self, t: &TypeExpr) -> R<Ty> {
         self.ty(t)
-    }
-
-    /// A struct or enum that holds itself, not through a pointer, has no
-    /// size: a depth-first walk over what holds what, generic types at
-    /// their arguments (`struct L { next: Option[L] }` holds itself).
-    /// `done` has the types without arguments finished, `path` the walk to
-    /// the current one.
-    fn contains_itself(&self, ty: &Ty, path: &mut Vec<Ty>, done: &mut Vec<bool>) -> R<()> {
-        let mut ty = ty;
-        while let Ty::Array(t, _) = ty {
-            ty = t;
-        }
-        let (id, args) = match ty {
-            Ty::Tuple(ts) => {
-                return ts.iter().try_for_each(|t| self.contains_itself(t, path, done));
-            }
-            Ty::Adt(id, args) => (*id, args),
-            _ => return Ok(()),
-        };
-        if args.is_empty() && done[id.0] {
-            return Ok(());
-        }
-        // Met again inside itself, at its own arguments or at ones that
-        // hold them: a type that grows as it nests (`struct N[T] { n:
-        // Option[N[(T, T)]] }`) never repeats, and has no size either.
-        let again = |p: &Ty| match p {
-            Ty::Adt(i, before) if *i == id => {
-                before.iter().zip(args).all(|(b, a)| any_part(a, &|t| t == b))
-            }
-            _ => false,
-        };
-        if path.iter().any(again) {
-            let n = self.p.items[id.0].0.join("::");
-            return Err(Error::new(
-                &self.p.meta[id.0].file,
-                item_line(&self.p.items[id.0].1),
-                format!("`{n}` contains itself, so it has no size"),
-            ));
-        }
-        let fields: Vec<Ty> = match (self.adts.structs.get(&id), self.adts.enums.get(&id)) {
-            (Some(f), _) => f.iter().map(|f| subst(&f.ty, args)).collect(),
-            (_, Some(v)) => v.iter().flatten().map(|f| subst(&f.ty, args)).collect(),
-            _ => Vec::new(),
-        };
-        path.push(ty.clone());
-        for f in &fields {
-            self.contains_itself(f, path, done)?;
-        }
-        path.pop();
-        if args.is_empty() {
-            done[id.0] = true;
-        }
-        Ok(())
     }
 
     fn signatures(&mut self, id: ItemId) -> R<()> {
@@ -550,6 +506,7 @@ impl Checker<'_> {
         let ty = self.in_item(id, |c| {
             let ty = c.ty(&s.ty)?;
             c.no_slice(&ty, "a static", s.line)?;
+            c.sized(&ty, s.line)?;
             // A static outlives every block (section 26).
             if c.holds(&ty) {
                 return c.err(
