@@ -1188,7 +1188,13 @@ Type[T]` must stand in the module that declares the trait or the module
 that declares the type, so two crates cannot give one type two
 meanings. A second `impl` of one trait for one type is an error naming
 both. A bound on the `impl`, `impl[T: Ord] Trait for Pair[T]`, applies
-when the `impl` is used.
+when the `impl` is used. The type a trait's `impl` is for names each of
+the `impl`'s type parameters, since nothing else gives them a value:
+`impl[T] Trait for Word` is refused, and so is one that names `T` only
+in `T::Key`.
+
+A `where` clause may bound a whole type, `where S[T]: Ord`. Where it is
+in scope, `S[T]` has what a parameter with that bound would.
 
 **Compiler-known traits.** `Eq`, `Ord`, `Copy` and `Clone` are empty
 traits in the prelude (section 17), whose meaning is the compiler's.

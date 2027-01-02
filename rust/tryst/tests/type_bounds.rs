@@ -275,3 +275,94 @@ fn a_call_takes_what_the_bounds_in_scope_give() {
     );
     assert_eq!(exit(&src), 11);
 }
+
+/// Each parameter's bounds, not only the first's or the last's.
+#[test]
+fn every_parameter_of_a_written_type_is_checked() {
+    for args in ["Word, P", "P, Word"] {
+        refused(
+            &format!("struct Y[A: One, B: One] {{ a: A, b: B }} fn k(x: *const Y[{args}]) {{}}"),
+            "`Y` needs `Word` to be `One`",
+        );
+    }
+}
+
+#[test]
+fn a_known_bound_in_scope_on_a_whole_type_holds() {
+    let src = "#[derive(Copy, Clone)] struct S[T] { x: T } struct Z[T: Copy] { b: T }
+         fn k[T](x: *const Z[S[T]]) -> Word where S[T]: Copy { 3 }
+         fn main() -> Word { k(0 as *const Z[S[Word]]) }";
+    assert_eq!(exit(src), 3);
+}
+
+#[test]
+fn an_impl_for_every_type_gives_a_projection_the_bound() {
+    let src = "trait One {} impl[T] One for T {} struct Z[T: One] { b: T }
+         trait It { type A; } impl It for Word { type A = bool; }
+         fn k[T: It](x: *const Z[T::A]) -> Word { 3 }
+         fn main() -> Word { k[Word](0 as *const Z[bool]) }";
+    assert_eq!(exit(src), 3);
+}
+
+/// What a bound in scope on a whole type implies holds too, and holds of
+/// an array or a tuple of it, as it does of a parameter.
+#[test]
+fn a_known_bound_on_a_whole_type_implies_what_one_on_a_parameter_does() {
+    for (need, arg, bound) in [
+        ("Eq", "S[T]", "Ord"),
+        ("Clone", "S[T]", "Copy"),
+        ("Copy", "(S[T], Word)", "Copy"),
+        ("Copy", "[S[T]; 2]", "Copy"),
+    ] {
+        let word = arg.replace('T', "Word");
+        let src = format!(
+            "#[derive(Copy, Clone, Eq, Ord)] struct S[T] {{ x: T }} struct Z[T: {need}] {{ b: T }}
+             fn k[T](x: *const Z[{arg}]) -> Word where S[T]: {bound} {{ 3 }}
+             fn main() -> Word {{ k(0 as *const Z[{word}]) }}"
+        );
+        assert_eq!(exit(&src), 3);
+    }
+}
+
+/// A parameter the `impl`'s type does not name has no value at a use.
+#[test]
+fn a_trait_impl_s_type_names_its_parameters() {
+    let pre = "trait One { type A; fn f() -> Word { 7 } } impl[T] One for T { type A = Word; }
+        struct S[T] { x: T } struct O { a: Word } trait Three { fn g() -> Word { 1 } }";
+    for (head, me) in [
+        ("impl[T: One] Three for S[Word] { fn g() -> Word { T::f() } }", "S[Word]"),
+        ("impl[T] Three for S[Word] { fn g() -> Word { let x: Option[T] = None; 1 } }", "S[Word]"),
+        ("impl[T: One] Drop for O { fn drop(inout self) { T::f(); } }", "O"),
+        ("impl[T: One] Three for S[T::A] {}", "S[T::A]"),
+        ("impl[U, T] Three for S[U] {}", "S[U]"),
+    ] {
+        let (line, e) = refused_at(&format!("{pre}\n{head}\nfn main() {{}}"));
+        let want = format!("`{me}`, the type this `impl` is for, does not name `T`");
+        assert!(line == 3 && e.contains(&want), "line {line}: {e:?} does not say {want:?}");
+    }
+    // A method's own parameters, and an `impl` of no trait, are given by a call.
+    let src = format!(
+        "{pre} trait Four {{ fn h[U](self, u: U) -> Word; }}
+         impl Four for O {{ fn h[U](self, u: U) -> Word {{ 2 }} }}
+         impl[T] O {{ fn i(self, t: T) -> Word {{ 3 }} }}
+         fn main() -> Word {{ let o = O {{ a: 1 }}; o.h(true) + o.i(true) }}"
+    );
+    assert_eq!(exit(&src), 5);
+}
+
+/// What a bound on a whole type gives, a body may use.
+#[test]
+fn a_body_uses_what_a_bound_on_a_whole_type_gives() {
+    let src = "#[derive(Copy, Clone, Eq, Ord)] struct S[T] { x: T }
+         fn k[T](a: S[T], b: S[T]) -> Word where S[T]: Copy + Ord {
+             let c = a; let d = a; let e = (b, 1); let f = e;
+             (if c < b { 1 } else { 0 }) + (if d == a { 2 } else { 0 }) + (if e == f { 4 } else { 0 })
+         }
+         fn main() -> Word { k(S { x: 1 }, S { x: 2 }) }";
+    assert_eq!(exit(src), 7);
+    refused("fn k[T](sink a: Option[S[T]]) where S[T]: One { let b = a; let c = a; }", "moved");
+    refused(
+        "struct O { a: Word } impl Drop for O { fn drop(inout self) where Word: Copy {} }",
+        "not only some: write `impl Drop for O`, with",
+    );
+}

@@ -32,10 +32,11 @@ impl Checker<'_> {
         if on_method || self.in_scope(id, None, |c| Ok(c.lacking(&own, drop).is_some()))? {
             let params = self.p.type_params.get(&id).map_or(&[][..], Vec::as_slice);
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-            let list = names.join(", ");
+            let list =
+                if names.is_empty() { String::new() } else { format!("[{}]", names.join(", ")) };
             let name = self.p.items[id.0].0.last().expect("named");
             return refuse(format!(
-                "`Drop` is for every `{name}`, not only some: write `impl[{list}] Drop for {name}[{list}]`, with the bounds `{name}` is declared with, if any"
+                "`Drop` is for every `{name}`, not only some: write `impl{list} Drop for {name}{list}`, with the bounds `{name}` is declared with, if any"
             ));
         }
         if let Some(d) = self

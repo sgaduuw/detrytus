@@ -206,8 +206,8 @@ impl Derived {
     }
 }
 
-/// What a type parameter or a projection has of the compiler-known traits:
-/// what the bounds in scope give it.
+/// What a type has of the compiler-known traits by the bounds in scope: a
+/// type parameter, a projection, or a whole type (`where S[T]: Copy`).
 pub type Bounded<'a> = &'a dyn Fn(&Ty, Derived) -> bool;
 
 /// The innermost part of `ty` that lacks the compiler-known trait `d`
@@ -220,13 +220,16 @@ pub fn missing(
     derives: &HashMap<ItemId, Vec<Derived>>,
     bounded: Bounded,
 ) -> Option<Ty> {
+    if bounded(ty, d) {
+        return None;
+    }
     let has = match ty {
         Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord | Ty::Never => true,
         Ty::Bool | Ty::Unit | Ty::Ptr(..) => d != Derived::Ord,
         // Its `==` has a NaN (section 4).
         Ty::Float => matches!(d, Derived::Copy | Derived::Clone),
         // A closure is none of them; a function item is a name, copied.
-        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(..) => false,
+        Ty::Slice(_) | Ty::Var(_) | Ty::Closure(..) | Ty::Param(..) | Ty::Assoc(..) => false,
         Ty::FnItem(..) => matches!(d, Derived::Copy | Derived::Clone),
         Ty::Array(t, _) => return missing(t, d, derives, bounded),
         Ty::Tuple(ts) => return ts.iter().find_map(|t| missing(t, d, derives, bounded)),
@@ -236,7 +239,6 @@ pub fn missing(
             }
             return args.iter().find_map(|a| missing(a, d, derives, bounded));
         }
-        Ty::Param(..) | Ty::Assoc(..) => bounded(ty, d),
     };
     (!has).then(|| ty.clone())
 }
