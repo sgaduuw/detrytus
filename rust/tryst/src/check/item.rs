@@ -61,6 +61,9 @@ impl Checker<'_> {
                 return Err(Error::new(file, item_line(item), no_size(&path.join("::"))));
             }
         }
+        // What is asked of a type waits for the associated types in it.
+        self.derive_all()?;
+        self.impl_types()?;
         self.adts_ready = true;
         for (ty, file, line) in std::mem::take(&mut self.to_size) {
             self.fits_memory(&ty, &file, line)?;
@@ -68,8 +71,6 @@ impl Checker<'_> {
         for (el, file, line) in std::mem::take(&mut self.to_collect) {
             self.collects_no_borrow(&el, &file, line)?;
         }
-        self.derive_all()?;
-        self.impl_types()?;
         self.coherent()?;
         self.drop_impls()?;
         for (i, (path, item)) in types {

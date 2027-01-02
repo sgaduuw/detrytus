@@ -270,7 +270,7 @@ impl Checker<'_> {
         // None is put in before all are known to end.
         let mut given = Vec::new();
         for info in &self.p.impls {
-            let (id, Some(tr)) = (info.item, info.trait_) else { continue };
+            let id = info.item;
             let Item::Impl(imp) = &self.p.items[id.0].1 else { unreachable!("an impl") };
             self.impl_assoc.insert(id, Vec::new());
             for a in &imp.assoc_types {
@@ -279,15 +279,15 @@ impl Checker<'_> {
                     c.no_borrow(&ty, "an associated type", a.line)?;
                     Ok(ty)
                 })?;
-                given.push(Given { imp: id, tr, name: &a.name, ty, line: a.line });
+                if let Some(tr) = info.trait_ {
+                    given.push(Given { imp: id, tr, name: &a.name, ty, line: a.line });
+                }
             }
         }
         self.assoc_types_end(&given)?;
         for g in given {
             self.impl_assoc.get_mut(&g.imp).expect("an impl").push((g.name.to_string(), g.ty));
         }
-        // What was found without them may be otherwise now.
-        self.sized.borrow_mut().clear();
         Ok(())
     }
 

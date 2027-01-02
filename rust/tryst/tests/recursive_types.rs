@@ -306,3 +306,56 @@ fn a_struct_that_reaches_itself_through_an_associated_type_compiles() {
         7,
     );
 }
+
+const BORROW: &str = "trait One { type A; } trait Two { type B; } struct P {}
+    struct H { v: [Word] } struct Y[T: Two] { a: T::B }";
+
+/// What an associated type is made of is known only with the others.
+#[test]
+fn an_associated_type_with_a_borrow_in_a_collection_is_refused() {
+    for of in ["Vec[Y[P]]", "[Y[P]; 2]"] {
+        let (a, b) =
+            (format!("impl One for P {{ type A = {of}; }}"), "impl Two for P { type B = H; }");
+        says(&format!("{BORROW} {a} {b} fn main() {{}}"), "holds a borrow");
+        says(&format!("{BORROW} {b} {a} fn main() {{}}"), "holds a borrow");
+    }
+}
+
+#[test]
+fn an_associated_type_too_large_is_refused() {
+    says(
+        &format!(
+            "{BORROW} impl Two for P {{ type B = [Word; 1000000000]; }}
+             impl One for P {{ type A = [Y[P]; 1000000000]; }} fn main() {{}}"
+        ),
+        "is larger than a word can count",
+    );
+}
+
+#[test]
+fn an_inherent_impls_associated_type_is_checked() {
+    says("struct P {} impl P { type A = [Word; 0 - 1]; } fn main() {}", "cannot be negative");
+}
+
+/// A field's array is asked for its size before associated types are known.
+#[test]
+fn a_field_array_of_a_type_without_size_is_refused() {
+    says_at(
+        4,
+        &format!("{Z}\nstruct Y {{ z: [Z[P]; 1] }} fn main() {{}}"),
+        "`Z[P]` contains itself, so it has no size",
+    );
+}
+
+/// Its arguments double at each step, beside the part that comes back.
+#[test]
+fn a_struct_whose_arguments_double_beside_it_is_refused() {
+    says(
+        "trait One { type A; type C; } struct P {} struct S[T] { a: *const T }
+         struct K[T] { a: Word } struct Z[T: One] { a: K[T::A], b: T::C }
+         impl One for P { type A = Word; type C = Z[S[P]]; }
+         impl[T: One] One for S[T] { type A = (T::A, T::A); type C = Z[S[S[T]]]; }
+         fn k(x: Z[P]) {} fn main() {}",
+        "contains itself",
+    );
+}

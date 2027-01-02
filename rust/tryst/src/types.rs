@@ -432,7 +432,7 @@ fn held_again(
     let size = parts(ty);
     let is = |t: &Ty, id: ItemId| matches!(t, Ty::Adt(i, _) if *i == id);
     let smaller = path.iter().filter(|(t, n)| is(t, id) && *n < size).count();
-    if smaller > DEPTH || smaller > 0 && size > PARTS {
+    if smaller > DEPTH || size > PARTS {
         // It grows: named is the first that came back, as it was.
         let twice = |t: &Ty| match t {
             Ty::Adt(i, _) => path.iter().filter(|(t, _)| is(t, *i)).count() > 1,
