@@ -14,9 +14,8 @@ use crate::types::{At, Derived, any_part, missing, search};
 /// otherwise ask each other for ever.
 const BOUND_DEPTH: usize = 64;
 
-/// Whether `ty`, a type parameter or a projection, has the compiler-known
-/// trait `d` by `bounds`. An `Ord` bound implies `Eq` (section 15), and a
-/// `Copy` bound `Clone` (ruling R).
+/// Whether `ty` has the compiler-known trait `d` by `bounds`. An `Ord`
+/// bound implies `Eq` (section 15), and a `Copy` bound `Clone` (ruling R).
 pub(crate) fn bounded(
     bounds: &[(Ty, ItemId)],
     known: &HashMap<ItemId, Derived>,
@@ -83,14 +82,16 @@ impl Checker<'_> {
     }
 
     fn lacking_at(&self, ty: &Ty, tr: ItemId, depth: usize) -> Option<(Ty, ItemId)> {
+        // A bound in scope may be on any type: `where S[T]: One`.
+        if self.body.bounds.contains(&(ty.clone(), tr)) {
+            return None;
+        }
         if let Some(&d) = self.known.get(&tr) {
             return self.lacks_known(ty, d).map(|part| (part, self.known_trait(d)));
         }
         match ty {
             Ty::Never => None,
-            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
-                (!self.body.bounds.contains(&(ty.clone(), tr))).then(|| (ty.clone(), tr))
-            }
+            Ty::Var(_) => Some((ty.clone(), tr)),
             _ if depth > BOUND_DEPTH => Some((ty.clone(), tr)),
             _ => match self.impl_for(tr, ty) {
                 None => Some((ty.clone(), tr)),
@@ -273,6 +274,9 @@ impl Checker<'_> {
             let id = info.item;
             let Item::Impl(imp) = &self.p.items[id.0].1 else { unreachable!("an impl") };
             self.impl_assoc.insert(id, Vec::new());
+            if info.trait_.is_some() {
+                self.names_its_params(id)?;
+            }
             for a in &imp.assoc_types {
                 let ty = self.in_item(id, |c| {
                     let ty = c.ty(&a.ty)?;
@@ -289,6 +293,27 @@ impl Checker<'_> {
             self.impl_assoc.get_mut(&g.imp).expect("an impl").push((g.name.to_string(), g.ty));
         }
         Ok(())
+    }
+
+    /// Refuses a trait `impl` with a type parameter that the type it is for
+    /// does not name: a use of the trait gives it no value. One named only
+    /// in a projection (`T::A`) is not given by it.
+    fn names_its_params(&self, imp: ItemId) -> R<()> {
+        let params = self.p.type_params.get(&imp).map_or(&[][..], Vec::as_slice);
+        let (me, mut args) = (&self.impl_self[&imp], vec![None; params.len()]);
+        shape(me, me, imp, &mut args);
+        let open = params.iter().zip(&args).find(|(p, a)| p.method.is_none() && a.is_none());
+        let Some((p, _)) = open else { return Ok(()) };
+        Err(Error::new(
+            &self.p.meta[imp.0].file,
+            p.line,
+            format!(
+                "`{}`, the type this `impl` is for, does not name `{}`, so nothing says what `{}` is",
+                self.show(me),
+                p.name,
+                p.name
+            ),
+        ))
     }
 
     /// Refuses an associated type that its own definition needs: putting

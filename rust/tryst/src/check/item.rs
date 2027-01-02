@@ -26,7 +26,7 @@ impl Checker<'_> {
 
     /// `in_item`, with the bounds the code of `id` (of its `method`) may
     /// use: once every `where` clause's type is known.
-    fn in_scope<T>(
+    pub(super) fn in_scope<T>(
         &mut self,
         id: ItemId,
         method: Option<usize>,
@@ -72,7 +72,6 @@ impl Checker<'_> {
             self.collects_no_borrow(&el, &file, line)?;
         }
         self.coherent()?;
-        self.drop_impls()?;
         for (i, (path, item)) in types {
             let (ty, file) = (self.own_type(ItemId(i)), &self.p.meta[i].file);
             self.fits_memory(&ty, file, item_line(item))?;
@@ -84,6 +83,12 @@ impl Checker<'_> {
             self.in_item(ItemId(i), |c| c.where_types(ItemId(i)))?;
         }
         self.fn_bound_types()?;
+        self.bounds_ready = true;
+        for w in std::mem::take(&mut self.to_bound) {
+            let (item, method) = w.scope;
+            self.in_scope(item, method, |c| c.meets_bounds(w.id, &w.args, w.line))?;
+        }
+        self.drop_impls()?;
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.concrete_bounds(ItemId(i)))?;
         }
@@ -134,7 +139,7 @@ impl Checker<'_> {
     }
 
     /// A struct or enum in its own type parameters: `P[A, B]` in `P`.
-    fn own_type(&self, id: ItemId) -> Ty {
+    pub(super) fn own_type(&self, id: ItemId) -> Ty {
         let n = self.p.type_params.get(&id).map_or(0, Vec::len);
         Ty::Adt(id, (0..n as u32).map(|i| Ty::Param(id, i)).collect())
     }
@@ -142,35 +147,36 @@ impl Checker<'_> {
     /// The type each `where` clause bounds, for the bounds in scope, and
     /// a `Sync` bound refused.
     fn where_types(&mut self, id: ItemId) -> R<()> {
-        let mut all: Vec<&Generics> = Vec::new();
+        let mut all: Vec<(Option<usize>, &Generics)> = Vec::new();
         let line = match &self.p.items[id.0].1 {
             Item::Fn(f) => {
-                all.push(&f.generics);
+                all.push((None, &f.generics));
                 f.line
             }
             Item::Struct(s) => {
-                all.push(&s.generics);
+                all.push((None, &s.generics));
                 s.line
             }
             Item::Enum(e) => {
-                all.push(&e.generics);
+                all.push((None, &e.generics));
                 e.line
             }
             Item::Impl(imp) => {
-                all.push(&imp.generics);
-                all.extend(imp.methods.iter().map(|m| &m.generics));
+                all.push((None, &imp.generics));
+                all.extend(imp.methods.iter().enumerate().map(|(k, m)| (Some(k), &m.generics)));
                 imp.line
             }
             Item::Trait(t) => {
-                all.extend(t.items.iter().filter_map(|it| match it {
-                    TraitItem::Fn(f) => Some(&f.generics),
+                all.extend(t.items.iter().enumerate().filter_map(|(k, it)| match it {
+                    TraitItem::Fn(f) => Some((Some(k), &f.generics)),
                     TraitItem::Type { .. } => None,
                 }));
                 t.line
             }
             _ => return Ok(()),
         };
-        for g in all {
+        for (method, g) in all {
+            self.body.method = method;
             for (lhs, _) in &g.wheres {
                 self.ty(lhs)?;
             }

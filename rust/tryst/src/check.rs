@@ -410,6 +410,8 @@ struct Body {
     /// The function, method or trait default whose body is being
     /// checked; `None` outside a body.
     def: Option<Def>,
+    /// The method whose own `where` clause or `Fn` bounds are being read.
+    method: Option<usize>,
     file: String,
     module: Path,
     /// The bounds the code being checked may use (`Typed::bounds`).
@@ -452,6 +454,10 @@ struct Checker<'p> {
     adts_ready: bool,
     to_size: Vec<(Ty, String, usize)>,
     to_collect: Vec<(Ty, String, usize)>,
+    /// Set once every bound's types are known, so bounds can be checked;
+    /// types written before then wait in `to_bound`.
+    bounds_ready: bool,
+    to_bound: Vec<Written>,
     forms: HashMap<ExprId, format::Form>,
     calls: HashMap<ExprId, Callee>,
     derives: HashMap<ItemId, Vec<Derived>>,
@@ -491,6 +497,15 @@ struct Checker<'p> {
     value_calls: HashMap<ExprId, FnSig>,
 }
 
+/// A struct or enum written with arguments, in the item (and the method's
+/// bounds) `scope`, whose bounds are still to be checked.
+struct Written {
+    scope: (ItemId, Option<usize>),
+    id: ItemId,
+    args: Vec<Ty>,
+    line: usize,
+}
+
 pub fn check(p: Program) -> Result<Typed, Error> {
     let mut c = Checker {
         p: &p,
@@ -508,6 +523,8 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         adts_ready: false,
         to_size: Vec::new(),
         to_collect: Vec::new(),
+        bounds_ready: false,
+        to_bound: Vec::new(),
         calls: HashMap::new(),
         forms: HashMap::new(),
         derives: HashMap::new(),
@@ -640,6 +657,7 @@ impl Checker<'_> {
                     tys.push(self.ty(a)?);
                 }
                 self.type_args(id, &path.join("::"), &tys, t.line)?;
+                self.meets_bounds(id, &tys, t.line)?;
                 let ty = Ty::Adt(id, tys);
                 if let Some(held) = self.adts.on_heap(&ty).cloned() {
                     self.no_collected_borrow(&held, t.line)?;

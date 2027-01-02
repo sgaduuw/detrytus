@@ -6,7 +6,7 @@
 //! parameter, so no variable reaches a recorded type, and no body is
 //! instantiated here.
 
-use super::{Checker, ParamTy, R, flexible};
+use super::{Checker, ParamTy, R, Written, flexible};
 use crate::resolve::{Def, ItemId};
 use crate::syntax::*;
 use crate::types::{Ty, any_part};
@@ -267,6 +267,26 @@ impl Checker<'_> {
             again.map_err(|e| self.name_unwritten(e, &inst, &args))?;
         }
         Ok(args)
+    }
+
+    /// Refuses the struct or enum `id` written at `args` unless its bounds
+    /// hold of them, with the bounds in scope, once bounds can be checked.
+    pub(super) fn meets_bounds(&mut self, id: ItemId, args: &[Ty], line: usize) -> R<()> {
+        if !self.bounds_ready {
+            let scope = (self.body.item.expect("a type is in an item"), self.body.method);
+            self.to_bound.push(Written { scope, id, args: args.to_vec(), line });
+            return Ok(());
+        }
+        let inst = Inst {
+            shown: self.p.items[id.0].0.last().expect("a named item").clone(),
+            item: id,
+            method: None,
+            args: args.iter().map(|a| self.normalize(a)).collect(),
+            open: (0..args.len() as u32).collect(),
+            mark: self.vars.len(),
+        };
+        self.check_fn_bounds(&inst, &inst.args, line)?;
+        self.check_bounds(&inst, &inst.args, line)
     }
 
     /// The name of parameter `i` of `item`, as written; `Self` past a

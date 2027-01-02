@@ -6,43 +6,42 @@
 use super::*;
 
 impl Checker<'_> {
-    /// Each `impl Drop`, once every `impl`'s type is known.
-    pub(super) fn drop_impls(&self) -> R<()> {
-        let of_drop = |i: &&crate::resolve::ImplInfo| self.drop.is_some() && i.trait_ == self.drop;
-        for info in self.p.impls.iter().filter(of_drop) {
-            self.drop_impl(info.item)?;
+    /// Each `impl Drop`, once bounds can be checked.
+    pub(super) fn drop_impls(&mut self) -> R<()> {
+        let Some(drop) = self.drop else { return Ok(()) };
+        for info in self.p.impls.iter().filter(|i| i.trait_ == Some(drop)) {
+            self.drop_impl(info.item, drop)?;
         }
         Ok(())
     }
 
-    fn drop_impl(&self, imp: ItemId) -> R<()> {
+    fn drop_impl(&mut self, imp: ItemId, drop: ItemId) -> R<()> {
         let Item::Impl(i) = &self.p.items[imp.0].1 else { unreachable!("an impl") };
         let refuse = |message: String| Err(Error::new(&self.p.meta[imp.0].file, i.line, message));
-        let me = &self.impl_self[&imp];
-        let shown = self.show(me);
+        let me = self.impl_self[&imp].clone();
+        let shown = self.show(&me);
         // The resolver keeps an `impl` with its trait or its type, and this
         // trait is the prelude's: the type is one of the `impl`'s module.
-        let Ty::Adt(id, args) = me else { unreachable!("a type of the program's: {shown}") };
-        // One drop function serves every instance, so the `impl` names
-        // each parameter once and asks nothing of any.
-        let params = self.p.type_params.get(&imp).map_or(&[][..], Vec::as_slice);
-        let whole = args.iter().enumerate().all(|(k, a)| {
-            matches!(a, Ty::Param(item, _) if *item == imp) && !args[..k].contains(a)
-        });
-        let bounded = params.iter().any(|p| !p.bounds.is_empty())
-            || self.p.where_bounds.iter().any(|w| w.owner == imp);
-        if !whole || bounded {
-            let own = self.p.type_params.get(id).map_or(&[][..], Vec::as_slice);
-            let names: Vec<&str> = own.iter().map(|p| p.name.as_str()).collect();
-            let list = names.join(", ");
+        let Ty::Adt(id, _) = me else { unreachable!("a type of the program's: {shown}") };
+        // One drop function serves every instance, so the `impl` holds of
+        // the type at any arguments, and asks only what the type does.
+        let own = self.own_type(id);
+        // A bound on `drop` itself is never the type's.
+        let on_method = self.p.where_bounds.iter().any(|w| w.owner == imp && w.method.is_some())
+            || self.p.fn_bounds.iter().any(|b| b.owner == imp && b.method.is_some());
+        if on_method || self.in_scope(id, None, |c| Ok(c.lacking(&own, drop).is_some()))? {
+            let params = self.p.type_params.get(&id).map_or(&[][..], Vec::as_slice);
+            let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            let list =
+                if names.is_empty() { String::new() } else { format!("[{}]", names.join(", ")) };
             let name = self.p.items[id.0].0.last().expect("named");
             return refuse(format!(
-                "`Drop` is for every `{name}`, not only some: write `impl[{list}] Drop for {name}[{list}]`"
+                "`Drop` is for every `{name}`, not only some: write `impl{list} Drop for {name}{list}`, with the bounds `{name}` is declared with, if any"
             ));
         }
         if let Some(d) = self
             .derives
-            .get(id)
+            .get(&id)
             .and_then(|ds| ds.iter().find(|d| matches!(d, Derived::Copy | Derived::Clone)))
         {
             return refuse(format!(
@@ -50,7 +49,7 @@ impl Checker<'_> {
                 d.name()
             ));
         }
-        if self.holds(me) {
+        if self.holds(&me) {
             return refuse(format!("`{shown}` holds a borrow, so it cannot implement `Drop`"));
         }
         Ok(())
