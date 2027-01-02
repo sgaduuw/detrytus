@@ -1,6 +1,7 @@
 // The checker's state, and the order it goes in (check.rs, check/item.rs).
 
 use consts::Const;
+use fns::Called;
 use front::defs::Defs;
 use front::defs::Span;
 use front::fault::Error;
@@ -14,6 +15,7 @@ use front::syntax::NO;
 use front::syntax::Parts;
 use impls::Given;
 use inside;
+use signatures::Sig;
 use sizes::Size;
 use table::FLOAT;
 use table::Type;
@@ -21,13 +23,24 @@ use table::Types;
 
 // A type that is still to be asked about.
 #[derive(Copy, Clone)]
-pub struct Later { pub ty: Word, pub module: Word, pub line: Word }
+pub struct Later { pub ty: Word, pub at: Word, pub line: Word }
+
+// A struct or an enum written at some arguments, in the item `at` or its
+// method, whose bounds are still to be checked.
+#[derive(Copy, Clone)]
+pub struct Written { pub at: Word, pub method: Word, pub item: Word, pub args: Word, pub line: Word }
+
+// That a type has a trait.
+#[derive(Copy, Clone)]
+pub struct Bound { pub ty: Word, pub trait_: Word }
 
 pub struct Checker {
     pub defs: Defs,
     pub types: Types,
     pub of: Vec[Word],          // by node: its type, or NO
-    pub here: Word,             // the module of what is being checked
+    pub here: Word,             // the item being checked
+    pub method: Word,           // and which of its methods, or NO
+    pub bounds: Vec[Bound],     // what its code may use
     pub params: Vec[Span],      // by item: its type parameters, in `defs.params`
     // By item: what each variant holds, a list of lists of types. A struct
     // is as an enum of one variant.
@@ -44,23 +57,32 @@ pub struct Checker {
     pub ready: bool,
     pub to_size: Vec[Later],
     pub to_collect: Vec[Later],
+    // Whether every bound's types are known, so that bounds can be checked.
+    pub bounded: bool,
+    pub to_bound: Vec[Written],
+    pub called: Vec[Called],    // as `defs.fn_bounds`
+    pub sigs: Vec[Sig],         // by function
     pub walked: Vec[Trit],      // by type (inside.tst)
     pub sizes: Vec[Size],       // by type (sizes.tst)
     // The library's on the heap.
     pub vec: Word,
     pub boxed: Word,
     pub string: Word,
+    // And these of the prelude's.
+    pub sync: Word,
+    pub drop: Word,
+    pub order: Word,
 }
 
 pub fn check(p: Program, sink defs: Defs) -> Result[Checker, Error] {
     let mut c = Checker::new(p, defs);
     let Err(Fault { line, message }) = c.program(p) else { return Ok(c); };
-    let file = String::of(p.names.text(p.modules[c.here].file));
+    let file = String::of(p.names.text(p.modules[c.defs.item_mod[c.here]].file));
     Err(Error { file: file, line: line, message: message })
 }
 
-fn filled(n: Word, with: Word) -> Vec[Word] {
-    let mut v: Vec[Word] = Vec::new();
+fn filled[T: Copy](n: Word, with: T) -> Vec[T] {
+    let mut v: Vec[T] = Vec::new();
     for _ in 0..n { v.push(with); }
     v
 }
@@ -68,12 +90,7 @@ fn filled(n: Word, with: Word) -> Vec[Word] {
 impl Checker {
     fn new(p: Program, sink defs: Defs) -> Checker {
         let items = p.tree.items.len();
-        let mut params: Vec[Span] = Vec::new();
-        let mut consts: Vec[Const] = Vec::new();
-        for _ in 0..items {
-            params.push(Span { first: 0, end: 0 });
-            consts.push(Const::Unknown);
-        }
+        let mut params = filled(items, Span { first: 0, end: 0 });
         for i in defs.params[..].indices() {
             let owner = defs.params[i].owner;
             if params[owner].end == 0 { params[owner].first = i; }
@@ -84,6 +101,8 @@ impl Checker {
             types: Types::new(),
             of: filled(p.tree.nodes.len(), NO),
             here: 0,
+            method: NO,
+            bounds: Vec::new(),
             params: params,
             variants: filled(items, EMPTY),
             held: Rows::new(),
@@ -91,16 +110,23 @@ impl Checker {
             derived: Rows::new(),
             impl_self: filled(items, NO),
             given: Vec::new(),
-            consts: consts,
+            consts: filled(items, Const::Unknown),
             vars: Vec::new(),
             ready: false,
             to_size: Vec::new(),
             to_collect: Vec::new(),
+            bounded: false,
+            to_bound: Vec::new(),
+            called: Vec::new(),
+            sigs: filled(p.tree.fns.len(), Sig { params: EMPTY, ret: NO, views: NO }),
             walked: Vec::new(),
             sizes: Vec::new(),
             vec: NO,
             boxed: NO,
             string: NO,
+            sync: NO,
+            drop: NO,
+            order: NO,
         }
     }
 
@@ -116,7 +142,7 @@ impl Checker {
         }
         for i in floats[..] { self.float_const(p, i)?; }
         for i in p.tree.items[..].indices() {
-            self.here = self.defs.item_mod[i];
+            self.enter(i);
             self.adt(p, i)?;
         }
         // Before any size is asked for. Of an associated type nothing is
@@ -127,7 +153,7 @@ impl Checker {
             let found = self.inside_itself(p, ty);
             if found == NO { continue; }
             if let Type::Adt(t, _) = self.types.of(found) {
-                self.here = self.defs.item_mod[t];
+                self.enter(t);
                 return refuse(type_line(p, t), inside::no_size(self.path_of(p, t)[..]));
             }
         }
@@ -138,19 +164,19 @@ impl Checker {
         self.ready = true;
         for i in 0..self.to_size.len() {
             let w = self.to_size[i];
-            self.here = w.module;
+            self.enter(w.at);
             self.fits_memory(p, w.ty, w.line)?;
         }
         for i in 0..self.to_collect.len() {
             let w = self.to_collect[i];
-            self.here = w.module;
+            self.enter(w.at);
             self.collects_no_borrow(p, w.ty, w.line)?;
         }
         self.coherent(p)?;
         for i in p.tree.items[..].indices() {
             let line = type_line(p, i);
             if line == NO { continue; }
-            self.here = self.defs.item_mod[i];
+            self.enter(i);
             let ty = self.own_type(i);
             self.fits_memory(p, ty, line)?;
             if self.endless(p, ty) {
@@ -160,7 +186,25 @@ impl Checker {
                 ));
             }
         }
-        Ok(())
+        for i in p.tree.items[..].indices() { self.where_types(p, i)?; }
+        self.fn_bound_types(p)?;
+        self.bounded = true;
+        for i in 0..self.to_bound.len() {
+            let w = self.to_bound[i];
+            self.enter_scope(p, w.at, w.method);
+            self.meets_bounds(p, w.item, w.args, w.line)?;
+        }
+        self.drop_impls(p)?;
+        self.concrete_bounds(p)?;
+        for i in p.tree.items[..].indices() { self.signatures(p, i)?; }
+        self.impl_signatures(p)
+    }
+
+    // To `item`, with no bounds in scope.
+    pub fn enter(inout self, item: Word) {
+        self.here = item;
+        self.method = NO;
+        self.bounds.truncate(0);
     }
 
     // How many type parameters an item has, those of its methods too.
@@ -215,8 +259,7 @@ impl Checker {
         for list in lists[..] {
             let fields = Vec::of(self.types.list(list));
             for f in fields[..] {
-                let ty = self.types.subst(f, args[..]);
-                out.push(self.normalize(p, ty));
+                out.push(self.type_at(p, f, args[..]));
             }
             out.push(NO);
         }

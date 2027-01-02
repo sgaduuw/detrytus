@@ -1,6 +1,7 @@
 //! The checker in Tryst (`tryst/compiler/check`), as far as there is one,
 //! held to the Rust one: what every struct and enum holds and derives and
-//! how large it is, what type each `impl` is for, and the constants.
+//! how large it is, what type each `impl` is for, the constants, bounds
+//! and what every function takes and gives.
 //!
 //! The Rust looks at more, and in between: what it refuses that the Tryst
 //! takes is counted, and the lists in types.txt say what it must refuse.
@@ -10,10 +11,10 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use detrytus_tryst::check::{Typed, check};
+use detrytus_tryst::check::{FromParam, Typed, check};
 use detrytus_tryst::load::files;
-use detrytus_tryst::resolve::{ItemId, resolve};
-use detrytus_tryst::syntax::{ExprId, Item};
+use detrytus_tryst::resolve::{Def, ItemId, resolve};
+use detrytus_tryst::syntax::{ExprId, Item, TraitItem};
 use detrytus_tryst::types::{Derived, Field, Ty, missing, name};
 
 use super::bare::*;
@@ -63,6 +64,16 @@ fn items(t: &Typed, places: &[(usize, usize)]) -> String {
                     write!(out, " {n}={}", name(ty, &t.program)).unwrap();
                 }
                 out.push('\n');
+                signatures(t, at, (0..).map(|k| Def::Method(id, k)), &mut out);
+            }
+            Item::Fn(_) | Item::Extern(_) => {
+                signatures(t, at, std::iter::once(Def::Fn(id)), &mut out);
+            }
+            Item::Trait(of) => {
+                let fns = (of.items.iter().enumerate())
+                    .filter(|(_, i)| matches!(i, TraitItem::Fn(_)))
+                    .map(|(j, _)| Def::TraitMethod(id, j as u32));
+                signatures(t, at, fns, &mut out);
             }
             Item::Const(_) => match t.consts.get(&id) {
                 Some(v) => writeln!(out, "{at}: {v}").unwrap(),
@@ -72,6 +83,20 @@ fn items(t: &Typed, places: &[(usize, usize)]) -> String {
         }
     }
     out
+}
+
+/// What functions take, give and view: a parameter's place, -2 for `self`,
+/// or -1.
+fn signatures(t: &Typed, at: usize, fns: impl Iterator<Item = Def>, out: &mut String) {
+    for s in fns.map_while(|d| t.sigs.get(&d)) {
+        let params: String = s.params.iter().map(|p| name(&p.ty, &t.program) + ";").collect();
+        let views = match s.from {
+            Some(FromParam::Param(n)) => n as i64,
+            Some(FromParam::Receiver) => -2,
+            None => -1,
+        };
+        writeln!(out, "{at}: {}({params}) {} {views}", s.name, name(&s.ret, &t.program)).unwrap();
+    }
 }
 
 fn adt(t: &Typed, id: ItemId, at: usize, variants: &[Vec<Field>], out: &mut String) {
@@ -260,6 +285,7 @@ fn small() -> Vec<(&'static str, String)> {
     let text = |file| match file {
         "prelude.tst" => {
             "use Option::None;\nuse Option::Some;\npub enum Option[T] { None, Some(T) }
+             pub enum Order { Relaxed, SeqCst }
              pub trait Copy {}\npub trait Clone {}\npub trait Eq {}\npub trait Ord {}
              pub trait Sync {}\npub trait Drop { fn drop(inout self); }"
         }
@@ -398,6 +424,18 @@ fn deep_types() {
         let link = |i| format!("struct S{i}[T] {{ s: W[S{}[{arg}]] }}", i + 1);
         format!("{wrap}\n{}struct S{n}[T] {{ t: *mut T }}", links(n, &link))
     };
+    // A bound met through as many `impl`s as there are levels.
+    let bounded = |n: usize| {
+        let ty = format!("{}Word{}", "Option[".repeat(n), "]".repeat(n));
+        format!(
+            "trait T {{}}\nimpl T for Word {{}}\nimpl[X: T] T for Option[X] {{}}\nstruct G[X: T] {{ x: X }}\nstruct S {{ g: G[{ty}] }}"
+        )
+    };
+    let copied = |last: &str| {
+        let text = |ty: &str| format!("struct G[X: Copy] {{ x: X }}\nstruct S {{ g: G[{ty}] }}");
+        deepest("(", last, ", Word)", text)
+    };
+    let given = |text: fn(&str) -> String| deepest("(", "Word", ", Word)", text);
     let constant = |next: usize| format!("const K{}: Word = K{next} + 1;", next - 1);
     let in_cast = |next: usize| {
         let sum = " + 1".repeat(900);
@@ -434,6 +472,18 @@ fn deep_types() {
             links(63, &|i| format!("struct S{i}[T] {{ s: S{}[Option[T]] }}", i + 1))
                 + "struct S63[T] { t: *mut T }",
         ),
+        good(bounded(64)),
+        bad(bounded(65)),
+        good(copied("Word")),
+        bad(copied("String")),
+        // What functions take and give, and an `impl`'s against its trait's.
+        good(given(|ty| format!("extern fn f(sink a: {ty}) -> {ty};"))),
+        good(given(|ty| {
+            format!("trait T {{ fn f[F: Fn(Self, {ty})](a: {ty}); }}\nimpl T for Word {{ fn f[F: Fn(Word, {ty})](a: {ty}) {{}} }}")
+        })),
+        good(given(|ty| {
+            format!("struct G[F: Fn({ty})] {{ f: F }}\nstruct S[F: Fn({ty})] {{ g: G[F] }}")
+        })),
         // A type inside itself at larger arguments, 64 times and once more.
         good(nested(holds, "(T, Word)", 65)),
         bad(nested(holds, "(T, Word)", 66)),

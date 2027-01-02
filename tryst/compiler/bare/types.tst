@@ -30,6 +30,15 @@ fn adt(inout c: Checker, p: Program, item: Word, inout out: String) {
     out.append("\n");
 }
 
+// What a function takes, gives, and views: a parameter's place, -2 for
+// `self`, or -1.
+fn signature(c: Checker, p: Program, item: Word, f: Word, inout out: String) {
+    let s = c.sigs[f];
+    write(inout out, "{}: {}(", item, p.names.text(p.tree.fns[f].name));
+    for ty in c.types.list(s.params) { write(inout out, "{};", c.show(p, ty)); }
+    write(inout out, ") {} {}\n", c.show(p, s.ret), s.views);
+}
+
 pub fn types(inout c: Checker, p: Program, inout out: String) {
     for i in p.tree.items[..].indices() {
         match p.tree.items[i] {
@@ -47,6 +56,7 @@ pub fn types(inout c: Checker, p: Program, inout out: String) {
             }
             _ => {}
         }
+        for m in p.tree.fns_of(i)[..] { signature(c, p, i, m.1, inout out); }
     }
     for n in c.of[..].indices() {
         if c.of[n] != NO { write(inout out, "{} {}\n", n, c.show(p, c.of[n])); }

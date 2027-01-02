@@ -13,6 +13,8 @@ use front::load::Program;
 use front::syntax::Item;
 use front::syntax::NO;
 use front::syntax::Parts;
+use front::syntax::TraitDef;
+use front::syntax::TypeDef;
 use names::is_prelude;
 use names::item_name;
 use table::TRYTE;
@@ -21,12 +23,16 @@ use table::Type;
 impl Checker {
     pub fn known_items(inout self, p: Program) {
         for i in p.tree.items[..].indices() {
-            let Item::Struct(s) = p.tree.items[i] else { continue; };
             if !is_prelude(p, p.modules[self.defs.item_mod[i]].path) { continue; }
-            let name = p.names.text(s.name);
+            let Item::Struct(TypeDef { name, .. }) | Item::Enum(TypeDef { name, .. }) | Item::Trait(TraitDef { name, .. })
+                = p.tree.items[i] else { continue; };
+            let name = p.names.text(name);
             if name.same("Vec") { self.vec = i; }
             if name.same("Box") { self.boxed = i; }
             if name.same("String") { self.string = i; }
+            if name.same("Sync") { self.sync = i; }
+            if name.same("Drop") { self.drop = i; }
+            if name.same("Order") { self.order = i; }
         }
     }
 
@@ -36,7 +42,7 @@ impl Checker {
     pub fn derive_all(inout self, p: Program) -> Result[(), Fault] {
         for i in p.tree.items[..].indices() {
             let Item::Struct(t) | Item::Enum(t) = p.tree.items[i] else { continue; };
-            self.here = self.defs.item_mod[i];
+            self.enter(i);
             let mut list: Vec[Word] = Vec::new();
             for names in p.tree.lists.row(t.derives) {
                 for d in p.tree.lists.row(names) {
@@ -56,7 +62,7 @@ impl Checker {
             self.derives[i] = self.derived.add(list[..]);
         }
         for i in p.tree.items[..].indices() {
-            self.here = self.defs.item_mod[i];
+            self.enter(i);
             for d in self.derived.row(self.derives[i]) { self.fields_have(p, i, d)?; }
         }
         Ok(())

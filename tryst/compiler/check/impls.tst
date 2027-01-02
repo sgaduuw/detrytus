@@ -23,7 +23,7 @@ impl Checker {
     pub fn impl_types(inout self, p: Program) -> Result[(), Fault] {
         for i in p.tree.items[..].indices() {
             let Item::Impl(x) = p.tree.items[i] else { continue; };
-            self.here = self.defs.item_mod[i];
+            self.enter(i);
             let ty = self.ty(p, x.self_ty)?;
             self.impl_self[i] = ty;
         }
@@ -32,7 +32,7 @@ impl Checker {
         for at in 0..self.defs.impls.len() {
             let i = self.defs.impls[at];
             let Item::Impl(x) = p.tree.items[i.item] else { continue; };
-            self.here = self.defs.item_mod[i.item];
+            self.enter(i.item);
             if i.trait_ != NO { self.names_its_params(p, i.item)?; }
             for a in p.tree.assoc_types.row(x.assoc_types) {
                 let ty = self.ty(p, a.ty)?;
@@ -78,7 +78,7 @@ impl Checker {
             while next < reached.len() {
                 let at = given[reached[next]];
                 if self.needs(p, at, a) {
-                    self.here = self.defs.item_mod[a.item];
+                    self.enter(a.item);
                     return refuse(a.line, format("`{}` is defined by itself, so it is no type", p.names.text(a.name)));
                 }
                 for b in given.indices() {
@@ -119,7 +119,7 @@ impl Checker {
                     self.show(p, self.impl_self[b.item]), first
                 );
                 let at = line(b);
-                self.here = self.defs.item_mod[b.item];
+                self.enter(b.item);
                 return refuse(at, message);
             }
         }
@@ -149,7 +149,7 @@ impl Checker {
 
     // The `impl` of a trait whose type `ty` is, and its arguments there;
     // its own bounds are not looked at.
-    fn impl_for(inout self, tr: Word, ty: Word) -> Option[(Word, Vec[Word])] {
+    pub fn impl_for(inout self, tr: Word, ty: Word) -> Option[(Word, Vec[Word])] {
         for at in 0..self.defs.impls.len() {
             let i = self.defs.impls[at];
             if i.trait_ != tr { continue; }
