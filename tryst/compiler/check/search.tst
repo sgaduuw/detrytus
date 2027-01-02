@@ -14,6 +14,10 @@ use table::Type;
 pub enum At {
     Found(Word),                // the answer: the search ends
     Into,                       // its parts are looked at next
+    // Those too, but not a struct's or an enum's type arguments, which it
+    // may name without holding a value of them.
+    Held,
+    Past,                       // nothing in it is looked at
 }
 
 // The answer of a search whose types never end: `struct S[T] { p:
@@ -42,7 +46,12 @@ impl Checker {
         let mut total = 0;
         while let Some(ty) = next.pop() {
             if ty == LEAVE { path.pop(); continue; }
-            if let At::Found(found) = at(inout self, ty) { return found; }
+            let held = match at(inout self, ty) {
+                At::Found(found) => return found,
+                At::Past => continue,
+                At::Held => true,
+                At::Into => false,
+            };
             match self.types.of(ty) {
                 Type::Array(e, _) | Type::Slice(e) => next.push(e),
                 Type::Tuple(list) => push_all(self.types.list(list), inout next),
@@ -57,7 +66,7 @@ impl Checker {
                     seen.push(ty);
                     path.push((item, size));
                     next.push(LEAVE);
-                    push_all(self.types.list(args), inout next);
+                    if !held { push_all(self.types.list(args), inout next); }
                     push_all(self.held_by(p, item, args)[..], inout next);
                 }
                 _ => {}

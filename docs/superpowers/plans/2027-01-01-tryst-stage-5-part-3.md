@@ -146,14 +146,15 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 
 ### Task 5: types, constants and items
 
-Two pull requests, in the order the checker goes. First what a type is made of, `impl`s' types and the constants; then bounds, signatures, statics and `Drop`.
+Two pull requests, in the order the checker goes. First what a type is made of, `impl`s' types and the constants; then bounds, signatures and `Drop`. Statics and `const fn` go to Task 6: the Rust checks them in one walk with the bodies, so the first of two errors depends on both.
 
-- [ ] The table of types, layout, `missing` and `search`, constants, and the part of the expression checker that constants, statics and array lengths use. `check` for items: signatures, fields, constants, statics, traits and impls, derives.
+- [x] The table of types, layout, `missing` and `search`, constants, and the part of the expression checker that constants and array lengths use. `check` for items: signatures, fields, constants, traits and impls, derives.
 - [x] Constants: every operator at the edges of each width, against the Rust's.
-- [ ] Compared: each item's types and values. Errors only where no body has one, since the Rust checks constants and bodies in one walk.
+- [x] Compared: each item's types and values. Errors only where no body has one, since the Rust checks constants and bodies in one walk.
 
 ### Task 6: bodies
 
+- [ ] Statics, their types and values, and `const fn`.
 - [ ] `check` for bodies: inference, places, calls, methods, patterns, `?`, `let .. else`.
 - [ ] Compared: each expression's type, callee and form, errors. Cases with closures or what Task 7 adds are left out by the test itself.
 

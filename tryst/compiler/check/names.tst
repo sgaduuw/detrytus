@@ -106,6 +106,13 @@ pub fn item_name(p: Program, item: Word) -> String {
     String::of(p.names.text(p.tree.item_name(p.tree.items[item]).unwrap().name))
 }
 
+pub fn item_line(p: Program, item: Word) -> Word {
+    match p.tree.items[item] {
+        Item::Impl(x) => x.line,
+        i => p.tree.item_name(i).unwrap().line,
+    }
+}
+
 // The name of a trait's associated type: which of its items it is.
 pub fn assoc_name(p: Program, tr: Word, i: Word) -> Word {
     let Item::Trait(t) = p.tree.items[tr] else { return NO; };

@@ -306,6 +306,26 @@ impl Tree {
         }
     }
 
+    // An item's functions, each with which of its methods it is, or NO.
+    pub fn fns_of(self, item: Word) -> Vec[(Word, Word)] {
+        let mut out: Vec[(Word, Word)] = Vec::new();
+        match self.items[item] {
+            Item::Fn(f) | Item::Extern(f) => out.push((NO, f)),
+            Item::Impl(x) => {
+                let methods = self.lists.row(x.methods);
+                for k in methods.indices() { out.push((k, methods[k])); }
+            }
+            Item::Trait(t) => {
+                let items = self.trait_items.row(t.items);
+                for k in items.indices() {
+                    if let TraitItem::Fn(f) = items[k] { out.push((k, f)); }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
     // None for an `impl`.
     pub fn item_name(self, item: Item) -> Option[ItemName] {
         let (name, public, line) = match item {

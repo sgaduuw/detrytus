@@ -229,6 +229,123 @@ const A: Float = 1 as Float;
 const A: Float = f();\nfn f() -> Float { 1.5 }
 const A: Float = S;\nstatic S: Float = 1.5;
 const A: bool = false && B;\nconst B: bool = 1 / 0 == 1;
+struct S[T: Sync] { t: T }
+trait T {}\nstruct S[X] where X: Sync { t: X }
+trait T { type A; }\nstruct S[X: T] where X::A: Sync { t: X }
+\nfn f[T, U: Drop, V: Drop](t: T) {}
+trait T { type A; }\nfn f[X: T](x: X) where X::A: Drop {}
+trait T { fn f[X: Drop](x: X); }
+struct S {}\nimpl S { fn f[X: Drop](x: X) {} }
+trait T {}\nstruct S[X: T] { x: X }\nstruct R { s: S[Word] }
+trait T {}\nstruct S[X: T] { x: X }\nstruct R[Y] { s: S[Y] }
+trait T {}\ntrait U { type A; }\nstruct S[X: T] { x: X }\nstruct R[Y: U] { s: S[Y::A] }
+struct S[X: Copy] { x: X }\nstruct R { s: S[(Word, String)] }
+struct S[X: Eq] { x: X }\nfn f[Y: Copy](s: S[Y]) {}
+trait T {}\ntrait U {}\nimpl[X: U] T for Option[X] {}\nstruct S[X: T] { x: X }\nstruct R { s: S[Option[Word]] }
+trait T {}\ntrait U { type A; }\nimpl[X: U] T for Option[X] where X::A: T {}\nimpl U for Word { type A = Bool2; }\nstruct Bool2 {}\nstruct S[X: T] { x: X }\nstruct R { s: S[Option[Word]] }
+trait A {}\ntrait B {}\nimpl[T: A] B for T {}\nimpl[T: B] A for T {}\nstruct S[X: A] { x: X }\nstruct R { s: S[Word] }
+struct S[F: Fn(Word) -> Word] { f: F }\nstruct R { s: S[Word] }
+struct S[F: Fn(Word) -> Word] { f: F }\nstruct R[G] { s: S[G] }
+struct S[F: Fn(Word)] { f: F }\nstruct R[G: FnMut(Word)] { s: S[G] }
+struct S[F: Fn(Word) -> Word] { f: F }\nstruct R[G: Fn(Word)] { s: S[G] }
+struct S[F: Fn(Word, inout Word)] { f: F }\nstruct R[G: Fn(Word, sink Word)] { s: S[G] }
+struct S[F: Fn(Word)] { f: F }\nstruct R[G: Fn(Word, Word)] { s: S[G] }
+struct S[X, F: FnOnce(X)] { x: X, f: F }\nstruct R[G: FnOnce(Tryte)] { s: S[Word, G] }
+struct S[F: Fn(sink [Word])] { f: F }
+struct S[F: Fn(Word) -> [Word]] { f: F }
+trait T {}\nimpl[F: Fn(Word)] T for Option[F] {}\nstruct S[X: T] { x: X }\nstruct R[G] { s: S[Option[G]] }
+trait T {}\nstruct S[X] { x: X }\nimpl[X: T] Drop for S[X] { fn drop(inout self) {} }
+struct S[X] { x: X }\nimpl Drop for S[Word] { fn drop(inout self) {} }
+struct S {}\nimpl Drop for S { fn drop[X: Copy](inout self) {} }
+struct S[X, Y] { x: X, y: Y }\nimpl[X] Drop for S[X, X] { fn drop(inout self) {} }
+trait T { type A; }\nstruct S[X: T] { x: X }\nimpl[X: T] Drop for S[X] { fn drop(inout self) where X::A: Copy {} }
+struct S[X] { x: X }\nimpl[X] Drop for S[X] { fn drop[F: Fn()](inout self) {} }
+#[derive(Copy, Clone)]\nstruct S {}\nimpl Drop for S { fn drop(inout self) {} }
+#[derive(Eq, Clone)]\nstruct S {}\nimpl Drop for S { fn drop(inout self) {} }
+struct S { a: [Word] }\nimpl Drop for S { fn drop(inout self) {} }
+trait T {}\ntrait U {}\nstruct S[X] { x: X }\nfn f() where S[Word]: T {}
+trait T {}\ntrait U {}\nimpl[X: U] T for Option[X] {}\nfn f() where Option[Word]: T {}
+trait T {}\nstruct S {}\nimpl S where Option[S]: T { fn f() {} }
+fn f(sink a: [Word]) {}
+fn f(inout o: Order) {}
+\nfn f(a: Word,\nsink mut o: Order) {}
+extern fn f(sink s: P);\nstruct P { a: Q }\nstruct Q {}\nimpl Drop for Q { fn drop(inout self) {} }
+extern fn f(a: Word, sink s: [Q; 2]);\nstruct Q {}\nimpl Drop for Q { fn drop(inout self) {} }
+extern fn f() -> [Word];
+fn f(a: [Word]) -> [Word] { a }
+fn f(a: [Word]) -> Word from a { 0 }
+struct V { a: [Word] }\nfn f(sink a: V) -> V from a { a }
+struct V { a: [Word] }\nimpl V { fn f(sink self) -> V from self { self } }
+struct V { a: [Word] }\nfn f(sink mut a: V) -> V from a { a }
+fn main[T]() {}
+#[test]\nfn f[T]() {}
+#[test]\nfn f(a: Word) {}
+#[test]\nfn f() -> Word { 0 }
+fn main(a: Word) {}
+fn main() -> Tryte { 0 }
+trait T { fn f[X](self, x: X); }\nstruct S {}\nimpl T for S { fn f(self, x: Word) {} }
+trait T { fn f(self); }\nstruct S {}\nimpl T for S { fn f[X, Y](self) {} }
+trait T { fn f[X: Copy](self); }\nstruct S {}\nimpl T for S { fn f[X](self) {} }
+trait T { fn f[X](self); }\nstruct S {}\nimpl T for S { fn f[X: Copy](self) {} }
+trait T { fn f[F: Fn(Self)](self); }\nstruct S {}\nimpl T for S { fn f[F: Fn(Word)](self) {} }
+trait T { fn f[F: Fn(Self)](self); }\nstruct S {}\nimpl T for S { fn f[F](self) {} }
+trait T { fn f[F: Fn(Word)](self); }\nstruct S {}\nimpl T for S { fn f[F: FnMut(Word)](self) {} }
+trait T { fn f(self); }\nstruct S {}\nimpl T for S { fn f(inout self) {} }
+trait T { fn f(self); }\nstruct S {}\nimpl T for S { fn f() {} }
+trait T { fn f(); }\nstruct S {}\nimpl T for S { fn f(sink self) {} }
+trait T { fn f(self, a: Word); }\nstruct S {}\nimpl T for S { fn f(self, a: Word, b: Word) {} }
+trait T { fn f(self); }\nstruct S {}\nimpl T for S { fn f(self, a: Word) {} }
+trait T { fn f(self, a: Word); }\nstruct S {}\nimpl T for S { fn f(self, inout b: Word) {} }
+trait T { fn f(self, sink a: Word); }\nstruct S {}\nimpl T for S { fn f(self, b: Word) {} }
+trait T { fn f(self, a: Word); }\nstruct S {}\nimpl T for S { fn f(self, b: Tryte) {} }
+trait T { fn f(self, a: Self); }\nstruct S {}\nimpl T for S { fn f(self, b: Word) {} }
+trait T { type A; fn f(self, a: Self::A); }\nstruct S {}\nimpl T for S { type A = Order; fn f(self, b: Order) {} }
+trait T { type A; fn f(self, a: Self::A); }\nstruct S {}\nimpl T for S { type A = Word; fn f(self, b: Tryte) {} }
+trait T { fn f(self) -> Self; }\nstruct S {}\nimpl T for S { fn f(self) -> Word { 0 } }
+trait T { fn f(self); }\nstruct S {}\nimpl T for S { fn f(self) -> Word { 0 } }
+trait T { fn f(self, a: [Word], b: [Word]) -> [Word] from a; }\nstruct S {}\nimpl T for S { fn f(self, a: [Word], b: [Word]) -> [Word] from b { b } }
+struct V { a: [Word] }\ntrait T { fn f(self, a: [Word]) -> V from self; }\nstruct S {}\nimpl T for S { fn f(self, a: [Word]) -> V { V { a: a } } }
+struct V { a: [Word] }\ntrait T { fn f(self, a: [Word]) -> V; }\nstruct S {}\nimpl T for S { fn f(self, c: [Word]) -> V from c { V { a: c } } }
+trait T { fn f[X: Copy + Eq](self, x: X) -> X; }\nstruct S {}\nimpl T for S { fn f[Y: Eq + Copy](self, sink y: Word) {} }
+trait One { type A; }\nstruct S[T] { x: T }\nstruct P { x: Word }\nimpl One for P { type A = Word; }\nstruct Z[T: One] { a: T::A, b: T }\nenum E[T: One] { V(T::A), N }\nextern fn k(x: *const Z[S[P]]);
+trait One { type A; }\nstruct S[T] { x: T }\nstruct P { x: Word }\nimpl One for P { type A = Word; }\nstruct Z[T: One] { a: T::A, b: T }\nenum E[T: One] { V(T::A), N }\nfn k(x: (Word, Z[S[P]])) {}
+trait One { type A; }\nstruct S[T] { x: T }\nstruct P { x: Word }\nimpl One for P { type A = Word; }\nstruct Z[T: One] { a: T::A, b: T }\nenum E[T: One] { V(T::A), N }\nfn k(sink x: E[S[P]]) {}
+trait One { type A; }\nstruct S[T] { x: T }\nstruct P { x: Word }\nimpl One for P { type A = Word; }\nstruct Z[T: One] { a: T::A, b: T }\nenum E[T: One] { V(T::A), N }\nfn k() -> Z[S[P]] { loop {} }
+trait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f() where X: T {}\nfn g(g: G[X]) {} }
+trait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f[Y: T]() {}\nfn g[Y](g: G[Y]) {} }
+struct H[F: Fn(Word)] { f: F }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f() where X: Fn(Word) {}\nfn g(h: H[X]) {} }
+trait T {}\nfn f() where Word: T {}\nfn g() where Tryte: T {}
+struct S {}\nimpl Drop for S { fn drop[F: Fn()](inout self) {} }
+struct S {}\nimpl S { fn f(self, a: [Word]) -> [Word] { a } }
+trait T { fn f(self, a: [Word]) -> [Word]; }
+trait T { fn f[X: Copy + Clone + Eq](self); }\nstruct S {}\nimpl T for S { fn f[X: Copy + Clone](self) {} }
+trait T { fn f[X: Copy + Clone](self); }\nstruct S {}\nimpl T for S { fn f[X: Copy + Clone + Eq](self) {} }
+trait B {}\nstruct G[X: B] { x: X }\nstruct F[X: Fn(sink [Word])] { x: X }\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nstruct U { g: G[Word] }\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nfn w() where Word: B {}\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nfn s(sink a: [Word]) {}\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nstruct Y[X: Sync] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nstruct U { g: G[Word] }\nstruct F[X: Fn(sink [Word])] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }\nstruct F[X: Fn(sink [Word])] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nfn w() where Word: B {}\nstruct F[X: Fn(sink [Word])] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nfn s(sink a: [Word]) {}\nstruct F[X: Fn(sink [Word])] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nstruct F[X: Fn(sink [Word])] { x: X }
+trait B {}\nstruct G[X: B] { x: X }\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }\nstruct U { g: G[Word] }
+trait B {}\nstruct G[X: B] { x: X }\nfn w() where Word: B {}\nstruct U { g: G[Word] }
+trait B {}\nstruct G[X: B] { x: X }\nfn s(sink a: [Word]) {}\nstruct U { g: G[Word] }
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nstruct U { g: G[Word] }
+trait B {}\nstruct G[X: B] { x: X }\nfn w() where Word: B {}\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }
+trait B {}\nstruct G[X: B] { x: X }\nfn s(sink a: [Word]) {}\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nstruct D[X] { x: X }\nimpl Drop for D[Word] { fn drop(inout self) {} }
+trait B {}\nstruct G[X: B] { x: X }\nfn s(sink a: [Word]) {}\nfn w() where Word: B {}
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nfn w() where Word: B {}
+trait B {}\nstruct G[X: B] { x: X }\ntrait A { fn a(self); }\nstruct Z {}\nimpl A for Z { fn a(inout self) {} }\nfn s(sink a: [Word]) {}
+trait B {}\nstruct G[X: B] { x: X }\nfn f(g: G[Word]) {}\nstruct R { g: G[Tryte] }
+trait B {}\nstruct G[X: B] { x: X }\nfn f(g: G[Word], h: G[Tryte]) {}
+mod a;\nmod b; ## a:use b::G;\nfn f(g: G[Tryte]) {} ## b:pub trait B {}\npub struct G[X: B] { x: X }\nstruct R { g: G[Word] }
+struct D[F: Fn(Word)] { f: F }\nstruct S[T] { t: T }\nimpl[T] S[T] { fn a() where T: Fn(Word) {}\nfn f(f: D[T]) {} }
+struct D[X: Copy] { x: X }\nstruct S[T] { t: T }\nimpl[T] S[T] { fn a(u: D[T]) where T: Copy {}\nfn b(u: D[T]) {} }
 
 = taken
 struct S { a: Word, b: Tryte, c: Trit, d: bool, e: DWord, f: Float, g: () }
@@ -283,3 +400,54 @@ const A: bool = 0 as *mut Word == 1 as *mut Word;\nconst B: Word = 7 as *mut Wor
 const A: Word = -B;\nconst B: Word = -C - 1;\nconst C: Word = 4;\nconst D: Word = B + B * C;
 const A: Word = 20000 as Tryte as Word;\nconst B: Trit = 5 as Trit;\nconst C: Word = Trit::Neg as Word;\nconst D: Tryte = (Trit::Pos as Tryte) << 2;\nconst E: DWord = 3812798742493 as DWord * 3812798742493 as DWord;
 const A: Word = 1 << B;\nconst B: Word = 3;\nconst C: Tryte = 1 << 8;\nconst D: bool = 1 + 2 == B;\nconst E: bool = B == 1 + 2;\nconst F: Word = -(1 + 2) * B;
+trait T {}\nimpl T for Word {}\nstruct S[X: T] { x: X }\nstruct R { s: S[Word] }
+trait T {}\nstruct S[X: T] { x: X }\nstruct R[Y: T] { s: S[Y] }
+trait T {}\nstruct S[X: T] { x: X }\nstruct R[Y] where Y: T { s: S[Y] }
+trait T {}\nstruct S[X: T] { x: X }\nstruct R[Y] where Option[Y]: T { s: S[Option[Y]] }
+trait T {}\ntrait U { type A; }\nstruct S[X: T] { x: X }\nstruct R[Y: U] where Y::A: T { s: S[Y::A] }
+struct S[X: Eq] { x: X }\nstruct R[Y: Ord] { s: S[Y] }
+struct S[X: Clone] { x: X }\nstruct R[Y: Copy] { s: S[Y], t: S[(Y, Word)] }
+struct S[X: Clone] { x: X }\nstruct W[T] { t: T }\nstruct R[Y] where W[Y]: Copy { s: S[W[Y]] }
+trait T {}\ntrait U {}\nimpl[X: U] T for Option[X] {}\nimpl U for Word {}\nstruct S[X: T] { x: X }\nstruct R { s: S[Option[Word]] }
+trait T {}\ntrait U { type A; }\nimpl[X: U] T for Option[X] where X::A: T {}\nimpl T for Tryte {}\nimpl U for Word { type A = Tryte; }\nstruct S[X: T] { x: X }\nstruct R { s: S[Option[Word]] }
+struct S[F: FnMut(Word)] { f: F }\nstruct R[G: Fn(Word)] { s: S[G] }
+struct S[F: FnOnce(inout Word) -> Word] { f: F }\nstruct R[G] where G: FnMut(inout Word) -> Word { s: S[G] }
+struct S[X, F: Fn(X) -> X] { x: X, f: F }\nstruct R[G: Fn(Word) -> Word] { s: S[Word, G] }
+trait T { type A; }\nimpl T for Word { type A = Tryte; }\nstruct S[X: T, F: Fn(X::A)] { x: X, f: F }\nstruct R[G: Fn(Tryte)] { s: S[Word, G] }
+struct S[F: Fn(Word)] { f: F }\nstruct R[G: Fn(Tryte) + Fn(Word)] { s: S[G] }
+trait T {}\nimpl[F: Fn(Word)] T for Option[F] {}\nstruct S[X: T] { x: X }\nstruct R[G: Fn(Word)] { s: S[Option[G]] }
+trait T {}\nstruct S[X: T] { x: X }\nimpl[Y: T] Drop for S[Y] { fn drop(inout self) {} }
+struct S[X] { x: X }\nimpl[X] Drop for S[X] { fn drop(inout self) {} }
+struct S[F: Fn(Word)] { f: F }\nimpl[F: Fn(Word)] Drop for S[F] { fn drop(inout self) {} }
+#[derive(Eq)]\nstruct S {}\nimpl Drop for S { fn drop(inout self) {} }
+trait T {}\nimpl T for Option[Word] {}\nfn f() where Option[Word]: T {}
+extern fn f(sink a: Word, b: Q, sink p: P[Q], sink r: *mut Q);\nstruct P[T] { n: *mut T }\nstruct Q {}\nimpl Drop for Q { fn drop(inout self) {} }
+extern fn g(a: [Word]) -> Word;
+fn f(sink o: Order, p: Order) {}
+enum Order { A }\nfn f(inout o: Order) {}
+fn f(a: Word, b: [Word]) -> [Word] from b { b }
+struct V { a: [Word] }\nimpl V { fn f(self) -> [Word] from self { self.a }\nfn g(inout self, a: Word) -> V from self { V { a: self.a } } }
+mod a; ## a:fn main(a: Word) -> Tryte { 0 }
+fn main() -> Word { 0 }
+fn main() {}
+#[test]\nfn f() {}
+trait T { fn f[X: Copy + Eq](self, x: X) -> X; }\nstruct S {}\nimpl T for S { fn f[Y: Eq + Copy](self, y: Y) -> Y { y } }
+trait T { fn a(self); fn f[F: Fn(Self) -> Word](self, f: F); }\nstruct S {}\nimpl T for S { fn f[G: Fn(S) -> Word](self, g: G) {}\nfn a(self) {} }
+trait T { type A; fn f(self, a: Self::A) -> Self::A; }\nstruct S[X] { x: X }\nimpl[X: Copy] T for S[X] { type A = (X, Word); fn f(self, a: (X, Word)) -> (X, Word) { a } }
+trait T { fn f(self, sink a: Word, o: Order); }\nstruct S {}\nimpl T for S { fn f(self, sink mut b: Word, o: Order) {} }
+trait T { fn f(self, a: [Word]) -> [Word] from a; }\nstruct S {}\nimpl T for S { fn f(self, b: [Word]) -> [Word] from b { b } }
+trait T { fn f() where Self: U; }\ntrait U {}
+trait One { type A; }\nstruct P { a: Word }\nstruct Z[T: One] { a: T::A }\nimpl One for P { type A = Z[P]; }\nstruct Y[T: One] { z: Z[T] }\nfn k(y: Y[P]) {}
+trait One { type A; }\nstruct P { a: Word }\nstruct Z[T: One] { a: T::A }\nimpl One for P { type A = Z[P]; }\nfn k(y: Z[P]) {}
+trait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f(g: G[X]) where X: T {}\nfn g[Y: T](g: G[Y]) {} }
+trait T { fn f(g: G[Self]); }\nstruct G[X: T] { x: X }
+trait T { fn a(); fn f[Y: T](g: G[Y]); }\nstruct G[X: T] { x: X }
+struct H[F: Fn(Word)] { f: F }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f[F: Fn(Word)](h: H[F]) {}\nfn g(h: H[X]) where X: Fn(Word) {} }
+trait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f[Y: T, F: Fn(G[Y])](f: F) {} }
+trait U {}\ntrait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f[Y: T]() where G[Y]: U {} }
+trait T {}\nstruct Q {}\nimpl Drop for Q { fn drop(inout self) {} }\nstruct S[X] { x: X }\nimpl[X] S[X] { fn f() where X: T {} }
+struct Q {}\nimpl Drop for Q { fn drop(inout self) {} }\nstruct S {}\nimpl S { fn f(sink q: Q) {} }\ntrait T { fn f(sink q: Q); }
+trait T {}\nstruct G[X: T] { x: X }\nstruct S[X] { x: X }\nimpl[X: T] S[X] { fn f(g: G[X]) {} }
+struct D[X: Copy] { x: X }\nstruct S[T] { t: T }\nimpl[T] S[T] { fn f[F: Fn(D[T])](f: F) where T: Copy {} }
+trait T { fn f[F: Fn()](self, f: F); }\nstruct S {}\nimpl T for S { fn f[F: Fn()](self, f: F) {} }\nstruct D[X: T] { x: X }\nfn g(d: D[S]) {}
+trait T { type A; fn f(self) where Self::A: Copy; }\nstruct S[X] { x: X }\nimpl[X] T for S[X] { type A = X; fn f(self) where X: Copy {} }\nstruct D[X: T] { x: X }\nfn g[Y](d: D[S[Y]]) {}

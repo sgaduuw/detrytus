@@ -12036,8 +12036,7 @@ compilers found.
 `tryst/compiler/check/` has the first half of what the Rust checker does of
 items (`Checker::program`), in its order: what a struct or an enum holds,
 its size and what it derives, the type each `impl` is for and its
-associated types, and the constants. Bounds, signatures, statics, `Drop`
-and bodies follow.
+associated types, and the constants. The other half is the next entry.
 
 - **A type is a number.** Each distinct one is held once, so equal types
   have equal numbers, and what is asked often (its parts, whether a
@@ -12075,3 +12074,32 @@ code nothing needed went. What still lives is an equality of two limits no
 program can hit, a search that only repeats work, or code the other half
 or bodies will use (type variables, `Never`, an error that has to say `the
 prelude's`).
+
+### 2027-01-02 · The compiler in Tryst: bounds and signatures
+
+The other half of what the checker does of items: whether a type meets the
+bounds of the `struct` or `enum` it is given to, `Fn` bounds, `impl Drop`,
+what each function takes and gives, and whether an `impl`'s methods are as
+their trait declares them.
+
+- **Statics and `const fn` go with the bodies.** The Rust checks a static's
+  type and value, a `const fn`'s body and every other body in one last walk
+  over the items. Ported apart, the first of two errors would be another.
+- **A bound is checked where the type is written, and some only later.** An
+  `impl` may not be known yet when a type is read, so such a use is put by
+  (`to_bound`) until all are, in the order written.
+- **Order matters.** The types in `where` clauses, those in `Fn` bounds,
+  the uses put by, `impl Drop`, the `where` bounds on types without
+  parameters, signatures, and those of `impl`s against their traits': a
+  program with an error in two of these must name the first. `types.txt`
+  has one for each pair, and each two neighbours swapped are noticed.
+- **The bounds in scope are the item's and the one method's.** Most of the
+  rules first broken unnoticed were here: no program had a method lean on
+  another's bound.
+
+MEASURED: both halves take 1,210 steps a line for the assembler, 5,589
+lines with the library, where the first took 740, and at the highest 9
+trytes of heap a line more. Of the programs the Rust's tests keep, 2,856
+have an item to check: 1,786 come out alike, 514 are refused alike, and the
+other 556 the Rust refuses in a body, a static or a `const fn`. The deepest
+type with a bound takes 50,138 trytes of stack.

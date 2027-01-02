@@ -25,6 +25,7 @@ impl Checker {
                 let list = self.ty_list(p, args)?;
                 let item = adt_of(self.defs.nodes[n]);
                 self.type_args(p, item, path, list, line)?;
+                self.meets_bounds(p, item, list, line)?;
                 let ty = self.types.id(Type::Adt(item, list));
                 let held = self.on_heap(ty);
                 if held != NO { self.no_collected_borrow(p, held, line)?; }
@@ -144,7 +145,7 @@ impl Checker {
     // Refuses a type larger than a word can count, once sizes can be known.
     pub fn sized(inout self, p: Program, ty: Word, line: Word) -> Result[(), Fault] {
         if self.ready { return self.fits_memory(p, ty, line); }
-        self.to_size.push(Later { ty: ty, module: self.here, line: line });
+        self.to_size.push(Later { ty: ty, at: self.here, line: line });
         Ok(())
     }
 
@@ -152,7 +153,7 @@ impl Checker {
     // (section 26).
     fn no_collected_borrow(inout self, p: Program, ty: Word, line: Word) -> Result[(), Fault] {
         if self.ready { return self.collects_no_borrow(p, ty, line); }
-        self.to_collect.push(Later { ty: ty, module: self.here, line: line });
+        self.to_collect.push(Later { ty: ty, at: self.here, line: line });
         Ok(())
     }
 

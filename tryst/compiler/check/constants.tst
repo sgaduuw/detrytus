@@ -28,7 +28,7 @@ impl Checker {
     pub fn const_ty(inout self, p: Program, item: Word) -> Result[Word, Fault] {
         let c = value_of(p, item);
         if let Def::Prim(_) = self.defs.nodes[c.ty] { return self.ty(p, c.ty); }
-        self.here = self.defs.item_mod[item];
+        self.enter(item);
         refuse(c.line, String::of(
             "a constant is a bool, a Trit, an integer or a Float: use a `static` for data"
         ))
@@ -44,7 +44,7 @@ impl Checker {
             if let Const::Is(_) = self.consts[item] { work.pop(); continue; }
             let c = value_of(p, item);
             let ty = self.const_ty(p, item)?;
-            self.here = self.defs.item_mod[item];
+            self.enter(item);
             if let Const::Unknown = self.consts[item] {
                 self.consts[item] = Const::Waits;
                 self.const_shape(p, c.value)?;
@@ -53,7 +53,7 @@ impl Checker {
                 for at in start..work.len() {
                     let again = work[at];
                     if let Const::Waits = self.consts[again] {
-                        self.here = self.defs.item_mod[again];
+                        self.enter(again);
                         let c = value_of(p, again);
                         return refuse(c.line, format("constant `{}` depends on itself", p.names.text(c.name)));
                     }
@@ -71,7 +71,7 @@ impl Checker {
     // that literal's.
     pub fn float_const(inout self, p: Program, item: Word) -> Result[(), Fault] {
         let c = value_of(p, item);
-        self.here = self.defs.item_mod[item];
+        self.enter(item);
         self.const_shape(p, c.value)?;
         self.expect(p, c.value, FLOAT)?;
         let literal = match p.tree.nodes[c.value].kind {
