@@ -366,3 +366,18 @@ fn a_body_uses_what_a_bound_on_a_whole_type_gives() {
         "not only some: write `impl Drop for O`, with",
     );
 }
+
+/// The same of a bound on a whole tuple or array.
+#[test]
+fn a_bound_on_a_whole_tuple_or_array_is_used() {
+    for (ty, a, b) in [("(T, Word)", "(1, 2)", "(1, 3)"), ("[T; 2]", "[1, 2]", "[1, 3]")] {
+        let src = format!(
+            "fn k[T](a: {ty}, b: {ty}) -> Word where {ty}: Copy + Ord {{
+                 let c = a; let d = a;
+                 (if c < b {{ 1 }} else {{ 0 }}) + (if d == a {{ 2 }} else {{ 0 }})
+             }}
+             fn main() -> Word {{ k({a}, {b}) }}"
+        );
+        assert_eq!(exit(&src), 3);
+    }
+}

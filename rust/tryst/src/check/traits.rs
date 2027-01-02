@@ -14,8 +14,8 @@ use crate::types::{At, Derived, any_part, missing, search};
 /// otherwise ask each other for ever.
 const BOUND_DEPTH: usize = 64;
 
-/// Whether `ty` has the compiler-known trait `d` by `bounds`. An `Ord` bound implies `Eq` (section 15), and a
-/// `Copy` bound `Clone` (ruling R).
+/// Whether `ty` has the compiler-known trait `d` by `bounds`. An `Ord`
+/// bound implies `Eq` (section 15), and a `Copy` bound `Clone` (ruling R).
 pub(crate) fn bounded(
     bounds: &[(Ty, ItemId)],
     known: &HashMap<ItemId, Derived>,
