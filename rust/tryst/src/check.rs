@@ -657,7 +657,7 @@ impl Checker<'_> {
                     tys.push(self.ty(a)?);
                 }
                 self.type_args(id, &path.join("::"), &tys, t.line)?;
-                self.written(id, &tys, t.line)?;
+                self.meets_bounds(id, &tys, t.line)?;
                 let ty = Ty::Adt(id, tys);
                 if let Some(held) = self.adts.on_heap(&ty).cloned() {
                     self.no_collected_borrow(&held, t.line)?;
@@ -749,17 +749,6 @@ impl Checker<'_> {
             return self.err(line, format!("`{shown}` takes {n}{hint}"));
         }
         args.iter().try_for_each(|a| self.no_borrow(a, "a type argument", line))
-    }
-
-    /// Refuses the struct or enum `id` at `args` unless its bounds hold of
-    /// them, once bounds can be checked.
-    fn written(&mut self, id: ItemId, args: &[Ty], line: usize) -> R<()> {
-        if self.bounds_ready {
-            return self.meets_bounds(id, args, line);
-        }
-        let scope = (self.body.item.expect("a type is in an item"), self.body.method);
-        self.to_bound.push(Written { scope, id, args: args.to_vec(), line });
-        Ok(())
     }
 
     fn coerce(&self, got: &Ty, want: &Ty, line: usize) -> R<()> {

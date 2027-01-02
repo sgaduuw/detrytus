@@ -144,7 +144,7 @@ fn a_type_with_bounds_can_be_dropped() {
              unsafe { LOG }
          }";
     assert_eq!(exit(src), 22);
-    let want = "`Drop` is for every `O`, not only some: write `impl[T: One] Drop for O[T]`";
+    let want = "`Drop` is for every `O`, not only some: write `impl[T] Drop for O[T]`, with the bounds `O` is declared with";
     let decl = "struct O[T: One] { a: T }";
     for user in [
         "impl[T: One + Copy] Drop for O[T] { fn drop(inout self) {} }",
