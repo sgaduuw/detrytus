@@ -85,7 +85,7 @@ runs the tests instead and prints `test counts_each_side ... ok`.
   A method's name may be one, as its symbol is under its type's
   (`Sum`'s `zero`, section 25).
   `Self` names the type an `impl` or a trait is for (sections 13 and
-  14).
+  14), so it cannot be part of the type its `impl` is for.
   `builtin` names the builtins (section 9) and may not name an item or
   a module.
 - Integer literals: decimal `42`, hexadecimal `0x2a`, balanced ternary
