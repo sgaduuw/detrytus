@@ -1,0 +1,285 @@
+# Programs for what the types of a program are, as names.txt has them for
+# its names.
+
+= refused
+struct S { a: Option }
+struct S { a: Option[Word, Word] }
+struct S { a: P[Word] }\nstruct P[A, B] { a: A, b: B }
+struct S { a: P }\nstruct P[A, B] { a: A, b: B }
+struct S { a: S[Word] }
+struct S { a: Option[[Word]] }
+struct S { a: (Word, [Word]) }
+struct S { a: [[Word]; 2] }
+struct S { a: [[Word]] }
+struct S { a: *mut [Word] }
+struct S { a: *const [Word] }
+enum E { A, B { x: Word, y: *mut [Word] } }
+enum E { A, B(Word, *mut [Word]) }
+struct S[T] { a: T }\nimpl S[Self] {}
+struct S[T] { a: T }\ntrait T { type A; }\nimpl T for S[Self::A] { type A = Word; }
+struct B { s: [Word] }\nstruct S { a: [B; 2] }
+struct B { s: [Word] }\nstruct S { a: Vec[B] }
+struct B { s: [Word] }\nstruct S { a: Box[B] }
+struct B { s: [Word] }\nstruct S { a: Vec[Option[(Word, B)]] }
+struct B { s: [Word] }\nenum E { A(Word), C { b: B } }\nstruct S { a: [E; 0] }
+trait T { type A; }\nstruct B { s: [Word] }\nimpl T for Word { type A = B; }\nstruct S[X: T] { x: X::A }\nimpl S[Vec[B]] {}
+struct S { a: S }
+\nstruct S { a: (Word, S) }
+struct S { a: [S; 0] }
+struct S { a: Option[S] }
+enum S { A, B(S) }
+enum S { A, B { s: [Word; 2], t: S } }
+struct A { b: B }\nstruct B { c: C }\nstruct C { b: Option[B] }
+struct H { p: *mut S }\nstruct S { s: S }
+struct S[T] { t: T }\nstruct R { s: S[R] }
+struct S[T] { t: *mut T }\nstruct R { s: S[R] }\nstruct Q { q: (Word, *mut Q, Q) }
+struct S[T] { s: Option[S[(T, T)]] }
+struct S[T] { s: Option[S[Option[T]]] }
+struct S[T] { p: Hold[S[(T, T)]] }\nstruct Hold[T] { p: *mut T }
+struct S[T] { p: Hold[S[Option[T]]] }\nstruct Hold[T] { p: *mut T }
+struct A[T] { b: Hold[B[(T, Word)]] }\nstruct B[T] { a: *mut A[T], h: Hold[A[T]] }\nstruct Hold[T] { p: *mut T }
+trait T { type A; }\nstruct S { a: H[Word] }\nstruct H[X: T] { x: X::A }\nimpl T for Word { type A = S; }
+trait T { type A; }\nstruct S { a: [H[Word]; 2] }\nstruct H[X: T] { x: X::A }\nimpl T for Word { type A = [S; 2]; }
+struct S { a: [Word; 1270932914165] }
+struct S { a: [Tryte; 3812798742493], b: Tryte }
+struct S { a: [[Word; 2000000]; 1000000] }
+struct S { a: [Tryte; 3812798742492], b: Word }
+enum E { A([Tryte; 3812798742493]), B }
+enum E { A([Tryte; 3812798742490], Word), B }
+struct S { a: ([Tryte; 3812798742493], Bit) }\nstruct Bit { b: bool }
+struct S { a: Vec[[DWord; 635466457083]] }
+struct L[T] { t: T, u: [Tryte; 3812798742493] }\nstruct S { a: *mut L[Word] }\nstruct R { a: [L[Word]; 1] }
+#[derive(Eq, Eq)]\nstruct S {}
+#[derive(Eq)]\n#[derive(Clone, Eq)]\nenum S { A }
+#[derive(Ord)]\nstruct S {}
+#[derive(Copy)]\nstruct S {}
+#[derive(Copy, Ord)]\nstruct S {}
+#[derive(Eq, Ord)]\nstruct S { a: Word, b: bool }
+#[derive(Eq, Ord)]\nstruct S { a: () }
+#[derive(Eq, Ord)]\nstruct S { a: *mut Word }
+#[derive(Eq)]\nstruct S { a: Float }
+#[derive(Eq)]\nenum S { A, B(Word, Float) }
+#[derive(Eq)]\nenum S { A, B { a: Word, b: Float } }
+#[derive(Eq)]\nstruct S { a: [(Word, Float); 2] }
+#[derive(Eq)]\nstruct S { a: P }\nstruct P {}
+#[derive(Eq)]\nstruct S { a: A }\nstruct A {}
+#[derive(Eq)]\nstruct S[T] { a: Q[T, P] }\nstruct P {}\n#[derive(Eq)]\nstruct Q[A, B] { a: A, b: B }
+#[derive(Clone)]\nstruct S { a: [Word] }
+#[derive(Eq)]\nstruct S { a: [Word] }
+#[derive(Eq)]\nstruct S { a: [Tryte] }
+#[derive(Eq, Ord)]\nstruct S { a: [Word] }
+#[derive(Eq)]\nstruct S { a: String }
+#[derive(Clone)]\nstruct S { a: String }
+#[derive(Eq)]\nstruct S { a: Vec[Word] }
+#[derive(Clone)]\nstruct S { a: Vec[Word] }
+#[derive(Clone)]\nstruct S { a: Box[Word] }
+#[derive(Clone)]\nstruct S { a: Option[Vec[Word]] }
+#[derive(Copy, Clone)]\nstruct S[T] { a: (T, P) }\n#[derive(Clone)]\nstruct P { a: Word }
+#[derive(Eq)]\nstruct S[T: M] { a: T::A }\ntrait M { type A; }
+trait T {}\nimpl[X] T for Word {}
+trait T {}\nstruct S[A] { a: A }\nimpl[X,\n Y] T for S[X] {}
+trait T { type A; }\nimpl[X: T] T for Option[X::A] { type A = Word; }
+trait T { type A; }\nimpl T for Word { type A = Self::A; }
+trait T { type A; type B; }\nimpl T for Word {\n type A = Option[Self::B];\n type B = (Word, Self::A);\n}
+trait T { type A; }\nimpl[X: T] T for X { type A = X::A; }
+trait T { type A; }\ntrait U { type B; }\nimpl[X: U] T for X { type A = X::B; }\nimpl[X: T] U for X { type B = Option[X::A]; }
+trait T { type A; }\nimpl T for Word { type A = [Word]; }
+trait T {}\nimpl T for Word {}\nimpl T for Word {}
+trait T {}\nimpl T for Word {}\nimpl[X] T for X {}
+trait T {}\nimpl[X] T for (X, Word) {}\nimpl[X] T for (Word, X) {}
+trait T {}\nimpl[X] T for (X, X) {}\nimpl[X] T for (Word, X) {}
+trait T {}\nstruct S[A, B] { a: A, b: B }\nimpl[X] T for S[X, [Word; 2]] {}\nimpl[X] T for S[*mut Tryte, X] {}
+mod a;\npub struct S {}\nimpl a::T for S {} ## a: pub trait T {}\n\nimpl[X] T for X {}
+mod b;\nmod a; ## a: pub trait T {}\n\nimpl[X] T for X {} ## b: use a::T;\npub struct S {}\nimpl T for S {}
+mod a;\nstruct S { a: a::P } ## a: pub struct P { a: P }
+mod a; ## a: \nconst A: Word = true;
+mod a;\nstruct S {}\nimpl a::T for S {} ## a: pub trait T {}\n\nimpl[X] T for Word {}
+mod a;\nstruct S {}\nimpl[X] a::T for S {} ## a: pub trait T {}\n\n\nimpl T for Word {}
+mod a;\nmod b;\nstruct S {}\nimpl a::T for S {} ## a: pub trait T {}\n\n\nimpl[X] T for Word {} ## b: use a::T;\nstruct R {}\nimpl T for R {}
+mod a;\nmod b;\nstruct S {} ## a: \n\npub struct S { a: Option } ## b: struct R {}
+mod a;\nstruct S {}\nimpl a::T for S { type A = Word; } ## a: pub trait T { type A; }\n\nimpl T for Word {\n type A = Self::A; }
+mod a;\nstruct S {}\nimpl a::T for S {\n\n type A = Self::A; } ## a: pub trait T { type A; }\nimpl T for Tryte { type A = Word; }
+trait T { type A; type B; }\nimpl T for Word { type A = Self::B; type B = Word; }\nimpl[X: T] T for X { type A = Word; type B = X::A; }
+trait T { type A; }\ntrait U {}\nimpl[X: T] U for (X, X::A) {}\nimpl[X: T] U for (X, X::A) {}
+trait T { type A; }\nstruct H[X: T] { x: X::A }\nimpl T for Word { type A = H[Word]; }\nstruct R { p: [*mut H[Word]; 2] }
+struct S { a: [Word; -1] }
+struct S { a: [Word; 2 - 3] }
+struct S { a: [Word; f()] }\nfn f() {}
+struct S { a: [Word; true] }
+struct S { a: [Word; N] }\nconst N: Tryte = 2;
+struct S { a: [Word; N] }\nconst N: Float = 2.5;
+struct S { a: [Word; N] }\nstatic N: Word = 2;
+struct S { a: [Word; 1 / 0] }
+struct S { a: [Word; E::A] }\nenum E { A }
+struct S { a: [Word; N] }\nmod a;\nuse a::N; ## a: \npub const N: Word = 1 % 0;
+const A: () = 1;
+const A: (Word, Word) = 1;
+const A: *mut Word = 0 as *mut Word;
+const A: Option[Word] = 1;
+const A: Option = 1;
+const A: [Word; A] = 1;
+const A: Word = A;
+const A: Word = B;\nconst B: Word = C + 1;\nconst C: Word = -A;
+const A: Word = if true { 1 } else { 2 };
+const A: Word = { 1 };
+const A: Word = *1;
+const A: Word = 1 + (2, 3);
+const A: Word = f;\nfn f() {}
+const A: Word = builtin::abs;
+const A: Word = builtin::abs(1);
+const A: Word = S;\nstatic S: Word = 1;
+const A: Word = true || S;\nstatic S: bool = true;
+const A: Word = true;
+const A: bool = 1;
+const A: Trit = 1;
+const A: Word = 1.5;
+const A: Tryte = B;\nconst B: Word = 1;
+const A: Tryte = 9842;
+const A: Tryte = -9842;
+const A: Tryte = '漢';
+const A: Word = 3812798742494;
+const A: DWord = 3812798742494 as DWord;
+const A: Bool = 1;\nstruct Bool {}
+const A: Word = !1;
+const A: bool = !Trit::Pos;
+const A: bool = !1.5;
+const A: bool = -true;
+const A: Word = -(0 as *mut Word);
+const A: Word = 1 << true;
+const A: Word = 1 << (1 as Tryte);
+const A: Word = 1.5 << 1;
+const A: bool = true >> 1;
+const A: bool = 1 && true;
+const A: bool = true || 1;
+const A: bool = Trit::Pos && true;
+const A: bool = true || Trit::Neg;
+const A: bool = true & false;
+const A: bool = true | false;
+const A: Word = 1 + true;
+const A: Word = 1 as Tryte + 1 as Word;
+const A: bool = 1 == true;
+const A: bool = (1 as Tryte) < (1 as Word);
+const A: bool = true + true;
+const A: bool = true < false;
+const A: Trit = true <=> false;
+const A: Trit = Trit::Pos + Trit::Neg;
+const A: Trit = Trit::Pos % Trit::Neg;
+const A: Float = 1.5 % 2.5;
+const A: Float = 1.5 & 2.5;
+const A: bool = (0 as *mut Word) < (0 as *mut Word);
+const A: Trit = 0 as *mut Word <=> 0 as *mut Word;
+const A: Word = 0 as *mut Word - 0 as *mut Word;
+const A: bool = 0 as *mut Word == 0 as *const Word;
+const A: bool = 0 as *mut Word == 0 as *mut Tryte;
+const A: Word = true as Word;
+const A: bool = 1 as bool;
+const A: bool = true as bool;
+const A: Word = 1 as ();
+const A: Word = (1 as E);\nenum E { A }
+const A: Tryte = 1.5 as Tryte;
+const A: Word = (1 as Tryte) as Float as Word;
+const A: Word = (0 as *mut Word) as DWord as Word;
+const A: Word = (1 as Tryte as *mut Word) as Word;
+const A: Word = (0 as *mut Option) as Word;
+const A: Word = 1.5 as Word;
+const A: Word = 1 / 0;
+const A: Word = 1 % (2 - 2);
+const A: Word =\n 1 /\n 0;
+const A: bool = true && 1 / 0 == 1;
+const A: bool = 1.5 < 2.5;
+const A: bool = F == F;\nconst F: Float = 1.5;
+const A: Float = 1;
+const A: Word = 1 + (0 as *const [Word; A]) as Word;
+const A: Word = (0 as *mut (Word, Option[[[Word; 2]; B]])) as Word;\nconst B: Word = -A;
+const A: bool = true || A;
+const A: Word = B + C;\nconst B: Word = 1;\nconst C: Word = D * B;\n\nconst D: Word = 2 + B - C;
+const A: Word = (0 as *const [Word; B - 3]) as Word;\nconst B: Word = 2;
+const A: Word = (0 as *const [Word; F]) as Word;\nconst F: Float = 1.5;
+mod a;\nconst A: Word = a::B; ## a: const C: Word = 1;\npub const B: Word = D;\nconst D: Word = B;
+const A: Word = B;\nconst B: Word = true;
+mod a;\nconst A: Word = a::B; ## a: \n\npub const B: Word =\n true;
+const A: bool = (B + B)\n == (B - B);\nconst B: bool = true;
+const A: bool = (1 && 1)\n == (B - B);\nconst B: bool = true;
+const A: bool = (1 || 1)\n == (B - B);\nconst B: bool = true;
+const A: bool = (99999999999999 < 1)\n == (B - B);\nconst B: bool = true;
+const A: bool = (1 + true)\n == (B - B);\nconst B: bool = true;
+const A: bool = (true + 1)\n == (B - B);\nconst B: bool = true;
+const A: bool = (B)\n == (B - B);\nconst B: bool = true;
+const A: bool = (1.5 % 2.5)\n == (B - B);\nconst B: bool = true;
+const A: bool = (B - B)\n == (1 && 1);\nconst B: bool = true;
+const A: bool = (B - B)\n == (1 + true);\nconst B: bool = true;
+const A: bool = B - B\n == 1;\nconst B: bool = true;
+const A: bool = (1 + 1) == B;\nconst B: bool = true;
+const A: bool = (B + B)\n == !1;\nconst B: bool = true;
+mod a;\nconst A: Word = a::B; ## a: \npub const B: () = 1;
+mod a;\nmod b;\nconst A: Word = a::B; ## a: use b::C;\n\npub const B: Word = C; ## b: \n\n\n\npub const C: Word = C;
+mod a;\nmod b;\nconst A: Word = a::B; ## a: use b::C;\n\npub const B: Word = C; ## b: use a::B;\npub const C: Word = B;
+struct S { a: Option }\nconst A: Word = true;
+struct S { a: [Word; T == E::A] }\nenum E[X] where H[X]: Copy { A, B(X) }\nstruct H[X] { x: X }\nstatic T: E[Word] = E::A;
+const A: Word = C + B;\nconst B: Word = C;\nconst C: Word = (0 as *const [[Word; A]; 2]) as Word;
+const A: Float = 1.5 + 1.5;
+const F: Float = (0 as *const [Word; A]) as Word as Float;\nconst A: Word = B + 1;\nconst B: Word = 2;
+const F: Float = 0 as *const Option[[Word; A]];\nconst A: Word = B + 1;\nconst B: Word = 2;
+const F: Float = (0 as *const [Word; A]) as Word as Float;\nconst A: Word = A;
+const F: Float = 1;\nconst A: Word = true;
+mod a;\nconst F: Float = 1.5;\nconst A: Word = 1; ## a: \n\nconst F: Float = 1.5 + 1.5;
+const A: Float = - - 1.5;
+const A: Float = F;\nconst F: Float = 1.5;
+const A: Float = 1 as Float;
+const A: Float = f();\nfn f() -> Float { 1.5 }
+const A: Float = S;\nstatic S: Float = 1.5;
+const A: bool = false && B;\nconst B: bool = 1 / 0 == 1;
+
+= taken
+struct S { a: Word, b: Tryte, c: Trit, d: bool, e: DWord, f: Float, g: () }
+struct S { a: Tryte, b: Word, c: Tryte }\nstruct R { a: Tryte, s: S, b: Tryte, t: [S; 3] }
+struct S { a: Tryte, b: Tryte }\nstruct R { a: Tryte, s: S, t: (S, S, Tryte), w: (Tryte, Word, bool, bool, bool, bool) }
+enum E { A }\nenum F { A(Tryte), B { a: Trit, b: bool }, C }\nenum G { A(Tryte), B(Word), C(Tryte, Tryte, Word, Tryte) }
+enum E {}\nenum F { A() }\nstruct S {}\nstruct R { e: E, f: F, s: S, w: Word }
+enum E { A(Tryte, DWord, Tryte), B([Tryte; 20]), C([Tryte; 20], *mut E) }\nstruct S { e: [E; 2], f: Option[E] }
+struct S[T] { a: T, b: [T; 2], c: *mut S[T], d: Option[T] }\nstruct R { a: S[Word], b: S[Tryte], c: S[S[()]] }
+struct S { a: [Word], b: [[Tryte; 2]] }\nstruct R { a: Option[S], b: *mut S }
+struct S { a: Vec[S], b: Box[S], c: Option[*mut S] }
+struct S { p: *mut R }\nstruct R { s: [S; 4], q: *const S }
+struct S[T] { a: *mut S[S[Word]], b: T }
+struct S[T] { t: *mut T }\nstruct R { s: S[R], o: Vec[R] }
+struct S { a: [Tryte; 3812798742493] }\nstruct R { a: *mut S, b: Vec[S] }
+struct S { a: [Tryte; 3812798742490], b: Tryte, c: Tryte, d: Tryte }
+struct S[T] { a: [T; 3812798742493], b: T }
+struct S { a: [S2; 0], b: [(); 3812798742493] }\nstruct S2 {}
+#[derive(Copy, Clone, Eq, Ord)]\nstruct S[T] { a: T, b: (Word, [Trit; 2]) }\n#[derive(Eq)]\nstruct R { a: S[bool], p: *mut Float }
+#[derive(Ord, Eq)]\n#[derive(Clone)]\nenum E[T] { A, B(T, E2[T]) }\n#[derive(Clone, Eq, Ord, Copy)]\nenum E2[T] { A { t: T } }
+#[derive(Copy, Clone)]\nstruct S { a: Float, b: bool, c: () , d: *mut Word, e: DWord }
+#[derive(Copy, Clone)]\nstruct S[T] { a: T }\nstruct N {}\nstruct R { a: S[N], b: S[Word] }
+trait T { type A; type B; }\nimpl T for Word { type B = Tryte; type A = Option[Self::B]; }\nstruct S[X: T] { a: X::A, b: X::B }\nstruct R { s: S[Word], t: (S[Word], Tryte) }
+trait T { type A; }\nimpl[X: T] T for Option[X] { type A = (X::A, X); }\nimpl T for Word { type A = bool; }\nstruct S[X: T] { a: X::A }\nstruct R { s: S[Option[Option[Word]]] }
+trait T { type A; }\nimpl[X] T for (X, X) { type A = X; }\nimpl T for (Word, Tryte) { type A = bool; }\nstruct S[X: T] { a: X::A }\nstruct R { s: S[(Word, Tryte)], t: S[(Word, Word)] }
+trait T { type A; }\nimpl T for Word { type A = Word; }\nimpl T for [Word; 2] { type A = DWord; }\nimpl T for [Word; 3] { type A = Trit; }\nimpl T for *mut Word { type A = bool; }\nimpl T for *const Word { type A = (); }\nstruct S[X: T] { a: X::A }\nstruct R { a: S[Word], b: S[[Word; 2]], c: S[[Word; 3]], d: S[*mut Word], e: S[*const Word] }
+trait T {}\nimpl[X] T for (X, Word, X) {}\nimpl[X] T for (Tryte, X, Word) {}\nimpl T for (Word, Word) {}
+trait T {}\ntrait U {}\nimpl T for Word {}\nimpl U for Word {}\nimpl[X] T for [X; 2] {}\nimpl[X] T for [X; 3] {}\nimpl[X] T for *mut X {}\nimpl[X] T for *const X {}
+trait T { type A; }\nimpl T for Word { type A = Word; }\nimpl T for Tryte { type A = Self; }\nstruct S[X] { x: X }\nimpl S[Word] {}\nimpl[X] S[X] {}\nimpl S[Option[Tryte]] {}
+struct S[X] { x: X }\nimpl[X] S[X] { fn f[Y](self, y: Y) {} fn g[Y, Z](self, y: Y, z: Z) {} }
+trait T {}\nstruct S[X] { x: X }\nimpl[X] T for S[X] {}\nimpl[X] T for Vec[X] {}\nimpl[X] T for [X] {}
+trait T { type A; type B; }\nimpl T for Word { type A = Self::B; type B = Word; }\nimpl T for Tryte { type A = Word; type B = Self::A; }
+trait T { type A; }\ntrait U { type B; }\nimpl U for Word { type B = Tryte; }\nimpl T for Word { type A = DWord; }\nstruct S[X: T] { a: X::A }\nstruct R { s: S[Word] }
+trait T { type A; }\nimpl T for Option[Word] { type A = Word; }\nimpl T for Option[Tryte] { type A = Tryte; }\nstruct S[X: T] { a: X::A }\nstruct R { s: S[Option[Tryte]] }
+trait T { type A; }\nimpl[X] T for X { type A = Word; }\nstruct S[X: T] { a: X::A }\nstruct R { s: S[Tryte] }
+trait T { type A; type B; }\ntrait U {}\nimpl[X: T] U for (X, X::A) {}\nimpl[X: T] U for (X, X::B) {}
+trait T { type A; }\ntrait V { type A; }\ntrait U {}\nimpl[X: T] U for (X, X::A) {}\nimpl[X: V] U for (X, X::A) {}
+trait T {}\nimpl[X] T for (X, X) {}\nimpl[X] T for (X, Option[X]) {}
+trait T {}\nimpl[X] T for (Option[X], X) {}\nimpl[X] T for (X, Option[X]) {}
+trait T { type A; }\nstruct H[X: T] { x: X::A }\nimpl T for Word { type A = H[Word]; }\nstruct R { p: *mut H[Word] }
+mod a;\nstruct S { a: a::S, b: a::E } ## a: pub struct S { a: [Word; N] }\npub enum E { A(S) }\nconst N: Word = 2;
+struct S { a: [Word; N + 1], b: [Word; 0], c: [Word; N * M] }\nconst N: Word = M as Word;\nconst M: Word = 3;
+const A: Word = 'a' + 1;\nconst B: Tryte = 'a';\nconst C: Tryte = 1 + 'a';\nconst D: DWord = 1;\nconst E: DWord = 29074868501520029845195084;
+const A: Trit = Trit::Pos;\nconst B: Trit = -A;\nconst C: Trit = Trit::Zero & A | B;\nconst D: bool = A == B;\nconst E: bool = A < B;\nconst F: Trit = A <=> B;
+const A: Word = B + B * C + B;\nconst B: Word = C + C;\nconst C: Word = (0 as *const [Word; D]) as Word + 2;\nconst D: Word = 4;
+const A: Word = C + B;\nconst B: Word = C;\nconst C: Word = 2;
+const A: bool = !false && true;\nconst B: bool = A == false;\nconst C: bool = A != B || 1 / 0 == 1;\nconst D: bool = false && 1 / 0 == 1;\nconst E: bool = !B;
+const A: bool = true && false;\nconst B: bool = true && true;\nconst C: bool = false && true;\nconst D: bool = false && false;\nconst E: bool = true || false;\nconst F: bool = true || true;\nconst G: bool = false || true;\nconst H: bool = false || false;
+const A: bool = 1 == T;\nconst B: bool = 1 + 2 == T;\nconst C: bool = 'a' == T;\nconst D: bool = -1 == T;\nconst E: bool = T == -(1 + 'a');\nconst F: bool = (1 < 2) == (T < 2);\nconst G: bool = 9841 + 1 == T;\nconst T: Tryte = -9841;
+const A: Float = 1.5;\nconst B: Float = -2.5;
+const A: bool = 0 as *mut Word == 1 as *mut Word;\nconst B: Word = 7 as *mut Word as *const Tryte as Word;\nconst C: bool = 0 as *mut Word != 0 as *mut Word;\nconst D: Word = 0 as *mut [Word; A2] as Word;\nconst A2: Word = 3;
+const A: Word = -B;\nconst B: Word = -C - 1;\nconst C: Word = 4;\nconst D: Word = B + B * C;
+const A: Word = 20000 as Tryte as Word;\nconst B: Trit = 5 as Trit;\nconst C: Word = Trit::Neg as Word;\nconst D: Tryte = (Trit::Pos as Tryte) << 2;\nconst E: DWord = 3812798742493 as DWord * 3812798742493 as DWord;
+const A: Word = 1 << B;\nconst B: Word = 3;\nconst C: Tryte = 1 << 8;\nconst D: bool = 1 + 2 == B;\nconst E: bool = B == 1 + 2;\nconst F: Word = -(1 + 2) * B;

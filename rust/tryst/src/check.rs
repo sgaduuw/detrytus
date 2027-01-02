@@ -20,8 +20,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, ClosureId, Derived, EnumLayout, Field, Layout, TRYTE_TRITS, Ty, WORD_TRITS, bad_size,
-    holds_borrow, is_generic, may_give_read_only, name, subst,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, NoLayout, TRYTE_TRITS, Ty, WORD_TRITS,
+    bad_size, holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -305,6 +305,12 @@ impl Typed {
     pub(crate) fn may_give_read_only(&self, ty: &Ty, given: &Ty) -> bool {
         let i = self.impls();
         may_give_read_only(ty, given, &self.adts, &|x| i.normalize(x))
+    }
+
+    /// How much room a value of `ty` takes, or why that is not known.
+    pub fn try_layout(&self, ty: &Ty) -> Result<Layout, NoLayout> {
+        let i = self.impls();
+        self.adts.try_layout(ty, &|x| i.normalize(x))
     }
 
     /// The `impl` of `Drop` for `ty` itself, and its arguments there.

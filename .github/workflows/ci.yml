@@ -60,10 +60,11 @@ jobs:
             rust/tc rust/cli/tests/tryst_asm.rs rust/cli/tests/bare ||
             cargo test --release -p detrytus-cli --test tryst_asm what_the_compiler_writes -- --ignored
       # The same for the compiler in Tryst, as far as there is one: every
-      # program the tests above compiled.
+      # program the tests above compiled. Mostly that is reading the library
+      # again for each. On a slow runner it took 15 minutes on 2027-01-02.
       - name: Test the compiler in Tryst, release
         if: runner.arch == 'X64'
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           CASES: ${{ runner.temp }}/cases
         run: |

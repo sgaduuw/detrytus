@@ -12030,3 +12030,48 @@ shows.
 is declared.** It is an ordinary name, so a type parameter, a `struct` or a
 `use` may have it. Two differences were there, which a reader of both
 compilers found.
+
+### 2027-01-02 · The compiler in Tryst: types and constants
+
+`tryst/compiler/check/` has the first half of what the Rust checker does of
+items (`Checker::program`), in its order: what a struct or an enum holds,
+its size and what it derives, the type each `impl` is for and its
+associated types, and the constants. Bounds, signatures, statics, `Drop`
+and bodies follow.
+
+- **A type is a number.** Each distinct one is held once, so equal types
+  have equal numbers, and what is asked often (its parts, whether a
+  parameter is in it) is kept by that number. The Rust compares trees.
+- **The comparison is one-sided until the checker is whole.** What the
+  Rust takes, the Tryst must take, with every item's line equal and no
+  node's type other than the Rust's, nor one missing in a listed program
+  that has no functions. What the Tryst refuses, the Rust must
+  refuse with the same words at the same line. What only the Rust refuses
+  is a later half's, and the test prints each such message with its count,
+  to be read. `types.txt` has the programs that both must refuse.
+- **Constants come before all else, in both compilers.** So none is asked
+  for from deep in the expression that names it, and a chain of them takes
+  a list, not the stack.
+- **A pass that recurses may take some 4,800 trytes of stack a level; the
+  most any of these takes is 1,150.** MEASURED, at most: 285,000 for a
+  chain of 250 structs that derive, and at 1,000 levels 845,000 for a sum,
+  770,000 for casts and 325,000 for tuples in tuples.
+
+MEASURED, the library included: 740 steps and 18 trytes of heap a line for
+the assembler, 5,589 lines, where resolving its names takes 1,900 steps.
+Of the 4,846 programs the Rust's tests keep, 2,433 have an item this half
+looks at: 1,685 come out alike, 99 are refused alike, and the other 649
+the Rust refuses in a later check. None is refused for another reason.
+
+**The port found three kinds of fault in the Rust,** each fixed there
+first: associated types defined by themselves, bounds not checked where a
+`struct`'s type is written, and constants that name themselves in a length
+or something that is no constant.
+
+**Mutants by rule, as for the names,** showed mostly missing programs: two
+`impl`s whose types differ only within, an error in a module that is not
+the last, a type that meets itself 64 times and one more. Two pieces of
+code nothing needed went. What still lives is an equality of two limits no
+program can hit, a search that only repeats work, or code the other half
+or bodies will use (type variables, `Never`, an error that has to say `the
+prelude's`).

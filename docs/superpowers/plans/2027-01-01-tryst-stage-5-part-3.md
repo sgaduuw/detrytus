@@ -146,8 +146,10 @@ Files: `rust/tryst/src/{types,check,lex,parse,lib}.rs`, `emit/map.rs`, `rust/tc/
 
 ### Task 5: types, constants and items
 
+Two pull requests, in the order the checker goes. First what a type is made of, `impl`s' types and the constants; then bounds, signatures, statics and `Drop`.
+
 - [ ] The table of types, layout, `missing` and `search`, constants, and the part of the expression checker that constants, statics and array lengths use. `check` for items: signatures, fields, constants, statics, traits and impls, derives.
-- [ ] Constants: every operator at the edges of each width, against the Rust's.
+- [x] Constants: every operator at the edges of each width, against the Rust's.
 - [ ] Compared: each item's types and values. Errors only where no body has one, since the Rust checks constants and bodies in one walk.
 
 ### Task 6: bodies
