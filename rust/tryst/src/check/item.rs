@@ -1,11 +1,12 @@
-//! Items (docs/tryst.md section 6): struct and enum fields, signatures,
-//! `main` and tests, statics, function bodies, and constants computed
-//! when first asked for.
+//! Items (docs/tryst.md section 6): constants, computed before all else,
+//! struct and enum fields, signatures, `main` and tests, statics and
+//! function bodies.
 
 use std::cell::RefCell;
 
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
+use crate::resolve::Prim;
 use crate::syntax::TraitItem;
 use crate::types::{as_written, endless, grows_for_ever, inside_itself, no_size};
 
@@ -44,6 +45,21 @@ impl Checker<'_> {
     pub(super) fn program(&mut self) -> R<()> {
         self.known_items();
         let items = &self.p.items;
+        // First, so that none is asked for from deep in what names it: the
+        // stack has room for one expression as deep as they may be. A
+        // `Float` may name others in a cast's type, and no value comes of it.
+        let mut floats = Vec::new();
+        for (i, (_, item)) in items.iter().enumerate() {
+            let Item::Const(c) = item else { continue };
+            if self.const_ty(ItemId(i))? == Ty::Float {
+                floats.push((ItemId(i), c));
+            } else {
+                self.const_value(ItemId(i))?;
+            }
+        }
+        for (id, c) in floats {
+            self.in_item(id, |s| s.float_const(c))?;
+        }
         for i in 0..items.len() {
             self.in_item(ItemId(i), |c| c.adt(ItemId(i)))?;
         }
@@ -99,13 +115,6 @@ impl Checker<'_> {
         for (i, (_, item)) in items.iter().enumerate() {
             let id = ItemId(i);
             match item {
-                Item::Const(c) => {
-                    if self.const_ty(id)? == Ty::Float {
-                        self.in_item(id, |s| s.float_const(c))?;
-                    } else {
-                        self.const_value(id)?;
-                    }
-                }
                 Item::Static(s) => self.in_item(id, |c| c.static_item(id, s))?,
                 Item::Fn(f) => self.in_scope(id, None, |c| {
                     c.function(Def::Fn(id), f.receiver.as_ref(), &f.params, &f.body, f.line)?;
@@ -540,7 +549,10 @@ impl Checker<'_> {
             ExprKind::Path(_) if matches!(self.p.uses.get(&e.id), Some(Def::Variant(..))) => Ok(()),
             ExprKind::Unit => Ok(()),
             _ if float_literal(e) => Ok(()),
-            _ => self.const_eval(e).map(|_| ()),
+            _ => {
+                self.const_shape(e)?;
+                self.const_eval(e).map(|_| ())
+            }
         }
     }
 
@@ -587,7 +599,7 @@ impl Checker<'_> {
             _ if float_literal(e) => Ok(()),
             _ => match literal_parts(self.p, e) {
                 Some(parts) => parts.into_iter().try_for_each(|x| self.const_part(x)),
-                None if self.const_shape(e).is_ok() && !names_local(self.p, e) => {
+                None if self.const_shape(e).is_ok() => {
                     self.const_eval(e).map(|_| ())
                 }
                 None => self.err(
@@ -600,50 +612,60 @@ impl Checker<'_> {
 
     // --- constants -----------------------------------------------------------
 
+    /// A constant's type. Nothing in one that is no constant's is read: it
+    /// may have an array whose length is that very constant.
     pub(super) fn const_ty(&mut self, id: ItemId) -> R<Ty> {
         let Item::Const(c) = &self.p.items[id.0].1 else { unreachable!("a const") };
-        self.in_item(id, |s| {
-            let ty = s.ty(&c.ty)?;
-            match ty {
-                Ty::Bool | Ty::Trit | Ty::Tryte | Ty::Word | Ty::DWord | Ty::Float => Ok(ty),
-                _ => s.err(
-                    c.line,
-                    format!(
-                        "a constant is a bool, a Trit, an integer or a Float, not `{}`: use a `static` for data",
-                        s.show(&ty)
-                    ),
-                ),
-            }
+        self.in_item(id, |s| match s.p.uses.get(&c.ty.id) {
+            Some(Def::Prim(_)) => s.ty(&c.ty),
+            _ => s.err(
+                c.line,
+                "a constant is a bool, a Trit, an integer or a Float: use a `static` for data",
+            ),
         })
     }
 
-    /// A constant's value, computed when first asked for.
-    pub(super) fn const_value(&mut self, id: ItemId) -> R<i128> {
-        if let Some(v) = self.consts.get(&id) {
-            return Ok(*v);
+    /// Computes a constant's value, unless it has one. The constants it
+    /// names come before it, by a list: a chain of them may be as long as
+    /// the program, and the stack is not.
+    fn const_value(&mut self, id: ItemId) -> R<()> {
+        let mut work = vec![id];
+        let mut waiting = HashSet::new();
+        while let Some(&id) = work.last() {
+            if self.consts.contains_key(&id) {
+                work.pop();
+                continue;
+            }
+            let Item::Const(c) = &self.p.items[id.0].1 else { unreachable!("a const") };
+            if waiting.insert(id) {
+                self.const_ty(id)?;
+                self.in_item(id, |s| s.const_shape(&c.value))?;
+                let mut named = Vec::new();
+                self.constants_in(&c.value, &mut named);
+                if let Some(again) = named.iter().find(|d| waiting.contains(d)) {
+                    let Item::Const(c) = &self.p.items[again.0].1 else { unreachable!("a const") };
+                    return self.in_item(*again, |s| {
+                        s.err(c.line, format!("constant `{}` depends on itself", c.name))
+                    });
+                }
+                work.extend(named.into_iter().rev());
+                continue;
+            }
+            let v = self.in_item(id, |s| {
+                let ty = s.const_ty(id)?;
+                s.expect(&c.value, &ty)?;
+                s.const_eval(&c.value)
+            })?;
+            self.consts.insert(id, v);
+            waiting.remove(&id);
         }
-        let Item::Const(c) = &self.p.items[id.0].1 else { unreachable!("a const") };
-        if self.evaluating.contains(&id) {
-            return self.in_item(id, |s| {
-                s.err(c.line, format!("constant `{}` depends on itself", c.name))
-            });
-        }
-        self.evaluating.push(id);
-        let r = self.in_item(id, |s| {
-            let ty = s.const_ty(id)?;
-            s.const_shape(&c.value)?;
-            s.expect(&c.value, &ty)?;
-            s.const_eval(&c.value)
-        });
-        self.evaluating.pop();
-        let v = r?;
-        self.consts.insert(id, v);
-        Ok(v)
+        Ok(())
     }
 
     /// A `Float` constant is a float literal or its negation in stage 1
     /// (R32); it has no entry in `consts`, and lowering reads the literal.
     fn float_const(&mut self, c: &ConstDef) -> R<()> {
+        self.const_shape(&c.value)?;
         self.expect(&c.value, &Ty::Float)?;
         if !float_literal(&c.value) {
             return self.err(c.value.line, FLOAT_COMPUTED);
@@ -653,15 +675,16 @@ impl Checker<'_> {
 
     /// Refuses an expression that cannot be constant, before it is type
     /// checked: an array length is checked while signatures and fields
-    /// are still being made, so a call or a struct literal there must
-    /// never reach them (section 6: literals, constants and operators).
+    /// are still being made, so a call, a struct literal or a static there
+    /// must never reach them (section 6: literals, constants and operators).
     fn const_shape(&self, e: &Expr) -> R<()> {
         match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Char(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Float(_)
-            | ExprKind::Path(_) => Ok(()),
+            ExprKind::Int(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::Float(_) => Ok(()),
+            ExprKind::Path(p) => match self.p.uses[&e.id] {
+                Def::Const(_) => Ok(()),
+                Def::Builtin(b) if b.starts_with("Trit::") => Ok(()),
+                _ => self.err(e.line, format!("`{}` is not a constant", p.join("::"))),
+            },
             ExprKind::Unary { op, expr } if *op != UnOp::Deref => self.const_shape(expr),
             ExprKind::Cast { expr, .. } => self.const_shape(expr),
             ExprKind::Binary { lhs, rhs, .. } => {
@@ -672,18 +695,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The value of a checked constant expression.
-    pub(super) fn const_eval(&mut self, e: &Expr) -> R<i128> {
-        let mut deps = Vec::new();
-        self.const_deps(e, &mut deps);
-        for d in deps {
-            // A Float constant has no value here: eval_const refuses the
-            // use, at its line.
-            let Item::Const(c) = &self.p.items[d.0].1 else { unreachable!("a const") };
-            if self.types.get(&c.ty.id) != Some(&Ty::Float) {
-                self.const_value(d)?;
-            }
-        }
+    /// The value of a checked constant expression. What it names has one.
+    pub(super) fn const_eval(&self, e: &Expr) -> R<i128> {
         let env = ConstEnv {
             uses: &self.p.uses,
             types: &self.types,
@@ -693,22 +706,43 @@ impl Checker<'_> {
         eval_const(e, &env)
     }
 
-    /// The constants an expression names, where eval_const would look.
-    fn const_deps(&self, e: &Expr, out: &mut Vec<ItemId>) {
+    /// The constants a constant expression names, those in the lengths of
+    /// its casts' types too. Not a `Float`: it has no value here, and
+    /// eval_const refuses the use, at its line.
+    fn constants_in(&self, e: &Expr, out: &mut Vec<ItemId>) {
         match &e.kind {
             ExprKind::Path(_) => {
-                if let Some(Def::Const(c)) = self.p.uses.get(&e.id) {
-                    out.push(*c);
+                if let Some(Def::Const(id)) = self.p.uses.get(&e.id)
+                    && let Item::Const(c) = &self.p.items[id.0].1
+                    && self.p.uses.get(&c.ty.id) != Some(&Def::Prim(Prim::Float))
+                {
+                    out.push(*id);
                 }
             }
-            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
-                self.const_deps(expr, out)
+            ExprKind::Unary { expr, .. } => self.constants_in(expr, out),
+            ExprKind::Cast { expr, ty } => {
+                self.constants_in(expr, out);
+                self.constants_in_type(ty, out);
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                self.const_deps(lhs, out);
-                self.const_deps(rhs, out);
+                self.constants_in(lhs, out);
+                self.constants_in(rhs, out);
             }
             _ => {}
+        }
+    }
+
+    fn constants_in_type(&self, ty: &TypeExpr, out: &mut Vec<ItemId>) {
+        match &ty.kind {
+            TypeKind::Unit | TypeKind::Path(_) => {}
+            TypeKind::Generic(_, tys) | TypeKind::Tuple(tys) => {
+                tys.iter().for_each(|t| self.constants_in_type(t, out))
+            }
+            TypeKind::Array(t, n) => {
+                self.constants_in_type(t, out);
+                self.constants_in(n, out);
+            }
+            TypeKind::Slice(t) | TypeKind::Ptr { to: t, .. } => self.constants_in_type(t, out),
         }
     }
 
@@ -736,16 +770,6 @@ fn literal_parts<'e>(p: &Program, e: &'e Expr) -> Option<Vec<&'e Expr>> {
         }
         ExprKind::Path(_) if matches!(def(e), Some(Def::Variant(..))) => Some(Vec::new()),
         _ => None,
-    }
-}
-
-/// Whether `e`, an expression of constant shape, names a local.
-fn names_local(p: &Program, e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Path(_) => matches!(p.uses.get(&e.id), Some(Def::Local(_))),
-        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => names_local(p, expr),
-        ExprKind::Binary { lhs, rhs, .. } => names_local(p, lhs) || names_local(p, rhs),
-        _ => false,
     }
 }
 

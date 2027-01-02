@@ -191,3 +191,38 @@ fn a_deep_chain_of_aggregate_temporaries_runs() {
     );
     assert_eq!(exit_within(src, 120), Ok(990));
 }
+
+/// Constants computed for one another's sake, however many, and in the
+/// types of one another's casts while the sum around the cast is checked.
+#[test]
+fn chains_of_constants_compile() {
+    let chain = |n: usize, link: &dyn Fn(usize) -> String| {
+        let links: String =
+            (0..n).map(|i| format!("const K{i}: Word = {};\n", link(i + 1))).collect();
+        format!("{links}const K{n}: Word = 1;\nfn main() -> Word {{ K0 }}")
+    };
+    assert_eq!(exit_within(chain(20_000, &|next| format!("K{next} + 1")), 120), Ok(20_001));
+    let sum = " + 1".repeat(990);
+    let cast = |next| format!("(0 as *const [Word; K{next}]) as Word{sum}");
+    assert_eq!(exit_within(chain(20, &cast), 120), Ok(990));
+}
+
+/// A constant declared after the code that names it, both as deep as they
+/// may be.
+#[test]
+fn a_deep_constant_named_deep_in_code_before_it_compiles() {
+    let sum = " + 1".repeat(985);
+    for src in [
+        format!("fn main() -> Word {{ [1; K][0]{sum} }}\nconst K: Word = 1{sum};"),
+        format!(
+            "static T: Word = (0 as *const [Word; K]) as Word{sum};
+             fn main() -> Word {{ T + 1 }}\nconst K: Word = 1{sum};"
+        ),
+        format!(
+            "struct S {{ a: *const [Word; (0 as *const [Word; K]) as Word{sum}] }}
+             fn main() -> Word {{ 986 }}\nconst K: Word = 1{sum};"
+        ),
+    ] {
+        assert_eq!(exit_within(src, 120), Ok(986));
+    }
+}

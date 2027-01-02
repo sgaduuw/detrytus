@@ -49,7 +49,6 @@ impl Checker<'_> {
                             &format!("constant `{name}`, a `{}`,", self.show(&ct)),
                         );
                     }
-                    self.const_value(*c)?;
                 }
                 Some(Def::Variant(t, _)) => {
                     if !is_adt(ty, *t) {
