@@ -5,13 +5,14 @@
 // Before each source is a line with its length, and 1 if it is another
 // file of the same program or 0 for a new one. The disk's task is 0 to
 // write the tokens, the tree and a walk of it, a line each, or what is
-// refused; and 1 only to measure. Task 2 is another: programs.tst.
+// refused; and 1 only to measure. Tasks 2 and 3 are others: programs.tst.
 
 mod cost;
 mod names;
 mod programs;
 mod tokens;
 mod tree;
+mod types;
 
 use asm::text;
 use cost::heap;
@@ -50,7 +51,7 @@ fn main() {
     let Ok(source) = disk.read(name[..]) else { panic("no first file"); };
     let s = source[..];
     let end: [Tryte; 1] = [-9841];
-    if disk.task == 2 {
+    if disk.task >= 2 {
         programs::programs(inout disk, name[..], s, inout out);
         out.write(end[..]);
         out.finish();

@@ -39,7 +39,7 @@ impl Case {
 
     /// A case TRYST_CASES kept: none if it is no program, or has a file
     /// outside its directory.
-    fn kept(case: &str) -> Option<Case> {
+    pub fn kept(case: &str) -> Option<Case> {
         let mut out = Case::default();
         let mut rest = case;
         while let Some((line, after)) = rest.split_once('\n') {
@@ -78,9 +78,9 @@ fn name(item: &Item) -> String {
 }
 
 /// The library's files in order, each a name and a text.
-type Library = [(&'static str, String)];
+pub type Library = [(&'static str, String)];
 
-fn whole() -> Vec<(&'static str, String)> {
+pub fn whole() -> Vec<(&'static str, String)> {
     LIBRARY.iter().map(|&(f, text)| (f, text.to_string())).collect()
 }
 
@@ -154,18 +154,25 @@ fn small() -> Vec<(&'static str, String)> {
     LIBRARY.iter().map(|&(f, _)| (f, text(f).to_string())).collect()
 }
 
+/// Gives a program another library than the real one. How many nodes it
+/// then has.
+pub fn put_library(modules: &mut [LoadedModule], library: &Library) -> u32 {
+    let own = modules.len() - library.len();
+    let mut next_id = modules[own - 1].ast.next_expr_id;
+    for (m, (_, text)) in modules[own..].iter_mut().zip(library) {
+        m.ast = parsed(text, next_id).unwrap_or_else(|e| panic!("{e:?} in {text}"));
+        next_id = m.ast.next_expr_id;
+    }
+    next_id
+}
+
 /// What `bare/programs.tst` should write of a program.
 fn expected(root: &Path, crates: &[(String, PathBuf)], library: &Library) -> String {
     match files(root, crates) {
         // After these are the host's own words.
         Err(e) => format!("{e}\n").replace(" (os error 2)", ""),
         Ok(mut modules) => {
-            let own = modules.len() - library.len();
-            let mut next_id = modules[own - 1].ast.next_expr_id;
-            for (m, (_, text)) in modules[own..].iter_mut().zip(library) {
-                m.ast = parsed(text, next_id).unwrap_or_else(|e| panic!("{e:?} in {text}"));
-                next_id = m.ast.next_expr_id;
-            }
+            let next_id = put_library(&mut modules, library);
             let mut out = String::new();
             for m in &modules {
                 let items: String = m.ast.items.iter().map(name).collect();
@@ -191,9 +198,15 @@ struct Cost {
     last: String,
 }
 
-/// Compares some programs in one run. Gives what each cost, and the most
-/// heap one took, or what is wrong.
-fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String> {
+/// Runs `bare/programs.tst` for some programs, its task being `task`. What
+/// it wrote, and what `rust` made of each: of its root's path and its
+/// crates'.
+pub fn run_all<T>(
+    task: usize,
+    cases: &[Case],
+    library: &Library,
+    rust: impl Fn(&Path, &[(String, PathBuf)]) -> T,
+) -> Result<(String, Vec<T>), String> {
     // With no link in it, as the disk has none.
     let dir = std::env::temp_dir().canonicalize().unwrap();
     let dir = dir.join(format!("front-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -218,12 +231,12 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String
         for (name, path) in &crates {
             entries[0].1.push_str(&format!("{name}\n{}\n", path.display()));
         }
-        want.push(expected(Path::new(&root), &crates, library));
+        want.push(rust(Path::new(&root), &crates));
     }
     std::fs::remove_dir_all(&dir).unwrap();
 
     let entries: Vec<_> = entries.iter().map(|(n, t)| (trytes(n), trytes(t))).collect();
-    let mut head = vec![2, entries.len(), 1];
+    let mut head = vec![task, entries.len(), 1];
     head.extend(entries.iter().flat_map(|(n, t)| [n.len(), t.len()]));
     let mut data = words(&head);
     data.extend(trytes("/"));
@@ -232,6 +245,13 @@ fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String
     let steps = 1_000_000_000 + 100_000_000 * cases.len() as u64 + 20_000 * data.len() as u64;
     let limits = Limits { blocks: 20 * blocks + 20, pages: 100 * blocks + 400, steps };
     let (text, ..) = program().run(data, limits)?;
+    Ok((text, want))
+}
+
+/// Compares some programs in one run. Gives what each cost, and the most
+/// heap one took, or what is wrong.
+fn compare(cases: &[Case], library: &Library) -> Result<(Vec<Cost>, u64), String> {
+    let (text, want) = run_all(2, cases, library, |root, crates| expected(root, crates, library))?;
     let mut got = text.as_str();
     let mut costs = Vec::new();
     for (case, want) in cases.iter().zip(want) {
@@ -441,6 +461,15 @@ fn every_program() {
 #[test]
 #[ignore = "slow without optimisation"]
 fn the_repositorys() {
+    for case in &own_programs() {
+        let (costs, heap) =
+            compare(std::slice::from_ref(case), &whole()).unwrap_or_else(|e| panic!("{e}"));
+        println!("{}: {:?} steps, {heap} trytes", case.root, costs[0].steps);
+    }
+}
+
+/// The repository's own, the largest last.
+pub fn own_programs() -> Vec<Case> {
     let tryst = root().join("tryst");
     let mut files = Vec::new();
     super::files_in(&tryst, &mut files);
@@ -455,21 +484,25 @@ fn the_repositorys() {
         ("asm", "asm/lib.tst"),
         ("disk", "asm/bare/disk.tst"),
         ("front", "compiler/front/lib.tst"),
+        ("check", "compiler/check/lib.tst"),
         ("back", "compiler/back/lib.tst"),
     ];
-    for (main, count) in
-        [("asm/bare/main.tst", 1), ("compiler/bare/front.tst", 3), ("compiler/bare/main.tst", 4)]
-    {
+    let of = |(main, count): (&str, usize)| {
         let crates = crates[..count].iter().map(|(n, p)| (n.to_string(), p.to_string())).collect();
-        let case = Case { files: files.clone(), crates, root: main.into() };
-        let (costs, heap) = compare(&[case], &whole()).unwrap_or_else(|e| panic!("{e}"));
-        println!("{main}: {:?} steps, {heap} trytes", costs[0].steps);
-    }
+        Case { files: files.clone(), crates, root: main.into() }
+    };
+    [("asm/bare/main.tst", 1), ("compiler/bare/front.tst", 4), ("compiler/bare/main.tst", 5)]
+        .map(of)
+        .into()
 }
 
 /// The programs of one part of names.txt.
 fn listed(part: &str) -> Vec<Case> {
-    let (_, list) = include_str!("names.txt").split_once(&format!("= {part}\n")).unwrap();
+    listed_in(include_str!("names.txt"), part)
+}
+
+pub fn listed_in(list: &str, part: &str) -> Vec<Case> {
+    let (_, list) = list.split_once(&format!("= {part}\n")).unwrap();
     let lines = list.lines().take_while(|l| !l.is_empty());
     let case = |line: &str| {
         let line = line.replace("\\n", "\n");
@@ -514,22 +547,25 @@ fn resolved_names() {
     names_of("taken", true);
 }
 
+/// A program with `mid` in as many `open` and `close` as the parser takes.
+pub fn deepest(open: &str, mid: &str, close: &str, text: impl Fn(&str) -> String) -> String {
+    let of = |n: usize| text(&format!("{}{mid}{}", open.repeat(n), close.repeat(n)));
+    let (mut good, mut bad) = (1, 1001);
+    while bad - good > 1 {
+        let n = (good + bad) / 2;
+        if parsed(&of(n), 0).is_ok() { good = n } else { bad = n }
+    }
+    of(good)
+}
+
 /// Bodies and types as deep as a tree may be.
 #[test]
 #[ignore = "slow without optimisation"]
 fn deep_names() {
     let around = |open: &str, mid: &str, close: &str| {
-        // The most levels the parser takes.
-        let of = |n: usize| {
-            let nested = format!("{}{mid}{}", open.repeat(n), close.repeat(n));
-            format!("struct S {{ a: Word }}\nfn f(x: Word) {{ {nested}; }}\n")
-        };
-        let (mut good, mut bad) = (1, 1001);
-        while bad - good > 1 {
-            let n = (good + bad) / 2;
-            if parsed(&of(n), 0).is_ok() { good = n } else { bad = n }
-        }
-        Case::of(&[("main.tst", &of(good))], &[])
+        let text =
+            |nested: &str| format!("struct S {{ a: Word }}\nfn f(x: Word) {{ {nested}; }}\n");
+        Case::of(&[("main.tst", &deepest(open, mid, close, text))], &[])
     };
     let cases: Vec<Case> = [
         around("", "x", " + x"),
@@ -563,31 +599,33 @@ fn deep_names() {
 
 /// Good programs with one or two names put in another's place. SEED,
 /// in the environment, gives other ones.
+pub fn misnamed(good: &[Case], count: usize) -> Vec<Case> {
+    let seed = std::env::var("SEED").map_or(1, |s| s.parse().unwrap());
+    let mut random = Random(seed);
+    let is_name = |p: &str| p.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let one = |_| {
+        let mut case = good[random.below(good.len())].clone();
+        let texts: Vec<String> = case.files.iter().map(|(_, t)| t.clone()).collect();
+        let names: Vec<&str> =
+            texts.iter().flat_map(|t| pieces(t)).filter(|p| is_name(p)).collect();
+        for _ in 0..1 + random.below(2) {
+            let (_, text) = &mut case.files[random.below(texts.len())];
+            let mut parts = pieces(text);
+            let places: Vec<usize> = (0..parts.len()).filter(|&i| is_name(parts[i])).collect();
+            if !places.is_empty() {
+                parts[random.of(&places)] = random.of(&names);
+                *text = parts.concat();
+            }
+        }
+        case
+    };
+    (0..count).map(one).collect()
+}
+
 #[test]
 #[ignore = "slow without optimisation"]
 fn many_misnamed() {
-    let seed = std::env::var("SEED").map_or(1, |s| s.parse().unwrap());
-    let mut random = Random(seed);
-    let good = listed("taken");
-    let is_name = |p: &str| p.starts_with(|c: char| c.is_alphabetic() || c == '_');
-    let all: Vec<Case> = (0..4000)
-        .map(|_| {
-            let mut case = good[random.below(good.len())].clone();
-            let texts: Vec<String> = case.files.iter().map(|(_, t)| t.clone()).collect();
-            let names: Vec<&str> =
-                texts.iter().flat_map(|t| pieces(t)).filter(|p| is_name(p)).collect();
-            for _ in 0..1 + random.below(2) {
-                let (_, text) = &mut case.files[random.below(texts.len())];
-                let mut parts = pieces(text);
-                let places: Vec<usize> = (0..parts.len()).filter(|&i| is_name(parts[i])).collect();
-                if !places.is_empty() {
-                    parts[random.of(&places)] = random.of(&names);
-                    *text = parts.concat();
-                }
-            }
-            case
-        })
-        .collect();
+    let all = misnamed(&listed("taken"), 4000);
     let library = small();
     let runs: Vec<&[Case]> = all.chunks(50).collect();
     let resolved = AtomicUsize::new(0);

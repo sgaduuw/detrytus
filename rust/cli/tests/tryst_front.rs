@@ -17,6 +17,8 @@ mod names;
 #[path = "front/programs.rs"]
 mod programs;
 mod random;
+#[path = "front/types.rs"]
+mod types;
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ fn program() -> &'static Program {
         let crates = [
             ("asm", "asm/lib.tst"),
             ("front", "compiler/front/lib.tst"),
+            ("check", "compiler/check/lib.tst"),
             ("disk", "asm/bare/disk.tst"),
         ];
         let crates = crates.map(|(name, path)| (name.to_string(), tryst.join(path)));
@@ -208,10 +211,16 @@ fn compare_all(mut programs: Vec<Sources>) {
 
 #[test]
 fn the_crates_own_tests() {
-    let crates = [("asm".to_string(), root().join("tryst/asm/lib.tst"))];
+    let at = |path| root().join("tryst").join(path);
+    let (front, check) = (at("compiler/front/lib.tst"), at("compiler/check/lib.tst"));
+    let crates = [("asm".to_string(), at("asm/lib.tst")), ("front".to_string(), front.clone())];
+    own_tests(&front, &crates[..1]);
+    own_tests(&check, &crates);
+}
+
+fn own_tests(lib: &Path, crates: &[(String, PathBuf)]) {
     let options = detrytus_tryst::Options { tests: true, ..Default::default() };
-    let lib = root().join("tryst/compiler/front/lib.tst");
-    let output = detrytus_tryst::compile_with(&lib, &crates, &options)
+    let output = detrytus_tryst::compile_with(lib, crates, &options)
         .unwrap_or_else(|e| panic!("does not compile: {e}"));
     let mut machine = Machine::with_harts(400, 1, 1);
     for (addr, tryte) in detrytus_asm::assemble(&output.assembly, None).unwrap().trytes {

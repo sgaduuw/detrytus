@@ -3,6 +3,7 @@
 // own name is the library's directory.
 
 use asm::text;
+use check::checker::check;
 use cost::heap;
 use cost::steps;
 use disk::Disk;
@@ -13,6 +14,7 @@ use front::load::load;
 use front::paths::NO_PATH;
 use front::resolve::resolve;
 use names::names;
+use types::types;
 
 fn line(list: [Tryte], inout at: Word) -> String {
     let start = at;
@@ -37,10 +39,10 @@ fn modules(p: Program, inout out: String) {
     write(inout out, "{} nodes\n", p.tree.nodes.len());
 }
 
-// After each program is a line with the steps it took to load it, and if
-// it loads to resolve its names. The heap is the
-// most there was of it. What goes to the disk goes over the files, so that
-// waits until all are read.
+// After each program is a line with the steps it took to load it, if it
+// loads to resolve its names, and if they are right to check its types. The
+// heap is the most there was of it. What goes to the disk goes over the
+// files, so that waits until all are read.
 pub fn programs(inout disk: Disk, library: [Tryte], list: [Tryte], inout disk_out: Out) {
     let before = heap();
     let mut out = String::new();
@@ -59,12 +61,20 @@ pub fn programs(inout disk: Disk, library: [Tryte], list: [Tryte], inout disk_ou
         let mut costs = format("= {}", spent);
         match done {
             Ok(p) => {
-                modules(p, inout out);
+                if disk.task == 2 { modules(p, inout out); }
                 let start = steps();
                 let found = resolve(p);
                 write(inout costs, " {}", steps() - start);
                 match found {
-                    Ok(d) => names(p, d, inout out),
+                    Ok(d) => if disk.task == 2 { names(p, d, inout out); } else {
+                        let start = steps();
+                        let found = check(p, d);
+                        write(inout costs, " {}", steps() - start);
+                        match found {
+                            Ok(c) => { let mut c = c; types(inout c, p, inout out); }
+                            Err(e) => write(inout out, "{}\n", e),
+                        }
+                    },
                     Err(e) => write(inout out, "{}\n", e),
                 }
             }
