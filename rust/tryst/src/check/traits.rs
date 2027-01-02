@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::infer::Inst;
 use super::*;
 use crate::syntax::TraitItem;
-use crate::types::{At, Derived, missing, search};
+use crate::types::{At, Derived, any_part, missing, search};
 
 /// How deep a bound may lead through impls' own bounds before it is taken
 /// as not holding: `impl[T: A] B for T` and `impl[T: B] A for T` would
@@ -35,6 +35,15 @@ pub(crate) fn bounded(
 /// Whether a bound or a derive of `k` gives `d` too.
 pub(crate) fn implies(k: Derived, d: Derived) -> bool {
     k == d || matches!((k, d), (Derived::Ord, Derived::Eq) | (Derived::Copy, Derived::Clone))
+}
+
+/// An associated type as its `impl` gives it.
+struct Given<'a> {
+    imp: ItemId,
+    tr: ItemId,
+    name: &'a str,
+    ty: Ty,
+    line: usize,
 }
 
 impl Checker<'_> {
@@ -222,21 +231,12 @@ impl Checker<'_> {
     /// element or a variant, not behind a pointer. Such a type is never
     /// `Clone`, since a copy of a cell is a second cell.
     pub(super) fn holds_cell(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Array(t, _) | Ty::Slice(t) => self.holds_cell(t),
-            Ty::Tuple(ts) => ts.iter().any(|t| self.holds_cell(t)),
-            Ty::Adt(id, args) => {
-                if Some(*id) == self.unsafe_cell {
-                    return true;
-                }
-                self.adts
-                    .variants(*id)
-                    .iter()
-                    .flatten()
-                    .any(|f| self.holds_cell(&self.normalize(&subst(&f.ty, args))))
-            }
-            _ => false,
-        }
+        let at = |t: &Ty| match t {
+            Ty::Adt(id, _) if Some(*id) == self.unsafe_cell => At::Found(()),
+            Ty::Closure(..) => At::Past,
+            _ => At::Held,
+        };
+        matches!(search(ty, &self.adts, &|x| self.normalize(x), &at), Ok(Some(())))
     }
 
     // --- impls -----------------------------------------------------------------
@@ -267,19 +267,59 @@ impl Checker<'_> {
                 self.impl_self.insert(ItemId(i), ty);
             }
         }
-        for (i, (_, item)) in self.p.items.iter().enumerate() {
-            let Item::Impl(imp) = item else { continue };
-            let id = ItemId(i);
-            let mut given = Vec::new();
+        // None is put in before all are known to end.
+        let mut given = Vec::new();
+        for info in &self.p.impls {
+            let id = info.item;
+            let Item::Impl(imp) = &self.p.items[id.0].1 else { unreachable!("an impl") };
+            self.impl_assoc.insert(id, Vec::new());
             for a in &imp.assoc_types {
                 let ty = self.in_item(id, |c| {
                     let ty = c.ty(&a.ty)?;
                     c.no_borrow(&ty, "an associated type", a.line)?;
                     Ok(ty)
                 })?;
-                given.push((a.name.clone(), ty));
+                if let Some(tr) = info.trait_ {
+                    given.push(Given { imp: id, tr, name: &a.name, ty, line: a.line });
+                }
             }
-            self.impl_assoc.insert(id, given);
+        }
+        self.assoc_types_end(&given)?;
+        for g in given {
+            self.impl_assoc.get_mut(&g.imp).expect("an impl").push((g.name.to_string(), g.ty));
+        }
+        Ok(())
+    }
+
+    /// Refuses an associated type that its own definition needs: putting
+    /// in what it is would never end. What leads back is a projection on
+    /// the `impl`'s whole type, any other being on a smaller one: `Self::A`,
+    /// of the same `impl`, or in an `impl` for every `T` also `T::A`, which
+    /// another such `impl` may give.
+    fn assoc_types_end(&self, given: &[Given]) -> R<()> {
+        let every = |g: &Given| matches!(self.impl_self[&g.imp], Ty::Param(..));
+        let needs = |a: &Given, b: &Given| {
+            (a.imp == b.imp || every(a) && every(b))
+                && any_part(&a.ty, &|t| {
+                    matches!(t, Ty::Assoc(of, tr, i) if **of == self.impl_self[&a.imp]
+                        && *tr == b.tr && self.impls().assoc_name(*tr, *i) == b.name)
+                })
+        };
+        for (start, a) in given.iter().enumerate() {
+            let mut reached = vec![start];
+            let mut next = 0;
+            while let Some(&at) = reached.get(next) {
+                if needs(&given[at], a) {
+                    let message = format!("`{}` is defined by itself, so it is no type", a.name);
+                    return Err(Error::new(&self.p.meta[a.imp.0].file, a.line, message));
+                }
+                for (b, to) in given.iter().enumerate() {
+                    if needs(&given[at], to) && !reached.contains(&b) {
+                        reached.push(b);
+                    }
+                }
+                next += 1;
+            }
         }
         Ok(())
     }

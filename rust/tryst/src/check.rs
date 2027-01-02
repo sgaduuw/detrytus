@@ -10,6 +10,7 @@
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use detrytus_asm::csr_name;
@@ -19,8 +20,8 @@ use crate::consts::fits;
 use crate::resolve::{Def, ItemId, LocalId, PRELUDE, Path, Program};
 use crate::syntax::*;
 use crate::types::{
-    Adts, ClosureId, Derived, EnumLayout, Field, Layout, NoLayout, SIZE_MOST, TRYTE_TRITS, Ty,
-    WORD_TRITS, holds_borrow, is_generic, may_give_read_only, name, subst,
+    Adts, ClosureId, Derived, EnumLayout, Field, Layout, TRYTE_TRITS, Ty, WORD_TRITS, bad_size,
+    holds_borrow, is_generic, may_give_read_only, name, subst,
 };
 
 /// The largest nine-trit table `tlut` takes (isa.md 7.5).
@@ -331,6 +332,12 @@ impl Typed {
         crate::types::endless(ty, &self.adts, &|x| i.normalize(x))
     }
 
+    /// Why `ty` is refused for its size (`types::bad_size`).
+    pub(crate) fn bad_size(&self, ty: &Ty, sound: &RefCell<HashSet<Ty>>) -> Option<String> {
+        let i = self.impls();
+        bad_size(ty, &self.adts, &|x| i.normalize(x), sound, &|t| name(t, &self.program))
+    }
+
     /// The element of an array in `ty` that holds a borrow, which no
     /// collection may (section 26).
     pub(crate) fn collected_borrow(&self, ty: &Ty) -> Option<Ty> {
@@ -351,11 +358,6 @@ impl Typed {
 
     // The layouts lowering reads, each field's projections made the types
     // their `impl`s give: the one way fields are laid out and read.
-
-    pub(crate) fn try_layout(&self, ty: &Ty) -> Result<Layout, NoLayout> {
-        let i = self.impls();
-        self.adts.try_layout(ty, &|x| i.normalize(x))
-    }
 
     pub(crate) fn layout(&self, ty: &Ty) -> Layout {
         let i = self.impls();
@@ -434,6 +436,8 @@ struct Checker<'p> {
     locals: Vec<Option<LocalTy>>,
     sigs: HashMap<Def, Sig>,
     adts: Adts,
+    /// The types found not to contain themselves (`types::inside_itself`).
+    sized: RefCell<HashSet<Ty>>,
     consts: HashMap<ItemId, i128>,
     /// Constants being evaluated, to catch one that needs itself.
     evaluating: Vec<ItemId>,
@@ -495,6 +499,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         locals: vec![None; p.locals.len()],
         sigs: HashMap::new(),
         adts: Adts::default(),
+        sized: RefCell::default(),
         consts: HashMap::new(),
         evaluating: Vec::new(),
         statics: HashMap::new(),
@@ -821,17 +826,10 @@ impl Checker<'_> {
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
-        // A generic type's size is its instances' (lowering's).
-        let impls = self.impls();
-        let size = self.adts.try_layout(ty, &|x| impls.normalize(x));
-        if !is_generic(ty) && size == Err(NoLayout::TooLarge) {
-            return Err(Error::new(
-                file,
-                line,
-                format!("`{}` is larger than a word can count, {SIZE_MOST} trytes", self.show(ty)),
-            ));
+        match bad_size(ty, &self.adts, &|x| self.normalize(x), &self.sized, &|t| self.show(t)) {
+            Some(message) => Err(Error::new(file, line, message)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Refuses moving a non-Copy value out of an array or slice element,
