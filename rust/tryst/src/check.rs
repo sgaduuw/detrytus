@@ -441,8 +441,6 @@ struct Checker<'p> {
     /// The types found not to contain themselves (`types::inside_itself`).
     sized: RefCell<HashSet<Ty>>,
     consts: HashMap<ItemId, i128>,
-    /// Constants being evaluated, to catch one that needs itself.
-    evaluating: Vec<ItemId>,
     statics: HashMap<ItemId, Ty>,
     methods: HashMap<ExprId, Def>,
     /// Immutable locals declared without a value (`let y: T;`), which a
@@ -516,7 +514,6 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         adts: Adts::default(),
         sized: RefCell::default(),
         consts: HashMap::new(),
-        evaluating: Vec::new(),
         statics: HashMap::new(),
         methods: HashMap::new(),
         deferred: HashSet::new(),

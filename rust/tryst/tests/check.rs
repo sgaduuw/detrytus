@@ -164,6 +164,78 @@ fn const_wraps() {
     refused("fn f(x: Word) -> Word { x }\nconst Y: Word = f(1);", "not a constant");
 }
 
+/// However it is named, and in an operand nothing evaluates.
+#[test]
+fn a_constant_does_not_depend_on_itself() {
+    for (value, other) in [
+        ("A", "1"),
+        ("B", "A"),
+        ("1 + (0 as *const [Word; A]) as Word", "1"),
+        ("(0 as *const [[Word; B]; 2]) as Word", "A"),
+        ("(0 as *mut (Word, Option[[[Word; 2]; B]])) as Word", "-A"),
+    ] {
+        let text = format!("const A: Word = {value};\nconst B: Word = {other};");
+        refused(&text, "main.tst:1: constant `A` depends on itself");
+    }
+    refused("const A: bool = true || A;", "constant `A` depends on itself");
+    checked("const A: Word = B + B * C + B;\nconst B: Word = C + C;\nconst C: Word = 2;");
+    checked("const A: Word = C + B;\nconst B: Word = C;\nconst C: Word = 2;");
+}
+
+/// A `Float` constant may name, in a cast's type, one declared after it.
+#[test]
+fn a_float_constant_names_a_later_constant_in_a_length() {
+    for a in ["1", "B + 1"] {
+        let rest = format!("const A: Word = {a};\nconst B: Word = 2;");
+        refused(
+            &format!("const F: Float = (0 as *const [Word; A]) as Word as Float;\n{rest}"),
+            "main.tst:1: computing a `Float`",
+        );
+        refused(
+            &format!("const F: Float = 0 as *const Option[[Word; A]];\n{rest}"),
+            "main.tst:1: expected `Float`, found",
+        );
+    }
+    refused(
+        "const F: Float = (0 as *const [Word; A]) as Word as Float;\nconst A: Word = A;",
+        "constant `A` depends on itself",
+    );
+}
+
+/// A static's initialiser is held to what a constant's is.
+#[test]
+fn a_static_in_an_operand_nothing_evaluates_is_refused() {
+    refused("static T: Word = 1;\nconst A: bool = true || T == 1;", "`T` is not a constant");
+    refused("static T: Word = 1;\nstatic A: bool = true || T == 1;", "`T` is not a constant");
+}
+
+/// Nothing in any other type is read: an array's length may be that very
+/// constant.
+#[test]
+fn a_constant_is_of_a_primitive_type() {
+    let not = "main.tst:1: a constant is a bool, a Trit, an integer or a Float: use a `static` for";
+    for ty in
+        ["[Word; A]", "[Word; B]", "()", "*mut Word", "(Word, Word)", "E", "Option", "Vec[Word]"]
+    {
+        refused(&format!("const A: {ty} = 1;\nconst B: [Word; A] = 1;\nenum E {{ A }}"), not);
+    }
+    refused("const B: Word = 1;\nconst A: [Word; A] = B;", "main.tst:2: a constant is a bool");
+}
+
+/// What a constant names is looked at before its type, which for a length
+/// is asked for while the types of the program are still being read.
+#[test]
+fn a_constant_names_only_constants() {
+    let e = "enum E[X] where H[X]: Copy { A, B(X) }\nstruct H[X] { x: X }\n";
+    let length = |l: &str| format!("{e}static T: E[Word] = E::A;\nstruct S {{ a: [Word; {l}] }}");
+    refused(&length("T == E::A"), "main.tst:4: `T` is not a constant");
+    refused(&length("E::A"), "main.tst:4: `E::A` is not a constant");
+    refused("fn f() {}\nconst A: Word = -f;", "main.tst:2: `f` is not a constant");
+    refused("static F: Float = 1.5;\nconst A: Float = F;", "main.tst:2: `F` is not a constant");
+    refused("fn f() -> Float { 1.0 }\nconst A: Float = f();", "not a constant expression");
+    checked("const A: Trit = Trit::Pos;\nconst B: Float = -1.5;");
+}
+
 #[test]
 fn unsafe_needed() {
     refused("fn f(p: *const Word) -> Word { *p }", "dereferencing a raw pointer needs `unsafe`");
@@ -717,6 +789,8 @@ fn float_constants_are_literals() {
         "const F: Float = 1.5;\nfn f(x: Float) -> Word { match x { F => 1, _ => 0 } }",
         "a Float constant cannot be a pattern",
     );
+    // Where it is used, not where it is declared.
+    refused("const F: Float = 1.5;\nconst A: Word = F as Word;", "main.tst:2: computing a `Float`");
 }
 
 #[test]
