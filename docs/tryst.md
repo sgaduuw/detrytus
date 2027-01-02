@@ -1093,7 +1093,11 @@ one); an instantiated function is an ordinary function under abi.md. Two
 instantiations never share code or a symbol, so `Option[Tryte]`,
 `Option[[Word; 5]]` and `Option[Pair[Word, bool]]` are three layouts
 side by side. A bound that an instantiation fails is reported at the
-call that made it, naming the type and the bound, never later.
+call that made it, naming the type and the bound, never later. A type
+that is written out has its struct's or enum's bounds checked where it
+is written, behind a pointer too. So where `Map[K: Ord]` is declared,
+`Map[K]` needs `K: Ord` in scope: an `impl` for it is `impl[K: Ord]
+Map[K]`.
 
 **Limits.** Each of these is reported at the call that makes the
 instance, and each is a limit of this compiler, not of the language:
@@ -2442,7 +2446,9 @@ These are refused:
 - `Drop` on a `Copy` type, or `#[derive(Copy)]` or `#[derive(Clone)]`
   on a type with one: a copy would be dropped too;
 - an `impl` for some instances of a type only, `impl Drop for
-  Pair[Word]`: write `impl[T] Drop for Pair[T]`;
+  Pair[Word]`: write `impl[T] Drop for Pair[T]`. Its bounds are those
+  the type is declared with, `impl[K: Ord] Drop for Map[K]` for a
+  `struct Map[K: Ord]`, and no others;
 - `Drop` on a type that holds a borrow, or on an instance that does:
   its `drop` would read the borrow at the end of the block, after the
   last use the exclusivity check goes by (section 26);

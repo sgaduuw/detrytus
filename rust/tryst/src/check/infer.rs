@@ -269,6 +269,22 @@ impl Checker<'_> {
         Ok(args)
     }
 
+    /// Refuses the struct or enum `id` written at `args` unless its bounds
+    /// hold of them, with the bounds in scope.
+    pub(super) fn meets_bounds(&mut self, id: ItemId, args: &[Ty], line: usize) -> R<()> {
+        let args: Vec<Ty> = args.iter().map(|a| self.normalize(a)).collect();
+        let inst = Inst {
+            shown: self.p.items[id.0].0.last().expect("a named item").clone(),
+            item: id,
+            method: None,
+            open: (0..args.len() as u32).collect(),
+            args: args.clone(),
+            mark: self.vars.len(),
+        };
+        self.check_fn_bounds(&inst, &args, line)?;
+        self.check_bounds(&inst, &args, line)
+    }
+
     /// The name of parameter `i` of `item`, as written; `Self` past a
     /// trait's own.
     pub(super) fn param_name(&self, item: ItemId, i: u32) -> String {

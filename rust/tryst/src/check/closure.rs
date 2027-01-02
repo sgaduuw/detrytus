@@ -84,7 +84,10 @@ impl<'p> Checker<'p> {
         let p: &'p Program = self.p;
         for b in &p.fn_bounds {
             let Def::TypeParam(item, i) = b.param else { unreachable!("a type parameter") };
-            let sig = self.in_item(b.owner, |c| c.bound_sig(&b.bound))?;
+            let sig = self.in_item(b.owner, |c| {
+                c.body.method = b.method;
+                c.bound_sig(&b.bound)
+            })?;
             self.fn_bounds.push(FnBoundTy {
                 owner: b.owner,
                 method: b.method,
