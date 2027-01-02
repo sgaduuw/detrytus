@@ -8,6 +8,7 @@
 // refused; and 1 only to measure. Task 2 is another: programs.tst.
 
 mod cost;
+mod names;
 mod programs;
 mod tokens;
 mod tree;

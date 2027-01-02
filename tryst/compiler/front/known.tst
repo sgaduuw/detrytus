@@ -126,9 +126,13 @@ pub const PRINTLN: Word = 134;          // println
 pub const EPRINT: Word = 135;           // eprint
 pub const EPRINTLN: Word = 136;         // eprintln
 
-// From here on, the registers.
+// The registers.
 const ZERO: Word = 137;                 // zero
-const LAST: Word = 178;                 // s8
+const S8: Word = 178;                   // s8
+
+// Then what `builtin::` reaches.
+const ABS: Word = 179;                  // abs
+const CSRR: Word = 226;                 // csrr
 
 pub fn names() -> Names {
     let mut n = Names::new();
@@ -142,6 +146,10 @@ pub fn names() -> Names {
     n.all("debug_assert debug_assert_eq format write print println eprint eprintln");
     n.all("zero fp gp tp ra sp r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13");
     n.all("a0 a1 a2 a3 a4 a5 t0 t1 t2 t3 t4 t5 t6 s0 s1 s2 s3 s4 s5 s6 s7 s8");
+    n.all("abs min max divr remr tmul tsum tcons tany tabs tlut tex tins lzt tzt nzt");
+    n.all("band bor bxor bsh sys fsqrt fma fmin fmax fclass fround trits float lr sc");
+    n.all("cas amoswap amoadd amomin amomax amotlut load store addr addr_mut take put");
+    n.all("copy size slice bsum csrr");
     n
 }
 
@@ -149,7 +157,14 @@ pub fn is_keyword(n: Word) -> bool { n >= AS && n <= DYN }
 
 pub fn is_built_in(n: Word) -> bool { n >= BOOL && n <= EPRINTLN }
 
-pub fn is_register(n: Word) -> bool { n >= ZERO && n <= LAST }
+pub fn is_prim(n: Word) -> bool { n >= BOOL && n <= FLOAT }
+
+// Whether it writes: these may be hidden, as a name of the prelude is.
+pub fn is_form(n: Word) -> bool { n >= FORMAT && n <= EPRINTLN }
+
+pub fn is_builtin(n: Word) -> bool { n >= ABS && n <= CSRR }
+
+pub fn is_register(n: Word) -> bool { n >= ZERO && n <= S8 }
 
 pub fn is_punct(n: Word) -> bool { n >= SHL_SET && n <= HASH || n == DOT }
 
@@ -163,5 +178,5 @@ fn each_has_its_number() {
     assert_eq(n.find("#"), HASH);
     assert_eq(n.find("Fn"), CALLS);
     assert_eq(n.find("_"), UNDERSCORE);
-    assert_eq(n.len(), LAST + 1);
+    assert_eq(n.len(), CSRR + 1);
 }

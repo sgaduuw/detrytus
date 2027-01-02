@@ -128,7 +128,7 @@ fn prelude_names() -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-fn is_public(item: &Item) -> bool {
+pub fn is_public(item: &Item) -> bool {
     match item {
         Item::Trait(t) => t.public,
         Item::Fn(f) => f.public,

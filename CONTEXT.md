@@ -11980,3 +11980,53 @@ MEASURED, the library included: the assembler is 5,573 lines, which take
 runs some 3 M steps a second, so the real one takes seven seconds to
 read, for every program. With it the new tests took 340 s. The real one is
 read in the optimised run.
+
+### 2027-01-01 · The compiler in Tryst: what names stand for
+
+`tryst/compiler/front/resolve.tst` and the files it names find what
+`rust/tryst/src/resolve.rs` finds, and refuse what it refuses, in its
+order.
+
+- **What a node stands for is in one list by node** (`Defs.nodes`), the
+  uses and the bindings both, where the Rust has a map for each: no node
+  is both. What few nodes have (a closure's locals, a guard's copies, the
+  type before a projection) is in ordered maps.
+- **An item's number is its place in the tree,** `mod`s and `use`s
+  counted, where the Rust numbers what is left without them. The
+  comparison translates. A type parameter's number is its place among all
+  the program's, not its item and its place there.
+- **A name is looked up by a number that holds the module and whether it
+  is a type or a value,** in the same kind of table as the paths'.
+- **The walk of the bodies recurses, as the Rust's does.** MEASURED: a
+  chain of 1,000, as deep as a tree may be, takes 565,000 trytes of a
+  stack of 4.8 M, 565 a level, where the parser takes none for it. What
+  nests otherwise takes 79,000 at most. So a later pass that recurses has
+  some 4,800 trytes for a level.
+
+MEASURED, the library included: 1,900 steps and some 80 trytes of heap a
+line for the assembler, 1,970 and as much for the front end's own test
+program. That is a seventh of what reading the files takes. With it the
+front end holds some 250 trytes a line, of the 900 allowed.
+
+**The cases the Rust's tests keep have one library in common, and that was
+nearly all of the work:** 16 M steps to read it for a program of three
+lines. In `every_program` those of one file have a library that declares
+every name of the real one with nothing in it, which takes the 3,752
+programs from more than eight minutes to 72 s. It has to keep the
+signature of an `extern fn`, which a program may declare too, and which of
+a trait's functions have a body. Without that it refused 44 good programs,
+and as both compilers did, nothing showed it: so the test now asks the
+Rust about each with the real library too.
+
+**Mutants made by rule, not by choice, showed what the list lacked:** each
+comparison turned, each condition made true and false, each `?` and many
+statements taken out, 929 in all, of which 65 lived. Much of it was an
+error in something nested that nothing else repeats: in the first of two
+alternatives, a `struct`'s own parameters, the body of a `while let`. With
+programs for those 21 live, which by reading change nothing a program
+shows.
+
+**What neither the list nor the random programs had: `Self` as a name that
+is declared.** It is an ordinary name, so a type parameter, a `struct` or a
+`use` may have it. Two differences were there, which a reader of both
+compilers found.

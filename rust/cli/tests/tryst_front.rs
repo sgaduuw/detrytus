@@ -12,6 +12,8 @@
 //!         --test tryst_front -- --ignored --nocapture
 
 mod bare;
+#[path = "front/names.rs"]
+mod names;
 #[path = "front/programs.rs"]
 mod programs;
 mod random;
@@ -262,8 +264,8 @@ fn some_files() {
 }
 
 /// The constants of `known.tst` are the numbers its lists give: each word
-/// stands beside its constant, or is a keyword's name. The last are the
-/// registers, which have none.
+/// stands beside its constant, or is a keyword's name. After them
+/// are the registers and the built-in functions.
 #[test]
 fn the_known_numbers() {
     let path = root().join("tryst/compiler/front/known.tst");
@@ -278,10 +280,11 @@ fn the_known_numbers() {
         let word = word.trim().strip_prefix("// ").map_or(name.to_lowercase(), str::to_string);
         Some((number.parse().ok()?, word))
     });
-    let (words, registers) = words.split_at(112);
-    assert_eq!(constants.collect::<Vec<_>>(), words);
+    let (first, rest) = words.split_at(112);
+    let (registers, builtins) = rest.split_at(42);
+    assert_eq!(constants.collect::<Vec<_>>(), first);
     assert!(registers.iter().all(|(_, r)| detrytus_core::isa::reg_number(r).is_some()));
-    assert_eq!(registers.len(), 42);
+    assert!(builtins.iter().map(|(_, b)| b).eq(detrytus_tryst::resolve::BUILTINS));
 }
 
 /// Forms that are easy to get wrong. The second tryte of a wide character

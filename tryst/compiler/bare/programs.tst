@@ -11,6 +11,8 @@ use front::load::Crate;
 use front::load::Program;
 use front::load::load;
 use front::paths::NO_PATH;
+use front::resolve::resolve;
+use names::names;
 
 fn line(list: [Tryte], inout at: Word) -> String {
     let start = at;
@@ -35,7 +37,8 @@ fn modules(p: Program, inout out: String) {
     write(inout out, "{} nodes\n", p.tree.nodes.len());
 }
 
-// After each program is a line with the steps it took. The heap is the
+// After each program is a line with the steps it took to load it, and if
+// it loads to resolve its names. The heap is the
 // most there was of it. What goes to the disk goes over the files, so that
 // waits until all are read.
 pub fn programs(inout disk: Disk, library: [Tryte], list: [Tryte], inout disk_out: Out) {
@@ -53,11 +56,21 @@ pub fn programs(inout disk: Disk, library: [Tryte], list: [Tryte], inout disk_ou
         let start = steps();
         let done = load(inout disk, root[..], crates[..], library);
         let spent = steps() - start;
+        let mut costs = format("= {}", spent);
         match done {
-            Ok(p) => modules(p, inout out),
+            Ok(p) => {
+                modules(p, inout out);
+                let start = steps();
+                let found = resolve(p);
+                write(inout costs, " {}", steps() - start);
+                match found {
+                    Ok(d) => names(p, d, inout out),
+                    Err(e) => write(inout out, "{}\n", e),
+                }
+            }
             Err(e) => write(inout out, "{}\n", e),
         }
-        write(inout out, "= {}\n", spent);
+        write(inout out, "{}\n", costs);
     }
     write(inout disk_out, "{}heap {}", out, heap() - before);
 }
