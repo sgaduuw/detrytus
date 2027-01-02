@@ -26,7 +26,10 @@ impl Checker<'_> {
         // One drop function serves every instance, so the `impl` holds of
         // the type at any arguments, and asks only what the type does.
         let own = self.own_type(id);
-        if self.in_scope(id, None, |c| Ok(c.lacking(&own, drop).is_some()))? {
+        // A bound on `drop` itself is never the type's.
+        let on_method = self.p.where_bounds.iter().any(|w| w.owner == imp && w.method.is_some())
+            || self.p.fn_bounds.iter().any(|b| b.owner == imp && b.method.is_some());
+        if on_method || self.in_scope(id, None, |c| Ok(c.lacking(&own, drop).is_some()))? {
             let params = self.p.type_params.get(&id).map_or(&[][..], Vec::as_slice);
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             let list = names.join(", ");

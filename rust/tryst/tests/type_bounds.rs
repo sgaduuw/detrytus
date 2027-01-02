@@ -158,3 +158,120 @@ fn a_type_with_bounds_can_be_dropped() {
         "`Drop` is for every `O`, not only some: write `impl[F] Drop for O[F]`",
     );
 }
+
+// --- what is in scope ---
+
+const ONE: &str = "trait One { type A; fn f() -> Word { 7 } } struct P { x: Word } \
+    impl One for P { type A = Word; } struct S[T] { x: T } struct Z[T: One] { b: T } ";
+
+/// A bound on `drop` itself makes the `impl` one for only some instances.
+#[test]
+fn a_bound_on_the_drop_method_is_refused() {
+    for body in [
+        "T: One { T::f(); }",
+        "T: One { let z: Option[T::A] = None; }",
+        "T: Copy { let a = self.x; }",
+    ] {
+        let src = format!(
+            "{ONE}\nimpl[T] Drop for S[T] {{ fn drop(inout self) where {body} }}\n\
+             fn main() -> Word {{ let s = S {{ x: Vec[Word]::new() }}; 2 }}"
+        );
+        let (line, e) = refused_at(&src);
+        assert!(line == 2 && e.contains("`Drop` is for every `S`, not only some"), "{line}: {e}");
+    }
+}
+
+/// A `where` bound in scope on a type that is not a parameter counts.
+#[test]
+fn a_bound_in_scope_on_a_whole_type_holds_where_a_type_is_written() {
+    let src = format!(
+        "{ONE} impl[T: Copy] One for S[T] {{ type A = Word; }}
+         struct O[T] where S[T]: One {{ a: T }}
+         impl[T] O[T] where S[T]: One {{ fn g(self) -> Word {{ 5 }} }}
+         impl[T] Drop for O[T] where S[T]: One {{ fn drop(inout self) {{}} }}
+         fn main() -> Word {{ let o = O {{ a: 1 }}; o.g() }}"
+    );
+    assert_eq!(exit(&src), 5);
+}
+
+/// The type a trait's method promises can be written in the `impl`.
+#[test]
+fn an_impl_can_write_what_its_trait_method_bounds() {
+    let src = format!(
+        "{ONE} impl[A: One, B: One] One for (A, B) {{ type A = Word; }}
+         trait It {{ type Item; fn zs(self, x: *const Z[Self::Item]) -> Word where Self::Item: One; }}
+         impl[T] It for S[T] {{ type Item = (T, T);
+             fn zs(self, x: *const Z[(T, T)]) -> Word where (T, T): One {{ 3 }} }}
+         fn main() -> Word {{ let s = S {{ x: P {{ x: 1 }} }}; s.zs(0 as *const Z[(P, P)]) }}"
+    );
+    assert_eq!(exit(&src), 3);
+}
+
+/// An `impl` for every `T` gives a parameter the trait.
+#[test]
+fn an_impl_for_every_type_gives_a_parameter_the_bound() {
+    let src = "trait One { fn f() -> Word { 7 } } impl[T] One for T {} struct Z[T: One] { b: T }
+         struct H[T] { z: Z[T] }
+         fn k[T](x: Z[T]) -> Word { 3 }
+         fn main() -> Word { k(Z { b: 1 }) }";
+    assert_eq!(exit(src), 3);
+}
+
+/// Nothing of an associated type is known when it is first written.
+#[test]
+fn a_deferred_projection_is_read_once_impls_are_known() {
+    let src = format!(
+        "{ONE} trait Two {{ type B; type C; }} struct Q {{}}
+         impl Two for Q {{ type C = *const Z[Self::B]; type B = P; }}
+         fn main() -> Word {{ 3 }}"
+    );
+    assert_eq!(exit(&src), 3);
+}
+
+#[test]
+fn a_method_s_fn_bound_is_in_its_scope() {
+    let src = format!(
+        "{ONE} impl[T] S[T] {{ fn a(self) -> Word {{ 1 }}
+             fn k[F: Fn(*const Z[T]) -> Word](self, f: F) -> Word where T: One {{ f(0 as *const Z[T]) }} }}
+         fn main() -> Word {{ let s = S {{ x: P {{ x: 1 }} }}; s.k(fn(z) 4) }}"
+    );
+    assert_eq!(exit(&src), 4);
+}
+
+#[test]
+fn a_trait_method_s_where_clause_is_in_its_scope() {
+    let src = format!(
+        "{ONE} trait Three {{}} impl[T: One] Three for Z[T] {{}}
+         trait It {{ type Item; fn a(self) -> Word {{ 1 }}
+             fn k(self) -> Word where Self: One, Z[Self]: Three {{ 4 }} }}
+         impl It for P {{ type Item = Word; }}
+         fn main() -> Word {{ let p = P {{ x: 1 }}; p.k() }}"
+    );
+    assert_eq!(exit(&src), 4);
+}
+
+/// Nor does an `Fn` bound on `drop` itself.
+#[test]
+fn an_fn_bound_on_the_drop_method_is_refused() {
+    refused(
+        "struct O[F] { f: F }
+         impl[F] Drop for O[F] { fn drop(inout self) where F: Fn(Word) -> Word {} }"
+            .replace('\n', " ")
+            .as_str(),
+        "`Drop` is for every `O`, not only some",
+    );
+}
+
+/// The same bounds in scope count for a call.
+#[test]
+fn a_call_takes_what_the_bounds_in_scope_give() {
+    let src = format!(
+        "{ONE} impl[T: Copy] One for S[T] {{ type A = Word; }}
+         trait All {{ fn g() -> Word {{ 4 }} }} impl[T] All for T {{}}
+         fn one[T: One](x: *const T) -> Word {{ T::f() }}
+         fn all[T: All](x: *const T) -> Word {{ T::g() }}
+         fn k[T](x: *const T, y: *const S[T]) -> Word where S[T]: One {{ one(y) + all(x) }}
+         fn main() -> Word {{ k(0 as *const Word, 0 as *const S[Word]) }}"
+    );
+    assert_eq!(exit(&src), 11);
+}

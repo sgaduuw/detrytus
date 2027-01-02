@@ -83,14 +83,16 @@ impl Checker<'_> {
     }
 
     fn lacking_at(&self, ty: &Ty, tr: ItemId, depth: usize) -> Option<(Ty, ItemId)> {
+        // A bound in scope may be on any type: `where S[T]: One`.
+        if self.body.bounds.contains(&(ty.clone(), tr)) {
+            return None;
+        }
         if let Some(&d) = self.known.get(&tr) {
             return self.lacks_known(ty, d).map(|part| (part, self.known_trait(d)));
         }
         match ty {
             Ty::Never => None,
-            Ty::Param(..) | Ty::Assoc(..) | Ty::Var(_) => {
-                (!self.body.bounds.contains(&(ty.clone(), tr))).then(|| (ty.clone(), tr))
-            }
+            Ty::Var(_) => Some((ty.clone(), tr)),
             _ if depth > BOUND_DEPTH => Some((ty.clone(), tr)),
             _ => match self.impl_for(tr, ty) {
                 None => Some((ty.clone(), tr)),
