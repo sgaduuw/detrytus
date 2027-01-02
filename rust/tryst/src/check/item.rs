@@ -2,6 +2,8 @@
 //! `main` and tests, statics, function bodies, and constants computed
 //! when first asked for.
 
+use std::cell::RefCell;
+
 use super::*;
 use crate::consts::{ConstEnv, FLOAT_COMPUTED, const_fn, eval_const};
 use crate::syntax::TraitItem;
@@ -50,9 +52,10 @@ impl Checker<'_> {
             .collect();
         // Before any size is asked for. Of an associated type nothing is
         // known yet: `fits_memory` asks again.
+        let sound = RefCell::default();
         for &(i, _) in &types {
             let ty = self.own_type(ItemId(i));
-            if let Some(Ty::Adt(id, _)) = inside_itself(&ty, &self.adts, &as_written) {
+            if let Some(Ty::Adt(id, _)) = inside_itself(&ty, &self.adts, &as_written, &sound) {
                 let (path, item) = &items[id.0];
                 let file = &self.p.meta[id.0].file;
                 return Err(Error::new(file, item_line(item), no_size(&path.join("::"))));

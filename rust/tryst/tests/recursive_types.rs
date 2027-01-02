@@ -178,6 +178,54 @@ fn an_associated_type_defined_by_itself_is_refused() {
     says_at(5, &one(" T for P", "type A = Self::B;\ntype B = Self::B;"), &format!("`B` {ITSELF}"));
 }
 
+/// Of a type that has every `impl`, each may lead to the next.
+#[test]
+fn impls_for_every_type_that_define_each_other_are_refused() {
+    let traits = "trait One { type A; } trait Two { type A; } trait Three { type C; }";
+    for (ring, line) in [
+        ("impl[T: Two] One for T { type A = T::A; }\nimpl[T: One] Two for T { type A = T::A; }", 3),
+        (
+            "impl[T: Two] One for T { type A = *const S[T::A]; }
+             impl[T: One] Two for T { type A = [T::A; 2]; }",
+            3,
+        ),
+        (
+            "impl[T: Two] One for T { type A = T::A; }
+             impl[T: Three] Two for T { type A = T::C; }
+             impl[T: One] Three for T { type C = T::A; }",
+            3,
+        ),
+        // The first leads into the ring of the others.
+        (
+            "impl[T: Two] One for T { type A = T::A; }
+             impl[T: Three] Two for T { type A = T::C; }
+             impl[T: Two] Three for T { type C = T::A; }",
+            4,
+        ),
+    ] {
+        for user in ["fn k[T: One](x: *const T::A) {} fn main() {}", "fn main() {}"] {
+            says_at(
+                line,
+                &format!("struct S[T] {{ a: T }} {traits}\n{ring}\n{user}"),
+                &format!("`A` {ITSELF}"),
+            );
+        }
+    }
+}
+
+/// One of the same name in another trait is another type.
+#[test]
+fn an_associated_type_named_as_the_one_it_is_compiles() {
+    exits(
+        "trait One { type A; } trait Two { type A; type B; }
+         impl One for Word { type A = Tryte; }
+         impl[T: One] Two for T { type A = Self::B; type B = T::A; }
+         struct Z[T: Two] { a: T::A }
+         fn main() -> Word { let z: Z[Word] = Z { a: 5 }; z.a as Word }",
+        5,
+    );
+}
+
 #[test]
 fn associated_types_that_name_others_compile() {
     exits(
@@ -213,6 +261,17 @@ fn a_struct_that_contains_itself_through_an_associated_type_is_refused() {
     ] {
         says_at(4, &format!("{Z}\n{user}"), "`Z[P]` contains itself, so it has no size");
     }
+    // Named is the one that does, not what holds it.
+    says(
+        "trait One { type A; } struct P {} struct Q {} struct Z[T: One] { a: T::A }
+         impl One for P { type A = Z[P]; } impl One for Q { type A = Z[P]; }
+         fn k(z: Z[Q]) {} fn main() {}",
+        "`Z[P]` contains itself",
+    );
+    says(
+        "struct S[T] { a: T } struct N[T] { n: S[N[(T, T)]] } fn main() {}",
+        "`N` contains itself",
+    );
     // By way of another, and one that grows.
     says(
         "trait One { type A; } enum E { V(Word) } struct Z[T: One] { a: T::A }

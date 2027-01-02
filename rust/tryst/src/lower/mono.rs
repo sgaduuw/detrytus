@@ -11,6 +11,7 @@
 //! trait method called on a known type is the `impl`'s method, or the
 //! trait's default body at that type when the `impl` leaves it out.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::Error;
@@ -705,9 +706,10 @@ fn no_size(t: &Typed, inst: &Instance) -> Option<(String, usize)> {
         return None;
     }
     let b = body(t, inst.def)?;
+    let sound = RefCell::default();
     let refused = |ty: &Ty| {
         let ty = concrete(t, inst, ty);
-        t.bad_size(&ty).or_else(|| {
+        t.bad_size(&ty, &sound).or_else(|| {
             // The checker has asked it of each type that is not generic.
             (any_part(&ty, &|x| matches!(x, Ty::Adt(_, args) if !args.is_empty()))
                 && t.endless(&ty))

@@ -5,6 +5,7 @@
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::check::Sig;
@@ -393,49 +394,62 @@ impl<R> Search<'_, R> {
 /// not through a pointer: met again inside itself, or taken to grow without
 /// end as `Search` does. One that `ty` only names, behind a pointer or as
 /// an argument, counts: what has such a pointer may ask for its size.
-pub(crate) fn inside_itself(ty: &Ty, adts: &Adts, norm: Norm) -> Option<Ty> {
+/// `sound` has the types found to have none such in them, to be kept from
+/// one question to the next while `adts` and `norm` stay as they are.
+pub(crate) fn inside_itself(
+    ty: &Ty,
+    adts: &Adts,
+    norm: Norm,
+    sound: &RefCell<HashSet<Ty>>,
+) -> Option<Ty> {
     let found = std::cell::OnceCell::new();
     any_part(ty, &|t| {
-        held_again(t, adts, norm, &mut Vec::new(), &mut HashSet::new())
+        held_again(t, adts, norm, &mut Vec::new(), &mut sound.borrow_mut())
             .is_some_and(|x| found.set(x).is_ok())
     });
     found.into_inner()
 }
 
 /// The walk of `inside_itself` over what a value of `ty` is made of: `path`
-/// has the structs and enums it is inside, `done` those it is through.
+/// has the structs and enums it is inside, each with its `parts`.
 fn held_again(
     ty: &Ty,
     adts: &Adts,
     norm: Norm,
-    path: &mut Vec<Ty>,
-    done: &mut HashSet<Ty>,
+    path: &mut Vec<(Ty, usize)>,
+    sound: &mut HashSet<Ty>,
 ) -> Option<Ty> {
-    let fields: Vec<Ty> = match ty {
-        Ty::Array(t, _) => return held_again(t, adts, norm, path, done),
-        Ty::Tuple(ts) => return ts.iter().find_map(|t| held_again(t, adts, norm, path, done)),
-        Ty::Adt(id, args) if !done.contains(ty) => {
-            if path.contains(ty) {
-                return Some(ty.clone());
-            }
-            let size = parts(ty);
-            let of =
-                |id: ItemId| path.iter().filter(move |t| matches!(t, Ty::Adt(i, _) if *i == id));
-            let smaller = of(*id).filter(|t| parts(t) < size).count();
-            if smaller > DEPTH || smaller > 0 && size > PARTS {
-                // It grows: named is the first that came back, as it was.
-                let twice = |t: &&Ty| matches!(t, Ty::Adt(i, _) if of(*i).count() > 1);
-                return Some(path.iter().find(twice).unwrap_or(ty).clone());
-            }
-            adts.variants(*id).iter().flatten().map(|f| norm(&subst(&f.ty, args))).collect()
-        }
+    let (id, args) = match ty {
+        Ty::Array(t, _) => return held_again(t, adts, norm, path, sound),
+        Ty::Tuple(ts) => return ts.iter().find_map(|t| held_again(t, adts, norm, path, sound)),
+        Ty::Adt(id, args) if !sound.contains(ty) => (*id, args),
         // What a closure keeps is a type in the code it is written in.
         _ => return None,
     };
-    path.push(ty.clone());
-    let found = fields.iter().find_map(|f| held_again(f, adts, norm, path, done));
+    if path.iter().any(|(t, _)| t == ty) {
+        return Some(ty.clone());
+    }
+    let size = parts(ty);
+    let is = |t: &Ty, id: ItemId| matches!(t, Ty::Adt(i, _) if *i == id);
+    let smaller = path.iter().filter(|(t, n)| is(t, id) && *n < size).count();
+    if smaller > DEPTH || smaller > 0 && size > PARTS {
+        // It grows: named is the first that came back, as it was.
+        let twice = |t: &Ty| match t {
+            Ty::Adt(i, _) => path.iter().filter(|(t, _)| is(t, *i)).count() > 1,
+            _ => false,
+        };
+        return Some(path.iter().map(|(t, _)| t).find(|t| twice(t)).unwrap_or(ty).clone());
+    }
+    path.push((ty.clone(), size));
+    let found = adts
+        .variants(id)
+        .iter()
+        .flatten()
+        .find_map(|f| held_again(&norm(&subst(&f.ty, args)), adts, norm, path, sound));
     path.pop();
-    done.insert(ty.clone());
+    if found.is_none() {
+        sound.insert(ty.clone());
+    }
     found
 }
 
@@ -449,9 +463,10 @@ pub(crate) fn bad_size(
     ty: &Ty,
     adts: &Adts,
     norm: Norm,
+    sound: &RefCell<HashSet<Ty>>,
     name: &dyn Fn(&Ty) -> String,
 ) -> Option<String> {
-    if let Some(t) = inside_itself(ty, adts, norm) {
+    if let Some(t) = inside_itself(ty, adts, norm, sound) {
         return Some(no_size(&name(&t)));
     }
     // A generic type's size is its instances' (lowering's).

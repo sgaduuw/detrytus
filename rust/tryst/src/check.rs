@@ -10,6 +10,7 @@
 //! Public only for the crate's integration tests (tests/), which test it
 //! directly; not a stable interface. `compile` is the entry.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use detrytus_asm::csr_name;
@@ -332,9 +333,9 @@ impl Typed {
     }
 
     /// Why `ty` is refused for its size (`types::bad_size`).
-    pub(crate) fn bad_size(&self, ty: &Ty) -> Option<String> {
+    pub(crate) fn bad_size(&self, ty: &Ty, sound: &RefCell<HashSet<Ty>>) -> Option<String> {
         let i = self.impls();
-        bad_size(ty, &self.adts, &|x| i.normalize(x), &|t| name(t, &self.program))
+        bad_size(ty, &self.adts, &|x| i.normalize(x), sound, &|t| name(t, &self.program))
     }
 
     /// The element of an array in `ty` that holds a borrow, which no
@@ -435,6 +436,8 @@ struct Checker<'p> {
     locals: Vec<Option<LocalTy>>,
     sigs: HashMap<Def, Sig>,
     adts: Adts,
+    /// The types found not to contain themselves (`types::inside_itself`).
+    sized: RefCell<HashSet<Ty>>,
     consts: HashMap<ItemId, i128>,
     /// Constants being evaluated, to catch one that needs itself.
     evaluating: Vec<ItemId>,
@@ -496,6 +499,7 @@ pub fn check(p: Program) -> Result<Typed, Error> {
         locals: vec![None; p.locals.len()],
         sigs: HashMap::new(),
         adts: Adts::default(),
+        sized: RefCell::default(),
         consts: HashMap::new(),
         evaluating: Vec::new(),
         statics: HashMap::new(),
@@ -822,7 +826,7 @@ impl Checker<'_> {
     }
 
     fn fits_memory(&self, ty: &Ty, file: &str, line: usize) -> R<()> {
-        match bad_size(ty, &self.adts, &|x| self.normalize(x), &|t| self.show(t)) {
+        match bad_size(ty, &self.adts, &|x| self.normalize(x), &self.sized, &|t| self.show(t)) {
             Some(message) => Err(Error::new(file, line, message)),
             None => Ok(()),
         }

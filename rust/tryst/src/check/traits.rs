@@ -37,6 +37,15 @@ pub(crate) fn implies(k: Derived, d: Derived) -> bool {
     k == d || matches!((k, d), (Derived::Ord, Derived::Eq) | (Derived::Copy, Derived::Clone))
 }
 
+/// An associated type as its `impl` gives it.
+struct Given<'a> {
+    imp: ItemId,
+    tr: ItemId,
+    name: &'a str,
+    ty: Ty,
+    line: usize,
+}
+
 impl Checker<'_> {
     /// The innermost part of `ty` that lacks `d`, with the bounds in scope.
     pub(super) fn lacks_known(&self, ty: &Ty, d: Derived) -> Option<Ty> {
@@ -258,46 +267,54 @@ impl Checker<'_> {
                 self.impl_self.insert(ItemId(i), ty);
             }
         }
-        for (i, (_, item)) in self.p.items.iter().enumerate() {
-            let Item::Impl(imp) = item else { continue };
-            let id = ItemId(i);
-            let mut given = Vec::new();
+        // None is put in before all are known to end.
+        let mut given = Vec::new();
+        for info in &self.p.impls {
+            let (id, Some(tr)) = (info.item, info.trait_) else { continue };
+            let Item::Impl(imp) = &self.p.items[id.0].1 else { unreachable!("an impl") };
+            self.impl_assoc.insert(id, Vec::new());
             for a in &imp.assoc_types {
                 let ty = self.in_item(id, |c| {
                     let ty = c.ty(&a.ty)?;
                     c.no_borrow(&ty, "an associated type", a.line)?;
                     Ok(ty)
                 })?;
-                given.push((a.name.clone(), ty));
+                given.push(Given { imp: id, tr, name: &a.name, ty, line: a.line });
             }
-            self.assoc_types_end(id, imp, &given)?;
-            self.impl_assoc.insert(id, given);
         }
+        self.assoc_types_end(&given)?;
+        for g in given {
+            self.impl_assoc.get_mut(&g.imp).expect("an impl").push((g.name.to_string(), g.ty));
+        }
+        // What was found without them may be otherwise now.
+        self.sized.borrow_mut().clear();
         Ok(())
     }
 
-    /// Refuses an associated type of `imp` that its own definition needs:
-    /// putting in what it is would never end. Only `Self::A` can lead back,
-    /// since a parameter's type is always a smaller one; and those are not
-    /// known yet, so they stand in `given` as written.
-    fn assoc_types_end(&self, id: ItemId, imp: &ImplDef, given: &[(String, Ty)]) -> R<()> {
-        let me = self.normalize(&self.impl_self[&id]);
-        let needs = |a: usize, b: usize| {
-            any_part(&given[a].1, &|t| {
-                matches!(t, Ty::Assoc(of, tr, i)
-                    if **of == me && self.impls().assoc_name(*tr, *i) == given[b].0)
-            })
+    /// Refuses an associated type that its own definition needs: putting
+    /// in what it is would never end. What leads back is a projection on
+    /// the `impl`'s whole type, any other being on a smaller one: `Self::A`,
+    /// of the same `impl`, or in an `impl` for every `T` also `T::A`, which
+    /// another such `impl` may give.
+    fn assoc_types_end(&self, given: &[Given]) -> R<()> {
+        let every = |g: &Given| matches!(self.impl_self[&g.imp], Ty::Param(..));
+        let needs = |a: &Given, b: &Given| {
+            (a.imp == b.imp || every(a) && every(b))
+                && any_part(&a.ty, &|t| {
+                    matches!(t, Ty::Assoc(of, tr, i) if **of == self.impl_self[&a.imp]
+                        && *tr == b.tr && self.impls().assoc_name(*tr, *i) == b.name)
+                })
         };
-        for (start, a) in imp.assoc_types.iter().enumerate() {
+        for (start, a) in given.iter().enumerate() {
             let mut reached = vec![start];
             let mut next = 0;
             while let Some(&at) = reached.get(next) {
-                if needs(at, start) {
+                if needs(&given[at], a) {
                     let message = format!("`{}` is defined by itself, so it is no type", a.name);
-                    return Err(Error::new(&self.p.meta[id.0].file, a.line, message));
+                    return Err(Error::new(&self.p.meta[a.imp.0].file, a.line, message));
                 }
-                for b in 0..given.len() {
-                    if needs(at, b) && !reached.contains(&b) {
+                for (b, to) in given.iter().enumerate() {
+                    if needs(&given[at], to) && !reached.contains(&b) {
                         reached.push(b);
                     }
                 }
